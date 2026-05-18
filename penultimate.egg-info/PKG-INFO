@@ -1,0 +1,7 @@
+Metadata-Version: 2.4
+Name: penultimate
+Version: 0.1.0
+Summary: A fast, lightweight, infinite-canvas note-taking app
+Requires-Python: >=3.12
+Requires-Dist: PyQt6>=6.6
+Requires-Dist: pypdfium2>=4.30.0

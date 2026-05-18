@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "/home/octave/Documents/code/Note-taking/src/core/canvas_view.py", line 188, in event
+    if ev.type() == QEvent.Type.Gesture:
+  File "/usr/lib64/python3.14/enum.py", line 708, in __call__
+    return cls.__new__(cls, value)
+RecursionError: maximum recursion depth exceeded

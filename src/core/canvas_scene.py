@@ -1,0 +1,2623 @@
+"""Canvas scene — the data-bearing layer beneath the view.
+
+Manages background drawing (grid/dots/lines), undo/redo, and
+acts as the bridge between the data model (Page) and the
+Qt graphics items.
+"""
+
+from __future__ import annotations
+
+import html
+import math
+import re
+import time
+from typing import Any
+
+from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QPainter,
+    QPen,
+    QTextCharFormat,
+    QTextCursor,
+    QTextFrameFormat,
+    QTextLength,
+    QTextListFormat,
+    QTextTable,
+    QTextTableFormat,
+    QPixmap,
+    QPolygonF,
+    QPainterPath,
+)
+from PyQt6.QtWidgets import QApplication, QGraphicsScene
+
+from ..model.media_item import MediaItem
+from ..model.page import (
+    BackgroundStyle,
+    Page,
+    PageLayout,
+    RulerStyle,
+    PAGE_SIZES_MM,
+    MM_TO_PX,
+)
+from ..model.text_box import TextBox
+from .media_item_graphics import MediaGraphicsItem
+from .page_header_item import PageHeaderItem
+from .stroke_item import StrokeItem
+from .text_box_item import TextBoxItem
+
+
+_GRID_SPACING = 25.0  # px between grid lines / dots
+_FIXED_PAGE_PADDING = 220.0
+_RULER_SNAP_DISTANCE = 18.0
+_RULER_HALF_LENGTH = 480.0
+_RULER_GRAB_RADIUS = 9.0
+_NON_FIXED_INITIAL_HALF_SPAN = 5000.0
+_NON_FIXED_SCENE_MARGIN = 220.0
+_HEADER_TOP_MARGIN = 34.0
+_HEADER_LEFT_MARGIN = 26.0
+
+_SCENE_THEME_LIGHT = {
+    "empty": "#ffffff",
+    "fixed_workspace": "#e9eef5",
+    "fixed_shadow": QColor(15, 23, 42, 26),
+    "page_fill": "#ffffff",
+    "fixed_border": "#cfd7e3",
+    "template_surround": "#eef2f7",
+    "template_strip": "#ffffff",
+    "template_border": "#d6deea",
+    "grid": "#e0e0e0",
+    "dot_grid": "#c0c0c0",
+    "lined": "#d0d8e8",
+    "rule": "#bcc6d8",
+    "music": "#c7cfde",
+    "text_default": "#000000",
+}
+
+_SCENE_THEME_DARK = {
+    "empty": "#0b1220",
+    "fixed_workspace": "#0a1020",
+    "fixed_shadow": QColor(0, 0, 0, 38),
+    "page_fill": "#111b2f",
+    "fixed_border": "#2e3d57",
+    "template_surround": "#0a1020",
+    "template_strip": "#111b2f",
+    "template_border": "#2e3d57",
+    "grid": "#2a3953",
+    "dot_grid": "#3b4f71",
+    "lined": "#324661",
+    "rule": "#415576",
+    "music": "#3b4f71",
+    "text_default": "#ffffff",
+}
+
+
+class CanvasScene(QGraphicsScene):
+    """Custom scene that draws page backgrounds and manages undo."""
+
+    stroke_added = pyqtSignal()
+    ruler_center_changed = pyqtSignal()
+    media_changed = pyqtSignal()
+    pdf_text_requested = pyqtSignal(object, str)
+    page_title_changed = pyqtSignal(str)
+    add_page_below_requested = pyqtSignal(str)
+    text_format_changed = pyqtSignal(bool, bool, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.current_page: Page | None = None
+        self._spell_check_enabled = False
+        self._spell_check_language = "en"
+        self._custom_bg_cache_path: str | None = None
+        self._custom_bg_cache: QPixmap | None = None
+        self._selection_outline_color = QColor(0, 120, 215, 220)
+        self._selection_handle_fill_color = QColor("#ffffff")
+        self._selection_handle_border_color = QColor(0, 120, 215, 240)
+        self._selection_guide_color = QColor(0, 120, 215, 200)
+        self._theme_is_dark = False
+        self._theme_colors = dict(_SCENE_THEME_LIGHT)
+        self._ruler_handle_hovered = False
+        self._ruler_handle_active = False
+        self._page_header_item: PageHeaderItem | None = None
+
+        # Undo / Redo stacks  (simple item-level for now)
+        self._undo_stack: list[tuple[str, Any]] = []
+        self._redo_stack: list[tuple[str, Any]] = []
+
+    # ── Page loading ─────────────────────────────────────────────────
+
+    def load_page(self, page: Page) -> None:
+        """Clear the scene and load all strokes from *page*."""
+        if self.current_page is not None:
+            self.sync_text_items_to_model()
+        self.clear()
+        self.current_page = page
+        self._ruler_handle_hovered = False
+        self._ruler_handle_active = False
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+        sz = page.size_px
+        if sz is not None:
+            page_rect = QRectF(0.0, 0.0, float(sz[0]), float(sz[1]))
+            self.setSceneRect(
+                page_rect.adjusted(
+                    -_FIXED_PAGE_PADDING,
+                    -_FIXED_PAGE_PADDING,
+                    _FIXED_PAGE_PADDING,
+                    _FIXED_PAGE_PADDING,
+                )
+            )
+        else:
+            self.setSceneRect(self._initial_non_fixed_scene_rect(page))
+
+        # 1. Load media items first so they can be parents
+        media_items_by_uid = {}
+        for media_item in page.media_items:
+            item = MediaGraphicsItem(media_item)
+            self.addItem(item)
+            self.clamp_media_item_to_page_bounds(item)
+            item.sync_to_model()
+            media_items_by_uid[media_item.uid] = item
+
+        # 2. Load strokes
+        for stroke in page.strokes:
+            item = StrokeItem(stroke)
+            if getattr(stroke, "parent_uid", None) in media_items_by_uid:
+                item.setParentItem(media_items_by_uid[stroke.parent_uid])
+            else:
+                self.addItem(item)
+
+        # 3. Load text boxes
+        for text_box in page.text_boxes:
+            item = TextBoxItem(text_box)
+            item.apply_theme_text_color(self._theme_colors["text_default"])
+            self._apply_spell_config_to_text_item(item)
+            if getattr(text_box, "parent_uid", None) in media_items_by_uid:
+                item.setParentItem(media_items_by_uid[text_box.parent_uid])
+            else:
+                self.addItem(item)
+
+        header_item = PageHeaderItem(page.title)
+        header_item.apply_theme_text_color(self._theme_colors["text_default"])
+        self.addItem(header_item)
+        self._page_header_item = header_item
+        self._position_page_header_item()
+
+        self.ensure_scene_rect_covers_non_fixed_content()
+
+    @staticmethod
+    def _template_scene_x_bounds(
+        page: Page, side_margin: float = _FIXED_PAGE_PADDING
+    ) -> tuple[float, float] | None:
+        if page.layout not in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            return None
+        template_size = page.layout_template_size_px
+        if template_size is None:
+            return None
+        width = float(template_size[0])
+        return (-side_margin, width + side_margin)
+
+    def recalculate_scene_rect(self) -> None:
+        if self.current_page is None:
+            return
+        sz = self.current_page.size_px
+        if sz is not None:
+            page_rect = QRectF(0.0, 0.0, float(sz[0]), float(sz[1]))
+            self.setSceneRect(
+                page_rect.adjusted(
+                    -_FIXED_PAGE_PADDING,
+                    -_FIXED_PAGE_PADDING,
+                    _FIXED_PAGE_PADDING,
+                    _FIXED_PAGE_PADDING,
+                )
+            )
+        else:
+            self.ensure_scene_rect_covers_non_fixed_content()
+
+    def _initial_non_fixed_scene_rect(self, page: Page) -> QRectF:
+        if page.layout == PageLayout.SEMI_INFINITE:
+            return QRectF(
+                0.0, 0.0, _NON_FIXED_INITIAL_HALF_SPAN, _NON_FIXED_INITIAL_HALF_SPAN
+            )
+        x_bounds = self._template_scene_x_bounds(page)
+        if x_bounds is not None:
+            left, right = x_bounds
+            return QRectF(
+                left,
+                -_NON_FIXED_INITIAL_HALF_SPAN,
+                right - left,
+                _NON_FIXED_INITIAL_HALF_SPAN * 2.0,
+            )
+        return QRectF(
+            -_NON_FIXED_INITIAL_HALF_SPAN,
+            -_NON_FIXED_INITIAL_HALF_SPAN,
+            _NON_FIXED_INITIAL_HALF_SPAN * 2.0,
+            _NON_FIXED_INITIAL_HALF_SPAN * 2.0,
+        )
+
+    def _header_anchor_x_for_page(self, page: Page) -> tuple[float, bool]:
+        if page.layout in {PageLayout.INFINITE, PageLayout.SEMI_INFINITE}:
+            return _HEADER_LEFT_MARGIN, False
+        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            template_size = page.layout_template_size_px
+            if template_size is not None:
+                return float(template_size[0]) * 0.5, True
+        size = page.size_px
+        if size is not None:
+            return float(size[0]) * 0.5, True
+        return _HEADER_LEFT_MARGIN, False
+
+    def _position_page_header_item(self) -> None:
+        page = self.current_page
+        header = self._page_header_item
+        if page is None or header is None:
+            return
+        x_anchor, centered = self._header_anchor_x_for_page(page)
+        y = _HEADER_TOP_MARGIN
+        width = header.boundingRect().width()
+        x = x_anchor - (width * 0.5) if centered else x_anchor
+        header.setPos(QPointF(x, y))
+
+    def set_page_header_title(self, title: str, *, emit_signal: bool = True) -> None:
+        page = self.current_page
+        if page is None:
+            return
+        normalized = title.strip() or "Untitled"
+        changed = page.title != normalized
+        page.title = normalized
+        if self._page_header_item is not None:
+            self._page_header_item.set_title_from_model(normalized)
+            self._position_page_header_item()
+        if changed and emit_signal:
+            self.page_title_changed.emit(normalized)
+
+    def header_anchor_position(self) -> QPointF | None:
+        page = self.current_page
+        if page is None:
+            return None
+        x_anchor, _ = self._header_anchor_x_for_page(page)
+        return QPointF(x_anchor, _HEADER_TOP_MARGIN)
+
+    def _expanded_non_fixed_scene_rect(
+        self, target: QRectF, padding: float = _NON_FIXED_SCENE_MARGIN
+    ) -> QRectF | None:
+        page = self.current_page
+        if page is None or page.size_px is not None:
+            return None
+
+        padded = target.adjusted(-padding, -padding, padding, padding)
+        current = self.sceneRect()
+
+        if page.layout == PageLayout.SEMI_INFINITE:
+            right = max(current.right(), padded.right())
+            bottom = max(current.bottom(), padded.bottom())
+            return QRectF(0.0, 0.0, max(right, 0.0), max(bottom, 0.0))
+
+        x_bounds = self._template_scene_x_bounds(page)
+        if x_bounds is not None:
+            left, right = x_bounds
+            top = min(current.top(), padded.top())
+            bottom = max(current.bottom(), padded.bottom())
+            return QRectF(left, top, right - left, bottom - top)
+
+        left = min(current.left(), padded.left())
+        top = min(current.top(), padded.top())
+        right = max(current.right(), padded.right())
+        bottom = max(current.bottom(), padded.bottom())
+        return QRectF(left, top, right - left, bottom - top)
+
+    def ensure_scene_rect_covers_point(
+        self, point: QPointF, padding: float = _NON_FIXED_SCENE_MARGIN
+    ) -> bool:
+        target = QRectF(point.x(), point.y(), 0.0, 0.0)
+        expanded = self._expanded_non_fixed_scene_rect(target, padding=padding)
+        if expanded is None:
+            return False
+        current = self.sceneRect()
+        if (
+            abs(current.left() - expanded.left()) <= 1e-6
+            and abs(current.top() - expanded.top()) <= 1e-6
+            and abs(current.right() - expanded.right()) <= 1e-6
+            and abs(current.bottom() - expanded.bottom()) <= 1e-6
+        ):
+            return False
+        self.setSceneRect(expanded)
+        return True
+
+    def ensure_scene_rect_covers_rect(
+        self, rect: QRectF, padding: float = _NON_FIXED_SCENE_MARGIN
+    ) -> bool:
+        if rect.isNull() or rect.isEmpty():
+            return False
+        expanded = self._expanded_non_fixed_scene_rect(rect, padding=padding)
+        if expanded is None:
+            return False
+        current = self.sceneRect()
+        if (
+            abs(current.left() - expanded.left()) <= 1e-6
+            and abs(current.top() - expanded.top()) <= 1e-6
+            and abs(current.right() - expanded.right()) <= 1e-6
+            and abs(current.bottom() - expanded.bottom()) <= 1e-6
+        ):
+            return False
+        self.setSceneRect(expanded)
+        return True
+
+    def ensure_scene_rect_covers_non_fixed_content(self) -> bool:
+        page = self.current_page
+        if page is None or page.size_px is not None:
+            return False
+
+        changed = False
+        content_rect = self.itemsBoundingRect()
+        if not content_rect.isNull() and not content_rect.isEmpty():
+            changed = self.ensure_scene_rect_covers_rect(content_rect) or changed
+
+        if page.ruler_style != RulerStyle.OFF:
+            changed = (
+                self.ensure_scene_rect_covers_point(
+                    QPointF(page.ruler_center_x, page.ruler_center_y)
+                )
+                or changed
+            )
+        return changed
+
+    def page_bounds_rect(self) -> QRectF | None:
+        page = self.current_page
+        if page is None:
+            return None
+        size = page.size_px
+        if size is None:
+            return None
+        return QRectF(0.0, 0.0, float(size[0]), float(size[1]))
+
+    def add_page_button_rect(self) -> QRectF | None:
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return None
+        button_size = 24.0
+        x = bounds.center().x() - button_size / 2.0
+        y = bounds.bottom() + 20.0
+        return QRectF(x, y, button_size, button_size)
+
+    def is_inside_page_bounds(self, pos: QPointF, margin: float = 0.0) -> bool:
+        page = self.current_page
+        if page is not None:
+            if page.layout == PageLayout.SEMI_INFINITE:
+                return pos.x() >= margin and pos.y() >= margin
+            if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+                template_size = page.layout_template_size_px
+                if template_size is None:
+                    return True
+                width = float(template_size[0])
+                return margin <= pos.x() <= (width - margin)
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return True
+        if margin > 0.0:
+            bounds = bounds.adjusted(margin, margin, -margin, -margin)
+            if bounds.isEmpty():
+                return False
+
+        if not bounds.contains(pos):
+            return False
+
+        if (
+            page is not None
+            and page.size_px is not None
+            and hasattr(page, "sheet_count")
+            and page.sheet_count > 1
+        ):
+            w_mm, h_mm = PAGE_SIZES_MM[page.layout]
+            h_px = h_mm * MM_TO_PX
+            gap_px = 20.0
+            y = pos.y()
+            rem = y % (h_px + gap_px)
+            if rem > h_px:
+                return False
+
+        return True
+
+    def clip_segment_to_page_bounds(
+        self, start: QPointF, end: QPointF, margin: float = 0.0
+    ) -> tuple[QPointF, QPointF] | None:
+        page = self.current_page
+        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
+            left = margin
+            top = margin
+            x0, y0 = start.x(), start.y()
+            x1, y1 = end.x(), end.y()
+            dx = x1 - x0
+            dy = y1 - y0
+
+            u1 = 0.0
+            u2 = 1.0
+
+            if abs(dx) < 1e-12:
+                if x0 < left:
+                    return None
+            else:
+                tx = (left - x0) / dx
+                if dx > 0.0:
+                    u1 = max(u1, tx)
+                else:
+                    u2 = min(u2, tx)
+
+            if abs(dy) < 1e-12:
+                if y0 < top:
+                    return None
+            else:
+                ty = (top - y0) / dy
+                if dy > 0.0:
+                    u1 = max(u1, ty)
+                else:
+                    u2 = min(u2, ty)
+
+            if u1 > u2:
+                return None
+            clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
+            clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
+            return clipped_start, clipped_end
+
+        if page is not None and page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            template_size = page.layout_template_size_px
+            if template_size is None:
+                return start, end
+            left = margin
+            right = float(template_size[0]) - margin
+            if right < left:
+                return None
+            x0, y0 = start.x(), start.y()
+            x1, y1 = end.x(), end.y()
+            dx = x1 - x0
+            dy = y1 - y0
+
+            u1 = 0.0
+            u2 = 1.0
+
+            if abs(dx) < 1e-12:
+                if x0 < left or x0 > right:
+                    return None
+            else:
+                tx_left = (left - x0) / dx
+                tx_right = (right - x0) / dx
+                if dx > 0.0:
+                    u1 = max(u1, tx_left)
+                    u2 = min(u2, tx_right)
+                else:
+                    u1 = max(u1, tx_right)
+                    u2 = min(u2, tx_left)
+
+            if u1 > u2:
+                return None
+            clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
+            clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
+            return clipped_start, clipped_end
+
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return start, end
+        if margin > 0.0:
+            bounds = bounds.adjusted(margin, margin, -margin, -margin)
+            if bounds.isEmpty():
+                return None
+
+        x0, y0 = start.x(), start.y()
+        x1, y1 = end.x(), end.y()
+        dx = x1 - x0
+        dy = y1 - y0
+
+        p = [-dx, dx, -dy, dy]
+        q = [
+            x0 - bounds.left(),
+            bounds.right() - x0,
+            y0 - bounds.top(),
+            bounds.bottom() - y0,
+        ]
+
+        u1 = 0.0
+        u2 = 1.0
+        for pi, qi in zip(p, q):
+            if abs(pi) < 1e-12:
+                if qi < 0.0:
+                    return None
+                continue
+            t = qi / pi
+            if pi < 0:
+                if t > u2:
+                    return None
+                u1 = max(u1, t)
+            else:
+                if t < u1:
+                    return None
+                u2 = min(u2, t)
+
+        if u1 > u2:
+            return None
+
+        clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
+        clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
+        return clipped_start, clipped_end
+
+    def clear_active_page(self) -> None:
+        """Reset scene state when no page is selected."""
+        self.sync_text_items_to_model()
+        self.clear()
+        self.current_page = None
+        self._ruler_handle_hovered = False
+        self._ruler_handle_active = False
+        self._page_header_item = None
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+
+    def add_text_box(self, pos: QPointF) -> None:
+        page = self.current_page
+        if page is None:
+            return
+        pos = self.clamp_point_to_page_bounds(pos)
+
+        from .media_item_graphics import MediaGraphicsItem
+
+        best_media = None
+        for item in self.items(pos):
+            if isinstance(item, MediaGraphicsItem):
+                best_media = item
+                break
+
+        if best_media is not None:
+            local_pos = best_media.mapFromScene(pos)
+            text_box = TextBox(
+                x=local_pos.x(), y=local_pos.y(), parent_uid=best_media.media_item.uid
+            )
+        else:
+            text_box = TextBox(x=pos.x(), y=pos.y())
+
+        page.text_boxes.append(text_box)
+        item = TextBoxItem(text_box)
+        if best_media is not None:
+            item.setParentItem(best_media)
+        else:
+            self.addItem(item)
+
+        item.apply_theme_text_color(self._theme_colors["text_default"])
+        self._apply_spell_config_to_text_item(item)
+        if best_media is None:
+            self.clamp_text_item_to_page_bounds(item)
+        item.sync_to_model()
+        self.clearSelection()
+        item.setSelected(True)
+        item.begin_editing()
+        cursor = item.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        item.setTextCursor(cursor)
+
+    def add_media_item(self, media_item: MediaItem) -> None:
+        page = self.current_page
+        if page is None:
+            return
+        page.media_items.append(media_item)
+        item = MediaGraphicsItem(media_item)
+        self.addItem(item)
+        self.clamp_media_item_to_page_bounds(item)
+        item.sync_to_model()
+        self.clearSelection()
+        item.setSelected(True)
+        self.media_changed.emit()
+
+    def notify_media_changed(self) -> None:
+        self.media_changed.emit()
+
+    def request_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
+        self.pdf_text_requested.emit(media_item, text)
+
+    def resolve_media_asset_bytes(self, media_item: MediaItem) -> bytes | None:
+        page = self.current_page
+        if page is None:
+            return None
+        for candidate in page.media_items:
+            if candidate is media_item:
+                continue
+            if (
+                media_item.asset_path
+                and candidate.asset_path == media_item.asset_path
+                and candidate.asset_bytes
+            ):
+                return candidate.asset_bytes
+            if (
+                media_item.pdf_source_uid
+                and candidate.pdf_source_uid == media_item.pdf_source_uid
+                and candidate.asset_bytes
+            ):
+                return candidate.asset_bytes
+        return None
+
+    def delete_pdf_group_items(self, media_item: MediaItem) -> None:
+        page = self.current_page
+        if page is None or media_item.kind != "pdf":
+            return
+
+        targets: list[MediaGraphicsItem] = []
+        source_uid = media_item.pdf_source_uid
+        asset_path = media_item.asset_path
+        for item in self.items():
+            if not isinstance(item, MediaGraphicsItem):
+                continue
+            target = item.media_item
+            if target.kind != "pdf":
+                continue
+            same_source_uid = bool(source_uid) and target.pdf_source_uid == source_uid
+            same_asset_path = bool(asset_path) and target.asset_path == asset_path
+            if same_source_uid or same_asset_path:
+                targets.append(item)
+
+        if not targets:
+            return
+        self.delete_selected_items(targets)
+
+    def select_pdf_group_page_item(
+        self, media_item: MediaItem, page_number_one_based: int
+    ) -> bool:
+        page = self.current_page
+        if page is None or media_item.kind != "pdf":
+            return False
+
+        target_index = max(0, page_number_one_based - 1)
+        source_uid = media_item.pdf_source_uid
+        asset_path = media_item.asset_path
+
+        target_item: MediaGraphicsItem | None = None
+        for item in self.items():
+            if not isinstance(item, MediaGraphicsItem):
+                continue
+            candidate = item.media_item
+            if candidate.kind != "pdf":
+                continue
+            same_source_uid = (
+                bool(source_uid) and candidate.pdf_source_uid == source_uid
+            )
+            same_asset_path = bool(asset_path) and candidate.asset_path == asset_path
+            if not (same_source_uid or same_asset_path):
+                continue
+            if candidate.page_index == target_index:
+                target_item = item
+                break
+
+        if target_item is None:
+            return False
+
+        self.clearSelection()
+        target_item.setSelected(True)
+        views = self.views()
+        if views:
+            views[0].centerOn(target_item)
+        return True
+
+    @staticmethod
+    def copy_text_to_clipboard(text: str) -> None:
+        if not text:
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        clipboard = app.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+
+    def clamp_text_item_to_page_bounds(self, item: TextBoxItem) -> bool:
+        page = self.current_page
+        if page is not None and page.size_px is None:
+            self.ensure_scene_rect_covers_rect(item.sceneBoundingRect())
+
+        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
+            rect = item.sceneBoundingRect()
+            if rect.isNull():
+                return False
+            dx = max(0.0 - rect.left(), 0.0)
+            dy = max(0.0 - rect.top(), 0.0)
+            if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+                return False
+            item.setPos(item.pos() + QPointF(dx, dy))
+            return True
+
+        if page is not None and page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            template_size = page.layout_template_size_px
+            if template_size is None:
+                return False
+            rect = item.sceneBoundingRect()
+            if rect.isNull():
+                return False
+
+            bounds = QRectF(0.0, rect.top(), float(template_size[0]), rect.height())
+            x_min_shift = bounds.left() - rect.left()
+            x_max_shift = bounds.right() - rect.right()
+            if x_min_shift <= x_max_shift:
+                dx = min(max(0.0, x_min_shift), x_max_shift)
+            else:
+                dx = x_min_shift
+
+            if abs(dx) <= 1e-6:
+                return False
+            item.setPos(item.pos() + QPointF(dx, 0.0))
+            return True
+
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return False
+        rect = item.sceneBoundingRect()
+        if rect.isNull():
+            return False
+
+        x_min_shift = bounds.left() - rect.left()
+        x_max_shift = bounds.right() - rect.right()
+        if x_min_shift <= x_max_shift:
+            dx = min(max(0.0, x_min_shift), x_max_shift)
+        else:
+            # Impossible fit: anchor deterministically to the left edge.
+            dx = x_min_shift
+
+        y_min_shift = bounds.top() - rect.top()
+        y_max_shift = bounds.bottom() - rect.bottom()
+        if y_min_shift <= y_max_shift:
+            dy = min(max(0.0, y_min_shift), y_max_shift)
+        else:
+            # Impossible fit: anchor deterministically to the top edge.
+            dy = y_min_shift
+
+        if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+            return False
+
+        item.setPos(item.pos() + QPointF(dx, dy))
+        return True
+
+    def clamp_media_item_to_page_bounds(self, item: MediaGraphicsItem) -> bool:
+        page = self.current_page
+        if page is not None and page.size_px is not None:
+            self.ensure_scene_rect_covers_rect(item.sceneBoundingRect())
+
+        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
+            rect = item.sceneBoundingRect()
+            if rect.isNull():
+                return False
+            dx = max(0.0 - rect.left(), 0.0)
+            dy = max(0.0 - rect.top(), 0.0)
+            if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+                return False
+            item.setPos(item.pos() + QPointF(dx, dy))
+            return True
+
+        if page is not None and page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            template_size = page.layout_template_size_px
+            if template_size is None:
+                return False
+            rect = item.sceneBoundingRect()
+            if rect.isNull():
+                return False
+
+            bounds = QRectF(0.0, rect.top(), float(template_size[0]), rect.height())
+            x_min_shift = bounds.left() - rect.left()
+            x_max_shift = bounds.right() - rect.right()
+            if x_min_shift <= x_max_shift:
+                dx = min(max(0.0, x_min_shift), x_max_shift)
+            else:
+                dx = x_min_shift
+
+            if abs(dx) <= 1e-6:
+                return False
+            item.setPos(item.pos() + QPointF(dx, 0.0))
+            return True
+
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return False
+        rect = item.sceneBoundingRect()
+        if rect.isNull():
+            return False
+
+        x_min_shift = bounds.left() - rect.left()
+        x_max_shift = bounds.right() - rect.right()
+        if x_min_shift <= x_max_shift:
+            dx = min(max(0.0, x_min_shift), x_max_shift)
+        else:
+            dx = x_min_shift
+
+        y_min_shift = bounds.top() - rect.top()
+        y_max_shift = bounds.bottom() - rect.bottom()
+        if y_min_shift <= y_max_shift:
+            dy = min(max(0.0, y_min_shift), y_max_shift)
+        else:
+            dy = y_min_shift
+
+        if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+            return False
+
+        item.setPos(item.pos() + QPointF(dx, dy))
+        return True
+
+    def clamp_point_to_page_bounds(self, pos: QPointF) -> QPointF:
+        page = self.current_page
+        if page is None:
+            return QPointF(pos)
+        if page.layout == PageLayout.SEMI_INFINITE:
+            return QPointF(max(0.0, pos.x()), max(0.0, pos.y()))
+        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            template_size = page.layout_template_size_px
+            if template_size is None:
+                return QPointF(pos)
+            max_x = float(template_size[0])
+            return QPointF(max(0.0, min(pos.x(), max_x)), pos.y())
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            return QPointF(pos)
+        return QPointF(
+            max(bounds.left(), min(pos.x(), bounds.right())),
+            max(bounds.top(), min(pos.y(), bounds.bottom())),
+        )
+
+    def _is_text_item_empty(self, item: TextBoxItem) -> bool:
+        return not item.toPlainText().strip()
+
+    @staticmethod
+    def _is_text_box_model_empty(text_box: TextBox) -> bool:
+        html = text_box.html or ""
+        if not html.strip():
+            return True
+        plain = re.sub(r"<[^>]+>", "", html)
+        plain = plain.replace("&nbsp;", " ").replace("\u200b", "")
+        return not plain.strip()
+
+    def _remove_text_item(self, item: TextBoxItem) -> None:
+        rect = item.sceneBoundingRect().adjusted(-6.0, -6.0, 6.0, 6.0)
+        page = self.current_page
+        if page is not None and item.text_box in page.text_boxes:
+            page.text_boxes.remove(item.text_box)
+        self.removeItem(item)
+        self.update(rect)
+        self.update()
+        for view in self.views():
+            viewport = view.viewport()
+            if viewport is not None:
+                viewport.update()
+
+    def _cleanup_stale_empty_text_items(self) -> int:
+        page = self.current_page
+        removed = 0
+
+        text_items = [item for item in self.items() if isinstance(item, TextBoxItem)]
+        for item in text_items:
+            if not self._is_text_item_empty(item):
+                continue
+            self._remove_text_item(item)
+            removed += 1
+
+        if page is None:
+            return removed
+
+        live_model_ids = {
+            id(item.text_box) for item in self.items() if isinstance(item, TextBoxItem)
+        }
+        retained = [
+            text_box
+            for text_box in page.text_boxes
+            if id(text_box) in live_model_ids
+            or not self._is_text_box_model_empty(text_box)
+        ]
+        removed += len(page.text_boxes) - len(retained)
+        page.text_boxes[:] = retained
+        return removed
+
+    def finalize_text_item(
+        self, item: TextBoxItem, clear_selection: bool = False
+    ) -> None:
+        if item.scene() is not self:
+            if clear_selection:
+                self.clearSelection()
+                self.clearFocus()
+                self._cleanup_stale_empty_text_items()
+            return
+
+        item.sync_to_model()
+        item.end_editing()
+        item.clearFocus()
+
+        if self._is_text_item_empty(item):
+            self._remove_text_item(item)
+            if clear_selection:
+                self.clearSelection()
+            self.clearFocus()
+            return
+
+        if clear_selection:
+            item.setSelected(False)
+            self.clearSelection()
+            self.clearFocus()
+
+        item.update()
+        self.update(item.sceneBoundingRect().adjusted(-6.0, -6.0, 6.0, 6.0))
+
+    def finalize_active_text_item(self, clear_selection: bool = False) -> None:
+        item = self.active_text_item()
+        if item is None:
+            if clear_selection:
+                self.clearSelection()
+                self.clearFocus()
+                self._cleanup_stale_empty_text_items()
+            return
+        self.finalize_text_item(item, clear_selection=clear_selection)
+
+    def active_text_item(self) -> TextBoxItem | None:
+        focus_item = self.focusItem()
+        if isinstance(focus_item, TextBoxItem):
+            return focus_item
+        for item in self.selectedItems():
+            if isinstance(item, TextBoxItem):
+                return item
+        return None
+
+    def sync_text_items_to_model(self) -> None:
+        for item in self.items():
+            if isinstance(item, TextBoxItem):
+                item.sync_to_model()
+            elif isinstance(item, MediaGraphicsItem):
+                item.sync_to_model()
+
+    def set_spell_check_enabled(self, enabled: bool) -> None:
+        self.set_spell_check_config(enabled=enabled)
+
+    def set_spell_check_language(self, language: str) -> None:
+        self.set_spell_check_config(language=language)
+
+    def set_spell_check_config(
+        self,
+        *,
+        enabled: bool | None = None,
+        language: str | None = None,
+    ) -> None:
+        if enabled is not None:
+            self._spell_check_enabled = enabled
+        if language is not None:
+            self._spell_check_language = language
+
+        for item in self.items():
+            if isinstance(item, TextBoxItem):
+                self._apply_spell_config_to_text_item(item)
+
+    def _apply_spell_config_to_text_item(self, item: TextBoxItem) -> None:
+        try:
+            item.set_spell_language(self._spell_check_language)
+        except ValueError:
+            pass
+
+        if self._spell_check_enabled:
+            item.enable_spell_check()
+        else:
+            item.disable_spell_check()
+
+    def set_selection_theme_colors(
+        self,
+        *,
+        outline: QColor,
+        handle_fill: QColor,
+        handle_border: QColor,
+        guide: QColor,
+    ) -> None:
+        self._selection_outline_color = QColor(outline)
+        self._selection_handle_fill_color = QColor(handle_fill)
+        self._selection_handle_border_color = QColor(handle_border)
+        self._selection_guide_color = QColor(guide)
+        self.update()
+
+    @property
+    def selection_outline_color(self) -> QColor:
+        return QColor(self._selection_outline_color)
+
+    @property
+    def selection_handle_fill_color(self) -> QColor:
+        return QColor(self._selection_handle_fill_color)
+
+    @property
+    def selection_handle_border_color(self) -> QColor:
+        return QColor(self._selection_handle_border_color)
+
+    @property
+    def selection_guide_color(self) -> QColor:
+        return QColor(self._selection_guide_color)
+
+    def notify_text_format(self, bold: bool, italic: bool, underline: bool) -> None:
+        self.text_format_changed.emit(bold, italic, underline)
+
+    def apply_text_style(
+        self,
+        bold: bool | None = None,
+        italic: bool | None = None,
+        underline: bool | None = None,
+    ) -> None:
+        item = self.active_text_item()
+        if item is None:
+            return
+        cursor = item.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        fmt = QTextCharFormat()
+        if bold is not None:
+            fmt.setFontWeight(700 if bold else 400)
+        if italic is not None:
+            fmt.setFontItalic(italic)
+        if underline is not None:
+            fmt.setFontUnderline(underline)
+        cursor.mergeCharFormat(fmt)
+        item.setTextCursor(cursor)
+        item.text_box.modified_at = time.time()
+
+    def apply_text_color(self, color: str) -> None:
+        item = self.active_text_item()
+        if item is None:
+            return
+        item.mark_text_color_custom()
+        cursor = item.textCursor()
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        cursor.mergeCharFormat(fmt)
+        item.setTextCursor(cursor)
+        item.text_box.modified_at = time.time()
+
+    def set_theme_mode(self, *, dark: bool) -> None:
+        if self._theme_is_dark == dark:
+            return
+        self._theme_is_dark = dark
+        self._theme_colors = dict(_SCENE_THEME_DARK if dark else _SCENE_THEME_LIGHT)
+        for item in self.items():
+            if isinstance(item, TextBoxItem):
+                item.apply_theme_text_color(self._theme_colors["text_default"])
+            elif isinstance(item, PageHeaderItem):
+                item.apply_theme_text_color(self._theme_colors["text_default"])
+        self.update()
+
+    def apply_text_size(self, point_size: int) -> None:
+        item = self.active_text_item()
+        if item is None:
+            return
+        cursor = item.textCursor()
+        if not cursor.hasSelection():
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        fmt = QTextCharFormat()
+        fmt.setFontPointSize(float(point_size))
+        cursor.mergeCharFormat(fmt)
+        item.setTextCursor(cursor)
+        item.text_box.modified_at = time.time()
+
+    def _active_text_item_for_editing(self) -> TextBoxItem | None:
+        item = self.active_text_item()
+        if item is None:
+            return None
+        if not item.is_editing():
+            item.begin_editing()
+        return item
+
+    @staticmethod
+    def create_list_at_cursor(
+        cursor: QTextCursor, style: QTextListFormat.Style
+    ) -> bool:
+        if cursor.isNull():
+            return False
+        fmt = QTextListFormat()
+        fmt.setStyle(style)
+        cursor.beginEditBlock()
+        cursor.createList(fmt)
+        cursor.endEditBlock()
+        return True
+
+    @staticmethod
+    def prefix_checklist_blocks_at_cursor(
+        cursor: QTextCursor, prefix: str = "☐ "
+    ) -> bool:
+        if cursor.isNull() or not prefix:
+            return False
+        doc = cursor.document()
+        if doc is None:
+            return False
+
+        start = cursor.selectionStart()
+        end = cursor.selectionEnd()
+        if not cursor.hasSelection():
+            block_cursor = QTextCursor(cursor)
+            block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+            block_cursor.insertText(prefix)
+            return True
+
+        first = doc.findBlock(start)
+        last = doc.findBlock(end)
+        if not first.isValid() or not last.isValid():
+            return False
+
+        positions: list[int] = []
+        block = first
+        while block.isValid():
+            positions.append(block.position())
+            if block == last:
+                break
+            block = block.next()
+
+        cursor.beginEditBlock()
+        for position in reversed(positions):
+            block_cursor = QTextCursor(doc)
+            block_cursor.setPosition(position)
+            block_cursor.insertText(prefix)
+        cursor.endEditBlock()
+        return bool(positions)
+
+    @staticmethod
+    def apply_block_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
+        if cursor.isNull() or delta == 0:
+            return False
+        doc = cursor.document()
+        if doc is None:
+            return False
+
+        start = cursor.selectionStart()
+        end = cursor.selectionEnd()
+        first = doc.findBlock(start)
+        last = doc.findBlock(end)
+        if not first.isValid() or not last.isValid():
+            return False
+
+        positions: list[int] = []
+        block = first
+        while block.isValid():
+            positions.append(block.position())
+            if block == last:
+                break
+            block = block.next()
+
+        if not positions:
+            return False
+
+        cursor.beginEditBlock()
+        for position in positions:
+            block_cursor = QTextCursor(doc)
+            block_cursor.setPosition(position)
+            block_fmt = block_cursor.blockFormat()
+            indent = max(0, block_fmt.indent() + delta)
+            block_fmt.setIndent(indent)
+            block_cursor.setBlockFormat(block_fmt)
+        cursor.endEditBlock()
+        return True
+
+    @staticmethod
+    def insert_table_at_cursor(
+        cursor: QTextCursor, columns: int, rows: int = 2
+    ) -> bool:
+        if cursor.isNull() or columns < 2:
+            return False
+        table_fmt = QTextTableFormat()
+        table_fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
+        table_fmt.setBorderBrush(QBrush(QColor("#4b5563")))
+        table_fmt.setBorder(1.3)
+        table_fmt.setBorderCollapse(True)
+        table_fmt.setCellPadding(6.0)
+        table_fmt.setCellSpacing(0.0)
+        table_fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100.0))
+        cursor.beginEditBlock()
+        cursor.insertTable(max(1, rows), columns, table_fmt)
+        cursor.endEditBlock()
+        return True
+
+    def _active_table_cursor_context(self):
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return None
+        cursor = item.textCursor()
+        if cursor.isNull():
+            return None
+        table = cursor.currentTable()
+        if table is None:
+            table = self._first_table_in_document(cursor)
+            if table is None:
+                return None
+            anchored_cursor = self._anchor_cursor_to_table_cell(item, table, 0, 0)
+            if anchored_cursor is None:
+                return None
+            cursor = anchored_cursor
+            table = cursor.currentTable()
+            if table is None:
+                return None
+        return item, cursor, table
+
+    @staticmethod
+    def _first_table_in_document(cursor: QTextCursor):
+        doc = cursor.document()
+        if doc is None:
+            return None
+        root = doc.rootFrame()
+        if root is None:
+            return None
+        stack = [root]
+        while stack:
+            frame = stack.pop()
+            for child in frame.childFrames():
+                if isinstance(child, QTextTable):
+                    return child
+                stack.append(child)
+        return None
+
+    @staticmethod
+    def _resolve_table_cell_position(
+        table, cursor: QTextCursor
+    ) -> tuple[int, int] | None:
+        cell = table.cellAt(cursor)
+        if cell.isValid():
+            return cell.row(), cell.column()
+        if table.rows() <= 0 or table.columns() <= 0:
+            return None
+        fallback = table.cellAt(0, 0)
+        if not fallback.isValid():
+            return None
+        return fallback.row(), fallback.column()
+
+    @staticmethod
+    def _anchor_cursor_to_table_cell(item: TextBoxItem, table, row: int, col: int):
+        if table.rows() <= 0 or table.columns() <= 0:
+            return None
+        safe_row = min(max(row, 0), table.rows() - 1)
+        safe_col = min(max(col, 0), table.columns() - 1)
+        cell = table.cellAt(safe_row, safe_col)
+        if not cell.isValid():
+            return None
+        anchored_cursor = cell.firstCursorPosition()
+        if anchored_cursor.isNull():
+            return None
+        item.setTextCursor(anchored_cursor)
+        return item.textCursor()
+
+    def insert_bullet_list(self) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        cursor = item.textCursor()
+        changed = self.create_list_at_cursor(cursor, QTextListFormat.Style.ListDisc)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def insert_numbered_list(self) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        cursor = item.textCursor()
+        changed = self.create_list_at_cursor(cursor, QTextListFormat.Style.ListDecimal)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def insert_checklist(self) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        cursor = item.textCursor()
+        changed = self.prefix_checklist_blocks_at_cursor(cursor)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def insert_text_table(self, columns: int = 2) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        col_count = 2 if columns <= 2 else 3
+        cursor = item.textCursor()
+        changed = self.insert_table_at_cursor(cursor, col_count, rows=2)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def add_table_row_after_cursor(self) -> bool:
+        context = self._active_table_cursor_context()
+        if context is None:
+            return False
+        item, cursor, table = context
+        cell_pos = self._resolve_table_cell_position(table, cursor)
+        if cell_pos is None:
+            return False
+        row, col = cell_pos
+        table.insertRows(row + 1, 1)
+        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row + 1, col)
+        if anchored_cursor is None:
+            return False
+        item.text_box.modified_at = time.time()
+        return True
+
+    def remove_table_row_at_cursor(self) -> bool:
+        context = self._active_table_cursor_context()
+        if context is None:
+            return False
+        item, cursor, table = context
+        if table.rows() <= 1:
+            return False
+        cell_pos = self._resolve_table_cell_position(table, cursor)
+        if cell_pos is None:
+            return False
+        row, col = cell_pos
+        table.removeRows(row, 1)
+        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, col)
+        if anchored_cursor is None:
+            return False
+        item.text_box.modified_at = time.time()
+        return True
+
+    def add_table_column_after_cursor(self) -> bool:
+        context = self._active_table_cursor_context()
+        if context is None:
+            return False
+        item, cursor, table = context
+        cell_pos = self._resolve_table_cell_position(table, cursor)
+        if cell_pos is None:
+            return False
+        row, column = cell_pos
+        table.insertColumns(column + 1, 1)
+        anchored_cursor = self._anchor_cursor_to_table_cell(
+            item, table, row, column + 1
+        )
+        if anchored_cursor is None:
+            return False
+        item.text_box.modified_at = time.time()
+        return True
+
+    def remove_table_column_at_cursor(self) -> bool:
+        context = self._active_table_cursor_context()
+        if context is None:
+            return False
+        item, cursor, table = context
+        if table.columns() <= 1:
+            return False
+        cell_pos = self._resolve_table_cell_position(table, cursor)
+        if cell_pos is None:
+            return False
+        row, column = cell_pos
+        table.removeColumns(column, 1)
+        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, column)
+        if anchored_cursor is None:
+            return False
+        item.text_box.modified_at = time.time()
+        return True
+
+    def indent_text_blocks(self) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        cursor = item.textCursor()
+        changed = self.apply_block_indent_at_cursor(cursor, 1)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def outdent_text_blocks(self) -> bool:
+        item = self._active_text_item_for_editing()
+        if item is None:
+            return False
+        cursor = item.textCursor()
+        changed = self.apply_block_indent_at_cursor(cursor, -1)
+        if changed:
+            item.setTextCursor(cursor)
+            item.text_box.modified_at = time.time()
+        return changed
+
+    def insert_latex(self, expression: str) -> None:
+        item = self.active_text_item()
+        if item is None:
+            return
+        converted = self.convert_latex_to_html(expression)
+        cursor = item.textCursor()
+        typing_format = QTextCharFormat(cursor.charFormat())
+        typing_format.setVerticalAlignment(
+            QTextCharFormat.VerticalAlignment.AlignNormal
+        )
+        cursor.insertHtml(converted)
+        cursor.setCharFormat(typing_format)
+        item.setTextCursor(cursor)
+        item.text_box.modified_at = time.time()
+
+    @staticmethod
+    def convert_latex_to_html(expression: str) -> str:
+        if not expression:
+            return ""
+
+        greek = {
+            r"\alpha": "\u03b1",
+            r"\beta": "\u03b2",
+            r"\gamma": "\u03b3",
+            r"\delta": "\u03b4",
+            r"\epsilon": "\u03b5",
+            r"\theta": "\u03b8",
+            r"\lambda": "\u03bb",
+            r"\mu": "\u03bc",
+            r"\pi": "\u03c0",
+            r"\sigma": "\u03c3",
+            r"\omega": "\u03c9",
+            r"\Gamma": "\u0393",
+            r"\Delta": "\u0394",
+            r"\Theta": "\u0398",
+            r"\Lambda": "\u039b",
+            r"\Pi": "\u03a0",
+            r"\Sigma": "\u03a3",
+            r"\Omega": "\u03a9",
+        }
+        symbols = {
+            r"\cdot": "\u00b7",
+            r"\times": "\u00d7",
+            r"\pm": "\u00b1",
+            r"\mp": "\u2213",
+            r"\neq": "\u2260",
+            r"\leq": "\u2264",
+            r"\geq": "\u2265",
+            r"\approx": "\u2248",
+            r"\infty": "\u221e",
+            r"\rightarrow": "\u2192",
+            r"\leftarrow": "\u2190",
+            r"\Rightarrow": "\u21d2",
+            r"\Leftarrow": "\u21d0",
+            r"\to": "\u2192",
+            r"\sum": "\u2211",
+            r"\prod": "\u220f",
+            r"\int": "\u222b",
+        }
+        command_map = {**greek, **symbols}
+
+        def _skip_ws(source: str, index: int) -> int:
+            while index < len(source) and source[index].isspace():
+                index += 1
+            return index
+
+        def _extract_braced_raw(source: str, index: int) -> tuple[str, int] | None:
+            if index >= len(source) or source[index] != "{":
+                return None
+            depth = 0
+            start = index + 1
+            cursor = index
+            while cursor < len(source):
+                ch = source[cursor]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source[start:cursor], cursor + 1
+                cursor += 1
+            return None
+
+        def _build_fraction_html(numerator: str, denominator: str) -> str:
+            return (
+                '<span style="display:inline-block; vertical-align:middle; white-space:nowrap; margin:0 1px;">'
+                f'<span style="font-size:0.85em; vertical-align:super;">{numerator}</span>'
+                "&#8260;"
+                f'<span style="font-size:0.85em; vertical-align:sub;">{denominator}</span>'
+                "</span>"
+            )
+
+        def _parse_expression(
+            source: str, index: int = 0, *, stop_at_brace: bool = False
+        ) -> tuple[str, int]:
+            out: list[str] = []
+            cursor = index
+            while cursor < len(source):
+                ch = source[cursor]
+                if stop_at_brace and ch == "}":
+                    return "".join(out), cursor + 1
+                if ch == "{":
+                    group = _extract_braced_raw(source, cursor)
+                    if group is None:
+                        out.append(html.escape(ch))
+                        cursor += 1
+                        continue
+                    group_text, next_index = group
+                    nested, _ = _parse_expression(group_text)
+                    out.append(nested)
+                    cursor = next_index
+                    continue
+                if ch == "\\":
+                    rendered, cursor = _parse_command(source, cursor)
+                    out.append(rendered)
+                    continue
+                if ch in {"^", "_"}:
+                    tag = "sup" if ch == "^" else "sub"
+                    arg, next_cursor = _parse_script_arg(source, cursor + 1)
+                    if arg is None:
+                        out.append(html.escape(ch))
+                        cursor += 1
+                        continue
+                    cursor = next_cursor
+                    if arg:
+                        out.append(f"<{tag}>{arg}</{tag}>")
+                    continue
+                out.append(html.escape(ch))
+                cursor += 1
+            return "".join(out), cursor
+
+        def _parse_script_arg(source: str, index: int) -> tuple[str | None, int]:
+            if index >= len(source):
+                return None, index
+            ch = source[index]
+            if ch == "{":
+                group = _extract_braced_raw(source, index)
+                if group is None:
+                    return None, index
+                group_text, next_index = group
+                nested, _ = _parse_expression(group_text)
+                return nested, next_index
+            if ch == "\\":
+                return _parse_command(source, index)
+            return html.escape(ch), index + 1
+
+        def _parse_command(source: str, index: int) -> tuple[str, int]:
+            cursor = index + 1
+            while cursor < len(source) and source[cursor].isalpha():
+                cursor += 1
+
+            if cursor == index + 1:
+                if cursor < len(source):
+                    return html.escape(source[index : cursor + 1]), cursor + 1
+                return html.escape(source[index:cursor]), cursor
+
+            command = source[index:cursor]
+            if command in {r"\left", r"\right"}:
+                return "", cursor
+
+            if command == r"\text":
+                content = _extract_braced_raw(source, _skip_ws(source, cursor))
+                if content is None:
+                    return html.escape(command), cursor
+                text_content, next_index = content
+                return html.escape(text_content), next_index
+
+            if command == r"\frac":
+                arg_start = _skip_ws(source, cursor)
+                if arg_start >= len(source) or source[arg_start] != "{":
+                    return html.escape(command), cursor
+                numerator_raw = _extract_braced_raw(source, arg_start)
+                if numerator_raw is None:
+                    return html.escape(source[index:]), len(source)
+                numerator_text, after_num = numerator_raw
+                numerator, _ = _parse_expression(numerator_text)
+                arg_start = _skip_ws(source, after_num)
+                if arg_start >= len(source) or source[arg_start] != "{":
+                    return html.escape(source[index:after_num]), after_num
+                denominator_raw = _extract_braced_raw(source, arg_start)
+                if denominator_raw is None:
+                    return html.escape(source[index:]), len(source)
+                denominator_text, after_den = denominator_raw
+                denominator, _ = _parse_expression(denominator_text)
+                return _build_fraction_html(numerator, denominator), after_den
+
+            if command == r"\sqrt":
+                arg_start = _skip_ws(source, cursor)
+                if arg_start < len(source) and source[arg_start] == "{":
+                    inner_raw = _extract_braced_raw(source, arg_start)
+                    if inner_raw is None:
+                        return html.escape(source[index:]), len(source)
+                    inner_text, next_index = inner_raw
+                    inner, _ = _parse_expression(inner_text)
+                    return f"&#8730;({inner})", next_index
+                inner, next_index = _parse_script_arg(source, arg_start)
+                if not inner:
+                    return "&#8730;", cursor
+                return f"&#8730;({inner})", next_index
+
+            mapped = command_map.get(command)
+            if mapped is not None:
+                return html.escape(mapped), cursor
+
+            next_cursor = _skip_ws(source, cursor)
+            literal_end = cursor
+            while next_cursor < len(source) and source[next_cursor] == "{":
+                group = _extract_braced_raw(source, next_cursor)
+                if group is None:
+                    break
+                _, next_cursor = group
+                literal_end = next_cursor
+                next_cursor = _skip_ws(source, next_cursor)
+
+            if literal_end > cursor:
+                return html.escape(source[index:literal_end]), literal_end
+            return html.escape(command), cursor
+
+        converted, _ = _parse_expression(expression)
+        return converted
+
+    @staticmethod
+    def convert_latex_to_text(expression: str) -> str:
+        if not expression:
+            return ""
+        greek = {
+            r"\alpha": "α",
+            r"\beta": "β",
+            r"\gamma": "γ",
+            r"\delta": "δ",
+            r"\epsilon": "ε",
+            r"\theta": "θ",
+            r"\lambda": "λ",
+            r"\mu": "μ",
+            r"\pi": "π",
+            r"\sigma": "σ",
+            r"\omega": "ω",
+            r"\Gamma": "Γ",
+            r"\Delta": "Δ",
+            r"\Theta": "Θ",
+            r"\Lambda": "Λ",
+            r"\Pi": "Π",
+            r"\Sigma": "Σ",
+            r"\Omega": "Ω",
+        }
+        symbols = {
+            r"\cdot": "·",
+            r"\times": "×",
+            r"\pm": "±",
+            r"\mp": "∓",
+            r"\neq": "≠",
+            r"\leq": "≤",
+            r"\geq": "≥",
+            r"\approx": "≈",
+            r"\infty": "∞",
+            r"\rightarrow": "→",
+            r"\leftarrow": "←",
+            r"\Rightarrow": "⇒",
+            r"\Leftarrow": "⇐",
+            r"\to": "→",
+            r"\sum": "∑",
+            r"\prod": "∏",
+            r"\int": "∫",
+        }
+        command_map = {**greek, **symbols}
+
+        def _replace_simple_commands(text: str) -> str:
+            return re.sub(
+                r"\\[A-Za-z]+",
+                lambda m: command_map.get(m.group(0), m.group(0)),
+                text,
+            )
+
+        def _extract_braced(text: str, start: int) -> tuple[str, int] | None:
+            if start >= len(text) or text[start] != "{":
+                return None
+            depth = 0
+            content_start = start + 1
+            i = start
+            while i < len(text):
+                ch = text[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return text[content_start:i], i + 1
+                i += 1
+            return None
+
+        def _replace_frac(text: str) -> str:
+            out_parts: list[str] = []
+            i = 0
+            while i < len(text):
+                if not text.startswith(r"\frac", i):
+                    out_parts.append(text[i])
+                    i += 1
+                    continue
+
+                cursor = i + len(r"\frac")
+                while cursor < len(text) and text[cursor].isspace():
+                    cursor += 1
+
+                numerator = _extract_braced(text, cursor)
+                if numerator is None:
+                    out_parts.append(text[i])
+                    i += 1
+                    continue
+
+                num_value, cursor = numerator
+                while cursor < len(text) and text[cursor].isspace():
+                    cursor += 1
+
+                denominator = _extract_braced(text, cursor)
+                if denominator is None:
+                    out_parts.append(text[i])
+                    i += 1
+                    continue
+
+                den_value, cursor = denominator
+                num_text = _replace_frac(num_value).strip()
+                den_text = _replace_frac(den_value).strip()
+                out_parts.append(f"({num_text})/({den_text})")
+                i = cursor
+
+            return "".join(out_parts)
+
+        out = _replace_simple_commands(expression)
+
+        out = re.sub(r"\\text\{([^{}]*)\}", lambda m: m.group(1), out)
+        out = re.sub(r"\\sqrt\{([^{}]+)\}", lambda m: f"√({m.group(1)})", out)
+        out = re.sub(r"\\sqrt([A-Za-z0-9])", lambda m: f"√({m.group(1)})", out)
+
+        out = _replace_frac(out)
+
+        sup = str.maketrans(
+            {
+                "0": "⁰",
+                "1": "¹",
+                "2": "²",
+                "3": "³",
+                "4": "⁴",
+                "5": "⁵",
+                "6": "⁶",
+                "7": "⁷",
+                "8": "⁸",
+                "9": "⁹",
+                "+": "⁺",
+                "-": "⁻",
+                "=": "⁼",
+                "(": "⁽",
+                ")": "⁾",
+                "n": "ⁿ",
+                "i": "ⁱ",
+            }
+        )
+        sub = str.maketrans(
+            {
+                "0": "₀",
+                "1": "₁",
+                "2": "₂",
+                "3": "₃",
+                "4": "₄",
+                "5": "₅",
+                "6": "₆",
+                "7": "₇",
+                "8": "₈",
+                "9": "₉",
+                "+": "₊",
+                "-": "₋",
+                "=": "₌",
+                "(": "₍",
+                ")": "₎",
+                "a": "ₐ",
+                "e": "ₑ",
+                "o": "ₒ",
+                "x": "ₓ",
+                "h": "ₕ",
+                "i": "ᵢ",
+                "k": "ₖ",
+                "l": "ₗ",
+                "m": "ₘ",
+                "n": "ₙ",
+                "p": "ₚ",
+                "s": "ₛ",
+                "t": "ₜ",
+            }
+        )
+
+        out = re.sub(r"\^\{([^{}]+)\}", lambda m: m.group(1).translate(sup), out)
+        out = re.sub(r"_\{([^{}]+)\}", lambda m: m.group(1).translate(sub), out)
+        out = re.sub(r"\^([A-Za-z0-9+\-=()])", lambda m: m.group(1).translate(sup), out)
+        out = re.sub(r"_([A-Za-z0-9+\-=()])", lambda m: m.group(1).translate(sub), out)
+        return out
+
+    # ── Undo / Redo ──────────────────────────────────────────────────
+
+    @staticmethod
+    def _unpack_erase_payload(payload: Any) -> tuple[StrokeItem | None, int | None]:
+        if isinstance(payload, StrokeItem):
+            return payload, None
+        if isinstance(payload, tuple) and len(payload) == 2:
+            item, index = payload
+            if isinstance(item, StrokeItem) and isinstance(index, int):
+                return item, index
+        return None, None
+
+    def push_undo(self, action: str, item: Any) -> None:
+        self._undo_stack.append((action, item))
+        self._redo_stack.clear()
+        self.stroke_added.emit()
+
+    def delete_selected_items(
+        self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem] | None = None
+    ) -> None:
+        page = self.current_page
+        if page is None:
+            return
+
+        stroke_indices = {
+            id(stroke): index for index, stroke in enumerate(page.strokes)
+        }
+        text_indices = {
+            id(text_box): index for index, text_box in enumerate(page.text_boxes)
+        }
+        media_indices = {
+            id(media_item): index for index, media_item in enumerate(page.media_items)
+        }
+
+        selected: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
+        if targets is None:
+            selected = [
+                item
+                for item in self.selectedItems()
+                if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem)
+            ]
+        else:
+            selected = []
+            seen_ids: set[int] = set()
+            for item in targets:
+                iid = id(item)
+                if iid in seen_ids:
+                    continue
+                seen_ids.add(iid)
+                selected.append(item)
+
+        if not selected:
+            return
+
+        payload: list[dict[str, Any]] = []
+        for item in selected:
+            if isinstance(item, StrokeItem):
+                index = stroke_indices.get(id(item.stroke))
+                if item.stroke in page.strokes:
+                    page.strokes.remove(item.stroke)
+                self.removeItem(item)
+                payload.append({"kind": "stroke", "item": item, "index": index})
+            elif isinstance(item, TextBoxItem):
+                item.sync_to_model()
+                index = text_indices.get(id(item.text_box))
+                if item.text_box in page.text_boxes:
+                    page.text_boxes.remove(item.text_box)
+                self.removeItem(item)
+                payload.append({"kind": "text", "item": item, "index": index})
+            elif isinstance(item, MediaGraphicsItem):
+                item.sync_to_model()
+                index = media_indices.get(id(item.media_item))
+                if item.media_item in page.media_items:
+                    page.media_items.remove(item.media_item)
+                self.removeItem(item)
+                payload.append({"kind": "media", "item": item, "index": index})
+                self.media_changed.emit()
+
+        if not payload:
+            return
+        self.clearSelection()
+        self.push_undo("delete_selection", payload)
+
+    def undo(self) -> None:
+        if not self._undo_stack:
+            return
+        action, item = self._undo_stack.pop()
+        if action == "stroke":
+            if not isinstance(item, StrokeItem):
+                return
+            self.removeItem(item)
+            page = self.current_page
+            if page and item.stroke in page.strokes:
+                page.strokes.remove(item.stroke)
+            self._redo_stack.append((action, item))
+        elif action == "erase":
+            stroke_item, index = self._unpack_erase_payload(item)
+            if stroke_item is None:
+                return
+            self.addItem(stroke_item)
+            page = self.current_page
+            if page is not None and stroke_item.stroke not in page.strokes:
+                if index is not None and 0 <= index <= len(page.strokes):
+                    page.strokes.insert(index, stroke_item.stroke)
+                else:
+                    page.strokes.append(stroke_item.stroke)
+            self._redo_stack.append((action, item))
+        elif action == "delete_selection":
+            if not isinstance(item, list):
+                return
+            page = self.current_page
+            if page is None:
+                return
+
+            def _entry_index(entry: dict[str, Any]) -> int:
+                value = entry.get("index")
+                return value if isinstance(value, int) else 10**9
+
+            stroke_entries = [
+                entry
+                for entry in item
+                if isinstance(entry, dict) and entry.get("kind") == "stroke"
+            ]
+            text_entries = [
+                entry
+                for entry in item
+                if isinstance(entry, dict) and entry.get("kind") == "text"
+            ]
+            media_entries = [
+                entry
+                for entry in item
+                if isinstance(entry, dict) and entry.get("kind") == "media"
+            ]
+
+            for entry in sorted(stroke_entries, key=_entry_index):
+                stroke_item = entry.get("item")
+                index = entry.get("index")
+                if not isinstance(stroke_item, StrokeItem):
+                    continue
+                self.addItem(stroke_item)
+                if stroke_item.stroke not in page.strokes:
+                    if isinstance(index, int) and 0 <= index <= len(page.strokes):
+                        page.strokes.insert(index, stroke_item.stroke)
+                    else:
+                        page.strokes.append(stroke_item.stroke)
+
+            for entry in sorted(text_entries, key=_entry_index):
+                text_item = entry.get("item")
+                index = entry.get("index")
+                if not isinstance(text_item, TextBoxItem):
+                    continue
+                self.addItem(text_item)
+                if text_item.text_box not in page.text_boxes:
+                    if isinstance(index, int) and 0 <= index <= len(page.text_boxes):
+                        page.text_boxes.insert(index, text_item.text_box)
+                    else:
+                        page.text_boxes.append(text_item.text_box)
+
+            for entry in sorted(media_entries, key=_entry_index):
+                media_item = entry.get("item")
+                index = entry.get("index")
+                if not isinstance(media_item, MediaGraphicsItem):
+                    continue
+                self.addItem(media_item)
+                if media_item.media_item not in page.media_items:
+                    if isinstance(index, int) and 0 <= index <= len(page.media_items):
+                        page.media_items.insert(index, media_item.media_item)
+                    else:
+                        page.media_items.append(media_item.media_item)
+
+            self._redo_stack.append((action, item))
+        elif action == "recolor_selection":
+            if not isinstance(item, list):
+                return
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                target = entry.get("item")
+                old_color = entry.get("old_color")
+                if isinstance(target, StrokeItem) and old_color is not None:
+                    target.set_color(old_color)
+            self._redo_stack.append((action, item))
+
+    def redo(self) -> None:
+        if not self._redo_stack:
+            return
+        action, item = self._redo_stack.pop()
+        if action == "stroke":
+            if not isinstance(item, StrokeItem):
+                return
+            self.addItem(item)
+            if self.current_page:
+                self.current_page.strokes.append(item.stroke)
+            self._undo_stack.append((action, item))
+        elif action == "erase":
+            stroke_item, _ = self._unpack_erase_payload(item)
+            if stroke_item is None:
+                return
+            self.removeItem(stroke_item)
+            page = self.current_page
+            if page and stroke_item.stroke in page.strokes:
+                page.strokes.remove(stroke_item.stroke)
+            self._undo_stack.append((action, item))
+        elif action == "delete_selection":
+            if not isinstance(item, list):
+                return
+            page = self.current_page
+            if page is None:
+                return
+
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                kind = entry.get("kind")
+                target = entry.get("item")
+                if kind == "stroke" and isinstance(target, StrokeItem):
+                    self.removeItem(target)
+                    if target.stroke in page.strokes:
+                        page.strokes.remove(target.stroke)
+                elif kind == "text" and isinstance(target, TextBoxItem):
+                    self.removeItem(target)
+                    if target.text_box in page.text_boxes:
+                        page.text_boxes.remove(target.text_box)
+                elif kind == "media" and isinstance(target, MediaGraphicsItem):
+                    self.removeItem(target)
+                    if target.media_item in page.media_items:
+                        page.media_items.remove(target.media_item)
+                    self.media_changed.emit()
+
+            self._undo_stack.append((action, item))
+        elif action == "recolor_selection":
+            if not isinstance(item, list):
+                return
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                target = entry.get("item")
+                new_color = entry.get("new_color")
+                if isinstance(target, StrokeItem) and new_color is not None:
+                    target.set_color(new_color)
+            self._undo_stack.append((action, item))
+
+        self._position_page_header_item()
+
+    # ── Background drawing ───────────────────────────────────────────
+
+    def drawBackground(self, painter: QPainter | None, rect: QRectF) -> None:
+        """Called by the view to paint the area behind items."""
+        if painter is None:
+            return
+        page = self.current_page
+        if page is None:
+            painter.fillRect(rect, QColor(self._theme_colors["empty"]))
+            return
+
+        page_rect = self.page_bounds_rect()
+        clip_applied = False
+        sz = page.size_px
+        if sz is not None:
+            if page_rect is None:
+                return
+            workspace_color = QColor(self._theme_colors["fixed_workspace"])
+            painter.fillRect(rect, workspace_color)
+
+            w_mm, h_mm = PAGE_SIZES_MM[page.layout]
+            sheet_w = w_mm * MM_TO_PX
+            sheet_h = h_mm * MM_TO_PX
+            gap_px = 20.0
+
+            clip_path = QPainterPath()
+
+            for i in range(page.sheet_count):
+                y_offset = i * (sheet_h + gap_px)
+                sheet_rect = QRectF(0.0, y_offset, sheet_w, sheet_h)
+
+                if rect.intersects(sheet_rect):
+                    shadow_rect = sheet_rect.translated(2.0, 3.0)
+                    painter.fillRect(shadow_rect, self._theme_colors["fixed_shadow"])
+                    painter.fillRect(
+                        sheet_rect, QColor(self._theme_colors["page_fill"])
+                    )
+
+                    border_pen = QPen(QColor(self._theme_colors["fixed_border"]), 1.2)
+                    painter.setPen(border_pen)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRect(sheet_rect)
+
+                clip_path.addRect(sheet_rect)
+
+            visible = rect.intersected(page_rect)
+            if visible.isEmpty():
+                return
+            painter.save()
+            painter.setClipPath(clip_path)
+            clip_applied = True
+        else:
+            template_size = page.layout_template_size_px
+            if template_size is not None and page.layout in {
+                PageLayout.A4_INFINITE,
+                PageLayout.A5_INFINITE,
+            }:
+                strip_width = float(template_size[0])
+                strip_rect = QRectF(0.0, rect.top(), strip_width, rect.height())
+                visible = rect.intersected(strip_rect)
+
+                painter.fillRect(rect, QColor(self._theme_colors["template_surround"]))
+                if not visible.isEmpty():
+                    painter.fillRect(
+                        visible, QColor(self._theme_colors["template_strip"])
+                    )
+
+                border_pen = QPen(QColor(self._theme_colors["template_border"]), 1.0)
+                painter.setPen(border_pen)
+                painter.drawLine(
+                    QLineF(QPointF(0.0, rect.top()), QPointF(0.0, rect.bottom()))
+                )
+                painter.drawLine(
+                    QLineF(
+                        QPointF(strip_width, rect.top()),
+                        QPointF(strip_width, rect.bottom()),
+                    )
+                )
+
+                painter.save()
+                painter.setClipRect(strip_rect)
+                clip_applied = True
+            else:
+                painter.fillRect(rect, QColor(self._theme_colors["page_fill"]))
+                visible = rect
+
+        # Background pattern
+        style = page.background
+        if style == BackgroundStyle.BLANK:
+            if clip_applied:
+                painter.restore()
+            return
+
+        if style == BackgroundStyle.GRID:
+            self._draw_grid(painter, visible)
+        elif style == BackgroundStyle.DOT_GRID:
+            self._draw_dot_grid(painter, visible)
+        elif style == BackgroundStyle.LINED:
+            self._draw_lined(painter, visible)
+        elif style == BackgroundStyle.CORNELL:
+            self._draw_cornell(painter, visible)
+        elif style == BackgroundStyle.SQUARES:
+            self._draw_squares(painter, visible)
+        elif style == BackgroundStyle.MUSIC_LINES:
+            self._draw_music_lines(painter, visible)
+        elif style == BackgroundStyle.CUSTOM:
+            self._draw_custom_background(painter, visible, page.background_image_path)
+
+        if clip_applied:
+            painter.restore()
+
+    def drawForeground(self, painter: QPainter | None, rect: QRectF) -> None:
+        super().drawForeground(painter, rect)
+        if painter is None:
+            return
+        page = self.current_page
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        button_rect = self.add_page_button_rect()
+        if button_rect is not None:
+            painter.setPen(QPen(QColor(180, 180, 180), 1.5))
+            painter.setBrush(QColor(255, 255, 255, 200))
+            painter.drawEllipse(button_rect)
+            painter.setPen(QPen(QColor(100, 100, 100), 2.0))
+            c = button_rect.center()
+            painter.drawLine(QLineF(c.x() - 6, c.y(), c.x() + 6, c.y()))
+            painter.drawLine(QLineF(c.x(), c.y() - 6, c.x(), c.y() + 6))
+
+        if page is None or page.ruler_style == RulerStyle.OFF:
+            painter.restore()
+            return
+
+        edge = self.ruler_edge_line()
+        if edge is None:
+            painter.restore()
+            return
+
+        if page.ruler_style == RulerStyle.FLAT:
+            self._draw_ruler_flat(painter, edge)
+        elif page.ruler_style == RulerStyle.PROTRACTOR:
+            self._draw_ruler_protractor(painter, edge, page.ruler_angle_deg)
+        elif page.ruler_style == RulerStyle.TRIANGLE:
+            self._draw_ruler_triangle(painter, edge)
+        self._draw_ruler_center_handle(painter)
+        painter.restore()
+
+    def _draw_ruler_center_handle(self, painter: QPainter) -> None:
+        center = self.ruler_center_point()
+        if center is None:
+            return
+
+        if self._ruler_handle_active:
+            fill = QColor(37, 99, 235, 220)
+            border = QColor(255, 255, 255, 230)
+        elif self._ruler_handle_hovered:
+            fill = QColor(59, 130, 246, 185)
+            border = QColor(255, 255, 255, 220)
+        else:
+            fill = QColor(30, 64, 175, 145)
+            border = QColor(255, 255, 255, 200)
+
+        outer_rect = QRectF(
+            center.x() - _RULER_GRAB_RADIUS,
+            center.y() - _RULER_GRAB_RADIUS,
+            _RULER_GRAB_RADIUS * 2.0,
+            _RULER_GRAB_RADIUS * 2.0,
+        )
+        inner_rect = QRectF(center.x() - 2.4, center.y() - 2.4, 4.8, 4.8)
+
+        painter.setPen(QPen(border, 1.3))
+        painter.setBrush(fill)
+        painter.drawEllipse(outer_rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 220))
+        painter.drawEllipse(inner_rect)
+
+    def ruler_edge_line(self) -> QLineF | None:
+        page = self.current_page
+        if page is None or page.ruler_style == RulerStyle.OFF:
+            return None
+        angle_rad = math.radians(page.ruler_angle_deg)
+        dx = math.cos(angle_rad)
+        dy = math.sin(angle_rad)
+        center = QPointF(page.ruler_center_x, page.ruler_center_y)
+        p1 = QPointF(
+            center.x() - dx * _RULER_HALF_LENGTH, center.y() - dy * _RULER_HALF_LENGTH
+        )
+        p2 = QPointF(
+            center.x() + dx * _RULER_HALF_LENGTH, center.y() + dy * _RULER_HALF_LENGTH
+        )
+        return QLineF(p1, p2)
+
+    def ruler_center_point(self) -> QPointF | None:
+        page = self.current_page
+        if page is None:
+            return None
+        return QPointF(page.ruler_center_x, page.ruler_center_y)
+
+    def is_near_ruler_center(self, point: QPointF, tolerance: float) -> bool:
+        page = self.current_page
+        if page is None or page.ruler_style == RulerStyle.OFF:
+            return False
+        center = self.ruler_center_point()
+        if center is None:
+            return False
+        return math.hypot(point.x() - center.x(), point.y() - center.y()) <= max(
+            tolerance, 0.0
+        )
+
+    def set_ruler_handle_state(
+        self, *, hovered: bool | None = None, active: bool | None = None
+    ) -> None:
+        changed = False
+        if hovered is not None and hovered != self._ruler_handle_hovered:
+            self._ruler_handle_hovered = hovered
+            changed = True
+        if active is not None and active != self._ruler_handle_active:
+            self._ruler_handle_active = active
+            changed = True
+        if changed:
+            self.update()
+
+    def set_ruler_center(self, center: QPointF) -> bool:
+        page = self.current_page
+        if page is None:
+            return False
+        x = float(center.x())
+        y = float(center.y())
+        if (
+            abs(page.ruler_center_x - x) <= 1e-6
+            and abs(page.ruler_center_y - y) <= 1e-6
+        ):
+            return False
+        page.ruler_center_x = x
+        page.ruler_center_y = y
+        self.ensure_scene_rect_covers_point(QPointF(x, y))
+        self.ruler_center_changed.emit()
+        self.update()
+        return True
+
+    def project_point_to_ruler_edge(self, point: QPointF) -> QPointF | None:
+        edge = self.ruler_edge_line()
+        if edge is None:
+            return None
+        x1 = edge.x1()
+        y1 = edge.y1()
+        x2 = edge.x2()
+        y2 = edge.y2()
+        dx = x2 - x1
+        dy = y2 - y1
+        denom = dx * dx + dy * dy
+        if denom <= 1e-6:
+            return None
+        t = ((point.x() - x1) * dx + (point.y() - y1) * dy) / denom
+        t = max(0.0, min(1.0, t))
+        return QPointF(x1 + t * dx, y1 + t * dy)
+
+    def snap_point_to_ruler_edge(
+        self, point: QPointF, threshold: float = _RULER_SNAP_DISTANCE
+    ) -> QPointF | None:
+        projected = self.project_point_to_ruler_edge(point)
+        if projected is None:
+            return None
+        if math.hypot(projected.x() - point.x(), projected.y() - point.y()) > threshold:
+            return None
+        return projected
+
+    def clamp_stroke_item_to_page_bounds(self, item: StrokeItem) -> bool:
+        page = self.current_page
+        if page is None:
+            return False
+        changed = False
+
+        bounds = self.page_bounds_rect()
+        if page.layout == PageLayout.SEMI_INFINITE:
+            for point in item.stroke.points:
+                nx = max(0.0, point.x)
+                ny = max(0.0, point.y)
+                if abs(nx - point.x) > 1e-6 or abs(ny - point.y) > 1e-6:
+                    point.x = nx
+                    point.y = ny
+                    changed = True
+        elif page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            template_size = page.layout_template_size_px
+            if template_size is None:
+                return False
+            max_x = float(template_size[0])
+            for point in item.stroke.points:
+                nx = max(0.0, min(point.x, max_x))
+                if abs(nx - point.x) > 1e-6:
+                    point.x = nx
+                    changed = True
+        elif bounds is not None:
+            for point in item.stroke.points:
+                nx = max(bounds.left(), min(point.x, bounds.right()))
+                ny = max(bounds.top(), min(point.y, bounds.bottom()))
+                if abs(nx - point.x) > 1e-6 or abs(ny - point.y) > 1e-6:
+                    point.x = nx
+                    point.y = ny
+                    changed = True
+
+        if changed:
+            item.update_path()
+        return changed
+
+    def clamp_selection_items_to_page_bounds(
+        self, items: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
+    ) -> bool:
+        changed = False
+        for item in items:
+            if isinstance(item, StrokeItem):
+                changed = self.clamp_stroke_item_to_page_bounds(item) or changed
+            elif isinstance(item, TextBoxItem):
+                changed = self.clamp_text_item_to_page_bounds(item) or changed
+                item.sync_to_model()
+            elif isinstance(item, MediaGraphicsItem):
+                changed = self.clamp_media_item_to_page_bounds(item) or changed
+                item.sync_to_model()
+        return changed
+
+    @staticmethod
+    def _draw_ruler_flat(painter: QPainter, edge: QLineF) -> None:
+        painter.setPen(QPen(QColor(37, 99, 235, 170), 1.6, Qt.PenStyle.SolidLine))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(edge)
+        painter.setPen(QPen(QColor(30, 64, 175, 120), 1.0, Qt.PenStyle.DashLine))
+        normal = edge.normalVector()
+        normal.setLength(24.0)
+        painter.drawLine(QLineF(edge.p1(), normal.p2()))
+
+    @staticmethod
+    def _draw_ruler_protractor(
+        painter: QPainter, edge: QLineF, angle_deg: float
+    ) -> None:
+        center = edge.pointAt(0.5)
+        radius = 52.0
+        arc_rect = QRectF(
+            center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0
+        )
+        painter.setPen(QPen(QColor(16, 185, 129, 160), 1.4, Qt.PenStyle.SolidLine))
+        painter.setBrush(QColor(16, 185, 129, 28))
+        painter.drawChord(arc_rect, 0, 180 * 16)
+        painter.setPen(QPen(QColor(5, 150, 105, 190), 1.5, Qt.PenStyle.SolidLine))
+        painter.drawLine(edge)
+        painter.setPen(QPen(QColor(15, 23, 42, 180), 1.0))
+        painter.drawText(center + QPointF(10.0, -10.0), f"{angle_deg:.0f}°")
+
+    @staticmethod
+    def _draw_ruler_triangle(painter: QPainter, edge: QLineF) -> None:
+        p1 = edge.p1()
+        p2 = edge.p2()
+        dx = p2.x() - p1.x()
+        dy = p2.y() - p1.y()
+        length = math.hypot(dx, dy)
+        if length <= 1e-6:
+            return
+        nx = dy / length
+        ny = -dx / length
+        mid = edge.pointAt(0.5)
+        height = 80.0
+        p3 = QPointF(mid.x() + nx * height, mid.y() + ny * height)
+        painter.setPen(QPen(QColor(99, 102, 241, 170), 1.4, Qt.PenStyle.SolidLine))
+        painter.setBrush(QColor(99, 102, 241, 32))
+        painter.drawPolygon(QPolygonF([p1, p2, p3]))
+        painter.setPen(QPen(QColor(67, 56, 202, 180), 1.7, Qt.PenStyle.SolidLine))
+        painter.drawLine(edge)
+
+    def _draw_grid(self, painter: QPainter, rect: QRectF) -> None:
+        pen = QPen(QColor(self._theme_colors["grid"]), 0.5)
+        painter.setPen(pen)
+        sp = _GRID_SPACING
+
+        left = math.floor(rect.left() / sp) * sp
+        top = math.floor(rect.top() / sp) * sp
+        right = rect.right()
+        bottom = rect.bottom()
+
+        x = left
+        while x <= right:
+            painter.drawLine(QLineF(x, rect.top(), x, rect.bottom()))
+            x += sp
+        y = top
+        while y <= bottom:
+            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+            y += sp
+
+    def _draw_dot_grid(self, painter: QPainter, rect: QRectF) -> None:
+        pen = QPen(
+            QColor(self._theme_colors["dot_grid"]),
+            2.0,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+        )
+        painter.setPen(pen)
+        sp = _GRID_SPACING
+
+        left = math.floor(rect.left() / sp) * sp
+        top = math.floor(rect.top() / sp) * sp
+        right = rect.right()
+        bottom = rect.bottom()
+
+        y = top
+        while y <= bottom:
+            x = left
+            while x <= right:
+                painter.drawPoint(QPointF(x, y))
+                x += sp
+            y += sp
+
+    def _draw_squares(self, painter: QPainter, rect: QRectF) -> None:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._theme_colors["dot_grid"]))
+        sp = _GRID_SPACING
+        square_size = 2.4
+
+        left = math.floor(rect.left() / sp) * sp
+        top = math.floor(rect.top() / sp) * sp
+        right = rect.right()
+        bottom = rect.bottom()
+
+        y = top
+        while y <= bottom:
+            x = left
+            while x <= right:
+                painter.drawRect(
+                    QRectF(
+                        x - square_size / 2.0,
+                        y - square_size / 2.0,
+                        square_size,
+                        square_size,
+                    )
+                )
+                x += sp
+            y += sp
+
+    def _draw_lined(self, painter: QPainter, rect: QRectF) -> None:
+        pen = QPen(QColor(self._theme_colors["lined"]), 0.8)
+        painter.setPen(pen)
+        sp = _GRID_SPACING * 1.2  # slightly wider for lines
+
+        top = math.floor(rect.top() / sp) * sp
+        bottom = rect.bottom()
+
+        y = top
+        while y <= bottom:
+            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+            y += sp
+
+    def _draw_cornell(self, painter: QPainter, rect: QRectF) -> None:
+        title_y = 120.0
+        summary_margin = 150.0
+        cue_width = 170.0
+
+        bounds = self.page_bounds_rect()
+        if bounds is None:
+            bottom_y = max(rect.bottom(), title_y + 1000.0)
+            page_left = rect.left()
+            page_right = rect.right()
+            page_top = rect.top()
+        else:
+            bottom_y = bounds.bottom() - summary_margin
+            page_left = bounds.left()
+            page_right = bounds.right()
+            page_top = bounds.top()
+
+        rule_pen = QPen(QColor(self._theme_colors["rule"]), 1.2)
+        painter.setPen(rule_pen)
+
+        painter.drawLine(
+            QLineF(page_left, page_top + title_y, page_right, page_top + title_y)
+        )
+
+        if bounds is not None:
+            painter.drawLine(QLineF(page_left, bottom_y, page_right, bottom_y))
+
+        painter.drawLine(
+            QLineF(
+                page_left + cue_width,
+                page_top + title_y,
+                page_left + cue_width,
+                bottom_y,
+            )
+        )
+
+        notes_rect = QRectF(
+            page_left + cue_width,
+            page_top + title_y,
+            page_right - (page_left + cue_width),
+            bottom_y - (page_top + title_y),
+        )
+
+        visible_notes_rect = rect.intersected(notes_rect)
+        if not visible_notes_rect.isEmpty():
+            pen = QPen(QColor(self._theme_colors["lined"]), 0.8)
+            painter.setPen(pen)
+            sp = _GRID_SPACING * 1.2
+
+            top = math.ceil((page_top + title_y) / sp) * sp
+            y = top
+            while y <= bottom_y:
+                if visible_notes_rect.top() <= y <= visible_notes_rect.bottom():
+                    painter.drawLine(
+                        QLineF(notes_rect.left(), y, notes_rect.right(), y)
+                    )
+                y += sp
+
+    def _draw_music_lines(self, painter: QPainter, rect: QRectF) -> None:
+        pen = QPen(QColor(self._theme_colors["music"]), 0.8)
+        painter.setPen(pen)
+        line_gap = 12.0
+        group_gap = 28.0
+        group_height = line_gap * 4
+        pitch = group_height + group_gap
+
+        start = math.floor(rect.top() / pitch) * pitch
+        y = start
+        while y <= rect.bottom():
+            for i in range(5):
+                ly = y + i * line_gap
+                painter.drawLine(QLineF(rect.left(), ly, rect.right(), ly))
+            y += pitch
+
+    def _draw_custom_background(
+        self, painter: QPainter, rect: QRectF, image_path: str | None
+    ) -> None:
+        if not image_path:
+            return
+
+        pix = self._load_custom_background(image_path)
+        if pix is None or pix.isNull():
+            return
+
+        target_rect = self.sceneRect()
+        if self.current_page and self.current_page.size_px is not None:
+            w, h = self.current_page.size_px
+            target_rect = QRectF(0, 0, w, h)
+        elif self.current_page and self.current_page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            template_size = self.current_page.layout_template_size_px
+            if template_size is not None:
+                scene_rect = self.sceneRect()
+                target_rect = QRectF(
+                    0.0,
+                    scene_rect.top(),
+                    float(template_size[0]),
+                    scene_rect.height(),
+                )
+
+        scaled = pix.scaled(
+            target_rect.size().toSize(),
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        painter.drawPixmap(target_rect.toRect(), scaled)
+
+    def _load_custom_background(self, image_path: str) -> QPixmap | None:
+        if self._custom_bg_cache_path == image_path:
+            return self._custom_bg_cache
+        pix = QPixmap(image_path)
+        self._custom_bg_cache_path = image_path
+        self._custom_bg_cache = pix if not pix.isNull() else None
+        return self._custom_bg_cache

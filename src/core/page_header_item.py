@@ -1,0 +1,125 @@
+"""Graphics item for the dedicated page header/title."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PyQt6.QtCore import QLineF, QPointF, Qt
+from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem
+
+
+class PageHeaderItem(QGraphicsTextItem):
+    """Editable, non-selectable page title with underline styling."""
+
+    def __init__(self, title: str, parent: QGraphicsItem | None = None):
+        super().__init__(parent)
+        self._editing = False
+        self._before_edit_text = title
+        self._line_color = QColor("#000000")
+
+        font = QFont(self.font())
+        font.setPointSizeF(max(font.pointSizeF(), 18.0))
+        font.setWeight(QFont.Weight.DemiBold)
+        self.setFont(font)
+        self.setPlainText(title)
+
+        self.setZValue(8_000)
+        self.setTabChangesFocus(False)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+    def apply_theme_text_color(self, color: str) -> None:
+        qcolor = QColor(color)
+        if not qcolor.isValid():
+            return
+        self.setDefaultTextColor(qcolor)
+        self._line_color = QColor(qcolor)
+        self._line_color.setAlpha(170)
+        self.update()
+
+    def begin_editing(self) -> None:
+        if self._editing:
+            return
+        self._editing = True
+        self._before_edit_text = self.toPlainText()
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def is_editing(self) -> bool:
+        return self._editing
+
+    def _scene_update_title(self, title: str) -> None:
+        scene_obj: Any = self.scene()
+        if scene_obj is None:
+            return
+        updater = getattr(scene_obj, "set_page_header_title", None)
+        if callable(updater):
+            updater(title, emit_signal=True)
+
+    def _finish_editing(self) -> None:
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+        self._editing = False
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+
+    def _commit_editing(self) -> None:
+        title = self.toPlainText().replace("\n", " ").strip()
+        if not title:
+            title = "Untitled"
+        self.setPlainText(title)
+        self._finish_editing()
+        self._scene_update_title(title)
+
+    def _revert_editing(self) -> None:
+        self.setPlainText(self._before_edit_text)
+        self._finish_editing()
+
+    def set_title_from_model(self, title: str) -> None:
+        self._before_edit_text = title
+        self.setPlainText(title)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.begin_editing()
+        super().mouseDoubleClickEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event is not None:
+            event.accept()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+        if event is None:
+            return
+        if self._editing and event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            self._commit_editing()
+            event.accept()
+            return
+        if self._editing and event.key() == Qt.Key.Key_Escape:
+            self._revert_editing()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        if self._editing:
+            self._commit_editing()
+
+    def paint(self, painter: QPainter | None, option, widget=None) -> None:
+        if painter is None:
+            return
+        super().paint(painter, option, widget)
+        rect = self.boundingRect()
+        if rect.isNull() or rect.isEmpty():
+            return
+        painter.save()
+        painter.setPen(QPen(self._line_color, 1.6))
+        y = rect.bottom() + 2.0
+        painter.drawLine(QLineF(QPointF(rect.left(), y), QPointF(rect.right(), y)))
+        painter.restore()
