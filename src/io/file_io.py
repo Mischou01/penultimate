@@ -165,6 +165,7 @@ def save_workspace_metadata_checkpoint(
             "title": section.title,
             "created_at": section.created_at,
             "modified_at": section.modified_at,
+            "hidden": section.hidden,
             "page_order": [page.uid for page in section.pages],
         }
         _atomic_write_json(section_dir / "section.json", section_dict, indent=2)
@@ -280,6 +281,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             title=sec_dict.get("title", "Untitled Section"),
             created_at=sec_dict.get("created_at", 0.0),
             modified_at=sec_dict.get("modified_at", 0.0),
+            hidden=bool(sec_dict.get("hidden", False)),
         )
         section.pages = []
 

@@ -77,6 +77,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         )
         + r")(?![A-Za-z])"
     )
+    _WIKI_LINK_PATTERN = re.compile(r"\[\[(.*?)\]\]")
+    _TAG_PATTERN = re.compile(r"#\w+")
 
     # Supported language codes
     SUPPORTED_LANGUAGES = {"en", "de", "fr"}
@@ -99,8 +101,27 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         self._latex_command_format = QTextCharFormat()
         self._latex_command_format.setForeground(QColor("#8fbc9f"))
 
+        self.link_format = QTextCharFormat()
+        self.tag_format = QTextCharFormat()
+        self._dark = True
+        self._apply_theme_colors()
+
         # Initialize spell checker for the selected language
         self._ensure_spell_checker(language)
+
+    def set_theme_mode(self, dark: bool) -> None:
+        """Update colors for the current theme."""
+        self._dark = dark
+        self._apply_theme_colors()
+
+    def _apply_theme_colors(self) -> None:
+        if self._dark:
+            self.link_format.setForeground(QColor("#e0875f"))
+            self.tag_format.setForeground(QColor("#d6a444"))
+        else:
+            self.link_format.setForeground(QColor("#c15f3c"))
+            self.tag_format.setForeground(QColor("#a9772a"))
+        self.rehighlight()
 
     @classmethod
     def _ensure_spell_checker(cls, language: str) -> None:
@@ -136,6 +157,19 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             latex_ranges.append((start, end))
             self.setFormat(start, end - start, self._latex_command_format)
 
+        ignored_ranges: list[tuple[int, int]] = list(latex_ranges)
+        for match in self._WIKI_LINK_PATTERN.finditer(text):
+            if not match.group(1).strip():
+                continue
+            start, end = match.start(), match.end()
+            ignored_ranges.append((start, end))
+            self.setFormat(start, end - start, self.link_format)
+
+        for match in self._TAG_PATTERN.finditer(text):
+            start, end = match.start(), match.end()
+            ignored_ranges.append((start, end))
+            self.setFormat(start, end - start, self.tag_format)
+
         if not self._enabled:
             return
 
@@ -143,15 +177,15 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         if spell_checker is None:
             return
 
-        def _overlaps_latex(start: int, end: int) -> bool:
-            for latex_start, latex_end in latex_ranges:
-                if start < latex_end and end > latex_start:
+        def _overlaps_ignored_ranges(start: int, end: int) -> bool:
+            for ignored_start, ignored_end in ignored_ranges:
+                if start < ignored_end and end > ignored_start:
                     return True
             return False
 
         # Find all words in the text
         for match in self._WORD_PATTERN.finditer(text):
-            if _overlaps_latex(match.start(), match.end()):
+            if _overlaps_ignored_ranges(match.start(), match.end()):
                 continue
             word = match.group()
 

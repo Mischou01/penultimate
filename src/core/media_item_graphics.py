@@ -37,6 +37,9 @@ def _get_pypdfium2():
 class MediaGraphicsItem(QGraphicsPixmapItem):
     def __init__(self, media_item: MediaItem, parent: QGraphicsItem | None = None):
         super().__init__(parent)
+        initial_x = media_item.x
+        initial_y = media_item.y
+        initial_rotation = media_item.rotation
         self.media_item = media_item
         self._sync_in_progress = False
         self._base_pixmap = self._load_base_pixmap()
@@ -50,8 +53,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.setAcceptHoverEvents(True)
 
         self._refresh_scaled_pixmap()
-        self.setPos(media_item.x, media_item.y)
-        self.setRotation(media_item.rotation)
+        self.setPos(initial_x, initial_y)
+        self.setRotation(initial_rotation)
 
         self._show_badge = True
         from PyQt6.QtCore import QTimer
@@ -352,13 +355,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         else:
             painter.drawPixmap(rect.toRect(), self._placeholder_pixmap())
 
-        if self.isSelected():
-            pen = QPen(QColor(0, 120, 215, 220), 1.4, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self.boundingRect())
-
-        if self.media_item.kind == "pdf" and self._show_badge:
+        scene_obj = self._scene_typed()
+        suppress_badge = bool(
+            getattr(scene_obj, "_suppress_interactive_foreground", False)
+        )
+        if self.media_item.kind == "pdf" and self._show_badge and not suppress_badge:
             badge = QRectF(8.0, 8.0, 84.0, 24.0)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(15, 23, 42, 165))

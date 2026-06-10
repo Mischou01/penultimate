@@ -11,6 +11,7 @@ import html
 import math
 import re
 import time
+import uuid
 from typing import Any
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, pyqtSignal
@@ -26,6 +27,7 @@ from PyQt6.QtGui import (
     QTextListFormat,
     QTextTable,
     QTextTableFormat,
+    QFontMetricsF,
     QPixmap,
     QPolygonF,
     QPainterPath,
@@ -41,9 +43,11 @@ from ..model.page import (
     PAGE_SIZES_MM,
     MM_TO_PX,
 )
+from ..model.stroke import Stroke
 from ..model.text_box import TextBox
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
+from .page_metadata_item import PageMetadataItem
 from .stroke_item import StrokeItem
 from .text_box_item import TextBoxItem
 
@@ -59,37 +63,37 @@ _HEADER_TOP_MARGIN = 34.0
 _HEADER_LEFT_MARGIN = 26.0
 
 _SCENE_THEME_LIGHT = {
-    "empty": "#ffffff",
-    "fixed_workspace": "#e9eef5",
-    "fixed_shadow": QColor(15, 23, 42, 26),
-    "page_fill": "#ffffff",
-    "fixed_border": "#cfd7e3",
-    "template_surround": "#eef2f7",
-    "template_strip": "#ffffff",
-    "template_border": "#d6deea",
-    "grid": "#e0e0e0",
-    "dot_grid": "#c0c0c0",
-    "lined": "#d0d8e8",
-    "rule": "#bcc6d8",
-    "music": "#c7cfde",
-    "text_default": "#000000",
+    "empty": "#ece9df",
+    "fixed_workspace": "#e6e2d6",
+    "fixed_shadow": QColor(60, 50, 40, 28),
+    "page_fill": "#fbfaf4",
+    "fixed_border": "#dad9d4",
+    "template_surround": "#ece9df",
+    "template_strip": "#fbfaf4",
+    "template_border": "#e1ded2",
+    "grid": "#e6e2d5",
+    "dot_grid": "#cdc9bb",
+    "lined": "#ddd9c9",
+    "rule": "#d0ccbb",
+    "music": "#d4cfbd",
+    "text_default": "#2a2620",
 }
 
 _SCENE_THEME_DARK = {
-    "empty": "#0b1220",
-    "fixed_workspace": "#0a1020",
-    "fixed_shadow": QColor(0, 0, 0, 38),
-    "page_fill": "#111b2f",
-    "fixed_border": "#2e3d57",
-    "template_surround": "#0a1020",
-    "template_strip": "#111b2f",
-    "template_border": "#2e3d57",
-    "grid": "#2a3953",
-    "dot_grid": "#3b4f71",
-    "lined": "#324661",
-    "rule": "#415576",
-    "music": "#3b4f71",
-    "text_default": "#ffffff",
+    "empty": "#1f1e1d",
+    "fixed_workspace": "#1b1b19",
+    "fixed_shadow": QColor(0, 0, 0, 50),
+    "page_fill": "#2a2a27",
+    "fixed_border": "#3e3e38",
+    "template_surround": "#1b1b19",
+    "template_strip": "#2a2a27",
+    "template_border": "#3e3e38",
+    "grid": "#34332e",
+    "dot_grid": "#45443d",
+    "lined": "#3a3933",
+    "rule": "#454339",
+    "music": "#45443d",
+    "text_default": "#ece9e1",
 }
 
 
@@ -98,11 +102,15 @@ class CanvasScene(QGraphicsScene):
 
     stroke_added = pyqtSignal()
     ruler_center_changed = pyqtSignal()
+    ruler_angle_changed = pyqtSignal(float)
     media_changed = pyqtSignal()
     pdf_text_requested = pyqtSignal(object, str)
     page_title_changed = pyqtSignal(str)
     add_page_below_requested = pyqtSignal(str)
+    remove_last_sheet_requested = pyqtSignal()
+    delete_current_page_requested = pyqtSignal()
     text_format_changed = pyqtSignal(bool, bool, bool)
+    navigation_requested = pyqtSignal(str, str)  # "page"|"tag", target_name
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -117,9 +125,14 @@ class CanvasScene(QGraphicsScene):
         self._selection_guide_color = QColor(0, 120, 215, 200)
         self._theme_is_dark = False
         self._theme_colors = dict(_SCENE_THEME_LIGHT)
+        self._suppress_interactive_foreground = False
+        self._clipboard_items: list[dict[str, Any]] = []
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
+        self._ruler_rotation_handle_hovered = False
+        self._ruler_rotation_handle_active = False
         self._page_header_item: PageHeaderItem | None = None
+        self._page_metadata_item: PageMetadataItem | None = None
 
         # Undo / Redo stacks  (simple item-level for now)
         self._undo_stack: list[tuple[str, Any]] = []
@@ -135,6 +148,8 @@ class CanvasScene(QGraphicsScene):
         self.current_page = page
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
+        self._ruler_rotation_handle_hovered = False
+        self._ruler_rotation_handle_active = False
         self._undo_stack.clear()
         self._redo_stack.clear()
 
@@ -164,6 +179,7 @@ class CanvasScene(QGraphicsScene):
         # 2. Load strokes
         for stroke in page.strokes:
             item = StrokeItem(stroke)
+            item.set_theme_mode(self._theme_is_dark)
             if getattr(stroke, "parent_uid", None) in media_items_by_uid:
                 item.setParentItem(media_items_by_uid[stroke.parent_uid])
             else:
@@ -178,11 +194,19 @@ class CanvasScene(QGraphicsScene):
                 item.setParentItem(media_items_by_uid[text_box.parent_uid])
             else:
                 self.addItem(item)
+            item.set_theme_mode(self._theme_is_dark)
 
         header_item = PageHeaderItem(page.title)
         header_item.apply_theme_text_color(self._theme_colors["text_default"])
         self.addItem(header_item)
         self._page_header_item = header_item
+
+        metadata_item = PageMetadataItem(page.tags)
+        metadata_item.apply_theme_text_color(self._theme_colors["text_default"])
+        self.addItem(metadata_item)
+        metadata_item.set_theme_mode(self._theme_is_dark)
+        self._page_metadata_item = metadata_item
+
         self._position_page_header_item()
 
         self.ensure_scene_rect_covers_non_fixed_content()
@@ -238,8 +262,10 @@ class CanvasScene(QGraphicsScene):
         )
 
     def _header_anchor_x_for_page(self, page: Page) -> tuple[float, bool]:
-        if page.layout in {PageLayout.INFINITE, PageLayout.SEMI_INFINITE}:
+        if page.layout == PageLayout.SEMI_INFINITE:
             return _HEADER_LEFT_MARGIN, False
+        if page.layout == PageLayout.INFINITE:
+            return 0.0, True
         if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
             template_size = page.layout_template_size_px
             if template_size is not None:
@@ -252,6 +278,7 @@ class CanvasScene(QGraphicsScene):
     def _position_page_header_item(self) -> None:
         page = self.current_page
         header = self._page_header_item
+        metadata = self._page_metadata_item
         if page is None or header is None:
             return
         x_anchor, centered = self._header_anchor_x_for_page(page)
@@ -259,6 +286,12 @@ class CanvasScene(QGraphicsScene):
         width = header.boundingRect().width()
         x = x_anchor - (width * 0.5) if centered else x_anchor
         header.setPos(QPointF(x, y))
+
+        if metadata is not None:
+            my = y + header.boundingRect().height() + 4.0
+            m_width = metadata.boundingRect().width()
+            mx = x_anchor - (m_width * 0.5) if centered else x_anchor
+            metadata.setPos(QPointF(mx, my))
 
     def set_page_header_title(self, title: str, *, emit_signal: bool = True) -> None:
         page = self.current_page
@@ -272,6 +305,13 @@ class CanvasScene(QGraphicsScene):
             self._position_page_header_item()
         if changed and emit_signal:
             self.page_title_changed.emit(normalized)
+
+    def update_page_tags(self, tags: list[str]) -> None:
+        if self.current_page is None:
+            return
+        self.current_page.tags = tags
+        self.media_changed.emit() # Force save via MainWindow (hacky but works for now)
+        self._position_page_header_item()
 
     def header_anchor_position(self) -> QPointF | None:
         page = self.current_page
@@ -551,6 +591,8 @@ class CanvasScene(QGraphicsScene):
         self.current_page = None
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
+        self._ruler_rotation_handle_hovered = False
+        self._ruler_rotation_handle_active = False
         self._page_header_item = None
         self._undo_stack.clear()
         self._redo_stack.clear()
@@ -579,6 +621,11 @@ class CanvasScene(QGraphicsScene):
 
         page.text_boxes.append(text_box)
         item = TextBoxItem(text_box)
+        # The I-beam cursor's hotspot is vertically centred, so a click lands at
+        # the caret's middle; lift the box by half a line so the text sits at the
+        # click point instead of a bit below it.
+        y_lift = QFontMetricsF(item.font()).height() / 2.0
+        item.setPos(item.x(), item.y() - y_lift)
         if best_media is not None:
             item.setParentItem(best_media)
         else:
@@ -964,6 +1011,10 @@ class CanvasScene(QGraphicsScene):
                 return item
         return None
 
+    def is_text_editing_active(self) -> bool:
+        item = self.active_text_item()
+        return item is not None and item.is_editing()
+
     def sync_text_items_to_model(self) -> None:
         for item in self.items():
             if isinstance(item, TextBoxItem):
@@ -1036,6 +1087,28 @@ class CanvasScene(QGraphicsScene):
     def notify_text_format(self, bold: bool, italic: bool, underline: bool) -> None:
         self.text_format_changed.emit(bold, italic, underline)
 
+    def request_navigation(self, nav_type: str, target: str) -> None:
+        """Route a navigation request (from a link/tag click) to the main window."""
+        self.navigation_requested.emit(nav_type, target)
+
+    def hide_completers(self) -> None:
+        """Hide any active autocompletion popups on the canvas."""
+        for item in self.items():
+            if hasattr(item, "_hide_completer"):
+                getattr(item, "_hide_completer")()
+
+    def get_page_title_suggestions(self, prefix: str) -> list[str]:
+        """Fetch page title suggestions from the notebook (via MainWindow)."""
+        # We'll use a signal or direct call if we have a reference.
+        # Actually, let's add a signal for this too or just assume the scene can reach up.
+        # It's better if MainWindow injects a provider.
+        if hasattr(self, "_title_suggestion_provider"):
+            return self._title_suggestion_provider(prefix)
+        return []
+
+    def set_title_suggestion_provider(self, provider: callable) -> None:
+        self._title_suggestion_provider = provider
+
     def apply_text_style(
         self,
         bold: bool | None = None,
@@ -1046,8 +1119,6 @@ class CanvasScene(QGraphicsScene):
         if item is None:
             return
         cursor = item.textCursor()
-        if not cursor.hasSelection():
-            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         fmt = QTextCharFormat()
         if bold is not None:
             fmt.setFontWeight(700 if bold else 400)
@@ -1079,8 +1150,14 @@ class CanvasScene(QGraphicsScene):
         for item in self.items():
             if isinstance(item, TextBoxItem):
                 item.apply_theme_text_color(self._theme_colors["text_default"])
+                item.set_theme_mode(dark)
             elif isinstance(item, PageHeaderItem):
                 item.apply_theme_text_color(self._theme_colors["text_default"])
+            elif isinstance(item, PageMetadataItem):
+                item.apply_theme_text_color(self._theme_colors["text_default"])
+                item.set_theme_mode(dark)
+            elif isinstance(item, StrokeItem):
+                item.set_theme_mode(dark)
         self.update()
 
     def apply_text_size(self, point_size: int) -> None:
@@ -1088,8 +1165,6 @@ class CanvasScene(QGraphicsScene):
         if item is None:
             return
         cursor = item.textCursor()
-        if not cursor.hasSelection():
-            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         fmt = QTextCharFormat()
         fmt.setFontPointSize(float(point_size))
         cursor.mergeCharFormat(fmt)
@@ -1324,8 +1399,13 @@ class CanvasScene(QGraphicsScene):
             item.text_box.modified_at = time.time()
         return changed
 
-    def add_table_row_after_cursor(self) -> bool:
-        context = self._active_table_cursor_context()
+    def add_table_row_after_cursor(self, item=None) -> bool:
+        if item is not None:
+            cursor = item.textCursor()
+            table = cursor.currentTable()
+            context = (item, cursor, table) if table is not None else None
+        else:
+            context = self._active_table_cursor_context()
         if context is None:
             return False
         item, cursor, table = context
@@ -1335,13 +1415,20 @@ class CanvasScene(QGraphicsScene):
         row, col = cell_pos
         table.insertRows(row + 1, 1)
         anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row + 1, col)
-        if anchored_cursor is None:
-            return False
-        item.text_box.modified_at = time.time()
+        if anchored_cursor is not None:
+            item.setTextCursor(anchored_cursor)
+            item.setFocus(Qt.FocusReason.MouseFocusReason)
+        item.sync_to_model()
+        self._position_page_header_item()
         return True
 
-    def remove_table_row_at_cursor(self) -> bool:
-        context = self._active_table_cursor_context()
+    def remove_table_row_at_cursor(self, item=None) -> bool:
+        if item is not None:
+            cursor = item.textCursor()
+            table = cursor.currentTable()
+            context = (item, cursor, table) if table is not None else None
+        else:
+            context = self._active_table_cursor_context()
         if context is None:
             return False
         item, cursor, table = context
@@ -1353,13 +1440,20 @@ class CanvasScene(QGraphicsScene):
         row, col = cell_pos
         table.removeRows(row, 1)
         anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, col)
-        if anchored_cursor is None:
-            return False
-        item.text_box.modified_at = time.time()
+        if anchored_cursor is not None:
+            item.setTextCursor(anchored_cursor)
+            item.setFocus(Qt.FocusReason.MouseFocusReason)
+        item.sync_to_model()
+        self._position_page_header_item()
         return True
 
-    def add_table_column_after_cursor(self) -> bool:
-        context = self._active_table_cursor_context()
+    def add_table_column_after_cursor(self, item=None) -> bool:
+        if item is not None:
+            cursor = item.textCursor()
+            table = cursor.currentTable()
+            context = (item, cursor, table) if table is not None else None
+        else:
+            context = self._active_table_cursor_context()
         if context is None:
             return False
         item, cursor, table = context
@@ -1371,13 +1465,20 @@ class CanvasScene(QGraphicsScene):
         anchored_cursor = self._anchor_cursor_to_table_cell(
             item, table, row, column + 1
         )
-        if anchored_cursor is None:
-            return False
-        item.text_box.modified_at = time.time()
+        if anchored_cursor is not None:
+            item.setTextCursor(anchored_cursor)
+            item.setFocus(Qt.FocusReason.MouseFocusReason)
+        item.sync_to_model()
+        self._position_page_header_item()
         return True
 
-    def remove_table_column_at_cursor(self) -> bool:
-        context = self._active_table_cursor_context()
+    def remove_table_column_at_cursor(self, item=None) -> bool:
+        if item is not None:
+            cursor = item.textCursor()
+            table = cursor.currentTable()
+            context = (item, cursor, table) if table is not None else None
+        else:
+            context = self._active_table_cursor_context()
         if context is None:
             return False
         item, cursor, table = context
@@ -1389,9 +1490,11 @@ class CanvasScene(QGraphicsScene):
         row, column = cell_pos
         table.removeColumns(column, 1)
         anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, column)
-        if anchored_cursor is None:
-            return False
-        item.text_box.modified_at = time.time()
+        if anchored_cursor is not None:
+            item.setTextCursor(anchored_cursor)
+            item.setFocus(Qt.FocusReason.MouseFocusReason)
+        item.sync_to_model()
+        self._position_page_header_item()
         return True
 
     def indent_text_blocks(self) -> bool:
@@ -1894,6 +1997,132 @@ class CanvasScene(QGraphicsScene):
         self.clearSelection()
         self.push_undo("delete_selection", payload)
 
+    def copy_selected_items(self) -> None:
+        self.sync_text_items_to_model()
+        payload: list[dict[str, Any]] = []
+        selected = [
+            item
+            for item in self.selectedItems()
+            if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem)
+        ]
+
+        for item in selected:
+            if isinstance(item, StrokeItem):
+                stroke_data = item.stroke.to_dict()
+                stroke_data["parent_uid"] = None
+                if item.parentItem() is not None:
+                    points = []
+                    for point in item.stroke.points:
+                        scene_point = item.mapToScene(QPointF(point.x, point.y))
+                        points.append(
+                            (
+                                scene_point.x(),
+                                scene_point.y(),
+                                point.pressure,
+                                point.timestamp,
+                            )
+                        )
+                    stroke_data["points"] = points
+                payload.append({"kind": "stroke", "data": stroke_data})
+            elif isinstance(item, TextBoxItem):
+                text_data = item.text_box.to_dict()
+                text_data["parent_uid"] = None
+                scene_pos = item.scenePos()
+                text_data["x"] = scene_pos.x()
+                text_data["y"] = scene_pos.y()
+                payload.append({"kind": "text", "data": text_data})
+            elif isinstance(item, MediaGraphicsItem):
+                media_data = item.media_item.to_dict()
+                media_data["asset_bytes"] = item.media_item.asset_bytes
+                payload.append({"kind": "media", "data": media_data})
+
+        self._clipboard_items = payload
+
+    def paste_copied_items(self) -> None:
+        if not self._clipboard_items or self.current_page is None:
+            return
+        self._paste_clipboard_payload(self._clipboard_items)
+
+    def _paste_clipboard_payload(self, clipboard_payload: list[dict[str, Any]]) -> None:
+        page = self.current_page
+        if page is None:
+            return
+
+        offset = QPointF(24.0, 24.0)
+        pasted: list[dict[str, Any]] = []
+        self.clearSelection()
+
+        for entry in clipboard_payload:
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("kind")
+            data = entry.get("data")
+            if not isinstance(data, dict):
+                continue
+
+            if kind == "stroke":
+                stroke_data = dict(data)
+                stroke_data["uid"] = uuid.uuid4().hex[:12]
+                copied_points = []
+                for point in stroke_data.get("points", []):
+                    if not isinstance(point, (list, tuple)) or len(point) < 2:
+                        continue
+                    pressure = point[2] if len(point) >= 3 else 1.0
+                    timestamp = point[3] if len(point) >= 4 else 0.0
+                    copied_points.append(
+                        (
+                            float(point[0]) + offset.x(),
+                            float(point[1]) + offset.y(),
+                            pressure,
+                            timestamp,
+                        )
+                    )
+                stroke_data["points"] = copied_points
+                stroke_data["parent_uid"] = None
+                stroke_model = Stroke.from_dict(stroke_data)
+                item = StrokeItem(stroke_model)
+                item.set_theme_mode(self._theme_is_dark)
+                page.strokes.append(stroke_model)
+                self.addItem(item)
+                item.setSelected(True)
+                pasted.append({"kind": "stroke", "item": item})
+            elif kind == "text":
+                text_data = dict(data)
+                text_data["uid"] = uuid.uuid4().hex[:12]
+                text_data["x"] = float(text_data.get("x", 0.0)) + offset.x()
+                text_data["y"] = float(text_data.get("y", 0.0)) + offset.y()
+                text_data["parent_uid"] = None
+                text_box = TextBox.from_dict(text_data)
+                item = TextBoxItem(text_box)
+                item.apply_theme_text_color(self._theme_colors["text_default"])
+                self._apply_spell_config_to_text_item(item)
+                page.text_boxes.append(text_box)
+                self.addItem(item)
+                self.clamp_text_item_to_page_bounds(item)
+                item.sync_to_model()
+                item.setSelected(True)
+                pasted.append({"kind": "text", "item": item})
+            elif kind == "media":
+                media_data = dict(data)
+                asset_bytes = media_data.pop("asset_bytes", None)
+                media_data["uid"] = uuid.uuid4().hex[:12]
+                media_data["x"] = float(media_data.get("x", 0.0)) + offset.x()
+                media_data["y"] = float(media_data.get("y", 0.0)) + offset.y()
+                media_item = MediaItem.from_dict(media_data)
+                if isinstance(asset_bytes, bytes):
+                    media_item.asset_bytes = asset_bytes
+                item = MediaGraphicsItem(media_item)
+                page.media_items.append(media_item)
+                self.addItem(item)
+                self.clamp_media_item_to_page_bounds(item)
+                item.sync_to_model()
+                item.setSelected(True)
+                pasted.append({"kind": "media", "item": item})
+                self.media_changed.emit()
+
+        if pasted:
+            self.push_undo("paste_selection", pasted)
+
     def undo(self) -> None:
         if not self._undo_stack:
             return
@@ -1982,6 +2211,33 @@ class CanvasScene(QGraphicsScene):
                         page.media_items.append(media_item.media_item)
 
             self._redo_stack.append((action, item))
+        elif action == "paste_selection":
+            if not isinstance(item, list):
+                return
+            page = self.current_page
+            if page is None:
+                return
+
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                kind = entry.get("kind")
+                target = entry.get("item")
+                if kind == "stroke" and isinstance(target, StrokeItem):
+                    self.removeItem(target)
+                    if target.stroke in page.strokes:
+                        page.strokes.remove(target.stroke)
+                elif kind == "text" and isinstance(target, TextBoxItem):
+                    self.removeItem(target)
+                    if target.text_box in page.text_boxes:
+                        page.text_boxes.remove(target.text_box)
+                elif kind == "media" and isinstance(target, MediaGraphicsItem):
+                    self.removeItem(target)
+                    if target.media_item in page.media_items:
+                        page.media_items.remove(target.media_item)
+                    self.media_changed.emit()
+
+            self._redo_stack.append((action, item))
         elif action == "recolor_selection":
             if not isinstance(item, list):
                 return
@@ -2038,6 +2294,37 @@ class CanvasScene(QGraphicsScene):
                     self.removeItem(target)
                     if target.media_item in page.media_items:
                         page.media_items.remove(target.media_item)
+                    self.media_changed.emit()
+
+            self._undo_stack.append((action, item))
+        elif action == "paste_selection":
+            if not isinstance(item, list):
+                return
+            page = self.current_page
+            if page is None:
+                return
+
+            self.clearSelection()
+            for entry in item:
+                if not isinstance(entry, dict):
+                    continue
+                kind = entry.get("kind")
+                target = entry.get("item")
+                if kind == "stroke" and isinstance(target, StrokeItem):
+                    self.addItem(target)
+                    if target.stroke not in page.strokes:
+                        page.strokes.append(target.stroke)
+                    target.setSelected(True)
+                elif kind == "text" and isinstance(target, TextBoxItem):
+                    self.addItem(target)
+                    if target.text_box not in page.text_boxes:
+                        page.text_boxes.append(target.text_box)
+                    target.setSelected(True)
+                elif kind == "media" and isinstance(target, MediaGraphicsItem):
+                    self.addItem(target)
+                    if target.media_item not in page.media_items:
+                        page.media_items.append(target.media_item)
+                    target.setSelected(True)
                     self.media_changed.emit()
 
             self._undo_stack.append((action, item))
@@ -2170,6 +2457,8 @@ class CanvasScene(QGraphicsScene):
         super().drawForeground(painter, rect)
         if painter is None:
             return
+        if self._suppress_interactive_foreground:
+            return
         page = self.current_page
 
         painter.save()
@@ -2201,6 +2490,7 @@ class CanvasScene(QGraphicsScene):
         elif page.ruler_style == RulerStyle.TRIANGLE:
             self._draw_ruler_triangle(painter, edge)
         self._draw_ruler_center_handle(painter)
+        self._draw_ruler_rotation_handle(painter)
         painter.restore()
 
     def _draw_ruler_center_handle(self, painter: QPainter) -> None:
@@ -2233,6 +2523,45 @@ class CanvasScene(QGraphicsScene):
         painter.setBrush(QColor(255, 255, 255, 220))
         painter.drawEllipse(inner_rect)
 
+    def _draw_ruler_rotation_handle(self, painter: QPainter) -> None:
+        pos = self.ruler_rotation_handle_point()
+        if pos is None:
+            return
+
+        page = self.current_page
+        if page is None:
+            return
+
+        if self._ruler_rotation_handle_active:
+            fill = QColor(16, 185, 129, 220)
+            border = QColor(255, 255, 255, 230)
+        elif self._ruler_rotation_handle_hovered:
+            fill = QColor(52, 211, 153, 185)
+            border = QColor(255, 255, 255, 220)
+        else:
+            fill = QColor(5, 150, 105, 145)
+            border = QColor(255, 255, 255, 200)
+
+        outer_rect = QRectF(
+            pos.x() - _RULER_GRAB_RADIUS,
+            pos.y() - _RULER_GRAB_RADIUS,
+            _RULER_GRAB_RADIUS * 2.0,
+            _RULER_GRAB_RADIUS * 2.0,
+        )
+        inner_rect = QRectF(pos.x() - 2.4, pos.y() - 2.4, 4.8, 4.8)
+
+        painter.setPen(QPen(border, 1.3))
+        painter.setBrush(fill)
+        painter.drawEllipse(outer_rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 220))
+        painter.drawEllipse(inner_rect)
+
+        # Draw the current angle dynamically next to the handle
+        if self._ruler_rotation_handle_active or self._ruler_rotation_handle_hovered:
+            painter.setPen(QPen(QColor(15, 23, 42, 220), 1.0))
+            painter.drawText(pos + QPointF(12.0, -12.0), f"{page.ruler_angle_deg:.1f}°")
+
     def ruler_edge_line(self) -> QLineF | None:
         page = self.current_page
         if page is None or page.ruler_style == RulerStyle.OFF:
@@ -2255,6 +2584,20 @@ class CanvasScene(QGraphicsScene):
             return None
         return QPointF(page.ruler_center_x, page.ruler_center_y)
 
+    def ruler_rotation_handle_point(self) -> QPointF | None:
+        page = self.current_page
+        if page is None or page.ruler_style == RulerStyle.OFF:
+            return None
+        center = self.ruler_center_point()
+        if center is None:
+            return None
+        angle_rad = math.radians(page.ruler_angle_deg)
+        # Position handle at center + offset along ruler length
+        offset = _RULER_HALF_LENGTH * 0.7
+        dx = math.cos(angle_rad)
+        dy = math.sin(angle_rad)
+        return QPointF(center.x() + dx * offset, center.y() + dy * offset)
+
     def is_near_ruler_center(self, point: QPointF, tolerance: float) -> bool:
         page = self.current_page
         if page is None or page.ruler_style == RulerStyle.OFF:
@@ -2266,6 +2609,17 @@ class CanvasScene(QGraphicsScene):
             tolerance, 0.0
         )
 
+    def is_near_ruler_rotation_handle(self, point: QPointF, tolerance: float) -> bool:
+        page = self.current_page
+        if page is None or page.ruler_style == RulerStyle.OFF:
+            return False
+        handle_pos = self.ruler_rotation_handle_point()
+        if handle_pos is None:
+            return False
+        return math.hypot(
+            point.x() - handle_pos.x(), point.y() - handle_pos.y()
+        ) <= max(tolerance, 0.0)
+
     def set_ruler_handle_state(
         self, *, hovered: bool | None = None, active: bool | None = None
     ) -> None:
@@ -2275,6 +2629,19 @@ class CanvasScene(QGraphicsScene):
             changed = True
         if active is not None and active != self._ruler_handle_active:
             self._ruler_handle_active = active
+            changed = True
+        if changed:
+            self.update()
+
+    def set_ruler_rotation_handle_state(
+        self, *, hovered: bool | None = None, active: bool | None = None
+    ) -> None:
+        changed = False
+        if hovered is not None and hovered != self._ruler_rotation_handle_hovered:
+            self._ruler_rotation_handle_hovered = hovered
+            changed = True
+        if active is not None and active != self._ruler_rotation_handle_active:
+            self._ruler_rotation_handle_active = active
             changed = True
         if changed:
             self.update()
@@ -2294,6 +2661,17 @@ class CanvasScene(QGraphicsScene):
         page.ruler_center_y = y
         self.ensure_scene_rect_covers_point(QPointF(x, y))
         self.ruler_center_changed.emit()
+        self.update()
+        return True
+
+    def set_ruler_angle(self, angle_deg: float) -> bool:
+        page = self.current_page
+        if page is None:
+            return False
+        if abs(page.ruler_angle_deg - angle_deg) <= 1e-6:
+            return False
+        page.ruler_angle_deg = float(angle_deg)
+        self.ruler_angle_changed.emit(angle_deg)
         self.update()
         return True
 

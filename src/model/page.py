@@ -73,6 +73,7 @@ class Page:
     strokes: list[Stroke] = field(default_factory=list)
     text_boxes: list[TextBox] = field(default_factory=list)
     media_items: list[MediaItem] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
     sheet_count: int = 1
     file_path: str | None = None
     is_loaded: bool = True
@@ -161,6 +162,7 @@ class Page:
             "ruler_center_x": self.ruler_center_x,
             "ruler_center_y": self.ruler_center_y,
             "sheet_count": self.sheet_count,
+            "tags": self.tags,
             "strokes": [s.to_dict() for s in self.strokes],
             "text_boxes": [tb.to_dict() for tb in self.text_boxes],
             "media_items": [media.to_dict() for media in self.media_items],
@@ -183,6 +185,7 @@ class Page:
                 d.get("ruler_center_y", 110.0), 110.0
             ),
             sheet_count=d.get("sheet_count", 1),
+            tags=d.get("tags", []),
         )
         p.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         p.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]

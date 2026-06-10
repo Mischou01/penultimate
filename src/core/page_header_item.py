@@ -31,6 +31,19 @@ class PageHeaderItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        
+        # Fixed width and center alignment to avoid jitter
+        self.setTextWidth(2000.0)
+        from PyQt6.QtGui import QTextOption
+        opt = self.document().defaultTextOption()
+        opt.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.document().setDefaultTextOption(opt)
+        
+        self.document().contentsChanged.connect(self._on_contents_changed)
+
+    def _on_contents_changed(self) -> None:
+        # No longer needed to reposition on every key as we use center alignment
+        pass
 
     def apply_theme_text_color(self, color: str) -> None:
         qcolor = QColor(color)
@@ -118,8 +131,23 @@ class PageHeaderItem(QGraphicsTextItem):
         rect = self.boundingRect()
         if rect.isNull() or rect.isEmpty():
             return
+
+        doc = self.document()
+        actual_width = 0.0
+        block = doc.begin()
+        while block.isValid():
+            bl = block.layout()
+            if bl:
+                for i in range(bl.lineCount()):
+                    actual_width = max(actual_width, bl.lineAt(i).naturalTextWidth())
+            block = block.next()
+
         painter.save()
         painter.setPen(QPen(self._line_color, 1.6))
         y = rect.bottom() + 2.0
-        painter.drawLine(QLineF(QPointF(rect.left(), y), QPointF(rect.right(), y)))
+        if actual_width > 0:
+            x_start = (rect.width() - actual_width) / 2.0
+            painter.drawLine(
+                QLineF(QPointF(x_start, y), QPointF(x_start + actual_width, y))
+            )
         painter.restore()

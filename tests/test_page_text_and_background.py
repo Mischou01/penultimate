@@ -11,9 +11,52 @@ from PyQt6.QtWidgets import QApplication
 from src.core.canvas_scene import CanvasScene
 from src.core.canvas_view import CanvasView
 from src.core.page_header_item import PageHeaderItem
+from src.core.tools import CanvasTool, ToolType
 from src.model.page import BackgroundStyle, Page, PageLayout, RulerStyle
 from src.model.stroke import Point, Stroke
 from src.model.text_box import TextBox
+
+
+class _NoOpCursorTool(CanvasTool):
+    tool_type = ToolType.SELECT
+
+    def __init__(self, scene: CanvasScene, cursor: Qt.CursorShape):
+        super().__init__(scene)
+        self._cursor = cursor
+
+    def get_cursor(self):
+        return self._cursor
+
+    def on_press(self, pos: QPointF, pressure: float, modifiers) -> None:
+        return
+
+    def on_move(self, pos: QPointF, pressure: float, modifiers) -> None:
+        return
+
+    def on_release(self, pos: QPointF, pressure: float, modifiers) -> None:
+        return
+
+
+class _FakeTabletEvent:
+    def __init__(self, event_type: QEvent.Type, position: QPointF):
+        self._event_type = event_type
+        self._position = position
+        self.accepted = False
+
+    def type(self) -> QEvent.Type:
+        return self._event_type
+
+    def position(self) -> QPointF:
+        return self._position
+
+    def pressure(self) -> float:
+        return 1.0
+
+    def modifiers(self) -> Qt.KeyboardModifier:
+        return Qt.KeyboardModifier.NoModifier
+
+    def accept(self) -> None:
+        self.accepted = True
 
 
 class PageTextAndBackgroundTests(unittest.TestCase):
@@ -274,11 +317,13 @@ class PageTextAndBackgroundTests(unittest.TestCase):
     def test_header_anchor_position_respects_layout_categories(self) -> None:
         scene = CanvasScene()
 
+        # Infinite canvas centres the heading on the origin (x=0), like the
+        # fixed/templated layouts below.
         scene.load_page(Page(layout=PageLayout.INFINITE))
         infinite_anchor = scene.header_anchor_position()
         self.assertIsNotNone(infinite_anchor)
         if infinite_anchor is not None:
-            self.assertAlmostEqual(infinite_anchor.x(), 26.0, places=6)
+            self.assertAlmostEqual(infinite_anchor.x(), 0.0, places=6)
 
         scene.load_page(Page(layout=PageLayout.SEMI_INFINITE))
         semi_anchor = scene.header_anchor_position()
@@ -352,6 +397,37 @@ class PageTextAndBackgroundTests(unittest.TestCase):
         view.keyReleaseEvent(release)
 
         self.assertFalse(view._space_held)
+
+    def test_tablet_press_applies_tool_cursor_without_prior_mouse_move(self) -> None:
+        scene = CanvasScene()
+        scene.load_page(Page(layout=PageLayout.A4))
+        view = CanvasView(scene)
+        view.set_tool(_NoOpCursorTool(scene, Qt.CursorShape.IBeamCursor))
+
+        view.viewport().unsetCursor()
+        event = _FakeTabletEvent(QEvent.Type.TabletPress, QPointF(25.0, 25.0))
+
+        view.tabletEvent(event)
+
+        self.assertTrue(event.accepted)
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.IBeamCursor)
+
+    def test_tablet_press_replaces_stale_previous_tool_cursor(self) -> None:
+        scene = CanvasScene()
+        scene.load_page(Page(layout=PageLayout.A4))
+        view = CanvasView(scene)
+
+        view.set_tool(_NoOpCursorTool(scene, Qt.CursorShape.CrossCursor))
+        view._apply_tool_cursor(QPointF(25.0, 25.0).toPoint())
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.CrossCursor)
+
+        view.set_tool(_NoOpCursorTool(scene, Qt.CursorShape.IBeamCursor))
+        event = _FakeTabletEvent(QEvent.Type.TabletPress, QPointF(25.0, 25.0))
+
+        view.tabletEvent(event)
+
+        self.assertTrue(event.accepted)
+        self.assertEqual(view.viewport().cursor().shape(), Qt.CursorShape.IBeamCursor)
 
     def test_page_header_paint_handles_none_painter(self) -> None:
         header = PageHeaderItem("Header")

@@ -25,6 +25,8 @@ penultimate is a lightweight PyQt6 desktop app for freehand ink notes on an infi
   - middle mouse or Space+drag pan
 - Top-right settings hamburger with autosave interval options.
 - Theme mode options in settings: Light, Dark, Auto (Auto follows system/app palette brightness).
+  - Default-ink strokes (drawn with the default pen colour) automatically follow the theme — black in light mode, white in dark mode — so saved notes stay legible when the theme changes. Explicitly coloured strokes keep their colour.
+- Daily notes: an optional planning page (Priorities / Schedule / To-do / Notes) that opens on launch (toggle in settings, or `Ctrl+D`). Daily pages are stored in a hidden section, so they never clutter the sidebar.
 - Select tool transform overlay supports moving selected strokes/text, resizing from edge/corner handles, and rotating via a rotate handle.
 - Open/save `.note` notebooks.
 - Periodic autosave (default 30 seconds, configurable or off).
@@ -125,14 +127,14 @@ penultimate is a lightweight PyQt6 desktop app for freehand ink notes on an infi
 - Selection transforms are practical but not mathematically exact for all mixed multi-select combinations; text resize is width-driven and preserves readable minimum width.
 - PDF rendering currently uses page previews per inserted card (good quality but not a live embedded PDF viewer).
 
-## Current Gaps vs OneNote-like goals
+## Current Gaps
 - No audio objects yet.
 - No OCR, search indexing, tags, or rich page templates.
 - No cloud sync, collaboration, account model, or conflict handling.
 - Undo/redo is currently simple item-level, not full command history.
 - No explicit recovery UI for autosave snapshots.
 
-## Roadmap (phased)
+
 ### Phase 1 — Core Ink Stability
 - Tune shape recognition thresholds and add basic tests. (In progress; thresholds/tests now present, still tunable)
 - Improve undo/redo consistency across all editing operations. (In progress)

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Editor / IDE
+.idea/
+.vscode/
+
+# Local scratch & experiments (kept out of the repo)
+/patch_*.py
+/cursor_probe.py
+/test_html*.py
+/test_text_box.py
+/test_table_html.py
+
+# User shell dotfiles that live in the working directory
+/.bashrc
+/.bash_profile
+/.profile
+/.zshrc
+/.zprofile
+/.gitconfig
+/.ripgreprc

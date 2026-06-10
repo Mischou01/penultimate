@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+import hashlib
 import uuid
 
 from PyQt6.QtCore import QEvent as QtEvent
-from PyQt6.QtCore import QSettings, QTimer
-from PyQt6.QtGui import QAction, QColor, QImageReader, QKeySequence, QPainter
+from PyQt6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, QTimer
+from PyQt6.QtGui import (
+    QAction,
+    QColor,
+    QImageReader,
+    QKeySequence,
+    QPageLayout,
+    QPageSize,
+    QPainter,
+    QPdfWriter,
+)
 from PyQt6.QtWidgets import (
     QColorDialog,
     QCheckBox,
@@ -16,10 +27,13 @@ from PyQt6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QDialog,
     QDialogButtonBox,
+    QPushButton,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -49,18 +63,31 @@ from ..io.file_io import (
 )
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
-from ..model.page import BackgroundStyle, Page, PageLayout, RulerStyle
+from ..model.page import (
+    BackgroundStyle,
+    MM_TO_PX,
+    PAGE_SIZES_MM,
+    Page,
+    PageLayout,
+    RulerStyle,
+)
 from ..model.section import Section
+from ..model.text_box import TextBox
 from ..ui.sidebar import Sidebar
 from ..ui.toolbar import ToolBar
 
 if TYPE_CHECKING:
+    from ..ui.graph_plotter import GraphPlotterWindow
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
 
 
 _AUTOSAVE_DIR = Path.home() / ".local" / "share" / "penultimate" / "autosave"
 _AUTOSAVE_INTERVAL_MS = 30_000  # 30 seconds
+
+# Daily-note template text box: left edge sits under the centred page heading.
+_DAILY_TEXTBOX_X = -65.0
+_DAILY_TEXTBOX_Y = 90.0
 _QPDF_DOCUMENT_CLASS_UNSET = object()
 _QPDF_DOCUMENT_CLASS = _QPDF_DOCUMENT_CLASS_UNSET
 
@@ -75,6 +102,91 @@ def _get_qpdf_document_class():
         else:
             _QPDF_DOCUMENT_CLASS = QPdfDocument
     return _QPDF_DOCUMENT_CLASS
+
+
+from PyQt6.QtGui import QPainter, QPainterPath, QPen, QColor
+from PyQt6.QtCore import pyqtSignal, Qt
+
+
+class SidebarHoverStrip(QWidget):
+    toggled = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(16)
+        from PyQt6.QtWidgets import QSizePolicy
+
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._is_hovered = False
+        self._is_sidebar_visible = True
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+
+    def set_sidebar_visible(self, visible: bool) -> None:
+        self._is_sidebar_visible = visible
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._is_hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._is_hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.toggled.emit()
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        center_y = self.height() / 2
+        center_x = self.width() / 2
+
+        if not self._is_hovered:
+            # Draw a subtle indicator line when not hovered so it's discoverable
+            painter.setPen(
+                QPen(
+                    QColor(150, 150, 150, 80),
+                    2.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            painter.drawLine(
+                int(center_x), int(center_y - 15), int(center_x), int(center_y + 15)
+            )
+            return
+
+        color = QColor(120, 120, 120, 40)
+        painter.fillRect(self.rect(), color)
+
+        painter.setPen(
+            QPen(
+                QColor(120, 120, 120, 200),
+                2.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+
+        path = QPainterPath()
+        if self._is_sidebar_visible:
+            path.moveTo(center_x + 2, center_y - 5)
+            path.lineTo(center_x - 2, center_y)
+            path.lineTo(center_x + 2, center_y + 5)
+        else:
+            path.moveTo(center_x - 2, center_y - 5)
+            path.lineTo(center_x + 2, center_y)
+            path.lineTo(center_x - 2, center_y + 5)
+
+        painter.drawPath(path)
 
 
 class MainWindow(QMainWindow):
@@ -100,6 +212,7 @@ class MainWindow(QMainWindow):
         self._sidebar = Sidebar()
         self._settings_popup: SettingsPopup | None = None
         self._graph_window: GraphWindow | None = None
+        self._graph_plotter: GraphPlotterWindow | None = None
 
         # ── Layout ───────────────────────────────────────────────────
         central = QWidget()
@@ -109,11 +222,22 @@ class MainWindow(QMainWindow):
 
         root_layout.addWidget(self._toolbar)
 
+        self._hover_strip = SidebarHoverStrip()
+        self._hover_strip.toggled.connect(self._on_sidebar_toggled)
+
+        # Canvas and embedded tool views (plotter, graph) share this slot so
+        # tools open inside the app instead of as separate windows.
+        self._center_stack = QStackedWidget()
+        self._center_stack.addWidget(self._view)
+        self._plotter_page: QWidget | None = None
+        self._graph_view_page: QWidget | None = None
+
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
+        body.addWidget(self._hover_strip)
         body.addWidget(self._sidebar)
-        body.addWidget(self._view, stretch=1)
+        body.addWidget(self._center_stack, stretch=1)
         root_layout.addLayout(body)
 
         self.setCentralWidget(central)
@@ -124,7 +248,7 @@ class MainWindow(QMainWindow):
         self._toolbar.width_changed.connect(self._on_width_changed)
         self._toolbar.pen_style_changed.connect(self._on_pen_style_changed)
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
-        self._toolbar.ruler_toggled.connect(self._on_ruler_toggled)
+        self._toolbar.ruler_style_changed.connect(self._on_ruler_style_changed)
         self._toolbar.undo_requested.connect(self._scene.undo)
         self._toolbar.redo_requested.connect(self._scene.redo)
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
@@ -139,13 +263,18 @@ class MainWindow(QMainWindow):
         self._toolbar.image_insert_requested.connect(self._on_insert_image_requested)
         self._toolbar.pdf_insert_requested.connect(self._on_insert_pdf_requested)
         self._toolbar.settings_requested.connect(self._open_settings_popup)
-        self._toolbar.sidebar_toggled.connect(self._on_sidebar_toggled)
+        # self._toolbar.sidebar_toggled removed
         self._view.zoom_changed.connect(self._toolbar.set_zoom_text)
         self._scene.ruler_center_changed.connect(self._on_ruler_center_changed)
+        self._scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         self._scene.pdf_text_requested.connect(self._open_pdf_text_selector)
         self._scene.page_title_changed.connect(self._on_scene_page_title_changed)
         self._scene.add_page_below_requested.connect(self._on_add_page_below_requested)
+        self._scene.remove_last_sheet_requested.connect(self._on_remove_last_sheet_requested)
+        self._scene.delete_current_page_requested.connect(self._on_delete_current_page_from_canvas)
         self._scene.text_format_changed.connect(self._toolbar.set_text_style)
+        self._scene.navigation_requested.connect(self._on_navigation_requested)
+        self._scene.set_title_suggestion_provider(self._get_title_suggestions)
         self._sidebar.page_selected.connect(self._on_page_selected)
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
         self._sidebar.new_page_requested.connect(self._on_new_page)
@@ -158,20 +287,27 @@ class MainWindow(QMainWindow):
             self._on_duplicate_page_requested
         )
         self._sidebar.move_page_requested.connect(self._on_move_page_requested)
+        self._sidebar.export_page_requested.connect(self._on_export_page_requested)
+        self._sidebar.export_section_requested.connect(
+            self._on_export_section_requested
+        )
         self._sidebar.page_renamed.connect(self._on_page_renamed)
         self._sidebar.section_renamed.connect(self._on_section_renamed)
         self._sidebar.delete_empty_sections_requested.connect(
             self._on_delete_empty_sections_requested
         )
+        self._sidebar.open_pages_changed.connect(self._persist_session)
 
         # ── Keyboard shortcuts ───────────────────────────────────────
         self._add_shortcut("Ctrl+Z", self._scene.undo)
         self._add_shortcut("Ctrl+Shift+Z", self._scene.redo)
         self._add_shortcut("Ctrl+Y", self._scene.redo)
         self._add_shortcut("Ctrl+S", self._save)
+        self._add_shortcut("Ctrl+E", self._export_pdf)
         self._add_shortcut("Ctrl+O", self._on_open_notebook)
         self._add_shortcut("Ctrl+N", self._new_notebook)
         self._add_shortcut("Ctrl+G", self._open_graph_view)
+        self._add_shortcut("Ctrl+P", self._open_graph_plotter)
         self._add_shortcut(
             "Ctrl++", lambda: self._view.zoom_to(self._view.zoom_level * 1.2)
         )
@@ -183,6 +319,12 @@ class MainWindow(QMainWindow):
         self._add_shortcut("Ctrl+Shift+8", self._scene.insert_bullet_list)
         self._add_shortcut("Ctrl+Shift+7", self._scene.insert_numbered_list)
         self._add_shortcut("Ctrl+Shift+9", self._scene.insert_checklist)
+
+        # ── Tab/page navigation ──────────────────────────────────────
+        self._add_shortcut("Shift+Tab", lambda: self._cycle_page(False))
+        self._add_shortcut("Ctrl+Tab", lambda: self._cycle_page(True))
+        self._add_shortcut("Ctrl+W", self._close_active_tab)
+        self._add_shortcut("Ctrl+D", self._open_today_daily_page)
 
         # ── Tool shortcuts (Ctrl+Shift) ──────────────────────────────
         self._add_shortcut("Ctrl+Shift+1", lambda: self._switch_tool(ToolType.PEN))
@@ -197,6 +339,7 @@ class MainWindow(QMainWindow):
         self._pen_color = "#000000"
         self._pen_color_auto = True
         self._pen_width = 2.5
+        self._highlighter_width = 14.0
         self._pen_style = "solid"
         self._stroke_recognition_mode = "auto"
         self._pen_stabilization_strength = 0.35
@@ -212,7 +355,20 @@ class MainWindow(QMainWindow):
         self._full_redraw_enabled = False
         self._theme_mode = "auto"
         self._theme_is_dark = False
+        self._palette: dict = {}
         self._applying_style = False
+
+        # ── Daily notes ──────────────────────────────────────────────
+        settings = QSettings("Penultimate", "NoteTaking")
+        self._daily_pages_enabled = settings.value(
+            "daily_pages_enabled", True, type=bool
+        )
+        self._daily_schedule_start = int(
+            settings.value("daily_schedule_start", 8) or 8
+        )
+        self._daily_schedule_end = int(
+            settings.value("daily_schedule_end", 18) or 18
+        )
 
         # ── Autosave timer ───────────────────────────────────────────
         self._autosave_timer = QTimer(self)
@@ -222,8 +378,7 @@ class MainWindow(QMainWindow):
 
         # ── Initial state ────────────────────────────────────────────
         self._sidebar.load_notebook(self._notebook)
-        if not self._sidebar.select_first_page():
-            self._scene.clear_active_page()
+        self._load_initial_selection()
 
         self._apply_tool()
 
@@ -287,34 +442,409 @@ class MainWindow(QMainWindow):
         action.triggered.connect(callback)
         self.addAction(action)
 
+    def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
+        """Wrap an embedded tool in a page with a slim 'back to notes' header."""
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        header = QWidget()
+        header.setObjectName("embeddedToolHeader")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(10, 6, 10, 6)
+        hl.setSpacing(8)
+        back = QPushButton("←  Notes")
+        back.setObjectName("embeddedToolBack")
+        back.setCursor(Qt.CursorShape.PointingHandCursor)
+        back.clicked.connect(self._show_canvas)
+        hl.addWidget(back)
+        lbl = QLabel(title)
+        lbl.setObjectName("embeddedToolTitle")
+        hl.addWidget(lbl)
+        hl.addStretch()
+        lay.addWidget(header)
+        lay.addWidget(widget, 1)
+        return page
+
+    def _show_canvas(self) -> None:
+        self._center_stack.setCurrentWidget(self._view)
+
+    def _dismiss_settings_popup(self) -> None:
+        if self._settings_popup is not None:
+            self._settings_popup.hide()
+
     def _open_graph_view(self) -> None:
+        self._dismiss_settings_popup()
         if self._graph_window is None:
             from ..ui.graph_view import GraphWindow
 
-            self._graph_window = GraphWindow(parent=None)  # Top-level window
+            self._graph_window = GraphWindow()
             self._graph_window.request_navigation.connect(
                 self._on_graph_navigation_requested
             )
+            self._graph_view_page = self._make_tool_page(
+                self._graph_window, "Notebook Graph"
+            )
+            self._center_stack.addWidget(self._graph_view_page)
 
+        self._graph_window.set_theme(self._theme_is_dark, self._palette)
         self._graph_window.build_graph(self._notebook)
-        self._graph_window.show()
-        self._graph_window.raise_()
-        self._graph_window.activateWindow()
+        self._center_stack.setCurrentWidget(self._graph_view_page)
 
     def _on_graph_navigation_requested(self, section_uid: str, page_uid: str) -> None:
         self._sidebar.select_page(section_uid, page_uid)
-        # Bring main window to front if it was hidden behind graph
-        self.raise_()
-        self.activateWindow()
+        self._show_canvas()
+
+    def _open_graph_plotter(self) -> None:
+        self._dismiss_settings_popup()
+        if self._graph_plotter is None:
+            from ..ui.graph_plotter import GraphPlotterWindow
+
+            self._graph_plotter = GraphPlotterWindow()
+            self._graph_plotter.setMinimumSize(0, 0)  # don't constrain the main window
+            self._graph_plotter.insert_image_requested.connect(
+                self._on_plot_insert_requested
+            )
+            self._plotter_page = self._make_tool_page(
+                self._graph_plotter, "Graph Plotter"
+            )
+            self._center_stack.addWidget(self._plotter_page)
+
+        self._graph_plotter.set_theme(self._theme_is_dark, self._palette)
+        self._center_stack.setCurrentWidget(self._plotter_page)
+
+    def _on_plot_insert_requested(self, path: str) -> None:
+        import os
+
+        target = self._pick_insert_target_page()
+        if target is None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            return
+        try:
+            self._sidebar.select_page(*target)
+            if self._scene.current_page is None:
+                QMessageBox.information(self, "Insert Plot", "Could not open the selected page.")
+                return
+            self._insert_media_file("image", path)
+            self._show_canvas()
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _pick_insert_target_page(self) -> tuple[str, str] | None:
+        """Ask which page to insert into. Graph/plotter windows aren't pages,
+        so they never appear as targets."""
+        entries: list[tuple[str, str, str]] = []  # label, section_uid, page_uid
+        for section in self._notebook.sections:
+            for page in section.pages:
+                entries.append((f"{section.title} / {page.title}", section.uid, page.uid))
+
+        if not entries:
+            QMessageBox.information(
+                self, "Insert Plot", "Create a page first to insert the plot into."
+            )
+            return None
+
+        labels = [entry[0] for entry in entries]
+        current = self._scene.current_page
+        default_index = 0
+        if current is not None:
+            location = self._find_page_location(current.uid)
+            if location is not None:
+                for index, entry in enumerate(entries):
+                    if (entry[1], entry[2]) == location:
+                        default_index = index
+                        break
+
+        label, ok = QInputDialog.getItem(
+            self,
+            "Insert Plot",
+            "Insert into page:",
+            labels,
+            current=default_index,
+            editable=False,
+        )
+        if not ok:
+            return None
+        for entry in entries:
+            if entry[0] == label:
+                return (entry[1], entry[2])
+        return None
+
+    def _on_navigation_requested(self, nav_type: str, target: str) -> None:
+        """Handle navigation requests from the canvas (links/tags)."""
+        if nav_type == "page":
+            # Find page by title
+            for section in self._notebook.sections:
+                for page in section.pages:
+                    if page.title.strip() == target.strip():
+                        self._sidebar.select_page(section.uid, page.uid)
+                        return
+            # If not found, maybe show a "Create Page?" message or just ignore
+        elif nav_type == "tag":
+            # For tags, we might eventually filter the sidebar or open the graph view
+            # For now, let's just open the graph view (if not open) and highlight? 
+            # Or just ignore for now as filtering isn't implemented.
+            self._open_graph_view()
+
+    def _get_title_suggestions(self, prefix: str) -> list[str]:
+        """Return list of page titles starting with or containing prefix."""
+        prefix = prefix.lower()
+        titles = []
+        for section in self._notebook.sections:
+            for page in section.pages:
+                if prefix in page.title.lower():
+                    titles.append(page.title)
+        # Sort by relevance (starts with first, then contains)
+        titles.sort(key=lambda t: (not t.lower().startswith(prefix), t))
+        return titles[:10]
 
     def _on_sidebar_toggled(self) -> None:
-        self._sidebar.setVisible(not self._sidebar.isVisible())
+        is_visible = not self._sidebar.isVisible()
+        self._sidebar.setVisible(is_visible)
+        self._hover_strip.set_sidebar_visible(is_visible)
+
+    def _cycle_page(self, forward: bool) -> None:
+        if self._scene.is_text_editing_active():
+            return
+        self._sidebar.cycle_open_pages(forward)
+
+    def _close_active_tab(self) -> None:
+        if self._scene.is_text_editing_active():
+            return
+        self._sidebar.close_active_open_page()
+
+    def _open_today_daily_page(self) -> None:
+        if not self._daily_pages_enabled:
+            self._daily_pages_enabled = True
+        section = self._find_or_create_daily_section()
+        today = date.today().isoformat()
+        page = self._ensure_daily_page(section, today)
+        self._sidebar.refresh()
+        # The daily section is hidden from the sidebar, so load the page directly
+        # rather than via the (absent) tree item.
+        self._on_page_selected(section.uid, page.uid)
+
+    # ── Session tabs / daily notes ───────────────────────────────────
+
+    def _load_initial_selection(self) -> None:
+        """Restore open tabs, then open the daily note or the last active page."""
+        self._sidebar.restore_open_pages(self._load_persisted_open_pages())
+        if self._daily_pages_enabled and self._maybe_open_daily_page():
+            return
+        if not self._select_session_or_first():
+            self._scene.clear_active_page()
+            self._sync_settings_popup_from_state()
+
+    def _select_session_or_first(self) -> bool:
+        active = self._load_persisted_active_page()
+        if active is not None:
+            self._sidebar.select_page(*active)
+            if self._scene.current_page is not None:
+                return True
+        open_pages = self._sidebar.open_pages_state()
+        if open_pages:
+            self._sidebar.select_page(*open_pages[0])
+            if self._scene.current_page is not None:
+                return True
+        return self._sidebar.select_first_page()
+
+    def _session_key(self, suffix: str) -> str | None:
+        if not self.current_workspace_path:
+            return None
+        wp_hash = hashlib.md5(
+            str(self.current_workspace_path).encode("utf-8")
+        ).hexdigest()[:12]
+        return f"session/{wp_hash}/{suffix}"
+
+    def _persist_session(self) -> None:
+        settings = QSettings("Penultimate", "NoteTaking")
+        open_key = self._session_key("open_pages")
+        if open_key is not None:
+            tokens = [
+                f"{section_uid}|{page_uid}"
+                for section_uid, page_uid in self._sidebar.open_pages_state()
+            ]
+            settings.setValue(open_key, tokens)
+        active_key = self._session_key("active_page")
+        if active_key is not None:
+            page = self._scene.current_page
+            location = (
+                self._find_page_location(page.uid) if page is not None else None
+            )
+            settings.setValue(
+                active_key, f"{location[0]}|{location[1]}" if location else ""
+            )
+
+    def _load_persisted_open_pages(self) -> list[tuple[str, str]]:
+        open_key = self._session_key("open_pages")
+        if open_key is None:
+            return []
+        raw = QSettings("Penultimate", "NoteTaking").value(open_key, [])
+        if isinstance(raw, str):
+            raw = [raw] if raw else []
+        result: list[tuple[str, str]] = []
+        for token in raw or []:
+            if "|" not in token:
+                continue
+            section_uid, page_uid = token.split("|", 1)
+            if self._notebook.find_page(section_uid, page_uid) is not None:
+                result.append((section_uid, page_uid))
+        return result
+
+    def _load_persisted_active_page(self) -> tuple[str, str] | None:
+        active_key = self._session_key("active_page")
+        if active_key is None:
+            return None
+        token = str(
+            QSettings("Penultimate", "NoteTaking").value(active_key, "") or ""
+        )
+        if "|" not in token:
+            return None
+        section_uid, page_uid = token.split("|", 1)
+        if self._notebook.find_page(section_uid, page_uid) is not None:
+            return (section_uid, page_uid)
+        return None
+
+    def _maybe_open_daily_page(self) -> bool:
+        """Open today's daily note on every startup. Returns True if shown."""
+        today = date.today().isoformat()
+        section = self._find_or_create_daily_section()
+        page = self._ensure_daily_page(section, today)
+        self._sidebar.refresh()
+        self._on_page_selected(section.uid, page.uid)
+        return self._scene.current_page is not None
+
+    def _find_or_create_daily_section(self) -> Section:
+        for section in self._notebook.sections:
+            if section.title == "Daily":
+                if not section.hidden:
+                    # Migrate the legacy visible "Daily" section to storage-only.
+                    section.hidden = True
+                    if self.current_workspace_path:
+                        save_workspace_metadata_checkpoint(
+                            self.current_workspace_path, self._notebook
+                        )
+                return section
+        section = Section(title="Daily", hidden=True)
+        self._notebook.add_section(section)
+        if self.current_workspace_path:
+            save_workspace_metadata_checkpoint(
+                self.current_workspace_path, self._notebook
+            )
+        return section
+
+    def _ensure_daily_page(self, section: Section, today_iso: str) -> Page:
+        for page in section.pages:
+            if page.title == today_iso:
+                if not page.is_loaded and self.current_workspace_path:
+                    page.load_content(self.current_workspace_path)
+                if self._migrate_daily_page(page, today_iso) and self.current_workspace_path:
+                    save_page(self.current_workspace_path, section.uid, page)
+                return page
+        page = Page(title=today_iso, background=BackgroundStyle.DOT_GRID)
+        page.text_boxes.append(self._daily_template_textbox(today_iso))
+        self._notebook.add_page(page, section_uid=section.uid)
+        if self.current_workspace_path:
+            save_page(self.current_workspace_path, section.uid, page)
+            save_workspace_metadata_checkpoint(
+                self.current_workspace_path, self._notebook
+            )
+        return page
+
+    def _migrate_daily_page(self, page: Page, today_iso: str) -> bool:
+        """Bring an un-annotated daily page in line with the current template
+        (blank-style background, heading-aligned text box). Returns True if the
+        page changed and should be re-saved. Never touches annotated pages."""
+        if page.strokes or page.media_items:
+            return False
+        changed = False
+        old_html = page.text_boxes[0].html if page.text_boxes else ""
+        if "Stundenplan" in (old_html or ""):
+            page.text_boxes = [self._daily_template_textbox(today_iso)]
+            changed = True
+        if page.background == BackgroundStyle.LINED:
+            page.background = BackgroundStyle.DOT_GRID
+            changed = True
+        # Re-align an unmoved template text box under the centred heading.
+        if len(page.text_boxes) == 1:
+            tb = page.text_boxes[0]
+            at_old_origin = abs(tb.x - 60.0) < 6.0 and abs(tb.y - _DAILY_TEXTBOX_Y) < 6.0
+            if at_old_origin and abs(tb.x - _DAILY_TEXTBOX_X) > 0.5:
+                tb.x = _DAILY_TEXTBOX_X
+                changed = True
+        return changed
+
+    def _daily_template_textbox(self, today_iso: str) -> TextBox:
+        return TextBox(
+            x=_DAILY_TEXTBOX_X, y=_DAILY_TEXTBOX_Y, width=660.0, height=720.0,
+            html=self._daily_template_html(
+                self._daily_schedule_start, self._daily_schedule_end
+            ),
+        )
+
+    def _daily_template_html(self, start_hour: int = 8, end_hour: int = 18) -> str:
+        slots = tuple(f"{h:02d}:00" for h in range(start_hour, end_hour + 1))
+        schedule_rows = "".join(
+            f"<tr>"
+            f"<td style='color:#aaaaaa;padding:5px 18px 5px 0;"
+            f"white-space:nowrap;font-size:90%'>{t}</td>"
+            f"<td style='padding:5px 0;min-width:360px;"
+            f"border-bottom:1px solid #e0ddd6'>&nbsp;</td>"
+            f"</tr>"
+            for t in slots
+        )
+        return (
+            "<p style='margin:0 0 6px 0'><b>Priorities</b></p>"
+            "<ol style='margin:0 0 20px 0;padding-left:20px'>"
+            "<li>&nbsp;</li><li>&nbsp;</li><li>&nbsp;</li>"
+            "</ol>"
+            "<p style='margin:0 0 6px 0'><b>Schedule</b></p>"
+            f"<table cellspacing='0' cellpadding='0'"
+            f" style='border-collapse:collapse;margin-bottom:20px'>"
+            f"{schedule_rows}</table>"
+            "<p style='margin:0 0 6px 0'><b>To-do</b></p>"
+            "<ul style='margin:0 0 20px 0;padding-left:20px'>"
+            "<li>&nbsp;</li><li>&nbsp;</li>"
+            "</ul>"
+            "<p style='margin:0 0 6px 0'><b>Notes</b></p>"
+            "<p style='margin:0'>&nbsp;</p>"
+        )
+
+    def _on_daily_pages_toggled(self, enabled: bool) -> None:
+        self._daily_pages_enabled = bool(enabled)
+        QSettings("Penultimate", "NoteTaking").setValue(
+            "daily_pages_enabled", self._daily_pages_enabled
+        )
+        if self._settings_popup is not None:
+            self._settings_popup.set_daily_pages_enabled(self._daily_pages_enabled)
+
+    def _on_daily_schedule_changed(self, start: int, end: int) -> None:
+        self._daily_schedule_start = max(0, min(start, 23))
+        self._daily_schedule_end = max(self._daily_schedule_start + 1, min(end, 23))
+        s = QSettings("Penultimate", "NoteTaking")
+        s.setValue("daily_schedule_start", self._daily_schedule_start)
+        s.setValue("daily_schedule_end", self._daily_schedule_end)
+
+    def closeEvent(self, event) -> None:
+        try:
+            self._persist_session()
+        except Exception:
+            pass
+        super().closeEvent(event)
 
     # ── Slots ────────────────────────────────────────────────────────
 
     def _on_tool_changed(self, ttype: ToolType) -> None:
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
+        self._sync_toolbar_width_for_tool(ttype)
         self._apply_tool()
 
     def _switch_tool(self, ttype: ToolType) -> None:
@@ -323,7 +853,14 @@ class MainWindow(QMainWindow):
             return
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
+        self._sync_toolbar_width_for_tool(ttype)
         self._apply_tool()
+
+    def _sync_toolbar_width_for_tool(self, ttype: ToolType) -> None:
+        if ttype == ToolType.HIGHLIGHTER:
+            self._toolbar.set_current_width(self._highlighter_width)
+        elif ttype in {ToolType.PEN, ToolType.ERASER, ToolType.SELECT, ToolType.TEXT}:
+            self._toolbar.set_current_width(self._pen_width)
 
     def _on_color_changed(self, color: str) -> None:
         self._pen_color = color
@@ -349,7 +886,10 @@ class MainWindow(QMainWindow):
         self._apply_tool()
 
     def _on_width_changed(self, width: float) -> None:
-        self._pen_width = width
+        if self._current_tool_type == ToolType.HIGHLIGHTER:
+            self._highlighter_width = width
+        else:
+            self._pen_width = width
         self._apply_tool()
 
     def _on_pen_style_changed(self, style: str) -> None:
@@ -401,15 +941,6 @@ class MainWindow(QMainWindow):
             self._ignore_touch_while_pen_active
         )
 
-    def _on_ruler_toggled(self, is_active: bool) -> None:
-        page = self._scene.current_page
-        if not page:
-            return
-        if is_active and page.ruler_style == RulerStyle.OFF:
-            self._on_ruler_style_changed(RulerStyle.FLAT)
-        elif not is_active and page.ruler_style != RulerStyle.OFF:
-            self._on_ruler_style_changed(RulerStyle.OFF)
-
     def _on_ruler_style_changed(self, style: RulerStyle) -> None:
         page = self._scene.current_page
         if page is None:
@@ -427,11 +958,7 @@ class MainWindow(QMainWindow):
 
         page.ruler_style = style
         self._notebook.touch()
-
-        if self._settings_popup is not None:
-            self._settings_popup.set_ruler_style(style)
-
-        self._toolbar.show_ruler_toggle(style != RulerStyle.OFF)
+        self._toolbar.set_ruler_style(style)
         self._scene.update()
 
     def _on_ruler_angle_changed(self, angle_deg: float) -> None:
@@ -442,8 +969,6 @@ class MainWindow(QMainWindow):
             return
         page.ruler_angle_deg = float(angle_deg)
         self._notebook.touch()
-        if self._settings_popup is not None:
-            self._settings_popup.set_ruler_angle(page.ruler_angle_deg)
         self._scene.update()
 
     def _on_ruler_center_changed(self) -> None:
@@ -474,7 +999,7 @@ class MainWindow(QMainWindow):
                 HighlighterTool(
                     self._scene,
                     self._pen_color,
-                    max(self._pen_width, 8.0),
+                    self._highlighter_width,
                     line_style=self._pen_style,
                     shape_recognition_mode=self._stroke_recognition_mode,
                     stabilization_strength=self._pen_stabilization_strength,
@@ -737,17 +1262,18 @@ class MainWindow(QMainWindow):
         editor = QTextEdit(dialog)
         editor.setReadOnly(True)
         editor.setPlainText(text)
+        pal = self._palette
         editor.setStyleSheet(
-            """
-            QTextEdit {
-                border: 1px solid #dbe3ed;
+            f"""
+            QTextEdit {{
+                border: 1px solid {pal["group_border"]};
                 border-radius: 10px;
-                background: #f8fafc;
-                color: #1f2937;
+                background: {pal["control"]};
+                color: {pal["text"]};
                 padding: 10px;
-                selection-background-color: #dbeafe;
-                selection-color: #1e3a8a;
-            }
+                selection-background-color: {pal["selection"]};
+                selection-color: {pal["text"]};
+            }}
             """
         )
         layout.addWidget(editor)
@@ -817,6 +1343,7 @@ class MainWindow(QMainWindow):
         popup.open_notebook_requested.connect(self._on_open_notebook)
         popup.save_notebook_requested.connect(self._save)
         popup.save_as_notebook_requested.connect(self._save_as)
+        popup.export_pdf_requested.connect(self._export_pdf)
         popup.autosave_interval_changed.connect(self._set_autosave_interval)
         popup.antialiasing_toggled.connect(self._on_antialiasing_toggled)
         popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
@@ -835,8 +1362,6 @@ class MainWindow(QMainWindow):
         popup.ignore_touch_while_pen_active_toggled.connect(
             self._on_ignore_touch_while_pen_active_toggled
         )
-        popup.ruler_style_changed.connect(self._on_ruler_style_changed)
-        popup.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         popup.zoom_out_requested.connect(
             lambda: self._view.zoom_to(self._view.zoom_level / 1.2)
         )
@@ -845,7 +1370,11 @@ class MainWindow(QMainWindow):
             lambda: self._view.zoom_to(self._view.zoom_level * 1.2)
         )
         popup.theme_mode_changed.connect(self._on_theme_mode_changed)
+        popup.graph_plotter_requested.connect(self._open_graph_plotter)
+        popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
+        popup.daily_schedule_changed.connect(self._on_daily_schedule_changed)
         self._settings_popup = popup
+        popup.update_theme(self._palette, self._theme_is_dark)
         return popup
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
@@ -903,9 +1432,14 @@ class MainWindow(QMainWindow):
             else:
                 self._view.zoom_to(1.0)
             self._sync_background_controls_from_current_page()
+            self._toolbar.set_ruler_style(page.ruler_style)
             self._sync_settings_popup_from_state()
+            self._persist_session()
 
     def _on_no_page_selected(self) -> None:
+        if self._daily_pages_enabled:
+            self._open_today_daily_page()
+            return
         self._scene.clear_active_page()
         self._sync_settings_popup_from_state()
 
@@ -983,6 +1517,35 @@ class MainWindow(QMainWindow):
             save_page(self.current_workspace_path, section_uid, new_page)
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, new_page.uid)
+
+    def _on_remove_last_sheet_requested(self) -> None:
+        page = self._scene.current_page
+        if page is None or page.size_px is None:
+            return
+        sheet_count = getattr(page, "sheet_count", 1)
+        if sheet_count <= 1:
+            return
+        page.sheet_count = sheet_count - 1
+        self._notebook.touch()
+        if self.current_workspace_path:
+            section_uid = next(
+                (s.uid for s in self._notebook.sections if any(p.uid == page.uid for p in s.pages)),
+                None,
+            )
+            if section_uid:
+                save_page(self.current_workspace_path, section_uid, page)
+        self._scene.recalculate_scene_rect()
+        self._scene.update()
+
+    def _on_delete_current_page_from_canvas(self) -> None:
+        page = self._scene.current_page
+        if page is None:
+            return
+        for section in self._notebook.sections:
+            for candidate in section.pages:
+                if candidate.uid == page.uid:
+                    self._on_delete_page_requested(section.uid, page.uid)
+                    return
 
     def _find_page_location(self, page_uid: str) -> tuple[str, str] | None:
         for section in self._notebook.sections:
@@ -1189,6 +1752,25 @@ class MainWindow(QMainWindow):
 
         self._sidebar.select_page(*moved_location)
 
+    def _on_export_page_requested(self, section_uid: str, page_uid: str) -> None:
+        page = self._notebook.find_page(section_uid, page_uid)
+        if page is None:
+            return
+        filename = self._safe_export_filename(page.title)
+        self._export_pages_to_pdf([page], filename, "Export Page as PDF")
+
+    def _on_export_section_requested(self, section_uid: str) -> None:
+        section = self._notebook.find_section(section_uid)
+        if section is None:
+            return
+        if not section.pages:
+            QMessageBox.information(
+                self, "Export Section as PDF", "This section has no pages to export."
+            )
+            return
+        filename = self._safe_export_filename(section.title)
+        self._export_pages_to_pdf(section.pages, filename, "Export Section as PDF")
+
     def _on_page_renamed(self, section_uid: str, page_uid: str, new_title: str) -> None:
         page = self._notebook.find_page(section_uid, page_uid)
         if page:
@@ -1311,6 +1893,157 @@ class MainWindow(QMainWindow):
             settings.setValue("last_workspace_path", path)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
 
+    def _export_pdf(self) -> None:
+        self._scene.sync_text_items_to_model()
+
+        pages = [page for section in self._notebook.sections for page in section.pages]
+        if not pages:
+            QMessageBox.information(self, "Export PDF", "There are no pages to export.")
+            return
+
+        default_name = self._safe_export_filename(self._notebook.title)
+        self._export_pages_to_pdf(pages, default_name, "Export PDF")
+
+    def _export_pages_to_pdf(
+        self, pages: list[Page], default_name: str, dialog_title: str
+    ) -> None:
+        if not pages:
+            QMessageBox.information(self, dialog_title, "There are no pages to export.")
+            return
+
+        default_path = Path(self._notebook_dialog_dir(ensure_notebooks_dir=False))
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            dialog_title,
+            str(default_path / f"{default_name}.pdf"),
+            "PDF Files (*.pdf)",
+        )
+        if not path:
+            return
+
+        output_path = Path(path)
+        if output_path.suffix.lower() != ".pdf":
+            output_path = output_path.with_suffix(".pdf")
+
+        try:
+            self._write_pages_pdf(output_path, pages)
+        except Exception as exc:
+            QMessageBox.warning(self, dialog_title, f"Failed to export PDF:\n{exc}")
+            return
+
+        QMessageBox.information(self, dialog_title, f"Exported PDF:\n{output_path}")
+
+    @staticmethod
+    def _safe_export_filename(title: str) -> str:
+        cleaned = "".join(
+            char if char.isalnum() or char in {" ", "-", "_"} else "_"
+            for char in title.strip()
+        ).strip()
+        return cleaned or "notebook"
+
+    def _write_notebook_pdf(self, output_path: Path) -> None:
+        pages = [page for section in self._notebook.sections for page in section.pages]
+        self._write_pages_pdf(output_path, pages)
+
+    def _write_pages_pdf(self, output_path: Path, pages: list[Page]) -> None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        export_scene = CanvasScene()
+        export_scene.set_theme_mode(dark=self._theme_is_dark)
+        export_scene._suppress_interactive_foreground = True
+
+        writer = QPdfWriter(str(output_path))
+        writer.setCreator("penultimate")
+        writer.setTitle(self._notebook.title)
+        writer.setResolution(96)
+
+        painter = QPainter()
+        started = False
+        try:
+            for page_index, page in enumerate(pages):
+                if not page.is_loaded and self.current_workspace_path:
+                    page.load_content(self.current_workspace_path)
+
+                export_scene.load_page(page)
+                export_rect = self._pdf_export_rect(export_scene, page)
+                self._apply_pdf_page_layout(writer, export_rect)
+
+                if not started:
+                    if not painter.begin(writer):
+                        raise RuntimeError("Could not initialize PDF painter.")
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(
+                        QPainter.RenderHint.SmoothPixmapTransform, True
+                    )
+                    started = True
+                elif not writer.newPage():
+                    raise RuntimeError(f"Could not create PDF page {page_index + 1}.")
+
+                target = QRectF(0.0, 0.0, export_rect.width(), export_rect.height())
+                export_scene.render(painter, target, export_rect)
+        finally:
+            if started:
+                painter.end()
+            export_scene.clear_active_page()
+
+    @staticmethod
+    def _apply_pdf_page_layout(writer: QPdfWriter, export_rect: QRectF) -> None:
+        px_to_pt = 72.0 / 96.0
+        size_pt = QSizeF(
+            max(1.0, export_rect.width() * px_to_pt),
+            max(1.0, export_rect.height() * px_to_pt),
+        )
+        page_size = QPageSize(size_pt, QPageSize.Unit.Point, "penultimate-export")
+        layout = QPageLayout(
+            page_size,
+            QPageLayout.Orientation.Portrait,
+            QMarginsF(0.0, 0.0, 0.0, 0.0),
+            QPageLayout.Unit.Point,
+        )
+        writer.setPageLayout(layout)
+
+    @staticmethod
+    def _pdf_export_rect(scene: CanvasScene, page: Page) -> QRectF:
+        fixed_size = page.size_px
+        if fixed_size is not None:
+            return QRectF(0.0, 0.0, float(fixed_size[0]), float(fixed_size[1]))
+
+        fallback_w_mm, fallback_h_mm = PAGE_SIZES_MM[PageLayout.A4]
+        fallback = QRectF(
+            0.0,
+            0.0,
+            fallback_w_mm * MM_TO_PX,
+            fallback_h_mm * MM_TO_PX,
+        )
+        content = scene.itemsBoundingRect()
+        if content.isNull() or content.isEmpty():
+            content = fallback
+
+        padding = 48.0
+        rect = content.adjusted(-padding, -padding, padding, padding)
+
+        if page.layout == PageLayout.SEMI_INFINITE:
+            rect = rect.united(fallback)
+            return QRectF(
+                0.0,
+                0.0,
+                max(fallback.width(), rect.right()),
+                max(fallback.height(), rect.bottom()),
+            )
+
+        template_size = page.layout_template_size_px
+        if template_size is not None and page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            width = float(template_size[0])
+            height = max(float(template_size[1]), rect.bottom() - min(0.0, rect.top()))
+            return QRectF(0.0, min(0.0, rect.top()), width, height)
+
+        if rect.width() < fallback.width() or rect.height() < fallback.height():
+            rect = rect.united(fallback)
+        return rect
+
     def _on_open_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self,
@@ -1345,9 +2078,7 @@ class MainWindow(QMainWindow):
             settings.setValue("last_workspace_path", path)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
             self._sidebar.load_notebook(self._notebook)
-            if not self._sidebar.select_first_page():
-                self._scene.clear_active_page()
-                self._sync_settings_popup_from_state()
+            self._load_initial_selection()
 
     def _on_import_legacy(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1368,18 +2099,14 @@ class MainWindow(QMainWindow):
             if self.current_workspace_path:
                 save_workspace(self.current_workspace_path, self._notebook)
             self._sidebar.load_notebook(self._notebook)
-            if not self._sidebar.select_first_page():
-                self._scene.clear_active_page()
-                self._sync_settings_popup_from_state()
+            self._load_initial_selection()
 
     def _new_notebook(self) -> None:
         self._notebook = self._create_default_notebook("New Notebook")
         self.current_workspace_path = None
         self.setWindowTitle("penultimate")
         self._sidebar.load_notebook(self._notebook)
-        if not self._sidebar.select_first_page():
-            self._scene.clear_active_page()
-            self._sync_settings_popup_from_state()
+        self._load_initial_selection()
 
     def _autosave(self) -> None:
         """Silent autosave of the current page to the workspace."""
@@ -1418,60 +2145,63 @@ class MainWindow(QMainWindow):
             self._toolbar.set_tool_icon_theme(dark)
             if dark:
                 palette = {
-                    "window": "#0b1220",
-                    "toolbar": "#0f172a",
-                    "group": "#182235",
-                    "group_border": "#2e3d57",
-                    "control": "#1a263a",
-                    "control_border": "#4d607f",
-                    "text": "#eef4ff",
-                    "muted_text": "#d7e3fb",
-                    "tree": "#1a263a",
-                    "tree_border": "#2e3d57",
-                    "tree_text": "#e5f0ff",
-                    "tree_selected_bg": "#2563eb",
-                    "tree_selected_text": "#ffffff",
-                    "hover": "#25314a",
-                    "checked": "#2563eb",
-                    "checked_border": "#93c5fd",
-                    "checked_text": "#ffffff",
-                    "chip": "#22314a",
-                    "chip_checked_text": "#ffffff",
-                    "slider": "#3a4b69",
-                    "slider_handle": "#93c5fd",
-                    "selection": "#1e3a8a",
-                    "combo_popup_bg": "#132039",
-                    "combo_popup_hover": "#1d3358",
-                    "combo_popup_selected": "#2563eb",
-                    "combo_arrow": "#c9dcff",
-                    "settings_bg": "#1a263a",
+                    "window": "#1f1e1d",
+                    "toolbar": "#262624",
+                    "group": "#2f2f2d",
+                    "group_border": "#3e3e38",
+                    "control": "#30302e",
+                    "control_border": "#52514a",
+                    "text": "#e8e5dc",
+                    "muted_text": "#b7b5a9",
+                    "tree": "#262624",
+                    "tree_border": "#3e3e38",
+                    "tree_text": "#e8e5dc",
+                    "tree_selected_bg": "#3a302b",
+                    "tree_selected_text": "#f0b79c",
+                    "hover": "#383836",
+                    "checked": "#3a302b",
+                    "checked_border": "#d97757",
+                    "checked_text": "#f0b79c",
+                    "chip": "#30302e",
+                    "chip_checked_text": "#f0b79c",
+                    "slider": "#3e3e38",
+                    "slider_handle": "#d97757",
+                    "selection": "#4a3a30",
+                    "combo_popup_bg": "#30302e",
+                    "combo_popup_hover": "#383836",
+                    "combo_popup_selected": "#3a302b",
+                    "combo_arrow": "#b7b5a9",
+                    "settings_bg": "#262624",
                 }
             else:
                 palette = {
-                    "window": "#f4f6f8",
-                    "toolbar": "#f8fafc",
-                    "group": "#ffffff",
-                    "group_border": "#dbe3ed",
-                    "control": "#ffffff",
-                    "control_border": "#d5dbe3",
-                    "text": "#1f2937",
-                    "muted_text": "#334155",
-                    "tree": "#ffffff",
-                    "tree_border": "#e3e8ef",
-                    "hover": "#eef4ff",
-                    "checked": "#dbeafe",
-                    "checked_border": "#2563eb",
-                    "checked_text": "#1e3a8a",
-                    "chip": "#f8fafc",
-                    "chip_checked_text": "#0f4bb8",
-                    "slider": "#cfd8e3",
-                    "slider_handle": "#3b82f6",
-                    "selection": "#dcecff",
-                    "combo_popup_bg": "#ffffff",
-                    "combo_popup_hover": "#eff6ff",
-                    "combo_popup_selected": "#dbeafe",
-                    "combo_arrow": "#1d4ed8",
-                    "settings_bg": "#ffffff",
+                    "window": "#ece9df",
+                    "toolbar": "#f5f4ee",
+                    "group": "#faf9f5",
+                    "group_border": "#dad9d4",
+                    "control": "#fdfcf8",
+                    "control_border": "#cbc9bf",
+                    "text": "#3d3929",
+                    "muted_text": "#83827d",
+                    "tree": "#fdfcf8",
+                    "tree_border": "#e3e1d8",
+                    "tree_text": "#3d3929",
+                    "tree_selected_bg": "#f5ddd0",
+                    "tree_selected_text": "#9a4a2c",
+                    "hover": "#eae6db",
+                    "checked": "#f5ddd0",
+                    "checked_border": "#c96442",
+                    "checked_text": "#9a4a2c",
+                    "chip": "#f1eee4",
+                    "chip_checked_text": "#9a4a2c",
+                    "slider": "#dad9d4",
+                    "slider_handle": "#c96442",
+                    "selection": "#f5ddd0",
+                    "combo_popup_bg": "#fdfcf8",
+                    "combo_popup_hover": "#f1ede2",
+                    "combo_popup_selected": "#f5ddd0",
+                    "combo_arrow": "#83827d",
+                    "settings_bg": "#faf9f5",
                 }
 
             self._toolbar.set_background_combo_arrow_color(palette["combo_arrow"])
@@ -1482,7 +2212,17 @@ class MainWindow(QMainWindow):
                 hover=palette["combo_popup_hover"],
                 selected=palette["combo_popup_selected"],
             )
+            self._palette = palette
             self._scene.set_theme_mode(dark=dark)
+
+            if self._settings_popup is not None:
+                self._settings_popup.update_theme(palette, dark)
+
+            if self._graph_window is not None:
+                self._graph_window.set_theme(dark, palette)
+
+            if self._graph_plotter is not None:
+                self._graph_plotter.set_theme(dark, palette)
 
             if self._pen_color_auto and theme_changed:
                 self._pen_color = self._default_pen_color(dark)
@@ -1565,6 +2305,11 @@ class MainWindow(QMainWindow):
                 border: none;
                 background: none;
                 margin-right: 1px;
+            }}
+            #topToolbar QToolButton[hasDropMenu="true"]::menu-indicator {{
+                image: none;
+                width: 0px;
+                height: 0px;
             }}
             #topToolbar QToolButton[hasDropMenu="true"]::menu-arrow {{
                 image: none;
@@ -1655,6 +2400,29 @@ class MainWindow(QMainWindow):
                 outline: none;
             }}
             #topToolbar QPushButton:hover {{ background: {palette["hover"]}; }}
+            #embeddedToolHeader {{
+                background: {palette["toolbar"]};
+                border-bottom: 1px solid {palette["group_border"]};
+            }}
+            #embeddedToolBack {{
+                border: 1px solid {palette["control_border"]};
+                border-radius: 13px;
+                background: {palette["control"]};
+                color: {palette["text"]};
+                padding: 4px 14px;
+                font-size: 13px;
+                outline: none;
+            }}
+            #embeddedToolBack:hover {{
+                background: {palette["hover"]};
+                border-color: {palette["checked_border"]};
+            }}
+            #embeddedToolTitle {{
+                color: {palette["muted_text"]};
+                font-size: 13px;
+                font-weight: 600;
+                letter-spacing: 0.3px;
+            }}
             QLabel {{ color: {palette["text"]}; }}
             #sidebarRoot {{
                 background: {palette["toolbar"]};
@@ -1670,6 +2438,54 @@ class MainWindow(QMainWindow):
                 font-size: 13px;
                 font-weight: 600;
                 letter-spacing: 0.3px;
+            }}
+            #sidebarTab {{
+                border: 1px solid {palette["control_border"]};
+                border-radius: 9px;
+                background: {palette["control"]};
+                color: {palette["muted_text"]};
+                padding: 5px 8px;
+                font-size: 12px;
+                font-weight: 600;
+                outline: none;
+            }}
+            #sidebarTab:hover {{ background: {palette["hover"]}; }}
+            #sidebarTab:checked {{
+                background: {palette["checked"]};
+                border-color: {palette["checked_border"]};
+                color: {palette["checked_text"]};
+            }}
+            QListWidget#openPagesList {{
+                border: 1px solid {palette["tree_border"]};
+                border-radius: 14px;
+                background: {palette["tree"]};
+                padding: 6px;
+                outline: none;
+            }}
+            QListWidget#openPagesList::item {{
+                border-radius: 8px;
+                margin: 2px 0;
+                padding: 0px;
+            }}
+            QListWidget#openPagesList::item:selected {{
+                background: {palette.get("tree_selected_bg", palette["selection"])};
+            }}
+            #openTabLabel {{
+                color: {palette.get("tree_text", palette["text"])};
+                font-size: 13px;
+                background: transparent;
+            }}
+            #openTabClose {{
+                border: none;
+                border-radius: 9px;
+                background: transparent;
+                color: {palette["muted_text"]};
+                font-size: 11px;
+                padding: 0px;
+            }}
+            #openTabClose:hover {{
+                background: {palette["hover"]};
+                color: {palette["text"]};
             }}
             QTreeWidget {{
                 border: 1px solid {palette["tree_border"]};
@@ -1886,13 +2702,13 @@ class MainWindow(QMainWindow):
         popup.set_pen_stabilization(self._pen_stabilization_strength)
         popup.set_pressure_smoothing(self._pressure_smoothing_strength)
         popup.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
+        popup.set_daily_pages_enabled(self._daily_pages_enabled)
+        popup.set_daily_schedule(self._daily_schedule_start, self._daily_schedule_end)
 
         page = self._scene.current_page
         if page is None:
             return
         popup.set_page_layout(page.layout)
-        popup.set_ruler_style(page.ruler_style)
-        popup.set_ruler_angle(page.ruler_angle_deg)
         self._sync_background_controls_from_current_page()
 
     def _sync_background_controls_from_current_page(self) -> None:

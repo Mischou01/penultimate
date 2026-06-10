@@ -8,24 +8,37 @@ import time
 
 from typing import Any, cast
 
-from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF
+from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QKeyEvent,
     QPainter,
     QPen,
+    QTextBlockFormat,
+    QTextFormat,
     QTextOption,
     QTextCursor,
     QTextCharFormat,
+    QSyntaxHighlighter,
 )
 from PyQt6.QtGui import QTextDocument, QContextMenuEvent
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QWidget, QMenu
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QFrame
 
 from ..model.text_box import TextBox
+from .markdown_autoformat import (
+    HEADING_SCALE,
+    detect_block_trigger,
+    detect_inline_emphasis,
+    is_horizontal_rule,
+)
 from .spell_checker import MultiLanguageSpellChecker
 
 
 class TextBoxItem(QGraphicsTextItem):
+    # Marks a block formatted as a markdown blockquote so Enter can exit it.
+    _QUOTE_PROPERTY = QTextFormat.Property.UserProperty + 7
+
     @staticmethod
     def _list_trigger_prefix_length(text: str) -> tuple[str, int] | None:
         if text in {"-", "*"}:
@@ -89,21 +102,24 @@ class TextBoxItem(QGraphicsTextItem):
 
     def __init__(self, text_box: TextBox, parent: QGraphicsItem | None = None):
         super().__init__(parent)
+        self.setAcceptHoverEvents(True)
+        self._table_btn_hovered = False
+        self._table_btn_pressed = False
         self.text_box = text_box
         self._sync_in_progress = False
         self._last_tab_keypress_monotonic = 0.0
         self._spell_highlighter: MultiLanguageSpellChecker | None = None
-        cleaned_html = re.sub(
-            r"color\s*:\s*(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))\s*;?", "", text_box.html
-        )
-        self._auto_text_color = "color:" not in cleaned_html.lower()
+        self._auto_text_color = "color:" not in text_box.html.lower()
         self._latex_capture_start_pos: int | None = None
-        self.setHtml(cleaned_html)
+        self.setHtml(text_box.html)
         self.setPos(text_box.x, text_box.y)
         self.setRotation(text_box.rotation)
         self.setTextWidth(text_box.width)
         self.setTabChangesFocus(False)
         doc = cast(QTextDocument, self.document())
+        # Drop the default 4px margin so the caret/text render at the item's
+        # top-left (i.e. exactly where the user clicked), not inset from it.
+        doc.setDocumentMargin(0)
         doc.setDefaultTextOption(
             QTextOption(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         )
@@ -112,11 +128,27 @@ class TextBoxItem(QGraphicsTextItem):
         # Initialize spell checker (disabled by default)
         self._spell_highlighter = MultiLanguageSpellChecker(doc, language="en")
         self._spell_highlighter.disable()
+        
+        self._completer_popup: QListWidget | None = None
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+
+    def _get_link_or_tag_at_pos(self, pos: int) -> tuple[str, str] | None:
+        if pos < 0:
+            return None
+        plain_text = self.toPlainText()
+        for match in re.finditer(r'\[\[(.*?)\]\]', plain_text):
+            if match.start() <= pos < match.end():
+                if not match.group(1).strip():
+                    continue
+                return ("page", match.group(1))
+        for match in re.finditer(r'#(\w+)', plain_text):
+            if match.start() <= pos < match.end():
+                return ("tag", match.group(1))
+        return None
 
     def apply_theme_text_color(
         self, color: str, *, update_existing_if_auto: bool = True
@@ -125,6 +157,39 @@ class TextBoxItem(QGraphicsTextItem):
         if not qcolor.isValid():
             return
         self.setDefaultTextColor(qcolor)
+
+    def set_theme_mode(self, dark: bool) -> None:
+        """Update highlighter and completer colors for the current theme."""
+        if self._spell_highlighter is not None:
+            self._spell_highlighter.set_theme_mode(dark)
+        
+        if self._completer_popup is not None:
+            bg = "#262624" if dark else "#fdfcf8"
+            border = "#3e3e38" if dark else "#dad9d4"
+            text = "#e8e5dc" if dark else "#3d3929"
+            hover = "#383836" if dark else "#f1ede2"
+            
+            self._completer_popup.setStyleSheet(f"""
+                QListWidget {{
+                    background-color: {bg};
+                    border: 1px solid {border};
+                    border-radius: 8px;
+                    color: {text};
+                    outline: none;
+                }}
+                QListWidget::item {{
+                    padding: 8px 12px;
+                    border-radius: 6px;
+                    margin: 2px 4px;
+                }}
+                QListWidget::item:hover {{
+                    background-color: {hover};
+                }}
+                QListWidget::item:selected {{
+                    background-color: #c96442;
+                    color: #fffaf6;
+                }}
+            """)
 
     def mark_text_color_custom(self) -> None:
         self._auto_text_color = False
@@ -152,6 +217,7 @@ class TextBoxItem(QGraphicsTextItem):
         )
 
     def focusOutEvent(self, event) -> None:
+        self._hide_completer()
         if event.reason() == Qt.FocusReason.ActiveWindowFocusReason:
             super().focusOutEvent(event)
             return
@@ -213,6 +279,176 @@ class TextBoxItem(QGraphicsTextItem):
         if changed:
             self.sync_to_model()
         return changed
+
+    # ── Markdown autoformat ──────────────────────────────────────────
+    def _base_point_size(self, cursor: QTextCursor) -> float:
+        size = cursor.charFormat().fontPointSize()
+        if size <= 0:
+            size = cast(QTextDocument, self.document()).defaultFont().pointSizeF()
+        return size if size > 0 else 12.0
+
+    @staticmethod
+    def _inline_formats(kind: str, body_family: str) -> tuple[QTextCharFormat, QTextCharFormat]:
+        """Return (apply, off) char formats for an inline emphasis *kind*.
+
+        ``off`` is merged at the cursor afterwards so continued typing is plain.
+        """
+        apply_fmt = QTextCharFormat()
+        off_fmt = QTextCharFormat()
+        if kind == "bold":
+            apply_fmt.setFontWeight(700)
+            off_fmt.setFontWeight(400)
+        elif kind == "italic":
+            apply_fmt.setFontItalic(True)
+            off_fmt.setFontItalic(False)
+        elif kind == "strikethrough":
+            apply_fmt.setFontStrikeOut(True)
+            off_fmt.setFontStrikeOut(False)
+        elif kind == "code":
+            apply_fmt.setFontFamilies(["monospace"])
+            apply_fmt.setFontFixedPitch(True)
+            apply_fmt.setBackground(QColor(135, 131, 120, 40))
+            off_fmt.setFontFamilies([body_family])
+            off_fmt.setFontFixedPitch(False)
+            off_fmt.setBackground(QBrush(Qt.BrushStyle.NoBrush))
+        return apply_fmt, off_fmt
+
+    def _apply_inline_markdown(self, typed_text: str) -> bool:
+        if self._latex_capture_start_pos is not None:
+            return False
+        if typed_text not in ("*", "_", "`", "~"):
+            return False
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        block = cursor.block()
+        base_pos = block.position()
+        text = block.text()[: cursor.position() - base_pos]
+        match = detect_inline_emphasis(text)
+        if match is None:
+            return False
+
+        open_doc = base_pos + match.start
+        inner_start_doc = base_pos + match.inner_start
+        inner_end_doc = base_pos + match.inner_end
+        close_end_doc = inner_end_doc + match.marker_len
+        inner_len = match.inner_end - match.inner_start
+        body_family = cast(QTextDocument, self.document()).defaultFont().family()
+        apply_fmt, off_fmt = self._inline_formats(match.kind, body_family)
+
+        cursor.beginEditBlock()
+        # Delete trailing markers first so the leading offsets stay valid.
+        cursor.setPosition(inner_end_doc)
+        cursor.setPosition(close_end_doc, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
+        cursor.setPosition(open_doc)
+        cursor.setPosition(inner_start_doc, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
+        cursor.setPosition(open_doc)
+        cursor.setPosition(open_doc + inner_len, QTextCursor.MoveMode.KeepAnchor)
+        cursor.mergeCharFormat(apply_fmt)
+        cursor.setPosition(open_doc + inner_len)
+        cursor.mergeCharFormat(off_fmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+        return True
+
+    def _handle_block_markdown_space(self) -> bool:
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        kind = detect_block_trigger(cursor.block().text())
+        if kind is None:
+            return False
+        if kind == "quote":
+            self._apply_quote_block()
+        else:
+            self._apply_heading_block({"h1": 1, "h2": 2, "h3": 3}[kind])
+        return True
+
+    def _strip_block_prefix(self, cursor: QTextCursor) -> None:
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        cursor.movePosition(
+            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+        )
+        cursor.removeSelectedText()
+
+    def _apply_heading_block(self, level: int) -> None:
+        cursor = self.textCursor()
+        base = self._base_point_size(cursor)
+        cursor.beginEditBlock()
+        self._strip_block_prefix(cursor)
+        bfmt = QTextBlockFormat(cursor.blockFormat())
+        bfmt.setHeadingLevel(level)
+        cursor.setBlockFormat(bfmt)
+        cfmt = QTextCharFormat()
+        cfmt.setFontWeight(700)
+        cfmt.setFontPointSize(base * HEADING_SCALE[level])
+        cursor.mergeBlockCharFormat(cfmt)
+        cursor.mergeCharFormat(cfmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+
+    def _apply_quote_block(self) -> None:
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        self._strip_block_prefix(cursor)
+        bfmt = QTextBlockFormat(cursor.blockFormat())
+        bfmt.setLeftMargin(18.0)
+        bfmt.setProperty(self._QUOTE_PROPERTY, True)
+        cursor.setBlockFormat(bfmt)
+        cfmt = QTextCharFormat()
+        cfmt.setFontItalic(True)
+        cursor.mergeBlockCharFormat(cfmt)
+        cursor.mergeCharFormat(cfmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+
+    def _handle_return_markdown(self) -> bool:
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        block = cursor.block()
+        block_text = block.text()
+        at_end = cursor.position() == block.position() + len(block_text)
+        if is_horizontal_rule(block_text) and at_end:
+            self._insert_horizontal_rule()
+            return True
+        bfmt = block.blockFormat()
+        is_heading = bfmt.headingLevel() != 0
+        # The custom quote property is not preserved by toHtml()/setHtml(), but
+        # the left margin is, so fall back to it for reloaded documents. Nothing
+        # else in the app sets a block left margin (indentation uses indent()).
+        is_quote = bool(bfmt.property(self._QUOTE_PROPERTY)) or bfmt.leftMargin() > 0
+        if (is_heading or is_quote) and at_end:
+            self._exit_block_format()
+            return True
+        return False
+
+    def _exit_block_format(self) -> None:
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
+        cursor.setCharFormat(QTextCharFormat())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+
+    def _insert_horizontal_rule(self) -> None:
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        self._strip_block_prefix(cursor)
+        cursor.setBlockFormat(QTextBlockFormat())
+        cursor.setBlockCharFormat(QTextCharFormat())
+        cursor.insertHtml("<hr/>")
+        cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
+        cursor.setCharFormat(QTextCharFormat())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
 
     def _start_latex_capture_at(self, start_pos: int) -> None:
         self._latex_capture_start_pos = max(0, start_pos)
@@ -319,6 +555,29 @@ class TextBoxItem(QGraphicsTextItem):
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
             return
+
+        if self._completer_popup and self._completer_popup.isVisible():
+            if event.key() == Qt.Key.Key_Up:
+                row = self._completer_popup.currentRow()
+                self._completer_popup.setCurrentRow(max(0, row - 1))
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_Down:
+                row = self._completer_popup.currentRow()
+                self._completer_popup.setCurrentRow(min(self._completer_popup.count() - 1, row + 1))
+                event.accept()
+                return
+            if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                current = self._completer_popup.currentItem()
+                if current:
+                    self._on_completer_item_clicked(current)
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_Escape:
+                self._hide_completer()
+                event.accept()
+                return
+
         if event.key() == Qt.Key.Key_Escape:
             if self._cancel_latex_capture():
                 event.accept()
@@ -359,6 +618,14 @@ class TextBoxItem(QGraphicsTextItem):
             and self._active_latex_capture_range() is not None
         ):
             if self._commit_active_latex_capture():
+                event.accept()
+                return
+        if (
+            event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self._active_latex_capture_range() is None
+        ):
+            if self._handle_return_markdown():
                 event.accept()
                 return
         shortcut_action = self.shortcut_action_for_event(event)
@@ -402,6 +669,9 @@ class TextBoxItem(QGraphicsTextItem):
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
         ):
             if self._handle_auto_list_trigger_space():
+                event.accept()
+                return
+            if self._handle_block_markdown_space():
                 event.accept()
                 return
         if (
@@ -449,58 +719,256 @@ class TextBoxItem(QGraphicsTextItem):
             return
         super().keyPressEvent(event)
         self._active_latex_capture_range()
+        self._apply_inline_markdown(event.text())
+        self._check_for_completer()
+
+    def _check_for_completer(self) -> None:
+        if not self.is_editing():
+            return
+        
+        cursor = self.textCursor()
+        pos = cursor.position()
+        text = self.toPlainText()
+        
+        # Look for [[ part
+        prefix = text[:pos]
+        match = re.search(r'\[\[([^\]]*)$', prefix)
+        if match:
+            search_term = match.group(1)
+            self._show_completer(search_term)
+        else:
+            self._hide_completer()
+
+    def _show_completer(self, search_term: str) -> None:
+        scene_obj: Any = self.scene()
+        if not scene_obj:
+            return
+         
+        titles = []
+        if hasattr(scene_obj, "get_page_title_suggestions"):
+            titles = scene_obj.get_page_title_suggestions(search_term)
+         
+        if not titles:
+            self._hide_completer()
+            return
+             
+        if self._completer_popup is None:
+            self._completer_popup = QListWidget()
+            self._completer_popup.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+            self._completer_popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self._completer_popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self._completer_popup.setFrameShape(QFrame.Shape.StyledPanel)
+            self._completer_popup.itemClicked.connect(self._on_completer_item_clicked)
+        
+        # Apply theme-appropriate styling
+        is_dark = False
+        if self._spell_highlighter is not None:
+            # Try to get theme from highlighter if available
+            is_dark = getattr(self._spell_highlighter, "_dark", False)
+        
+        # Use colors that work for both themes, will be overridden by set_theme_mode if needed
+        bg_color = "#262624"
+        border_color = "#3e3e38"
+        text_color = "#e8e5dc"
+        hover_color = "#383836"
+        selected_bg = "#c96442"
+        selected_text = "#fffaf6"
+        
+        self._completer_popup.setStyleSheet(f"""
+            QListWidget {{
+                background-color: {bg_color};
+                border: 1px solid {border_color};
+                border-radius: 8px;
+                color: {text_color};
+                outline: none;
+            }}
+            QListWidget::item {{
+                padding: 8px 12px;
+                border-radius: 6px;
+                margin: 2px 4px;
+            }}
+            QListWidget::item:hover {{
+                background-color: {hover_color};
+            }}
+            QListWidget::item:selected {{
+                background-color: {selected_bg};
+                color: {selected_text};
+            }}
+        """)
+
+        self._completer_popup.clear()
+        self._completer_popup.addItems(titles)
+        self._completer_popup.setCurrentRow(0)
+         
+        # Position the popup below the cursor using text layout geometry
+        cursor = self.textCursor()
+        block = cursor.block()
+        text_layout = block.layout()
+        pos_in_block = cursor.position() - block.position()
+
+        block_rect = self.document().documentLayout().blockBoundingRect(block)
+
+        x = 0.0
+        y = block_rect.bottom()
+        if text_layout:
+            line = text_layout.lineForTextPosition(pos_in_block)
+            if line.isValid():
+                x = text_layout.position().x() + line.cursorToX(pos_in_block)[0]
+                y = block_rect.top() + line.y() + line.height()
+
+        doc_point = QPointF(x, y)
+        scene_point = self.mapToScene(doc_point)
+        views = self.scene().views()
+        if views:
+            view = views[0]
+            screen_pos = view.mapToGlobal(view.mapFromScene(scene_point))
+
+            self._completer_popup.setFixedWidth(200)
+            popup_height = min(200, self._completer_popup.count() * 28 + 10)
+            self._completer_popup.setFixedHeight(popup_height)
+            self._completer_popup.move(screen_pos.x(), screen_pos.y() + 2)
+            self._completer_popup.show()
+
+    def _hide_completer(self) -> None:
+        if self._completer_popup:
+            self._completer_popup.hide()
+
+    def _on_completer_item_clicked(self, item) -> None:
+        title = item.text()
+        cursor = self.textCursor()
+        pos = cursor.position()
+        text = self.toPlainText()
+        
+        prefix = text[:pos]
+        match = re.search(r'\[\[([^\]]*)$', prefix)
+        if match:
+            start = match.start() + 2
+            cursor.setPosition(start)
+            cursor.setPosition(pos, QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(title + "]]")
+            self.setTextCursor(cursor)
+        
+        self._hide_completer()
+        self.setFocus()
+
+    def _get_table_dropdown_rect(self) -> QRectF | None:
+        if not self.is_editing():
+            return None
+        cursor = self.textCursor()
+        table = cursor.currentTable()
+        if table is None:
+            return None
+        doc_layout = self.document().documentLayout()
+        table_rect = doc_layout.frameBoundingRect(table)
+        return QRectF(table_rect.left(), table_rect.top() - 16, 16, 16)
+
+    def hoverMoveEvent(self, event) -> None:
+        super().hoverMoveEvent(event)
+        rect = self._get_table_dropdown_rect()
+        if rect is not None and rect.contains(event.pos()):
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            if not self._table_btn_hovered:
+                self._table_btn_hovered = True
+                self.update(rect)
+        else:
+            is_hovering_link = False
+            if not self.is_editing():
+                hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
+                if self._get_link_or_tag_at_pos(hit_pos) is not None:
+                    is_hovering_link = True
+            
+            if is_hovering_link:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.unsetCursor()
+                
+            if self._table_btn_hovered:
+                self._table_btn_hovered = False
+                if rect is not None:
+                    self.update(rect)
+
+    def hoverLeaveEvent(self, event) -> None:
+        super().hoverLeaveEvent(event)
+        self.unsetCursor()
+        if self._table_btn_hovered:
+            self._table_btn_hovered = False
+            rect = self._get_table_dropdown_rect()
+            if rect is not None:
+                self.update(rect)
 
     def mousePressEvent(self, event) -> None:
-        if self.is_editing():
-            cursor = self.textCursor()
-            table = cursor.currentTable()
-            if table is not None:
-                doc_layout = self.document().documentLayout()
-                table_rect = doc_layout.frameBoundingRect(table)
-                # Dropdown icon rect: top-left corner above the table or inside
-                icon_rect = QRectF(table_rect.left(), table_rect.top() - 16, 16, 16)
-                if icon_rect.contains(event.pos()):
-                    # Show menu
+        if event.button() == Qt.MouseButton.LeftButton:
+            rect = self._get_table_dropdown_rect()
+            if rect is not None and rect.contains(event.pos()):
+                self._table_btn_pressed = True
+                self.update(rect)
+                
+                # Show menu
+                scene_obj: Any = self.scene()
+                if scene_obj is not None:
+                    menu = QMenu()
+                    add_row_action = menu.addAction("+ Row below")
+                    add_row_action.triggered.connect(
+                        lambda checked=False: getattr(
+                            scene_obj, "add_table_row_after_cursor", lambda item=None: False
+                        )(item=self)
+                    )
+
+                    remove_row_action = menu.addAction("- Row")
+                    remove_row_action.triggered.connect(
+                        lambda checked=False: getattr(
+                            scene_obj, "remove_table_row_at_cursor", lambda item=None: False
+                        )(item=self)
+                    )
+
+                    add_col_action = menu.addAction("+ Col right")
+                    add_col_action.triggered.connect(
+                        lambda checked=False: getattr(
+                            scene_obj,
+                            "add_table_column_after_cursor",
+                            lambda item=None: False,
+                        )(item=self)
+                    )
+
+                    remove_col_action = menu.addAction("- Col")
+                    remove_col_action.triggered.connect(
+                        lambda checked=False: getattr(
+                            scene_obj,
+                            "remove_table_column_at_cursor",
+                            lambda item=None: False,
+                        )(item=self)
+                    )
+                    
+                    menu.aboutToHide.connect(self._on_table_menu_hidden)
+                    menu.exec(event.screenPos())
+                event.accept()
+                return
+
+            if not self.is_editing():
+                hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
+                target = self._get_link_or_tag_at_pos(hit_pos)
+                if target is not None:
+                    nav_type, name = target
                     scene_obj: Any = self.scene()
-                    if scene_obj is not None:
-                        menu = QMenu()
-                        add_row_action = menu.addAction("+ Row below")
-                        add_row_action.triggered.connect(
-                            lambda checked=False: getattr(
-                                scene_obj, "add_table_row_after_cursor", lambda: False
-                            )()
-                        )
+                    if scene_obj is not None and hasattr(scene_obj, "request_navigation"):
+                        scene_obj.request_navigation(nav_type, name)
+                    event.accept()
+                    return
 
-                        remove_row_action = menu.addAction("- Row")
-                        remove_row_action.triggered.connect(
-                            lambda checked=False: getattr(
-                                scene_obj, "remove_table_row_at_cursor", lambda: False
-                            )()
-                        )
-
-                        add_col_action = menu.addAction("+ Col right")
-                        add_col_action.triggered.connect(
-                            lambda checked=False: getattr(
-                                scene_obj,
-                                "add_table_column_after_cursor",
-                                lambda: False,
-                            )()
-                        )
-
-                        remove_col_action = menu.addAction("- Col")
-                        remove_col_action.triggered.connect(
-                            lambda checked=False: getattr(
-                                scene_obj,
-                                "remove_table_column_at_cursor",
-                                lambda: False,
-                            )()
-                        )
-                        menu.exec(event.screenPos())
-                        event.accept()
-                        return
         super().mousePressEvent(event)
 
+    def _on_table_menu_hidden(self) -> None:
+        self._table_btn_pressed = False
+        rect = self._get_table_dropdown_rect()
+        if rect is not None:
+            self.update(rect)
+
     def mouseReleaseEvent(self, event) -> None:
+        if self._table_btn_pressed:
+            self._table_btn_pressed = False
+            rect = self._get_table_dropdown_rect()
+            if rect is not None:
+                self.update(rect)
         super().mouseReleaseEvent(event)
         self._active_latex_capture_range()
         self._notify_format_change()
@@ -550,40 +1018,28 @@ class TextBoxItem(QGraphicsTextItem):
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
         super().paint(painter, option, widget)
-        if self.isSelected():
-            scene = self.scene()
-            sel_color = QColor(0, 120, 215, 220)
-            if scene is not None:
-                scene_obj: Any = scene
-                sel_color = QColor(
-                    getattr(scene_obj, "selection_outline_color", sel_color)
-                )
-            pen = QPen(sel_color, 1.4, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            rect = self.boundingRect()
-            inset = min(1.0, rect.width() * 0.5, rect.height() * 0.5)
-            painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
 
-        if self.is_editing():
-            cursor = self.textCursor()
-            table = cursor.currentTable()
-            if table is not None:
-                doc_layout = self.document().documentLayout()
-                table_rect = doc_layout.frameBoundingRect(table)
-                icon_rect = QRectF(table_rect.left(), table_rect.top() - 16, 16, 16)
-                painter.setPen(Qt.PenStyle.NoPen)
+        rect = self._get_table_dropdown_rect()
+        if rect is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            
+            if self._table_btn_pressed:
+                painter.setBrush(QColor(60, 60, 60, 220))
+            elif self._table_btn_hovered:
+                painter.setBrush(QColor(120, 120, 120, 220))
+            else:
                 painter.setBrush(QColor(100, 100, 100, 200))
-                painter.drawRoundedRect(icon_rect, 3, 3)
-                painter.setPen(QColor(255, 255, 255))
-                # Draw a small down arrow
-                center = icon_rect.center()
-                painter.drawLine(
-                    QLineF(center.x() - 3, center.y() - 2, center.x(), center.y() + 2)
-                )
-                painter.drawLine(
-                    QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
-                )
+                
+            painter.drawRoundedRect(rect, 3, 3)
+            painter.setPen(QColor(255, 255, 255))
+            # Draw a small down arrow
+            center = rect.center()
+            painter.drawLine(
+                QLineF(center.x() - 3, center.y() - 2, center.x(), center.y() + 2)
+            )
+            painter.drawLine(
+                QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
+            )
 
     def sync_to_model(self) -> None:
         if self._sync_in_progress:

@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 
 from .media_item_graphics import MediaGraphicsItem
 from .text_box_item import TextBoxItem
+from .page_header_item import PageHeaderItem
 from ..model.stroke import Point, Stroke
 from .stroke_item import StrokeItem
 
@@ -39,6 +40,7 @@ class ToolType(Enum):
     ERASER = auto()
     SELECT = auto()
     TEXT = auto()
+    RULER = auto()
 
 
 # ─── Base class ──────────────────────────────────────────────────────
@@ -72,6 +74,9 @@ class CanvasTool(ABC):
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None: ...
+
+    def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
+        return
 
 
 # ─── Pen Tool ────────────────────────────────────────────────────────
@@ -121,7 +126,7 @@ class PenTool(CanvasTool):
         self._min_move_distance = max(2.5, self.width * 0.14)
         self._live_update_distance_threshold = max(1.2, self.width * 0.3)
         self._live_update_threshold_growth_points = 120.0
-        self._live_update_threshold_max_scale = 5.0
+        self._live_update_threshold_max_scale = 2.5
         self._live_update_distance_accum = 0.0
         self._hold_shape_points: list[Point] | None = None
         self._hold_shape_center: QPointF | None = None
@@ -129,6 +134,12 @@ class PenTool(CanvasTool):
         self._hold_initial_pos: QPointF | None = None
         self._hold_shape_recognized = False
         self._hold_shape_disabled = False
+        self._has_moved_since_recognition = False
+        self._is_snapped = False
+        self._is_near_original = False
+        self._snap_timer = QTimer()
+        self._snap_timer.setSingleShot(True)
+        self._snap_timer.timeout.connect(self._on_snap_timeout)
         self._hold_timer = QTimer()
         self._hold_timer.setSingleShot(True)
         self._hold_timer.timeout.connect(self._on_hold_recognition_timeout)
@@ -137,12 +148,16 @@ class PenTool(CanvasTool):
         self._clear_hold_state()
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
-        size = max(2, min(int(self.width), 16))
-        pix = QPainterPath()
-        # draw on pixmap
         from PyQt6.QtGui import QPixmap, QCursor
+        from PyQt6.QtWidgets import QApplication
 
-        pm = QPixmap(size + 2, size + 2)
+        size = max(3, min(int(self.width) + 1, 20))
+        pm_size = size + 2
+        app = QApplication.instance()
+        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
+
+        pm = QPixmap(int(pm_size * dpr), int(pm_size * dpr))
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -150,16 +165,21 @@ class PenTool(CanvasTool):
         painter.setBrush(QColor(self.color))
         painter.drawEllipse(1, 1, size, size)
         painter.end()
-        return QCursor(pm, (size + 2) // 2, (size + 2) // 2)
+        hot = pm_size // 2
+        return QCursor(pm, hot, hot)
 
     def _clear_hold_state(self) -> None:
         self._hold_timer.stop()
+        self._snap_timer.stop()
         self._hold_shape_points = None
         self._hold_shape_center = None
         self._hold_reference_vector = None
         self._hold_initial_pos = None
         self._hold_shape_recognized = False
         self._hold_shape_disabled = False
+        self._has_moved_since_recognition = False
+        self._is_snapped = False
+        self._is_near_original = False
 
     def _arm_hold_timer(self) -> None:
         if (
@@ -510,7 +530,19 @@ class PenTool(CanvasTool):
                 pos.y() - self._hold_initial_pos.y(),
             )
             if dist < 12.0:
-                to_vector = self._hold_reference_vector
+                if not self._is_near_original:
+                    self._is_near_original = True
+                    if self._has_moved_since_recognition:
+                        self._snap_timer.start(1000)
+
+                if self._is_snapped or not self._has_moved_since_recognition:
+                    to_vector = self._hold_reference_vector
+            else:
+                self._has_moved_since_recognition = True
+                self._is_snapped = False
+                if self._is_near_original:
+                    self._is_near_original = False
+                    self._snap_timer.stop()
 
         transformed = self._transform_shape_points(
             self._hold_shape_points,
@@ -568,9 +600,18 @@ class PenTool(CanvasTool):
         self._hold_reference_vector = reference_vector
         self._hold_initial_pos = pos
         self._hold_shape_recognized = True
+        self._has_moved_since_recognition = False
+        self._is_snapped = True
+        self._is_near_original = True
         self._hold_timer.stop()
         self._current_item.update_path()
         return True
+
+    def _on_snap_timeout(self) -> None:
+        if self._hold_shape_recognized and self._is_near_original:
+            self._is_snapped = True
+            if self._last_input_pos is not None:
+                self._update_hold_shape_adjustment(self._last_input_pos)
 
     def _on_hold_recognition_timeout(self) -> None:
         if (
@@ -751,6 +792,9 @@ class PenTool(CanvasTool):
                     pt.y = local_pt.y()
                 self._current_stroke.parent_uid = best_media.media_item.uid
                 item.setParentItem(best_media)
+                # Ensure the item itself is at (0,0) relative to parent,
+                # since model points are now parent-relative.
+                item.setPos(0, 0)
                 item.update_path()
 
             page.strokes.append(self._current_stroke)
@@ -1200,9 +1244,14 @@ class HighlighterTool(PenTool):
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         from PyQt6.QtGui import QPixmap, QCursor
+        from PyQt6.QtWidgets import QApplication
 
         size = max(4, min(int(self.width), 24))
-        pm = QPixmap(size, size)
+        app = QApplication.instance()
+        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
+
+        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1227,9 +1276,14 @@ class EraserTool(CanvasTool):
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         from PyQt6.QtGui import QPixmap, QCursor
+        from PyQt6.QtWidgets import QApplication
 
         size = max(4, int(self.radius * 2))
-        pm = QPixmap(size, size)
+        app = QApplication.instance()
+        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
+
+        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1289,6 +1343,9 @@ class EraserTool(CanvasTool):
 
 class SelectTool(CanvasTool):
     tool_type = ToolType.SELECT
+    _AREA_STROKE_MIN_INSIDE_RATIO = 0.18
+    _AREA_BOX_MIN_INSIDE_POINTS = 5
+    _AREA_MEDIA_MIN_INSIDE_POINTS = 7
 
     def __init__(self, scene: CanvasScene, select_style: str = "lasso"):
         super().__init__(scene)
@@ -1302,6 +1359,7 @@ class SelectTool(CanvasTool):
         self._overlay: SelectionOverlayItem | None = None
         self._transforming = False
         self._click_tolerance_px = 9.0
+        self._clicked_media_candidate: MediaGraphicsItem | None = None
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         return Qt.CursorShape.ArrowCursor
@@ -1349,7 +1407,7 @@ class SelectTool(CanvasTool):
         selected = [
             item
             for item in self.scene.selectedItems()
-            if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem)
+            if isinstance(item, (StrokeItem, TextBoxItem, MediaGraphicsItem))
         ]
         overlay = self._overlay_alive()
         if not selected:
@@ -1438,10 +1496,8 @@ class SelectTool(CanvasTool):
             self._remove_lasso_visual()
             return
 
-        hit = self.scene.itemAt(pos, QTransform())
-        if type(hit).__name__ == "PdfTextOverlayItem":
-            hit = hit.parentItem()
-        if isinstance(hit, StrokeItem | TextBoxItem | MediaGraphicsItem):
+        hit = self._best_click_item(pos, self._scene_click_tolerance())
+        if isinstance(hit, (StrokeItem, TextBoxItem)):
             if not hit.isSelected():
                 self._clear_selection_visuals()
                 hit.setSelected(True)
@@ -1453,12 +1509,39 @@ class SelectTool(CanvasTool):
             self._remove_lasso_visual()
             return
 
+        if isinstance(hit, MediaGraphicsItem):
+            if hit.isSelected():
+                # Already selected, start moving/transforming
+                self._sync_overlay()
+                overlay = self._overlay_alive()
+                if overlay is not None and overlay.start_interaction(pos):
+                    self._transforming = True
+                self._lasso_points.clear()
+                self._remove_lasso_visual()
+                return
+            else:
+                # UNSELECTED media item: defer selection to on_release so we can start a lasso here.
+                self._clicked_media_candidate = hit
+
         self._clear_selection_visuals()
         self._lasso_points = [pos]
         self._lasso_visual = QGraphicsPathItem()
-        guide = self.scene.selection_guide_color
+        guide = self.scene.selection_outline_color
         self._lasso_visual.setPen(QPen(guide, 1.5, Qt.PenStyle.DashLine))
         self.scene.addItem(self._lasso_visual)
+
+    def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
+        hit = self._best_click_item(pos, self._scene_click_tolerance())
+        if isinstance(hit, MediaGraphicsItem):
+            # If we double-clicked on a background item, force start area selection
+            self._clear_selection_visuals()
+            self._lasso_points = [pos]
+            self._remove_lasso_visual()
+            self._lasso_visual = QGraphicsPathItem()
+            guide = self.scene.selection_outline_color
+            self._lasso_visual.setPen(QPen(guide, 1.5, Qt.PenStyle.DashLine))
+            self.scene.addItem(self._lasso_visual)
+            self._transforming = False
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
@@ -1490,14 +1573,19 @@ class SelectTool(CanvasTool):
         tolerance = self._scene_click_tolerance()
         if self._is_click_like(self._lasso_points, tolerance):
             self._clear_selection_visuals()
-            hit = self._nearest_item_for_click(pos, tolerance)
-            if isinstance(hit, StrokeItem | TextBoxItem | MediaGraphicsItem):
+            # Use candidate from on_press if it was a pure click
+            hit = self._clicked_media_candidate or self._nearest_item_for_click(
+                pos, tolerance
+            )
+            if isinstance(hit, (StrokeItem, TextBoxItem, MediaGraphicsItem)):
                 hit.setSelected(True)
             self._remove_lasso_visual()
             self._lasso_points.clear()
             self._sync_overlay()
+            self._clicked_media_candidate = None
             return
 
+        self._clicked_media_candidate = None
         select_path = self._selection_path(self._select_style, self._lasso_points)
         if self._select_style == "lasso" and len(self._lasso_points) >= 3:
             select_path.closeSubpath()
@@ -1510,7 +1598,9 @@ class SelectTool(CanvasTool):
         ):
             if type(item).__name__ == "PdfTextOverlayItem":
                 item = item.parentItem()
-            if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem):
+            if isinstance(
+                item, (StrokeItem, TextBoxItem, MediaGraphicsItem)
+            ) and self._item_matches_area_selection(item, select_path):
                 item.setSelected(True)
 
         # Remove lasso visual
@@ -1518,7 +1608,49 @@ class SelectTool(CanvasTool):
         self._lasso_points.clear()
         self._sync_overlay()
 
+    def _best_click_item(
+        self, pos: QPointF, tolerance: float
+    ) -> StrokeItem | TextBoxItem | MediaGraphicsItem | None:
+        search_rect = QRectF(
+            pos.x() - tolerance,
+            pos.y() - tolerance,
+            tolerance * 2.0,
+            tolerance * 2.0,
+        )
+        precise_hits: list[StrokeItem | TextBoxItem] = []
+        fallback_media: MediaGraphicsItem | None = None
+
+        for item in self.scene.items(
+            search_rect,
+            Qt.ItemSelectionMode.IntersectsItemShape,
+            Qt.SortOrder.DescendingOrder,
+            QTransform(),
+        ):
+            if type(item).__name__ == "PdfTextOverlayItem":
+                item = item.parentItem()
+            if isinstance(item, (StrokeItem, TextBoxItem)):
+                precise_hits.append(item)
+            elif isinstance(item, MediaGraphicsItem) and fallback_media is None:
+                fallback_media = item
+
+        for item in precise_hits:
+            if item.shape().contains(item.mapFromScene(pos)):
+                return item
+
+        nearest_precise = self._nearest_precise_item_for_click(pos, tolerance)
+        if nearest_precise is not None:
+            return nearest_precise
+        return fallback_media
+
     def _nearest_item_for_click(
+        self, pos: QPointF, tolerance: float
+    ) -> StrokeItem | TextBoxItem | MediaGraphicsItem | None:
+        hit = self._best_click_item(pos, tolerance)
+        if hit is not None:
+            return hit
+        return self._nearest_precise_item_for_click(pos, tolerance)
+
+    def _nearest_precise_item_for_click(
         self, pos: QPointF, tolerance: float
     ) -> StrokeItem | TextBoxItem | MediaGraphicsItem | None:
         search_rect = QRectF(
@@ -1535,7 +1667,7 @@ class SelectTool(CanvasTool):
         ):
             if type(item).__name__ == "PdfTextOverlayItem":
                 item = item.parentItem()
-            if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem):
+            if isinstance(item, (StrokeItem, TextBoxItem)):
                 return item
 
         nearest: StrokeItem | TextBoxItem | MediaGraphicsItem | None = None
@@ -1543,7 +1675,7 @@ class SelectTool(CanvasTool):
         for item in self.scene.items(search_rect):
             if type(item).__name__ == "PdfTextOverlayItem":
                 item = item.parentItem()
-            if not isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem):
+            if not isinstance(item, (StrokeItem, TextBoxItem)):
                 continue
             center = item.sceneBoundingRect().center()
             distance = math.hypot(center.x() - pos.x(), center.y() - pos.y())
@@ -1552,12 +1684,70 @@ class SelectTool(CanvasTool):
                 nearest = item
         return nearest
 
+    def _item_matches_area_selection(
+        self,
+        item: StrokeItem | TextBoxItem | MediaGraphicsItem,
+        select_path: QPainterPath,
+    ) -> bool:
+        if isinstance(item, StrokeItem):
+            return self._stroke_matches_area_selection(item, select_path)
+        return self._box_item_matches_area_selection(item, select_path)
+
+    def _stroke_matches_area_selection(
+        self, item: StrokeItem, select_path: QPainterPath
+    ) -> bool:
+        points = [
+            item.mapToScene(QPointF(point.x, point.y)) for point in item.stroke.points
+        ]
+        if not points:
+            return False
+
+        inside = sum(1 for point in points if select_path.contains(point))
+        if inside <= 0:
+            return False
+        if len(points) <= 3:
+            return True
+        return (inside / len(points)) >= self._AREA_STROKE_MIN_INSIDE_RATIO
+
+    def _box_item_matches_area_selection(
+        self,
+        item: TextBoxItem | MediaGraphicsItem,
+        select_path: QPainterPath,
+    ) -> bool:
+        rect = item.boundingRect()
+        if rect.isNull() or rect.isEmpty():
+            return False
+
+        sample_points = [
+            rect.topLeft(),
+            QPointF(rect.center().x(), rect.top()),
+            rect.topRight(),
+            QPointF(rect.right(), rect.center().y()),
+            rect.bottomRight(),
+            QPointF(rect.center().x(), rect.bottom()),
+            rect.bottomLeft(),
+            QPointF(rect.left(), rect.center().y()),
+            rect.center(),
+        ]
+        inside = sum(
+            1 for point in sample_points if select_path.contains(item.mapToScene(point))
+        )
+        threshold = (
+            self._AREA_MEDIA_MIN_INSIDE_POINTS
+            if isinstance(item, MediaGraphicsItem)
+            else self._AREA_BOX_MIN_INSIDE_POINTS
+        )
+        if inside >= threshold:
+            return True
+        return select_path.contains(item.sceneBoundingRect().center())
+
 
 class SelectionOverlayItem(QGraphicsPathItem):
     _HANDLE_SIZE = 10.0
     _ROTATE_OFFSET = 26.0
     _DELETE_SIZE = 16.0
     _DELETE_OFFSET = 8.0
+    _ANGLE_LABEL_MARGIN = 72.0
 
     def __init__(self):
         super().__init__()
@@ -1572,18 +1762,22 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._start_pos = QPointF()
         self._start_bounds = QRectF()
         self._start_data: list[
-            tuple[StrokeItem | TextBoxItem | MediaGraphicsItem, Any]
+            tuple[StrokeItem | TextBoxItem | MediaGraphicsItem, dict[str, Any]]
         ] = []
         self._pivot = QPointF()
         self._base_angle = 0.0
         self._current_angle = 0.0
         self._interacting = False
+        self._group_base_angle = 0.0
+        self._local_pivot = QPointF()
+        self._scene_pivot = QPointF()
         self._delete_button = QRectF()
+        self._start_overlay_scene_transform = QTransform()
 
     def boundingRect(self) -> QRectF:
         if self._bounds.isNull():
             return QRectF()
-        margin = self._ROTATE_OFFSET + self._HANDLE_SIZE
+        margin = self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
         return self._bounds.adjusted(-margin, -margin, margin, margin)
 
     def set_targets(
@@ -1592,19 +1786,47 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._targets = targets
         self._rebuild_geometry()
 
+    def _extract_scene_rotation(self, item: QGraphicsItem) -> float:
+        t = item.sceneTransform()
+        m11, m12 = t.m11(), t.m12()
+        return math.degrees(math.atan2(m12, m11))
+
     def _rebuild_geometry(self) -> None:
+        if self._interacting:
+            return
+
         self.prepareGeometryChange()
         if not self._targets:
+            self.setPos(0, 0)
+            self.setRotation(0)
+            self.setTransformOriginPoint(0, 0)
             self._bounds = QRectF()
             self._handles = {}
             self._rotation_handle = QRectF()
             self._delete_button = QRectF()
             self.setPath(QPainterPath())
             return
-        bounds = self._targets[0].sceneBoundingRect()
-        for target in self._targets[1:]:
-            bounds = bounds.united(target.sceneBoundingRect())
-        self._bounds = bounds
+
+        if len(self._targets) == 1:
+            target = self._targets[0]
+            # Match scene position and rotation perfectly
+            self.setPos(target.scenePos())
+            self.setRotation(self._extract_scene_rotation(target))
+            self.setTransformOriginPoint(0, 0)
+            self._bounds = target.boundingRect()
+        else:
+            self.setPos(0, 0)
+            self.setRotation(0)
+            self.setTransformOriginPoint(0, 0)
+            bounds = self._targets[0].sceneBoundingRect()
+            for target in self._targets[1:]:
+                bounds = bounds.united(target.sceneBoundingRect())
+            self._bounds = bounds
+
+        self._update_path_from_bounds()
+
+    def _update_path_from_bounds(self) -> None:
+        bounds = self._bounds
         hs = self._HANDLE_SIZE
         cx = bounds.center().x()
         cy = bounds.center().y()
@@ -1663,22 +1885,62 @@ class SelectionOverlayItem(QGraphicsPathItem):
             )
             guide = QColor(getattr(scene_obj, "selection_guide_color", guide))
 
-        painter.setPen(QPen(outline, 1.4, Qt.PenStyle.DashLine))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(self._bounds)
+        is_rotating = self._mode == "rotate" and self._interacting
 
-        painter.setPen(QPen(handle_border, 1.1))
-        painter.setBrush(handle_fill)
-        for handle_rect in self._handles.values():
-            painter.drawRect(handle_rect)
-        painter.drawEllipse(self._rotation_handle)
-        painter.setPen(QPen(guide, 1.0))
-        painter.drawLine(
-            QPointF(self._bounds.center().x(), self._bounds.top()),
-            self._rotation_handle.center(),
-        )
+        if not is_rotating:
+            painter.setPen(QPen(outline, 1.4, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self._bounds)
 
-        painter.setPen(Qt.PenStyle.NoPen)
+            painter.setPen(QPen(handle_border, 1.1))
+            painter.setBrush(handle_fill)
+            for handle_rect in self._handles.values():
+                painter.drawRect(handle_rect)
+            painter.drawEllipse(self._rotation_handle)
+            painter.setPen(QPen(guide, 1.0))
+            painter.drawLine(
+                QPointF(self._bounds.center().x(), self._bounds.top()),
+                self._rotation_handle.center(),
+            )
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#ef4444"))
+            painter.drawEllipse(self._delete_button)
+            painter.setPen(
+                QPen(
+                    QColor("#ffffff"),
+                    1.5,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            c = self._delete_button.center()
+            r = self._delete_button.width() * 0.22
+            painter.drawLine(
+                QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r)
+            )
+            painter.drawLine(
+                QPointF(c.x() - r, c.y() + r), QPointF(c.x() + r, c.y() - r)
+            )
+
+        if is_rotating:
+            base_rot = getattr(self, "_group_base_angle", 0.0)
+            current_total_deg = base_rot + math.degrees(
+                getattr(self, "_current_angle", 0.0)
+            )
+
+            current_total_deg = current_total_deg % 360
+            if current_total_deg > 180:
+                current_total_deg -= 360
+
+            angle_str = f"{current_total_deg:.1f}°"
+            text_pos = self._rotation_handle.topRight() + QPointF(10, -5)
+            painter.save()
+            painter.translate(text_pos)
+            painter.rotate(-self.rotation())
+            painter.setPen(QPen(outline))
+            painter.drawText(QPointF(0, 0), angle_str)
+            painter.restore()
         painter.setBrush(QColor("#ef4444"))
         painter.drawEllipse(self._delete_button)
         painter.setPen(
@@ -1691,24 +1953,25 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     def _snapshot_points(
         self, item: StrokeItem | TextBoxItem | MediaGraphicsItem
-    ) -> list[QPointF] | dict[str, float]:
-        if isinstance(item, StrokeItem):
-            return [QPointF(point.x, point.y) for point in item.stroke.points]
-        if isinstance(item, MediaGraphicsItem):
-            return {
-                "x": item.media_item.x,
-                "y": item.media_item.y,
-                "width": item.media_item.width,
-                "height": item.media_item.height,
-                "rotation": item.media_item.rotation,
-            }
-        return {
-            "x": item.text_box.x,
-            "y": item.text_box.y,
-            "width": item.text_box.width,
-            "height": item.text_box.height,
-            "rotation": item.text_box.rotation,
+    ) -> dict[str, Any]:
+        """Snapshot item data in SCENE coordinates."""
+        data: dict[str, Any] = {
+            "scene_transform": item.sceneTransform(),
+            "scene_pos": item.scenePos(),
         }
+        if isinstance(item, StrokeItem):
+            data["points_scene"] = [
+                item.mapToScene(QPointF(p.x, p.y)) for p in item.stroke.points
+            ]
+        elif isinstance(item, TextBoxItem):
+            data["width"] = item.text_box.width
+            data["height"] = item.text_box.height
+            data["rotation"] = item.text_box.rotation
+        elif isinstance(item, MediaGraphicsItem):
+            data["width"] = item.media_item.width
+            data["height"] = item.media_item.height
+            data["rotation"] = item.media_item.rotation
+        return data
 
     def _clamp_targets_to_scene_bounds(self) -> None:
         scene_obj = self.scene()
@@ -1718,7 +1981,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         if callable(clamp):
             clamp(list(self._targets))
 
-    def start_interaction(self, pos: QPointF) -> bool:
+    def start_interaction(self, scene_pos: QPointF) -> bool:
+        pos = self.mapFromScene(scene_pos)
         self._mode = None
         if self._delete_button.contains(pos):
             scene_obj = self.scene()
@@ -1756,6 +2020,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         elif self._mode == "ne":
             self._pivot = self._start_bounds.bottomLeft()
         elif self._mode == "e":
+            self._pivot = self._start_bounds.left()
             self._pivot = QPointF(
                 self._start_bounds.left(), self._start_bounds.center().y()
             )
@@ -1773,88 +2038,129 @@ class SelectionOverlayItem(QGraphicsPathItem):
             )
         else:
             self._pivot = self._start_bounds.center()
+        self._local_pivot = QPointF(self._pivot)
+
+        # CAPTURE START STATE
+        self._start_overlay_scene_transform = self.sceneTransform()
+        self._overlay_start_pos = self.pos()
+        self._overlay_start_rotation = self.rotation()
 
         self._start_data = [
             (item, self._snapshot_points(item)) for item in self._targets
         ]
+        self._start_scene_pos = scene_pos
+        self._group_base_angle = self.rotation()
+        if len(self._start_data) == 1:
+            _, data = self._start_data[0]
+            if "rotation" in data:
+                self._group_base_angle = float(data["rotation"])
+        self._scene_pivot = self.mapToScene(self._pivot)
         self._base_angle = math.atan2(
-            pos.y() - self._pivot.y(), pos.x() - self._pivot.x()
+            scene_pos.y() - self._scene_pivot.y(),
+            scene_pos.x() - self._scene_pivot.x(),
         )
         self._current_angle = 0.0
         self._interacting = True
         return True
 
-    def update_interaction(self, pos: QPointF) -> None:
+    def update_interaction(self, scene_pos: QPointF) -> None:
         if not self._interacting or self._mode is None:
             return
+
+        # Map current mouse to the original overlay coordinate system for stable interaction
+        s2o_start, ok = self._start_overlay_scene_transform.inverted()
+        if not ok:
+            return
+        local_pos_at_start = s2o_start.map(scene_pos)
+
         if self._mode == "move":
-            dx = pos.x() - self._start_pos.x()
-            dy = pos.y() - self._start_pos.y()
+            dx = scene_pos.x() - self._start_scene_pos.x()
+            dy = scene_pos.y() - self._start_scene_pos.y()
 
             scene_obj = self.scene()
             if scene_obj is not None:
                 page = getattr(scene_obj, "current_page", None)
                 if page is not None:
-                    group_rect = QRectF(self._start_bounds)
-                    group_rect.translate(dx, dy)
+                    # Capture actual visible group rect in scene
+                    scene_group_rect = self._start_overlay_scene_transform.mapRect(
+                        self._start_bounds
+                    )
+                    scene_group_rect.translate(dx, dy)
+
                     cx_dx, cx_dy = 0.0, 0.0
                     if page.layout.value in {"SEMI_INFINITE"}:
-                        cx_dx = -min(group_rect.left(), 0.0)
-                        cx_dy = -min(group_rect.top(), 0.0)
+                        cx_dx = -min(scene_group_rect.left(), 0.0)
+                        cx_dy = -min(scene_group_rect.top(), 0.0)
                     elif page.layout.value in {"A4_INFINITE", "A5_INFINITE"}:
                         template_size = getattr(page, "layout_template_size_px", None)
                         if template_size is not None:
                             max_x = float(template_size[0])
-                            if group_rect.left() < 0.0:
-                                cx_dx = -group_rect.left()
-                            elif group_rect.right() > max_x:
-                                cx_dx = max_x - group_rect.right()
+                            if scene_group_rect.left() < 0.0:
+                                cx_dx = -scene_group_rect.left()
+                            elif scene_group_rect.right() > max_x:
+                                cx_dx = max_x - scene_group_rect.right()
                     elif page.size_px is not None:
                         bounds = QRectF(
                             0.0, 0.0, float(page.size_px[0]), float(page.size_px[1])
                         )
-                        if group_rect.left() < bounds.left():
-                            cx_dx = bounds.left() - group_rect.left()
-                        elif group_rect.right() > bounds.right():
-                            cx_dx = bounds.right() - group_rect.right()
-                        if group_rect.top() < bounds.top():
-                            cx_dy = bounds.top() - group_rect.top()
-                        elif group_rect.bottom() > bounds.bottom():
-                            cx_dy = bounds.bottom() - group_rect.bottom()
+                        if scene_group_rect.left() < bounds.left():
+                            cx_dx = bounds.left() - scene_group_rect.left()
+                        elif scene_group_rect.right() > bounds.right():
+                            cx_dx = bounds.right() - scene_group_rect.right()
+                        if scene_group_rect.top() < bounds.top():
+                            cx_dy = bounds.top() - scene_group_rect.top()
+                        elif scene_group_rect.bottom() > bounds.bottom():
+                            cx_dy = bounds.bottom() - scene_group_rect.bottom()
                     dx += cx_dx
                     dy += cx_dy
 
+            selected_set = set(self._targets)
             for item, data in self._start_data:
+                parent = item.parentItem()
+                if parent is not None and parent in selected_set:
+                    continue
+
                 if isinstance(item, StrokeItem):
-                    if isinstance(data, list) and item.parentItem() is None:
-                        item.replace_points(
-                            [QPointF(p.x() + dx, p.y() + dy) for p in data]
-                        )
-                elif isinstance(item, TextBoxItem):
-                    if isinstance(data, dict):
-                        item.setPos(data["x"] + dx, data["y"] + dy)
-                        item.sync_to_model()
-                elif isinstance(item, MediaGraphicsItem):
-                    if isinstance(data, dict):
-                        item.setPos(data["x"] + dx, data["y"] + dy)
-                        item.sync_to_model()
-            self._rebuild_geometry()
+                    points = [
+                        QPointF(p.x() + dx, p.y() + dy) for p in data["points_scene"]
+                    ]
+                    item.replace_points(points)
+                elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):
+                    new_scene_pos = QPointF(
+                        data["scene_pos"].x() + dx, data["scene_pos"].y() + dy
+                    )
+                    if parent is not None:
+                        item.setPos(parent.mapFromScene(new_scene_pos))
+                    else:
+                        item.setPos(new_scene_pos)
+                    item.sync_to_model()
+
+            # Move overlay itself
+            self.setPos(
+                QPointF(
+                    self._overlay_start_pos.x() + dx, self._overlay_start_pos.y() + dy
+                )
+            )
             return
 
         if self._mode == "rotate":
-            angle = math.atan2(pos.y() - self._pivot.y(), pos.x() - self._pivot.x())
+            angle = math.atan2(
+                scene_pos.y() - self._scene_pivot.y(),
+                scene_pos.x() - self._scene_pivot.x(),
+            )
             self._current_angle = angle - self._base_angle
             self._apply_transform()
             return
 
-        sx, sy = self._scale_factors(pos)
+        sx, sy = self._scale_factors(local_pos_at_start)
         self._apply_transform(scale_x=sx, scale_y=sy)
 
     def end_interaction(self) -> None:
+        self._interacting = False
         self._clamp_targets_to_scene_bounds()
         self._mode = None
         self._start_data = []
-        self._interacting = False
+        self._draw_angle_guide = None
         self._rebuild_geometry()
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
@@ -1876,28 +2182,28 @@ class SelectionOverlayItem(QGraphicsPathItem):
         if event is not None:
             event.accept()
 
-    def _scale_factors(self, pos: QPointF) -> tuple[float, float]:
+    def _scale_factors(self, local_pos: QPointF) -> tuple[float, float]:
         start = self._start_bounds
-        px, py = self._pivot.x(), self._pivot.y()
+        px, py = self._local_pivot.x(), self._local_pivot.y()
         sx = 1.0
         sy = 1.0
         if "e" in (self._mode or ""):
             denom = start.right() - px
             if abs(denom) > 1e-6:
-                sx = (pos.x() - px) / denom
+                sx = (local_pos.x() - px) / denom
         elif "w" in (self._mode or ""):
             denom = start.left() - px
             if abs(denom) > 1e-6:
-                sx = (pos.x() - px) / denom
+                sx = (local_pos.x() - px) / denom
 
         if "s" in (self._mode or ""):
             denom = start.bottom() - py
             if abs(denom) > 1e-6:
-                sy = (pos.y() - py) / denom
+                sy = (local_pos.y() - py) / denom
         elif "n" in (self._mode or ""):
             denom = start.top() - py
             if abs(denom) > 1e-6:
-                sy = (pos.y() - py) / denom
+                sy = (local_pos.y() - py) / denom
 
         sx = max(0.1, sx)
         sy = max(0.1, sy)
@@ -1913,93 +2219,100 @@ class SelectionOverlayItem(QGraphicsPathItem):
         return (sx, sy)
 
     def _apply_transform(self, scale_x: float = 1.0, scale_y: float = 1.0) -> None:
-        c = math.cos(self._current_angle)
-        s = math.sin(self._current_angle)
+        # Build transform that maps START scene points to NEW scene points
+        o2s_start = self._start_overlay_scene_transform
+        s2o_start, ok = o2s_start.inverted()
+        if not ok:
+            return
 
+        # Interaction happens relative to pivot in original overlay space
+        it = QTransform()
+        it.translate(self._local_pivot.x(), self._local_pivot.y())
+        it.rotate(math.degrees(self._current_angle))
+        it.scale(scale_x, scale_y)
+        it.translate(-self._local_pivot.x(), -self._local_pivot.y())
+
+        # total_t maps Scene_At_Start -> Scene_At_Current
+        total_t = s2o_start * it * o2s_start
+
+        selected_set = set(self._targets)
         for item, data in self._start_data:
+            parent = item.parentItem()
+            # Inherited transformations (Move, Rotate) handle children automatically.
+            # Non-inherited transformations (Scale via width/height) require manual update of children
+            # to maintain their relative scene-space positions and sizes.
+            if parent is not None and parent in selected_set:
+                if scale_x == 1.0 and scale_y == 1.0:
+                    continue
+
             if isinstance(item, StrokeItem):
-                if not isinstance(data, list):
-                    continue
-                points: list[QPointF] = []
-                for point in data:
-                    dx = (point.x() - self._pivot.x()) * scale_x
-                    dy = (point.y() - self._pivot.y()) * scale_y
-                    x = self._pivot.x() + (dx * c - dy * s)
-                    y = self._pivot.y() + (dx * s + dy * c)
-                    points.append(QPointF(x, y))
-                item.replace_points(points)
-            elif isinstance(item, TextBoxItem):
-                if not isinstance(data, dict):
-                    continue
-                orig_rad = math.radians(data["rotation"])
-                orig_cos = math.cos(orig_rad)
-                orig_sin = math.sin(orig_rad)
-                cx_loc = data["width"] / 2.0
-                cy_loc = data["height"] / 2.0
-                orig_cx = data["x"] + cx_loc * orig_cos - cy_loc * orig_sin
-                orig_cy = data["y"] + cx_loc * orig_sin + cy_loc * orig_cos
+                new_points = [total_t.map(p) for p in data["points_scene"]]
+                item.replace_points(new_points)
+            elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):
+                # M maps Item_Local -> Scene_At_Start
+                # M_prime = M * total_t maps Item_Local -> Scene_At_Current
+                M = data["scene_transform"]
+                M_prime = M * total_t
 
-                dx = (orig_cx - self._pivot.x()) * scale_x
-                dy = (orig_cy - self._pivot.y()) * scale_y
-                new_cx = self._pivot.x() + (dx * c - dy * s)
-                new_cy = self._pivot.y() + (dx * s + dy * c)
+                # New scene position is M_prime mapping item local (0,0)
+                new_scene_pos = M_prime.map(QPointF(0, 0))
+                if parent:
+                    item.setPos(parent.mapFromScene(new_scene_pos))
+                else:
+                    item.setPos(new_scene_pos)
 
-                new_width = max(40.0, data["width"] * scale_x)
-                new_height = item.text_box.height  # height is content-driven for text
-                item.setTextWidth(new_width)
+                # New scene rotation
+                m11, m12 = M_prime.m11(), M_prime.m12()
+                new_scene_rot = math.degrees(math.atan2(m12, m11))
 
-                new_angle_deg = data["rotation"] + math.degrees(self._current_angle)
-                new_rad = math.radians(new_angle_deg)
-                new_cos = math.cos(new_rad)
-                new_sin = math.sin(new_rad)
+                if parent:
+                    parent_rot = self._extract_scene_rotation(parent)
+                    item.setRotation(new_scene_rot - parent_rot)
+                else:
+                    item.setRotation(new_scene_rot)
 
-                new_cx_loc = new_width / 2.0
-                new_cy_loc = new_height / 2.0
+                # Special handling for internal item dimensions
+                if len(self._targets) == 1:
+                    if isinstance(item, TextBoxItem):
+                        item.setTextWidth(max(40.0, data["width"] * scale_x))
+                    elif isinstance(item, MediaGraphicsItem):
+                        item.set_display_size(
+                            max(48.0, data["width"] * scale_x),
+                            max(48.0, data["height"] * scale_y),
+                        )
 
-                new_pos_x = new_cx - (new_cx_loc * new_cos - new_cy_loc * new_sin)
-                new_pos_y = new_cy - (new_cx_loc * new_sin + new_cy_loc * new_cos)
-
-                item.setPos(new_pos_x, new_pos_y)
-                item.setRotation(new_angle_deg)
-                item.sync_to_model()
-
-            elif isinstance(item, MediaGraphicsItem):
-                if not isinstance(data, dict):
-                    continue
-                orig_rad = math.radians(data["rotation"])
-                orig_cos = math.cos(orig_rad)
-                orig_sin = math.sin(orig_rad)
-                cx_loc = data["width"] / 2.0
-                cy_loc = data["height"] / 2.0
-                orig_cx = data["x"] + cx_loc * orig_cos - cy_loc * orig_sin
-                orig_cy = data["y"] + cx_loc * orig_sin + cy_loc * orig_cos
-
-                dx = (orig_cx - self._pivot.x()) * scale_x
-                dy = (orig_cy - self._pivot.y()) * scale_y
-                new_cx = self._pivot.x() + (dx * c - dy * s)
-                new_cy = self._pivot.y() + (dx * s + dy * c)
-
-                new_width = max(48.0, data["width"] * scale_x)
-                new_height = max(48.0, data["height"] * scale_y)
-                item.set_display_size(new_width, new_height)
-
-                new_angle_deg = data["rotation"] + math.degrees(self._current_angle)
-                new_rad = math.radians(new_angle_deg)
-                new_cos = math.cos(new_rad)
-                new_sin = math.sin(new_rad)
-
-                new_cx_loc = new_width / 2.0
-                new_cy_loc = new_height / 2.0
-
-                new_pos_x = new_cx - (new_cx_loc * new_cos - new_cy_loc * new_sin)
-                new_pos_y = new_cy - (new_cx_loc * new_sin + new_cy_loc * new_cos)
-
-                item.setPos(new_pos_x, new_pos_y)
-                item.setRotation(new_angle_deg)
-                item.sync_to_model()
-
-        self._clamp_targets_to_scene_bounds()
-        self._rebuild_geometry()
+        # Update overlay visual state
+        self.prepareGeometryChange()
+        if len(self._targets) == 1:
+            target = self._targets[0]
+            # Match target exactly to avoid jitter/rubber-banding
+            self.setPos(target.scenePos())
+            self.setRotation(self._extract_scene_rotation(target))
+            self._bounds = target.boundingRect()
+            self._update_path_from_bounds()
+        elif self._mode == "rotate":
+            # Group rotation: rotate around pivot
+            self.setTransformOriginPoint(self._local_pivot)
+            self.setRotation(
+                self._overlay_start_rotation + math.degrees(self._current_angle)
+            )
+            self.setPos(self._overlay_start_pos)
+            self._bounds = self._start_bounds
+            self._update_path_from_bounds()
+        else:
+            # Group scaling: keep fixed rotation/pos, update local bounds rect relative to pivot
+            px, py = self._local_pivot.x(), self._local_pivot.y()
+            start = self._start_bounds
+            new_left = px + (start.left() - px) * scale_x
+            new_right = px + (start.right() - px) * scale_x
+            new_top = py + (start.top() - py) * scale_y
+            new_bottom = py + (start.bottom() - py) * scale_y
+            self._bounds = QRectF(
+                QPointF(new_left, new_top), QPointF(new_right, new_bottom)
+            ).normalized()
+            self.setRotation(self._overlay_start_rotation)
+            self.setPos(self._overlay_start_pos)
+            self._update_path_from_bounds()
 
 
 class TextTool(CanvasTool):
@@ -2016,6 +2329,24 @@ class TextTool(CanvasTool):
         if isinstance(item, TextBoxItem):
             return
         self.scene.add_text_box(pos)
+
+    def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
+        item = self.scene.itemAt(pos, QTransform())
+        if isinstance(item, TextBoxItem):
+            item.begin_editing()
+            # Move cursor to the clicked position
+            local_pos = item.mapFromScene(pos)
+            cursor = (
+                item.document()
+                .documentLayout()
+                .hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
+            )
+            if cursor >= 0:
+                text_cursor = item.textCursor()
+                text_cursor.setPosition(cursor)
+                item.setTextCursor(text_cursor)
+        elif isinstance(item, PageHeaderItem):
+            item.begin_editing()
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers

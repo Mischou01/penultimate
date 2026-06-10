@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPoint, QSize, Qt, QSignalBlocker, pyqtSignal, QTimer
+import os
+
+from PyQt6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QSignalBlocker, pyqtSignal, QTimer
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
+    QBitmap,
     QColor,
     QIcon,
     QPainter,
@@ -24,6 +27,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSlider,
     QToolButton,
+    QToolTip,
     QMenu,
     QStyle,
     QStyleOptionComboBox,
@@ -32,7 +36,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.tools import ToolType
-from ..model.page import BackgroundStyle
+from ..model.page import BackgroundStyle, RulerStyle
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
@@ -48,19 +52,19 @@ def _tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     if dark:
-        ink_primary = QColor("#dbeafe")
-        ink_accent = QColor("#60a5fa")
-        text_ink = QColor("#f8fbff")
-        eraser_edge = QColor("#94a3b8")
-        eraser_fill = QColor("#cbd5e1")
-        eraser_band = QColor("#94a3b8")
+        ink_primary = QColor("#e8e5dc")
+        ink_accent = QColor("#d97757")
+        text_ink = QColor("#f3efe7")
+        eraser_edge = QColor("#8f8d83")
+        eraser_fill = QColor("#bdbbb0")
+        eraser_band = QColor("#8f8d83")
     else:
-        ink_primary = QColor("#1f2937")
-        ink_accent = QColor("#2563eb")
-        text_ink = QColor("#111827")
-        eraser_edge = QColor("#6b7280")
-        eraser_fill = QColor("#f3f4f6")
-        eraser_band = QColor("#d1d5db")
+        ink_primary = QColor("#3d3929")
+        ink_accent = QColor("#c96442")
+        text_ink = QColor("#23211d")
+        eraser_edge = QColor("#857f74")
+        eraser_fill = QColor("#f1ede2")
+        eraser_band = QColor("#d8d3c6")
 
     if kind == ToolType.PEN:
         painter.setPen(
@@ -93,6 +97,13 @@ def _tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
         path.moveTo(12, 7)
         path.lineTo(12, 19)
         painter.drawPath(path)
+    elif kind == ToolType.RULER:
+        painter.setPen(QPen(ink_primary, 1.8))
+        painter.drawRect(4, 8, 16, 8)
+        # Tick marks
+        for i in range(5):
+            x = 6 + i * 3
+            painter.drawLine(x, 8, x, 11)
 
     painter.end()
     return QIcon(pix)
@@ -127,14 +138,37 @@ def _configure_toolbar_combo_popup_container(combo: QComboBox) -> None:
         popup_container.setLineWidth(0)
         popup_container.setMidLineWidth(0)
     popup_container.setContentsMargins(0, 0, 0, 0)
+    # Window flags and WA_TranslucentBackground must be set BEFORE the native
+    # window is created (i.e. in _pre_configure_popup_container, pre-show).
+    # Calling setWindowFlags on an already-shown popup triggers X11 window
+    # recreation which resets WA_TranslucentBackground and any mask — so we
+    # intentionally do NOT touch flags or attributes here.
 
-    background_value = view.property("toolbarPopupBackground")
-    background = "#ffffff"
-    if isinstance(background_value, str) and QColor(background_value).isValid():
-        background = background_value
-    popup_container.setStyleSheet(
-        f"background: {background}; border: none; padding: 0px; margin: 0px;"
-    )
+
+def _apply_popup_rounded_mask(combo: "QComboBox", radius: float = 10.0) -> None:
+    """Clip the popup container to a rounded rectangle via a window mask.
+
+    WA_TranslucentBackground only works with an active compositor; this mask
+    approach clips the window's visible region at the X11 level and works on
+    every setup.
+    """
+    view = combo.view()
+    if not isinstance(view, QListView):
+        return
+    container = view.window()
+    if container is None or not container.isVisible():
+        return
+    size = container.size()
+    if size.isEmpty():
+        return
+    bitmap = QBitmap(size)
+    bitmap.fill(Qt.GlobalColor.color0)
+    painter = QPainter(bitmap)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, size.width(), size.height()), radius, radius)
+    painter.fillPath(path, Qt.GlobalColor.color1)
+    painter.end()
+    container.setMask(bitmap)
 
 
 class _ChevronComboBox(QComboBox):
@@ -142,7 +176,28 @@ class _ChevronComboBox(QComboBox):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._chevron_color = QColor("#1d4ed8")
+        self._chevron_color = QColor("#83827d")
+        # Qt creates QComboBoxPrivateContainer at construction time; schedule
+        # WA_TranslucentBackground setup for the next event-loop tick so the
+        # native window has not yet been created and the attribute takes effect.
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(0, self._pre_configure_popup_container)
+
+    def _pre_configure_popup_container(self) -> None:
+        for child in self.children():
+            cls = getattr(child, "metaObject", lambda: None)()
+            if cls is not None and cls.className() == "QComboBoxPrivateContainer":
+                child.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+                child.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+                child.setWindowFlags(
+                    child.windowFlags()
+                    | Qt.WindowType.NoDropShadowWindowHint
+                    | Qt.WindowType.FramelessWindowHint
+                )
+                child.setStyleSheet(
+                    "background: transparent; border: none; padding: 0px; margin: 0px;"
+                )
+                break
 
     def set_chevron_color(self, color: str) -> None:
         new_color = QColor(color)
@@ -155,11 +210,18 @@ class _ChevronComboBox(QComboBox):
         view = self.view()
         if isinstance(view, QListView):
             _configure_toolbar_combo_popup_view(view)
+        # Pre-configure container if it already exists (second+ open).
+        # This must run before super().showPopup() so flags are in place when
+        # Qt shows the native window for the first time this session.
+        self._pre_configure_popup_container()
         super().showPopup()
         view = self.view()
         if isinstance(view, QListView):
             _configure_toolbar_combo_popup_view(view)
         _configure_toolbar_combo_popup_container(self)
+        # Apply rounded mask synchronously — showPopup() finishes geometry
+        # before returning, so the size is already final at this point.
+        _apply_popup_rounded_mask(self)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -196,7 +258,7 @@ class _MenuChevronToolButton(QToolButton):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._chevron_color = QColor("#1d4ed8")
+        self._chevron_color = QColor("#83827d")
 
     def set_chevron_color(self, color: str) -> None:
         new_color = QColor(color)
@@ -207,10 +269,13 @@ class _MenuChevronToolButton(QToolButton):
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        if self.menu() is None or not bool(self.property("hasDropMenu")):
+            return
+
+        is_instant = self.popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
         if (
-            self.menu() is None
-            or self.popupMode() != QToolButton.ToolButtonPopupMode.MenuButtonPopup
-            or not bool(self.property("hasDropMenu"))
+            not is_instant
+            and self.popupMode() != QToolButton.ToolButtonPopupMode.MenuButtonPopup
         ):
             return
 
@@ -256,13 +321,12 @@ class ToolBar(QWidget):
     text_color_requested = pyqtSignal()
     text_size_changed = pyqtSignal(int)
 
-    ruler_toggled = pyqtSignal(bool)
+    ruler_style_changed = pyqtSignal(RulerStyle)
     background_style_changed = pyqtSignal(BackgroundStyle)
     custom_background_requested = pyqtSignal()
     image_insert_requested = pyqtSignal()
     pdf_insert_requested = pyqtSignal()
     settings_requested = pyqtSignal()
-    sidebar_toggled = pyqtSignal()
 
     PRESET_COLORS = [
         "#000000",
@@ -292,13 +356,14 @@ class ToolBar(QWidget):
         self._spell_check_enabled = False
         self._spell_language = "en"
         self._combo_popup_theme = {
-            "background": "#ffffff",
-            "border": "#dbe3ed",
-            "text": "#1f2937",
-            "hover": "#eff6ff",
-            "selected": "#dbeafe",
+            "background": "#fdfcf8",
+            "border": "#dad9d4",
+            "text": "#3d3929",
+            "hover": "#f1ede2",
+            "selected": "#f5ddd0",
         }
         self.scene = None  # Set by the canvas when connecting
+        self._current_ruler_style = RulerStyle.FLAT
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -306,14 +371,6 @@ class ToolBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(8)
-
-        self._sidebar_toggle_btn = QToolButton()
-        self._sidebar_toggle_btn.setText("🕮")
-        self._sidebar_toggle_btn.setToolTip("Toggle Sidebar")
-        self._sidebar_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._sidebar_toggle_btn.setFixedSize(36, 36)
-        self._sidebar_toggle_btn.clicked.connect(self.sidebar_toggled.emit)
-        layout.addWidget(self._sidebar_toggle_btn)
 
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
@@ -340,7 +397,10 @@ class ToolBar(QWidget):
             btn.setIconSize(QSize(22, 22))
             btn.setToolTip(f"{tooltip} tool ({shortcut})")
             btn.setCheckable(True)
-            btn.setFixedSize(38, 38)
+            if ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
+                btn.setFixedSize(46, 38)
+            else:
+                btn.setFixedSize(38, 38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setProperty("tool_type", ttype)
             btn.setProperty("isToolButton", True)
@@ -525,19 +585,45 @@ class ToolBar(QWidget):
         redo_btn.clicked.connect(self.redo_requested.emit)
         page_group.addWidget(redo_btn)
 
-        self._ruler_toggle_btn = QToolButton()
-        self._ruler_toggle_btn.setText("📏")
-        self._ruler_toggle_btn.setCheckable(True)
-        self._ruler_toggle_btn.setToolTip("Toggle Ruler")
-        self._ruler_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ruler_toggle_btn.setVisible(False)
-        page_group.addWidget(self._ruler_toggle_btn)
+        self._ruler_style_btn = _MenuChevronToolButton()
+        self._ruler_style_btn.setIcon(_tool_icon(ToolType.RULER, dark=self._icons_dark))
+        self._ruler_style_btn.setIconSize(QSize(22, 22))
+        self._ruler_style_btn.setFixedSize(46, 38)
+        self._ruler_style_btn.setToolTip("Ruler Style")
+        self._ruler_style_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ruler_style_btn.setPopupMode(
+            QToolButton.ToolButtonPopupMode.MenuButtonPopup
+        )
+        self._ruler_style_btn.setCheckable(True)
+        self._ruler_style_btn.setProperty("hasDropMenu", "true")
+        self._ruler_style_btn.setProperty("isToolButton", True)
+        self._ruler_style_btn.setProperty("toolActive", False)
+        self._ruler_style_btn.clicked.connect(self._on_ruler_btn_clicked)
+        self._menu_tool_buttons.append(self._ruler_style_btn)
+        page_group.addWidget(self._ruler_style_btn)
 
-        self._ruler_toggle_btn.clicked.connect(self._on_ruler_toggle_clicked)
+        self._ruler_style_actions: dict[RulerStyle, QAction] = {}
+        ruler_menu = QMenu(self._ruler_style_btn)
+        ruler_group = QActionGroup(ruler_menu)
+        ruler_group.setExclusive(True)
 
-        self._ruler_timer = QTimer(self)
-        self._ruler_timer.setSingleShot(True)
-        self._ruler_timer.timeout.connect(self._hide_ruler_toggle)
+        for label, style in [
+            ("Flat", RulerStyle.FLAT),
+            ("Protractor", RulerStyle.PROTRACTOR),
+            ("Triangle", RulerStyle.TRIANGLE),
+        ]:
+            action = QAction(label, ruler_menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda checked, s=style: self._on_ruler_style_menu_triggered(s)
+            )
+            if style == RulerStyle.FLAT:
+                action.setChecked(True)
+            ruler_group.addAction(action)
+            ruler_menu.addAction(action)
+            self._ruler_style_actions[style] = action
+
+        self._ruler_style_btn.setMenu(ruler_menu)
 
         layout.addStretch()
 
@@ -623,17 +709,41 @@ class ToolBar(QWidget):
             if isinstance(view, QListView):
                 self._apply_combo_popup_theme_to_view(view)
 
-    def _on_ruler_toggle_clicked(self, checked: bool) -> None:
-        self.ruler_toggled.emit(checked)
-        self._ruler_timer.start(300000)
+    def _on_ruler_btn_clicked(self, checked: bool) -> None:
+        style = self._current_ruler_style if checked else RulerStyle.OFF
+        self._set_tool_button_active(self._ruler_style_btn, checked)
+        self.ruler_style_changed.emit(style)
 
-    def _hide_ruler_toggle(self) -> None:
-        self._ruler_toggle_btn.setVisible(False)
+    def _on_ruler_style_menu_triggered(self, style: RulerStyle) -> None:
+        if style == RulerStyle.OFF:
+            # This shouldn't happen with the new menu, but for safety:
+            self._ruler_style_btn.setChecked(False)
+            self._on_ruler_btn_clicked(False)
+            return
 
-    def show_ruler_toggle(self, is_active: bool) -> None:
-        self._ruler_toggle_btn.setVisible(True)
-        self._ruler_toggle_btn.setChecked(is_active)
-        self._ruler_timer.start(300000)
+        self._current_ruler_style = style
+        self._ruler_style_btn.setChecked(True)
+        self._set_tool_button_active(self._ruler_style_btn, True)
+        self._sync_ruler_style_menu_checked(style)
+        self.ruler_style_changed.emit(style)
+
+    def set_ruler_style(self, style: RulerStyle) -> None:
+        is_on = style != RulerStyle.OFF
+        if is_on:
+            self._current_ruler_style = style
+
+        self._ruler_style_btn.blockSignals(True)
+        self._ruler_style_btn.setChecked(is_on)
+        self._ruler_style_btn.blockSignals(False)
+
+        self._set_tool_button_active(self._ruler_style_btn, is_on)
+        self._sync_ruler_style_menu_checked(self._current_ruler_style)
+
+    def _sync_ruler_style_menu_checked(self, current_style: RulerStyle) -> None:
+        for style, action in self._ruler_style_actions.items():
+            blocker = QSignalBlocker(action)
+            action.setChecked(style == current_style)
+            del blocker
 
     def _create_group(self, root_layout: QHBoxLayout) -> QHBoxLayout:
         group = QWidget(self)
@@ -648,7 +758,40 @@ class ToolBar(QWidget):
         ttype = btn.property("tool_type")
         if ttype is not None:
             self.sync_active_tool(ttype)
+            # Release the button's grab/hover *before* emitting, so the cursor
+            # the view applies in response lands while the canvas — not this
+            # button — owns the stylus.
+            self._release_pen_hover(btn)
             self.tool_changed.emit(ttype)
+
+    def _release_pen_hover(self, btn: QToolButton) -> None:
+        # A pen tap on a toolbar button doesn't deliver the mouse-leave a
+        # trackpad would, so the button keeps the implicit pointer grab it
+        # took on press: its tooltip stays floating and stylus-hover events
+        # over the canvas are routed here instead of to the view, so the
+        # canvas never gets the tabletEvent that would show the new tool
+        # cursor — until the next pen press forces a fresh grab. Drop the
+        # grab and hover state so the canvas reclaims the stylus at once.
+        QToolTip.hideText()
+        btn.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+        # Send a synthetic Leave event to cancel Qt's internal tooltip wake-up
+        # timer. Without this the timer can fire ~700 ms after hover-enter and
+        # show the tooltip after the click even though hideText() was already
+        # called — a Leave event is the standard way Qt cancels that timer.
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtWidgets import QApplication as _QApp
+        _QApp.sendEvent(btn, QEvent(QEvent.Type.Leave))
+        if os.environ.get("CURSOR_DEBUG"):
+            grabber = QWidget.mouseGrabber()
+            print(
+                f"[cursor] release_pen_hover: grabber="
+                f"{type(grabber).__name__ if grabber else None} is_btn={grabber is btn}",
+                flush=True,
+            )
+        # releaseMouse() is a no-op unless btn actually holds the grab, so this
+        # is safe even when the grab landed elsewhere.
+        btn.releaseMouse()
+        btn.setDown(False)
 
     def sync_active_tool(self, tool: ToolType) -> None:
         self._active_tool = tool
@@ -721,6 +864,8 @@ class ToolBar(QWidget):
         self._icons_dark = dark
         for tool_type, button in self._tool_buttons.items():
             button.setIcon(_tool_icon(tool_type, dark=dark))
+        if hasattr(self, "_ruler_style_btn"):
+            self._ruler_style_btn.setIcon(_tool_icon(ToolType.RULER, dark=dark))
 
     def _set_color(self, color: str) -> None:
         self._current_color = color
@@ -984,6 +1129,14 @@ class ToolBar(QWidget):
         set_language = getattr(self.scene, "set_spell_check_language", None)
         if callable(set_language):
             set_language(lang)
+
+    def set_current_width(self, width: float) -> None:
+        """Update the width slider and label without emitting width_changed."""
+        self._current_width = width
+        blocker = QSignalBlocker(self._width_slider)
+        self._width_slider.setValue(int(width * 2))
+        del blocker
+        self._width_label.setText(f"{width:.1f}")
 
     @property
     def current_color(self) -> str:

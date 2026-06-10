@@ -10,10 +10,11 @@ from PyQt6.QtCore import (
     Qt,
     pyqtSignal,
 )
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QFrame,
-    QGraphicsOpacityEffect,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -32,6 +33,7 @@ class SettingsPopup(QFrame):
     open_notebook_requested = pyqtSignal()
     save_notebook_requested = pyqtSignal()
     save_as_notebook_requested = pyqtSignal()
+    export_pdf_requested = pyqtSignal()
     autosave_interval_changed = pyqtSignal(int)
     antialiasing_toggled = pyqtSignal(bool)
     smooth_images_toggled = pyqtSignal(bool)
@@ -50,21 +52,73 @@ class SettingsPopup(QFrame):
     pen_stabilization_changed = pyqtSignal(float)
     pressure_smoothing_changed = pyqtSignal(float)
     ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
-    ruler_style_changed = pyqtSignal(RulerStyle)
-    ruler_angle_changed = pyqtSignal(float)
+    graph_plotter_requested = pyqtSignal()
+    daily_pages_toggled = pyqtSignal(bool)
+    daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("settingsPopup")
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        
+        # Style the popup as a floating card
+        self.setStyleSheet("""
+            #settingsPopup {
+                background-color: transparent;
+            }
+            #settingsPopupPanel {
+                background-color: #262624;
+                border: 1px solid #3e3e38;
+                border-radius: 16px;
+            }
+            #settingsPopupContent {
+                background-color: transparent;
+            }
+            QLabel {
+                color: #e8e5dc;
+                font-family: 'Segoe UI', 'Inter', sans-serif;
+            }
+            QLabel#settingsTitle {
+                font-size: 18px;
+                font-weight: bold;
+                color: #e8e5dc;
+            }
+            QLabel[sectionTitle="true"] {
+                font-weight: 700;
+                font-size: 13px;
+                color: #d97757;
+                margin-top: 12px;
+                margin-bottom: 2px;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+            }
+            QPushButton[chip="true"] {
+                background-color: #30302e;
+                border: 1px solid #52514a;
+                border-radius: 8px;
+                color: #e8e5dc;
+                padding: 6px 12px;
+                font-size: 13px;
+            }
+            QPushButton[chip="true"]:hover {
+                background-color: #383836;
+                border-color: #d97757;
+                color: #f3efe7;
+            }
+            QPushButton[chip="true"]:checked {
+                background-color: #3a302b;
+                border-color: #d97757;
+                color: #f0b79c;
+                font-weight: 600;
+            }
+            QScrollArea {
+                border: none;
+                background-color: transparent;
+            }
+        """)
 
-        self._opacity_effect = QGraphicsOpacityEffect(self)
-        self._opacity_effect.setOpacity(1.0)
-        self.setGraphicsEffect(self._opacity_effect)
-
-        self._fade_anim = QPropertyAnimation(self._opacity_effect, b"opacity", self)
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._slide_anim = QPropertyAnimation(self, b"pos", self)
 
         self._autosave_buttons: dict[int, QPushButton] = {}
@@ -77,18 +131,23 @@ class SettingsPopup(QFrame):
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
-        self._ruler_style_buttons: dict[RulerStyle, QPushButton] = {}
-        self._ruler_angle_buttons: dict[float, QPushButton] = {}
 
         self._build_ui()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(10, 10, 10, 10)  # Room for shadow
         root.setSpacing(0)
 
         self._panel = QFrame(self)
         self._panel.setObjectName("settingsPopupPanel")
+        
+        shadow = QGraphicsDropShadowEffect(self._panel)
+        shadow.setBlurRadius(20)
+        shadow.setColor(QColor(0, 0, 0, 100))
+        shadow.setOffset(0, 4)
+        self._panel.setGraphicsEffect(shadow)
+        
         panel_layout = QVBoxLayout(self._panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(0)
@@ -124,18 +183,27 @@ class SettingsPopup(QFrame):
         content_layout.setContentsMargins(14, 14, 14, 14)
         content_layout.setSpacing(10)
 
+        header_row = QHBoxLayout()
         title = QLabel("Settings")
-        title.setProperty("sectionTitle", True)
-        content_layout.addWidget(title)
+        title.setObjectName("settingsTitle")
+        header_row.addWidget(title)
+        header_row.addStretch()
+        
+        close_btn = QPushButton("✕")
+        close_btn.setObjectName("settingsCloseBtn")
+        close_btn.setFixedSize(24, 24)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.hide)
+        header_row.addWidget(close_btn)
+        content_layout.addLayout(header_row)
 
         self._add_notebook_actions_section(content_layout)
+        self._add_daily_section(content_layout)
         self._add_autosave_section(content_layout)
         self._add_theme_section(content_layout)
         self._add_render_section(content_layout)
         self._add_view_section(content_layout)
         self._add_layout_section(content_layout)
-        self._add_ruler_style_section(content_layout)
-        self._add_ruler_angle_section(content_layout)
         self._add_pen_stabilization_section(content_layout)
         self._add_pressure_smoothing_section(content_layout)
         self._add_palm_rejection_section(content_layout)
@@ -143,10 +211,11 @@ class SettingsPopup(QFrame):
         self._add_background_section(content_layout)
         self._add_eraser_section(content_layout)
         self._add_zoom_section(content_layout)
+        self._add_tools_section(content_layout)
 
     def _add_section_title(self, layout: QVBoxLayout, text: str) -> None:
         label = QLabel(text)
-        label.setProperty("sectionTitle", True)
+        label.setProperty("sectionTitle", "true") # Note: property name is case-sensitive in CSS selector if using [prop="value"]
         layout.addWidget(label)
 
     def _add_notebook_actions_section(self, root: QVBoxLayout) -> None:
@@ -171,7 +240,24 @@ class SettingsPopup(QFrame):
         save_as_btn.clicked.connect(self.save_as_notebook_requested.emit)
         grid.addWidget(save_as_btn, 1, 1)
 
+        export_pdf_btn = self._chip("Export PDF")
+        export_pdf_btn.clicked.connect(self.export_pdf_requested.emit)
+        grid.addWidget(export_pdf_btn, 2, 0, 1, 2)
+
         root.addLayout(grid)
+
+    def _add_daily_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Daily Notes")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._daily_btn = self._toggle_chip("Open on launch")
+        self._daily_btn.setToolTip(
+            "Always open today's daily page when the app starts."
+        )
+        self._daily_btn.toggled.connect(self.daily_pages_toggled.emit)
+        row.addWidget(self._daily_btn)
+        row.addStretch()
+        root.addLayout(row)
 
     def _add_autosave_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Autosave")
@@ -286,67 +372,6 @@ class SettingsPopup(QFrame):
             group.addButton(button)
             grid.addWidget(button, idx // 3, idx % 3)
             self._layout_buttons[layout] = button
-        root.addLayout(grid)
-
-    def _add_ruler_style_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Ruler Overlay")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, style in [
-            ("Off", RulerStyle.OFF),
-            ("Flat", RulerStyle.FLAT),
-            ("Protractor", RulerStyle.PROTRACTOR),
-            ("Triangle", RulerStyle.TRIANGLE),
-        ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=style: self.ruler_style_changed.emit(s)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._ruler_style_buttons[style] = button
-
-        row.addStretch()
-        root.addLayout(row)
-
-    def _add_ruler_angle_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Ruler Angle")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for idx, angle in enumerate(
-            (
-                0.0,
-                15.0,
-                30.0,
-                45.0,
-                60.0,
-                75.0,
-                90.0,
-                105.0,
-                120.0,
-                135.0,
-                150.0,
-                165.0,
-                180.0,
-            )
-        ):
-            label = f"{int(angle)}°"
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, a=angle: self.ruler_angle_changed.emit(a)
-            )
-            group.addButton(button)
-            grid.addWidget(button, idx // 4, idx % 4)
-            self._ruler_angle_buttons[angle] = button
         root.addLayout(grid)
 
     def _add_background_section(self, root: QVBoxLayout) -> None:
@@ -552,10 +577,23 @@ class SettingsPopup(QFrame):
         row.addStretch()
         root.addLayout(row)
 
+    def _add_tools_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Extended Tools")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+
+        plotter_btn = self._chip("Graph Plotter")
+        plotter_btn.setToolTip("Open math function plotter (Ctrl+P)")
+        plotter_btn.clicked.connect(self.graph_plotter_requested.emit)
+        row.addWidget(plotter_btn)
+
+        row.addStretch()
+        root.addLayout(row)
+
     def _chip(self, text: str) -> QPushButton:
         button = QPushButton(text)
         button.setProperty("chip", True)
-        button.setMinimumHeight(30)
+        button.setMinimumHeight(32)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         return button
 
@@ -615,7 +653,7 @@ class SettingsPopup(QFrame):
         scrollbar = self._scroll_area.verticalScrollBar()
         if scrollbar is not None:
             scrollbar.setValue(0)
-        self._opacity_effect.setOpacity(0.0)
+        self.setWindowOpacity(0.0)
         self.show()
 
         self._fade_anim.stop()
@@ -732,24 +770,111 @@ class SettingsPopup(QFrame):
             button.setChecked(True)
             del blocker
 
+    def set_daily_pages_enabled(self, enabled: bool) -> None:
+        if hasattr(self, "_daily_btn"):
+            blocker = QSignalBlocker(self._daily_btn)
+            self._daily_btn.setChecked(enabled)
+            del blocker
+
+    def set_daily_schedule(self, start: int, end: int) -> None:
+        if hasattr(self, "_daily_start_buttons") and start in self._daily_start_buttons:
+            btn = self._daily_start_buttons[start]
+            blocker = QSignalBlocker(btn)
+            btn.setChecked(True)
+            del blocker
+        if hasattr(self, "_daily_end_buttons") and end in self._daily_end_buttons:
+            btn = self._daily_end_buttons[end]
+            blocker = QSignalBlocker(btn)
+            btn.setChecked(True)
+            del blocker
+
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:
-        blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)
-        self._ignore_touch_while_pen_active_btn.setChecked(enabled)
-        del blocker
-
-    def set_ruler_style(self, style: RulerStyle) -> None:
-        button = self._ruler_style_buttons.get(style)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
+        if hasattr(self, "_ignore_touch_while_pen_active_btn"):
+            blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)
+            self._ignore_touch_while_pen_active_btn.setChecked(enabled)
             del blocker
 
-    def set_ruler_angle(self, angle_deg: float) -> None:
-        values = sorted(
-            self._ruler_angle_buttons.keys(), key=lambda value: abs(value - angle_deg)
-        )
-        if values:
-            button = self._ruler_angle_buttons[values[0]]
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
+    def update_theme(self, palette: dict[str, str], dark: bool) -> None:
+        """Apply current theme colors to the popup's own styling."""
+        self.setStyleSheet(f"""
+            #settingsPopup {{
+                background-color: transparent;
+            }}
+            #settingsPopupPanel {{
+                background-color: {palette["settings_bg"]};
+                border: 1px solid {palette["group_border"]};
+                border-radius: 16px;
+            }}
+            #settingsPopupContent {{
+                background-color: transparent;
+            }}
+            QLabel {{
+                color: {palette["text"]};
+                font-family: 'Segoe UI', 'Inter', sans-serif;
+            }}
+            QLabel#settingsTitle {{
+                font-size: 18px;
+                font-weight: bold;
+                color: {palette["text"]};
+            }}
+            QLabel[sectionTitle="true"] {{
+                font-weight: 700;
+                font-size: 13px;
+                color: {palette["checked_border"] if dark else "#c96442"};
+                margin-top: 12px;
+                margin-bottom: 2px;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+            }}
+            QPushButton[chip="true"] {{
+                background-color: {palette["chip"]};
+                border: 1px solid {palette["control_border"]};
+                border-radius: 8px;
+                color: {palette["text"]};
+                padding: 6px 12px;
+                font-size: 13px;
+            }}
+            QPushButton[chip="true"]:hover {{
+                background-color: {palette["hover"]};
+                border-color: {palette["checked"]};
+                color: {palette["text"]};
+            }}
+            QPushButton[chip="true"]:checked {{
+                background-color: {palette["checked"]};
+                border-color: {palette["checked_border"]};
+                color: {palette["checked_text"]};
+                font-weight: 600;
+            }}
+            QScrollArea {{
+                border: none;
+                background-color: transparent;
+            }}
+            QScrollBar:vertical {{
+                border: none;
+                background: transparent;
+                width: 8px;
+                margin: 0px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {palette["control_border"]};
+                min-height: 20px;
+                border-radius: 4px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            #settingsCloseBtn {{
+                background: transparent;
+                color: {palette["muted_text"]};
+                font-size: 16px;
+                border: none;
+                border-radius: 12px;
+            }}
+            #settingsCloseBtn:hover {{
+                color: {palette["text"]};
+                background: {palette["hover"]};
+            }}
+        """)
+        
+        # Update the close button specifically since it's added in content_layout
+        # We can use a property or find child. But simpler to just let CSS handle it if we give it an object name.
