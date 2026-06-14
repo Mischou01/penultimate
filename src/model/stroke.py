@@ -53,7 +53,8 @@ class Stroke:
         self.points.append(Point(x, y, pressure, t))
 
     def is_empty(self) -> bool:
-        return len(self.points) < 2
+        # A single point is a valid dot; only zero points is "nothing drawn".
+        return len(self.points) == 0
 
     # ── Bounding box (for spatial indexing / culling) ────────────────
     def bounding_rect(self) -> tuple[float, float, float, float]:

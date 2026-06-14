@@ -18,6 +18,8 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPainterPathStroker,
     QPen,
+    QPixmap,
+    QTransform,
 )
 from PyQt6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, QWidget
 
@@ -25,81 +27,188 @@ if TYPE_CHECKING:
     from ..model.stroke import Stroke
 
 
+# Centripetal Catmull-Rom (alpha=0.5).  Uniform CR overshoots / forms cusps on
+# unevenly-spaced samples — i.e. exactly the variable-speed points handwriting
+# produces; the centripetal knot spacing eliminates that, matching Xournal/Rnote.
+_CR_ALPHA = 0.5
+
+
 def _catmull_rom(
     p0: QPointF, p1: QPointF, p2: QPointF, p3: QPointF, t: float
 ) -> QPointF:
-    """Evaluate a Catmull-Rom spline at parameter *t* ∈ [0, 1]."""
-    t2 = t * t
-    t3 = t2 * t
-    x = 0.5 * (
-        (2.0 * p1.x())
-        + (-p0.x() + p2.x()) * t
-        + (2.0 * p0.x() - 5.0 * p1.x() + 4.0 * p2.x() - p3.x()) * t2
-        + (-p0.x() + 3.0 * p1.x() - 3.0 * p2.x() + p3.x()) * t3
+    """Evaluate a centripetal Catmull-Rom spline on the p1→p2 span.
+
+    *t* ∈ [0, 1] is the local parameter across that span.  Knots are spaced by
+    ``|Δp|**alpha`` so the curve passes smoothly through unevenly-spaced control
+    points without the bulges/loops uniform Catmull-Rom shows there.
+    """
+    t0 = 0.0
+    t1 = t0 + max(math.hypot(p1.x() - p0.x(), p1.y() - p0.y()) ** _CR_ALPHA, 1e-9)
+    t2 = t1 + max(math.hypot(p2.x() - p1.x(), p2.y() - p1.y()) ** _CR_ALPHA, 1e-9)
+    t3 = t2 + max(math.hypot(p3.x() - p2.x(), p3.y() - p2.y()) ** _CR_ALPHA, 1e-9)
+    tt = t1 + (t2 - t1) * t
+
+    def _lin(ta: float, tb: float, a: QPointF, b: QPointF) -> QPointF:
+        denom = tb - ta
+        if denom <= 1e-12:
+            return QPointF(b)
+        w = (tt - ta) / denom
+        return QPointF(a.x() + (b.x() - a.x()) * w, a.y() + (b.y() - a.y()) * w)
+
+    a1 = _lin(t0, t1, p0, p1)
+    a2 = _lin(t1, t2, p1, p2)
+    a3 = _lin(t2, t3, p2, p3)
+    b1 = _lin(t0, t2, a1, a2)
+    b2 = _lin(t1, t3, a2, a3)
+    return _lin(t1, t2, b1, b2)
+
+
+def _catmull_rom_cubic(
+    p0: QPointF, p1: QPointF, p2: QPointF, p3: QPointF
+) -> tuple[QPointF, QPointF]:
+    """Cubic-Bézier control points for the centripetal Catmull-Rom span p1→p2.
+
+    The span is sampled at t=1/3 and 2/3 via _catmull_rom; the unique cubic that
+    interpolates (p1, c⅓, c⅔, p2) at those equally-spaced parameters has the
+    closed-form control points below.  Reusing _catmull_rom keeps the exact
+    centripetal shape we already validated — no separate spline math to get wrong.
+    """
+    c1 = _catmull_rom(p0, p1, p2, p3, 1.0 / 3.0)
+    c2 = _catmull_rom(p0, p1, p2, p3, 2.0 / 3.0)
+    b1 = QPointF(
+        (-5.0 * p1.x() + 18.0 * c1.x() - 9.0 * c2.x() + 2.0 * p2.x()) / 6.0,
+        (-5.0 * p1.y() + 18.0 * c1.y() - 9.0 * c2.y() + 2.0 * p2.y()) / 6.0,
     )
-    y = 0.5 * (
-        (2.0 * p1.y())
-        + (-p0.y() + p2.y()) * t
-        + (2.0 * p0.y() - 5.0 * p1.y() + 4.0 * p2.y() - p3.y()) * t2
-        + (-p0.y() + 3.0 * p1.y() - 3.0 * p2.y() + p3.y()) * t3
+    b2 = QPointF(
+        (2.0 * p1.x() - 9.0 * c1.x() + 18.0 * c2.x() - 5.0 * p2.x()) / 6.0,
+        (2.0 * p1.y() - 9.0 * c1.y() + 18.0 * c2.y() - 5.0 * p2.y()) / 6.0,
     )
-    return QPointF(x, y)
+    return b1, b2
 
 
-def _lerp(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
+# A smoothed centerline is kept as cubic Bézier *spans* (one per input segment)
+# rather than a tessellated polyline.  Qt flattens the cubics at stroke/draw time,
+# so the geometry stays compact and resolution-independent — no fixed-density
+# resampling that facets when zoomed in or wastes points/CPU when zoomed out — and
+# the live tail rebuilds far fewer Python objects per frame.
+def _bezier_spans(
+    qpts: list[QPointF], pressures: list[float], *, smooth: bool
+) -> tuple[QPointF, list[tuple[QPointF, QPointF, QPointF]], list[float]]:
+    """Return (start_point, [(ctrl1, ctrl2, end), ...], node_pressures).
 
-
-def _build_polygon_from_centers(
-    centers: list[QPointF], pressures: list[float], base_width: float
-) -> tuple[QPainterPath, QPainterPath]:
-    """Build (filled polygon path, center line path) from pre-computed center points."""
-    n = len(centers)
+    ``smooth`` → centripetal Catmull-Rom control points; otherwise straight
+    segments (degenerate cubics) for the raw, un-interpolated preview.  Node
+    pressures has one entry per node (len(spans) + 1).
+    """
+    n = len(qpts)
     if n < 2:
+        return (qpts[0] if n else QPointF()), [], list(pressures)
+    use_cr = smooth and n >= 3
+    spans: list[tuple[QPointF, QPointF, QPointF]] = []
+    node_pr: list[float] = [pressures[0]]
+    for i in range(n - 1):
+        p1 = qpts[i]
+        p2 = qpts[i + 1]
+        if use_cr:
+            p0 = qpts[max(i - 1, 0)]
+            p3 = qpts[min(i + 2, n - 1)]
+            b1, b2 = _catmull_rom_cubic(p0, p1, p2, p3)
+        else:
+            dx = (p2.x() - p1.x()) / 3.0
+            dy = (p2.y() - p1.y()) / 3.0
+            b1 = QPointF(p1.x() + dx, p1.y() + dy)
+            b2 = QPointF(p2.x() - dx, p2.y() - dy)
+        spans.append((b1, b2, p2))
+        node_pr.append(pressures[i + 1])
+    return qpts[0], spans, node_pr
+
+
+# Gentle taper: per-sample width spans _WIDTH_MIN_FRAC..1.0 of base_width*pressure,
+# and the profile is moving-average smoothed (±_WIDTH_SMOOTH_RADIUS samples) so the
+# stroke tapers softly at the ends instead of showing a lumpy, pressure-pulsing
+# "rope" edge.  Tuning knobs if the taper reads too strong/weak.
+_WIDTH_MIN_FRAC = 0.75
+_WIDTH_SMOOTH_RADIUS = 8
+# The stroke is rendered by stroking the smoothed centerline in short, *overlapping*
+# chunks with QPainterPathStroker, each chunk at its own (chunk-averaged) width.
+# QPainterPathStroker gives exact round caps/joins that stay crisp at any zoom — no
+# disc-stamp scalloping on the edges and, crucially, no *beading* on thin strokes
+# (the disc-spacing failure mode).  Every chunk's stroke outline is consistently
+# wound, so the WindingFill union can never cancel into a hole the way an
+# offset-ribbon's flips-with-curvature outline does (the white-stripe bug).  The
+# overlap fuses adjacent chunks into one solid ribbon so width can vary seamlessly.
+# Chunk size trades width granularity against the number of subpaths.
+_STROKE_CHUNK = 18
+_STROKE_OVERLAP = 4
+
+
+def _smooth_series(values: list[float], radius: int) -> list[float]:
+    """Symmetric moving average over a 1-D series."""
+    n = len(values)
+    if n < 3 or radius < 1:
+        return list(values)
+    out: list[float] = []
+    for i in range(n):
+        a = max(0, i - radius)
+        b = min(n, i + radius + 1)
+        out.append(sum(values[a:b]) / (b - a))
+    return out
+
+
+def _build_stroke(
+    start: QPointF,
+    spans: list[tuple[QPointF, QPointF, QPointF]],
+    node_pressures: list[float],
+    base_width: float,
+) -> tuple[QPainterPath, QPainterPath]:
+    """Build (filled stroke path, center line path) from cubic Bézier spans.
+
+    The cubic centerline is stroked in short, overlapping chunks
+    (QPainterPathStroker), each at its own chunk-averaged width.  Round caps/joins
+    keep edges smooth (no scalloping, no beading on thin strokes); every chunk
+    outline is consistently wound, so the WindingFill union of the chunks — and of
+    separate committed segments — can never cancel into a hole.
+    """
+    if not spans:
         return QPainterPath(), QPainterPath()
 
-    left_edge: list[QPointF] = []
-    right_edge: list[QPointF] = []
+    p_eff = [_WIDTH_MIN_FRAC + (1.0 - _WIDTH_MIN_FRAC) * p for p in node_pressures]
+    p_eff = _smooth_series(p_eff, _WIDTH_SMOOTH_RADIUS)
+    widths = [max(base_width * pe, 0.4) for pe in p_eff]
+    nodes = [start] + [s[2] for s in spans]
 
-    for i in range(n):
-        c = centers[i]
-        w = max(base_width * pressures[i], 0.4)
-
-        if i == 0:
-            dx = centers[1].x() - c.x()
-            dy = centers[1].y() - c.y()
-        elif i == n - 1:
-            dx = c.x() - centers[-2].x()
-            dy = c.y() - centers[-2].y()
-        else:
-            dx = centers[i + 1].x() - centers[i - 1].x()
-            dy = centers[i + 1].y() - centers[i - 1].y()
-
-        length = math.hypot(dx, dy)
-        if length < 1e-6:
-            nx, ny = 0.0, 1.0
-        else:
-            nx, ny = -dy / length, dx / length
-
-        half = w / 2.0
-        left_edge.append(QPointF(c.x() + nx * half, c.y() + ny * half))
-        right_edge.append(QPointF(c.x() - nx * half, c.y() - ny * half))
+    center = QPainterPath()
+    center.moveTo(start)
+    for b1, b2, end in spans:
+        center.cubicTo(b1, b2, end)
 
     poly = QPainterPath()
     poly.setFillRule(Qt.FillRule.WindingFill)
-    poly.moveTo(left_edge[0])
-    for p in left_edge[1:]:
-        poly.lineTo(p)
-    for p in reversed(right_edge):
-        poly.lineTo(p)
-    poly.closeSubpath()
-
-    center = QPainterPath()
-    center.moveTo(centers[0])
-    for p in centers[1:]:
-        center.lineTo(p)
+    stroker = QPainterPathStroker()
+    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    nspans = len(spans)
+    advance = max(1, _STROKE_CHUNK - _STROKE_OVERLAP)
+    i = 0
+    while i < nspans:
+        j_end = min(i + _STROKE_CHUNK, nspans)  # spans [i, j_end); chunks overlap
+        seg = QPainterPath()
+        seg.moveTo(nodes[i])
+        for b1, b2, end in spans[i:j_end]:
+            seg.cubicTo(b1, b2, end)
+        stroker.setWidth(sum(widths[i : j_end + 1]) / (j_end + 1 - i))
+        poly.addPath(stroker.createStroke(seg))
+        i += advance
 
     return poly, center
+
+
+def _stroke_paths(
+    qpts: list[QPointF], pressures: list[float], base_width: float, *, smooth: bool
+) -> tuple[QPainterPath, QPainterPath]:
+    """Raw points/pressures → (filled stroke path, cubic center path)."""
+    start, spans, node_pr = _bezier_spans(qpts, pressures, smooth=smooth)
+    return _build_stroke(start, spans, node_pr, base_width)
 
 
 class StrokeItem(QGraphicsItem):
@@ -115,6 +224,16 @@ class StrokeItem(QGraphicsItem):
     # to _path as small overlapping segments every _COMMIT_INTERVAL new points.
     _TAIL_POINTS = 80
     _COMMIT_INTERVAL = 50
+    # Committed ink is flattened into a device-resolution pixmap during live
+    # drawing, so each preview frame blits O(dirty-area) pixels instead of
+    # re-rasterizing the whole (ever-growing) committed vector path — the latter
+    # is O(stroke length) per frame, i.e. O(n²) overall, and is what made long /
+    # tightly-packed strokes go laggy.  Capped to bound memory; past the cap we
+    # fall back to drawing the committed vector (only huge strokes hit it, and
+    # their ink is spread out enough that painter clipping keeps that cheap).
+    _COMMITTED_PIX_MAX_AREA = 16_000_000  # device px (~64 MB ARGB32)
+    _COMMITTED_PIX_MARGIN = 96.0          # scene-unit slack added per (re)alloc
+    _COMMITTED_PIX_MAX_SCALE = 6.0        # device px per scene unit ceiling
 
     def __init__(self, stroke: Stroke, parent: QGraphicsItem | None = None):
         super().__init__(parent)
@@ -125,6 +244,17 @@ class StrokeItem(QGraphicsItem):
         self._rect: QRectF = QRectF()
         self._committed_count: int = 0
         self._rect_expanded_upto: int = 0
+        self._is_dot: bool = False
+        # Live-drawing state (see begin_preview / update_path).
+        self._preview_active: bool = False
+        self._fixed_bounds: QRectF | None = None
+        self._prev_tail_rect: QRectF | None = None
+        self._last_commit_rect: QRectF | None = None
+        # Flattened committed-ink raster used during live drawing (opaque ink).
+        self._committed_pixmap: QPixmap | None = None
+        self._committed_px_rect: QRectF = QRectF()  # item coords the pixmap covers
+        self._committed_px_scale: float = 2.0       # device px per item unit
+        self._committed_px_overflow: bool = False
         self._color = QColor(stroke.color)
         if stroke.tool == "highlighter":
             self._color.setAlpha(90)
@@ -142,12 +272,18 @@ class StrokeItem(QGraphicsItem):
     def _rebuild(self, *, preview: bool = False) -> None:
         """Rebuild the QPainterPath from the stroke's point list."""
         pts = self.stroke.points
-        if len(pts) < 2:
+        if len(pts) == 0:
+            self._is_dot = False
             self._path = None
+            self._tail_path = None
             self._center_path = None
             self._rect = QRectF()
             return
+        if len(pts) == 1 and self.stroke.shape is None:
+            self._render_dot(pts[0])
+            return
 
+        self._is_dot = False
         base_w = self.stroke.base_width
 
         if self.stroke.shape in {"line", "rectangle", "ellipse", "triangle"}:
@@ -190,11 +326,12 @@ class StrokeItem(QGraphicsItem):
             if len(tail_pts) >= 2:
                 tail_centers = [QPointF(p.x, p.y) for p in tail_pts]
                 tail_pr = [p.pressure for p in tail_pts]
-                self._tail_path, self._center_path = _build_polygon_from_centers(
-                    tail_centers, tail_pr, base_w
+                self._tail_path, self._center_path = _stroke_paths(
+                    tail_centers, tail_pr, base_w, smooth=True
                 )
 
             # Append a new segment to the committed prefix every _COMMIT_INTERVAL points.
+            self._last_commit_rect = None
             if n - self._committed_count >= self._COMMIT_INTERVAL:
                 new_commit_end = n - self._TAIL_POINTS // 2
                 if new_commit_end > self._committed_count + 2:
@@ -203,11 +340,22 @@ class StrokeItem(QGraphicsItem):
                     if len(seg_pts) >= 2:
                         seg_centers = [QPointF(p.x, p.y) for p in seg_pts]
                         seg_pr = [p.pressure for p in seg_pts]
-                        seg_poly, _ = _build_polygon_from_centers(seg_centers, seg_pr, base_w)
-                        if self._path is None:
+                        seg_poly, _ = _stroke_paths(
+                            seg_centers, seg_pr, base_w, smooth=True
+                        )
+                        if self._path is None or self._committed_count == 0:
+                            # First commit: start a fresh accumulator, discarding
+                            # any initial single-point dot path left by __init__.
+                            # WindingFill (vs the QPainterPath default OddEvenFill)
+                            # merges the overlapping committed segments into solid
+                            # ink — OddEvenFill leaves white gaps at every seam and
+                            # self-crossing.
                             self._path = QPainterPath()
+                            self._path.setFillRule(Qt.FillRule.WindingFill)
                         self._path.addPath(seg_poly)
                         self._committed_count = new_commit_end
+                        self._last_commit_rect = seg_poly.boundingRect()
+                        self._stamp_committed(seg_poly)
 
             # Expand bounding rect incrementally (it only grows during drawing).
             margin = max(base_w, 0.4) / 2.0 + 2.0
@@ -220,7 +368,7 @@ class StrokeItem(QGraphicsItem):
             self._rect_expanded_upto = n
             return
 
-        # Full rebuild: Catmull-Rom smoothing (stroke release, non-solid during drawing).
+        # Full rebuild (stroke release, or non-solid during drawing).
         self._tail_path = None
         self._committed_count = 0
         self._rect_expanded_upto = 0
@@ -228,33 +376,173 @@ class StrokeItem(QGraphicsItem):
         qpts = [QPointF(p.x, p.y) for p in pts]
         raw_pr = [p.pressure for p in pts]
 
-        if preview:
-            # Non-solid stroke during drawing: raw points, no interpolation.
-            centers: list[QPointF] = qpts
-            pressures: list[float] = raw_pr
-        else:
-            centers = []
-            pressures = []
-            subdiv = 4 if len(pts) < 500 else 2
-            for i in range(len(qpts) - 1):
-                p0 = qpts[max(i - 1, 0)]
-                p1 = qpts[i]
-                p2 = qpts[min(i + 1, len(qpts) - 1)]
-                p3 = qpts[min(i + 2, len(qpts) - 1)]
-                pr1 = raw_pr[i]
-                pr2 = raw_pr[min(i + 1, len(raw_pr) - 1)]
-                for s in range(subdiv):
-                    t = s / subdiv
-                    centers.append(_catmull_rom(p0, p1, p2, p3, t))
-                    pressures.append(_lerp(pr1, pr2, t))
-            centers.append(qpts[-1])
-            pressures.append(raw_pr[-1])
-
-        self._path, self._center_path = _build_polygon_from_centers(centers, pressures, base_w)
+        # Non-solid preview during drawing uses raw points (no smoothing); the
+        # released stroke gets the centripetal Catmull-Rom Bézier centerline.
+        self._path, self._center_path = _stroke_paths(
+            qpts, raw_pr, base_w, smooth=not preview
+        )
         self._rect = self._path.boundingRect().adjusted(-2, -2, 2, 2)
+
+    def _render_dot(self, p: Any) -> None:
+        """A single-point stroke renders as a filled dot (a pen tap)."""
+        r = max(max(self.stroke.base_width * max(p.pressure, 0.0), 0.4) / 2.0, 0.6)
+        path = QPainterPath()
+        path.addEllipse(QPointF(p.x, p.y), r, r)
+        self._is_dot = True
+        self._path = path
+        self._tail_path = None
+        self._center_path = None
+        self._committed_count = 0
+        self._rect_expanded_upto = 0
+        self._rect = path.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0)
+
+    # ── Live drawing (preview) ───────────────────────────────────────
+
+    # The announced bounding rect is frozen for the whole stroke so
+    # prepareGeometryChange (which dirties the entire item and trashes the
+    # cache) fires once, not per frame.  For infinite pages with no fixed
+    # rect, freeze a large box around the start; grow only if a single stroke
+    # somehow exceeds it.
+    _PREVIEW_HALF_SPAN = 4000.0
+    _BOUNDS_GROW_MARGIN = 2000.0
+
+    def begin_preview(self, bounds: QRectF | None = None) -> None:
+        """Enter live-drawing mode: drop the device cache (it would be
+        reallocated every frame as the stroke grows) and freeze the bounds.
+
+        *bounds* (scene coords) caps the stroke — pass the page rect on fixed
+        pages.  ``None`` (infinite pages) freezes a large box around the start.
+        """
+        self.prepareGeometryChange()
+        self._preview_active = True
+        self._prev_tail_rect = None
+        self._last_commit_rect = None
+        self._committed_pixmap = None
+        self._committed_px_rect = QRectF()
+        self._committed_px_overflow = False
+        self._committed_px_scale = self._committed_scale_from_view()
+        if bounds is not None:
+            pad = self.stroke.base_width + 4.0
+            self._fixed_bounds = bounds.adjusted(-pad, -pad, pad, pad)
+        else:
+            c = self._rect.center() if not self._rect.isNull() else QPointF(0.0, 0.0)
+            s = self._PREVIEW_HALF_SPAN
+            self._fixed_bounds = QRectF(c.x() - s, c.y() - s, 2.0 * s, 2.0 * s)
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+
+    def end_preview(self) -> None:
+        """Leave live-drawing mode; restore the cheap-to-pan device cache."""
+        # Announce the bounds change while boundingRect() still reports the
+        # frozen preview box — flipping the flag first would let the scene
+        # index/dirty-region bookkeeping go stale on the old huge rect.
+        self.prepareGeometryChange()
+        self._preview_active = False
+        self._fixed_bounds = None
+        self._prev_tail_rect = None
+        self._last_commit_rect = None
+        self._committed_pixmap = None
+        self._committed_px_rect = QRectF()
+        self._committed_px_overflow = False
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+    def _grow_fixed_bounds(self) -> None:
+        if self._fixed_bounds is not None and self._fixed_bounds.contains(self._rect):
+            return
+        self.prepareGeometryChange()
+        base = (
+            self._rect
+            if self._fixed_bounds is None
+            else self._fixed_bounds.united(self._rect)
+        )
+        m = self._BOUNDS_GROW_MARGIN
+        self._fixed_bounds = base.adjusted(-m, -m, m, m)
+
+    # ── Committed-ink pixmap (live-drawing fast path) ────────────────
+
+    def _committed_scale_from_view(self) -> float:
+        """Device px per item unit to rasterize committed ink at (current zoom)."""
+        scene = self.scene()
+        z = 2.0
+        if scene is not None:
+            views = scene.views()
+            if views:
+                z = abs(views[0].transform().m11()) or z
+        return max(1.0, min(z, self._COMMITTED_PIX_MAX_SCALE))
+
+    def _ensure_committed_pixmap(self, rect: QRectF) -> bool:
+        """Make sure the committed pixmap covers *rect* (item coords); (re)alloc
+        and carry over existing ink if not.  Returns False once the cap is hit."""
+        if self._committed_pixmap is not None and self._committed_px_rect.contains(rect):
+            return True
+        s = self._committed_px_scale
+        base = rect if self._committed_pixmap is None else self._committed_px_rect.united(rect)
+        m = self._COMMITTED_PIX_MARGIN
+        new_rect = base.adjusted(-m, -m, m, m)
+        w = math.ceil(new_rect.width() * s)
+        h = math.ceil(new_rect.height() * s)
+        if w <= 0 or h <= 0 or w * h > self._COMMITTED_PIX_MAX_AREA:
+            self._committed_px_overflow = True
+            self._committed_pixmap = None
+            return False
+        new_pix = QPixmap(w, h)
+        new_pix.fill(Qt.GlobalColor.transparent)
+        if self._committed_pixmap is not None:
+            off = (self._committed_px_rect.topLeft() - new_rect.topLeft()) * s
+            p = QPainter(new_pix)
+            p.drawPixmap(QPointF(off.x(), off.y()), self._committed_pixmap)
+            p.end()
+        self._committed_pixmap = new_pix
+        self._committed_px_rect = new_rect
+        return True
+
+    def _stamp_committed(self, seg_poly: QPainterPath) -> None:
+        """Flatten a just-committed segment onto the committed-ink pixmap.
+
+        Opaque ink only: translucent ink (highlighter) would double-composite
+        where consecutive committed segments overlap, so it keeps painting the
+        WindingFill committed vector path instead (see ``paint``)."""
+        if self._color.alpha() < 255 or self._committed_px_overflow:
+            return
+        if not self._ensure_committed_pixmap(seg_poly.boundingRect()):
+            return
+        s = self._committed_px_scale
+        origin = self._committed_px_rect.topLeft()
+        t = QTransform()
+        t.scale(s, s)
+        t.translate(-origin.x(), -origin.y())
+        painter = QPainter(self._committed_pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setTransform(t)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(self._color))
+        painter.drawPath(seg_poly)
+        painter.end()
+
+    def _preview_dirty_rect(self) -> QRectF:
+        """Region to repaint this frame: the whole tail (it re-smooths each
+        frame, so all its pixels shift) unioned with last frame's tail and any
+        segment just committed — never just the newly-added points."""
+        cur = self._tail_path.boundingRect() if self._tail_path is not None else QRectF()
+        dirty = QRectF(cur)
+        if self._prev_tail_rect is not None:
+            dirty = dirty.united(self._prev_tail_rect)
+        if self._last_commit_rect is not None:
+            dirty = dirty.united(self._last_commit_rect)
+        self._prev_tail_rect = cur
+        return dirty.adjusted(-2.0, -2.0, 2.0, 2.0)
 
     def update_path(self, *, preview: bool = False) -> None:
         """Call after mutating ``self.stroke.points`` to refresh visuals."""
+        if (
+            preview
+            and self._preview_active
+            and self._line_style == "solid"
+            and self.stroke.shape is None
+        ):
+            self._rebuild(preview=True)
+            self._grow_fixed_bounds()
+            self.update(self._preview_dirty_rect())
+            return
         self.prepareGeometryChange()
         self._rebuild(preview=preview)
         self.update()
@@ -262,6 +550,8 @@ class StrokeItem(QGraphicsItem):
     # ── QGraphicsItem interface ──────────────────────────────────────
 
     def boundingRect(self) -> QRectF:
+        if self._preview_active and self._fixed_bounds is not None:
+            return self._fixed_bounds
         return self._rect
 
     def shape(self) -> QPainterPath:
@@ -290,14 +580,41 @@ class StrokeItem(QGraphicsItem):
         if option is not None:
             option.state &= ~QStyle.StateFlag.State_Selected
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._is_dot and self._path is not None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(self._color))
+            painter.drawPath(self._path)
+            return
         if self._line_style == "solid":
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(self._color))
             if self._tail_path is not None:
-                # Live drawing: committed prefix segments + live tail.
-                if self._path is not None:
+                # Live drawing: committed prefix + live tail.
+                if self._path is None:
+                    painter.drawPath(self._tail_path)
+                elif self._color.alpha() < 255:
+                    # Translucent ink (highlighter): the tail overlaps the
+                    # committed prefix, so two drawPath calls would composite
+                    # the overlap twice and show dark seams.  Fill both as one
+                    # WindingFill path -> single coverage.
+                    combined = QPainterPath(self._path)
+                    combined.addPath(self._tail_path)
+                    painter.drawPath(combined)
+                elif self._committed_pixmap is not None:
+                    # Opaque ink: committed prefix is a flat raster blitted in
+                    # O(dirty-area) (Qt clips the blit to the exposed rect),
+                    # keeping per-frame cost flat as the stroke grows.
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    painter.drawPixmap(
+                        self._committed_px_rect,
+                        self._committed_pixmap,
+                        QRectF(self._committed_pixmap.rect()),
+                    )
+                    painter.drawPath(self._tail_path)
+                else:
+                    # No pixmap yet (pre-first-commit) or cap exceeded: vector.
                     painter.drawPath(self._path)
-                painter.drawPath(self._tail_path)
+                    painter.drawPath(self._tail_path)
             elif self._path is not None:
                 painter.drawPath(self._path)
         else:

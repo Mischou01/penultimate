@@ -12,7 +12,14 @@ from enum import Enum, auto
 from typing import Any, TYPE_CHECKING, TypeAlias
 
 from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
+from PyQt6.QtGui import (
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QTransform,
+)
 from PyQt6.QtWidgets import (
     QGraphicsItem,
     QGraphicsSceneMouseEvent,
@@ -54,6 +61,16 @@ class CanvasTool(ABC):
     def __init__(self, scene: CanvasScene):
         self.scene = scene
 
+    def _current_view_scale(self) -> float:
+        views = self.scene.views() if hasattr(self.scene, "views") else []
+        if not views:
+            return 1.0
+        t = views[0].transform()
+        sx = math.hypot(t.m11(), t.m12())
+        sy = math.hypot(t.m21(), t.m22())
+        scale = (sx + sy) * 0.5
+        return scale if scale > 1e-6 else 1.0
+
     def deactivate(self) -> None:
         return
 
@@ -86,6 +103,8 @@ class PenTool(CanvasTool):
     tool_type = ToolType.PEN
     _HOLD_RECOGNITION_SECONDS = 0.45
     _HOLD_RECOGNITION_MSEC = 450
+    # Cap live preview rebuild+repaint at ~60 fps regardless of tablet rate.
+    _PREVIEW_INTERVAL_MS = 16
 
     def __init__(
         self,
@@ -123,11 +142,20 @@ class PenTool(CanvasTool):
         )
         self._smoothed_pos: QPointF | None = None
         self._smoothed_pressure: float | None = None
-        self._min_move_distance = max(2.5, self.width * 0.14)
-        self._live_update_distance_threshold = max(1.2, self.width * 0.3)
-        self._live_update_threshold_growth_points = 120.0
-        self._live_update_threshold_max_scale = 2.5
-        self._live_update_distance_accum = 0.0
+        # Pixel-equivalent capture spacing (at 100% zoom).  Divided by the live
+        # view scale at pen-down so on-screen point density — and therefore
+        # smoothness — stays constant regardless of zoom level.  Kept fine
+        # (~1.2px) so small letterforms keep their shape; adaptive Catmull-Rom
+        # subdivision handles the cost side.
+        self._min_move_distance = max(1.2, self.width * 0.10)
+        self._view_scale = 1.0
+        # Capture happens on every input event (full fidelity); the preview
+        # rebuild+repaint is coalesced to <= one per frame by this timer, so a
+        # 150-200 Hz tablet does not trigger 150-200 Python tail rebuilds/sec.
+        self._preview_dirty = False
+        self._preview_timer = QTimer()
+        self._preview_timer.setInterval(self._PREVIEW_INTERVAL_MS)
+        self._preview_timer.timeout.connect(self._flush_preview)
         self._hold_shape_points: list[Point] | None = None
         self._hold_shape_center: QPointF | None = None
         self._hold_reference_vector: QPointF | None = None
@@ -137,6 +165,8 @@ class PenTool(CanvasTool):
         self._has_moved_since_recognition = False
         self._is_snapped = False
         self._is_near_original = False
+        self._cursor_cache: QCursor | None = None
+        self._cursor_cache_key: tuple | None = None
         self._snap_timer = QTimer()
         self._snap_timer.setSingleShot(True)
         self._snap_timer.timeout.connect(self._on_snap_timeout)
@@ -145,16 +175,31 @@ class PenTool(CanvasTool):
         self._hold_timer.timeout.connect(self._on_hold_recognition_timeout)
 
     def deactivate(self) -> None:
+        self._preview_timer.stop()
+        self._preview_dirty = False
         self._clear_hold_state()
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
-        from PyQt6.QtGui import QPixmap, QCursor
+        """Return the tool cursor, rebuilding the pixmap only when it changes.
+
+        ``get_cursor`` is hit on every hover/press tablet event, so the QPixmap
+        build is cached keyed by what actually affects it (width, colour, DPR).
+        """
         from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
+        key = (type(self).__name__, round(float(self.width), 2), self.color, dpr)
+        if key != self._cursor_cache_key or self._cursor_cache is None:
+            self._cursor_cache = self._build_cursor(dpr)
+            self._cursor_cache_key = key
+        return self._cursor_cache
+
+    def _build_cursor(self, dpr: float) -> QCursor:
+        from PyQt6.QtGui import QPixmap, QCursor
 
         size = max(3, min(int(self.width) + 1, 20))
         pm_size = size + 2
-        app = QApplication.instance()
-        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
 
         pm = QPixmap(int(pm_size * dpr), int(pm_size * dpr))
         pm.setDevicePixelRatio(dpr)
@@ -197,6 +242,9 @@ class PenTool(CanvasTool):
     def _disable_hold_shape_for_stroke(self) -> None:
         self._hold_shape_disabled = True
         self._hold_timer.stop()
+
+    def _effective_min_move_distance(self) -> float:
+        return max(0.5, self._min_move_distance / self._view_scale)
 
     def _ensure_scene_rect_for_point(self, pos: QPointF) -> None:
         ensure = getattr(self.scene, "ensure_scene_rect_covers_point", None)
@@ -256,24 +304,15 @@ class PenTool(CanvasTool):
         self._smoothed_pressure = smoothed
         return smoothed
 
-    def _record_live_distance(self, start: QPointF, end: QPointF) -> None:
-        item = self._current_item
-        stroke = self._current_stroke
-        if item is None or stroke is None:
+    def _flush_preview(self) -> None:
+        """Coalesced preview rebuild: at most one per timer tick (~frame)."""
+        if not self._preview_dirty:
             return
-        self._live_update_distance_accum += self._distance(start, end)
-
-        threshold = self._live_update_distance_threshold_for_stroke(len(stroke.points))
-        if self._live_update_distance_accum >= threshold:
-            item.update_path(preview=True)
-            self._live_update_distance_accum -= threshold
-
-    def _live_update_distance_threshold_for_stroke(self, point_count: int) -> float:
-        if point_count <= 24:
-            return self._live_update_distance_threshold
-        growth = (point_count - 24) / self._live_update_threshold_growth_points
-        scale = 1.0 + min(max(growth, 0.0), self._live_update_threshold_max_scale)
-        return self._live_update_distance_threshold * scale
+        item = self._current_item
+        if item is None:
+            return
+        self._preview_dirty = False
+        item.update_path(preview=True)
 
     def _append_point(self, pos: QPointF, pressure: float) -> None:
         if self._current_stroke is None:
@@ -604,6 +643,12 @@ class PenTool(CanvasTool):
         self._is_snapped = True
         self._is_near_original = True
         self._hold_timer.stop()
+        # Leaving freehand preview for shape adjustment: restore the tight
+        # bounds + device cache so adjustment moves repaint only the shape, not
+        # the frozen page-sized preview bounds.
+        self._preview_timer.stop()
+        self._preview_dirty = False
+        self._current_item.end_preview()
         self._current_item.update_path()
         return True
 
@@ -624,6 +669,8 @@ class PenTool(CanvasTool):
         self._apply_recognized_shape(self._last_input_pos)
 
     def _reset_input_state(self) -> None:
+        self._preview_timer.stop()
+        self._preview_dirty = False
         self._current_stroke = None
         self._current_item = None
         self._shape_recognition_active = False
@@ -631,7 +678,6 @@ class PenTool(CanvasTool):
         self._ruler_snap_active = False
         self._smoothed_pos = None
         self._smoothed_pressure = None
-        self._live_update_distance_accum = 0.0
         self._clear_hold_state()
 
     @staticmethod
@@ -672,6 +718,7 @@ class PenTool(CanvasTool):
         )
         self._clear_hold_state()
         self._shape_recognition_active = self._should_enable_recognition(modifiers)
+        self._view_scale = self._current_view_scale()
         snapped_start = self.scene.snap_point_to_ruler_edge(pos)
         if snapped_start is not None:
             self._ruler_snap_active = True
@@ -683,9 +730,13 @@ class PenTool(CanvasTool):
         self._ensure_scene_rect_for_point(pos)
         self._append_point(pos, pressure)
         self._last_input_pos = pos
-        self._live_update_distance_accum = 0.0
         self._current_item = StrokeItem(self._current_stroke)
         self.scene.addItem(self._current_item)
+        page_bounds_getter = getattr(self.scene, "page_bounds_rect", None)
+        page_bounds = page_bounds_getter() if callable(page_bounds_getter) else None
+        self._current_item.begin_preview(page_bounds)
+        self._preview_dirty = False
+        self._preview_timer.start()
         self._arm_hold_timer()
 
     def on_move(
@@ -702,7 +753,7 @@ class PenTool(CanvasTool):
                 pos = projected
         pos = self._smooth_position(pos)
         pressure = self._smooth_pressure(pressure)
-        if self._distance(self._last_input_pos, pos) < self._min_move_distance:
+        if self._distance(self._last_input_pos, pos) < self._effective_min_move_distance():
             if self._hold_shape_recognized:
                 self._update_hold_shape_adjustment(pos)
             return
@@ -722,7 +773,7 @@ class PenTool(CanvasTool):
         clipped_start, clipped_end = clipped
         self._append_point(clipped_start, pressure)
         self._append_point(clipped_end, pressure)
-        self._record_live_distance(clipped_start, clipped_end)
+        self._preview_dirty = True
 
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
@@ -763,6 +814,9 @@ class PenTool(CanvasTool):
             self._reset_input_state()
             return
 
+        self._preview_timer.stop()
+        self._preview_dirty = False
+        item.end_preview()
         item.update_path()
 
         page = self.scene.current_page
@@ -1242,13 +1296,10 @@ class HighlighterTool(PenTool):
             pressure_smoothing_strength=pressure_smoothing_strength,
         )
 
-    def get_cursor(self) -> QCursor | Qt.CursorShape | None:
+    def _build_cursor(self, dpr: float) -> QCursor:
         from PyQt6.QtGui import QPixmap, QCursor
-        from PyQt6.QtWidgets import QApplication
 
         size = max(4, min(int(self.width), 24))
-        app = QApplication.instance()
-        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
 
         pm = QPixmap(int(size * dpr), int(size * dpr))
         pm.setDevicePixelRatio(dpr)
@@ -1273,6 +1324,7 @@ class EraserTool(CanvasTool):
     def __init__(self, scene: CanvasScene, radius: float = 12.0):
         super().__init__(scene)
         self.radius = radius
+        self._last_pos: QPointF | None = None
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         from PyQt6.QtGui import QPixmap, QCursor
@@ -1296,34 +1348,51 @@ class EraserTool(CanvasTool):
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        self._erase_at(pos)
+        self._last_pos = QPointF(pos)
+        self._erase_at(pos, pos)
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        self._erase_at(pos)
+        start = self._last_pos if self._last_pos is not None else pos
+        self._last_pos = QPointF(pos)
+        self._erase_at(start, pos)
 
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        pass
+        self._last_pos = None
 
-    def _erase_at(self, pos: QPointF) -> None:
-        """Remove any StrokeItem whose shape intersects the eraser circle."""
+    def _erase_at(self, start: QPointF, end: QPointF) -> None:
+        """Remove any StrokeItem intersecting the swept eraser capsule.
+
+        Sweeping the full segment between consecutive input samples means a
+        fast swipe cannot jump over a stroke.  The radius is divided by the
+        view scale so the erased area matches the on-screen cursor size at any
+        zoom level.
+        """
         page = self.scene.current_page
         if page is None:
             return
-        if not self.scene.is_inside_page_bounds(pos):
+        if not (
+            self.scene.is_inside_page_bounds(start)
+            or self.scene.is_inside_page_bounds(end)
+        ):
             return
 
-        eraser_rect = QRectF(
-            pos.x() - self.radius,
-            pos.y() - self.radius,
-            self.radius * 2,
-            self.radius * 2,
-        )
-        eraser_path = QPainterPath()
-        eraser_path.addEllipse(eraser_rect)
+        radius = max(self.radius / self._current_view_scale(), 1.0)
+        if math.hypot(end.x() - start.x(), end.y() - start.y()) < 1e-6:
+            eraser_path = QPainterPath()
+            eraser_path.addEllipse(end, radius, radius)
+        else:
+            segment = QPainterPath(start)
+            segment.lineTo(end)
+            stroker = QPainterPathStroker()
+            stroker.setWidth(radius * 2.0)
+            stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+            stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            eraser_path = stroker.createStroke(segment)
+        eraser_rect = eraser_path.boundingRect()
 
         for item in self.scene.items(eraser_rect):
             if isinstance(item, StrokeItem):
@@ -1334,7 +1403,18 @@ class EraserTool(CanvasTool):
                         index = page.strokes.index(item.stroke)
                         page.strokes.pop(index)
                         payload = (item, index)
+                    # Force a repaint of the vacated region: removeItem alone
+                    # can leave the stroke's cached pixels in the viewport, which
+                    # then resurface when panning blits them back into view.
+                    # Mirror the _remove_text_item workaround in CanvasScene
+                    # (region update + explicit viewport refresh).
+                    dirty = item.sceneBoundingRect().adjusted(-2.0, -2.0, 2.0, 2.0)
                     self.scene.removeItem(item)
+                    self.scene.update(dirty)
+                    for view in self.scene.views():
+                        viewport = view.viewport()
+                        if viewport is not None:
+                            viewport.update()
                     self.scene.push_undo("erase", payload)
 
 

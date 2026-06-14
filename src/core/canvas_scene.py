@@ -2802,24 +2802,49 @@ class CanvasScene(QGraphicsScene):
         painter.setPen(QPen(QColor(67, 56, 202, 180), 1.7, Qt.PenStyle.SolidLine))
         painter.drawLine(edge)
 
+    # ── Background pattern level-of-detail ───────────────────────────
+    # Each pattern element (dot/line) is rasterized individually with
+    # antialiasing, so cost scales with the *count* of visible elements — not
+    # the number of draw calls.  When zoomed out far enough that elements fall
+    # below a few device px apart they read as sub-pixel mush anyway, so the
+    # spacing is doubled until elements stay at least ~min_px apart on screen.
+    # This caps the worst case (a whole zoomed-out viewport went 20–50 ms/frame
+    # → ~5 ms) and leaves normal zooms (≳0.4×) pixel-identical.  Draw calls are
+    # also batched (one drawPoints/drawLines) to drop per-call Python overhead.
+    @staticmethod
+    def _lod_spacing(base: float, scale: float, min_px: float) -> float:
+        sp = base
+        if scale > 1e-6:
+            while sp * scale < min_px:
+                sp *= 2.0
+        return sp
+
+    @staticmethod
+    def _device_scale(painter: QPainter) -> float:
+        t = painter.transform()
+        return math.hypot(t.m11(), t.m12()) or 1.0
+
     def _draw_grid(self, painter: QPainter, rect: QRectF) -> None:
         pen = QPen(QColor(self._theme_colors["grid"]), 0.5)
         painter.setPen(pen)
-        sp = _GRID_SPACING
+        sp = self._lod_spacing(_GRID_SPACING, self._device_scale(painter), 8.0)
 
         left = math.floor(rect.left() / sp) * sp
         top = math.floor(rect.top() / sp) * sp
         right = rect.right()
         bottom = rect.bottom()
 
+        lines: list[QLineF] = []
         x = left
         while x <= right:
-            painter.drawLine(QLineF(x, rect.top(), x, rect.bottom()))
+            lines.append(QLineF(x, rect.top(), x, rect.bottom()))
             x += sp
         y = top
         while y <= bottom:
-            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+            lines.append(QLineF(rect.left(), y, rect.right(), y))
             y += sp
+        if lines:
+            painter.drawLines(lines)
 
     def _draw_dot_grid(self, painter: QPainter, rect: QRectF) -> None:
         pen = QPen(
@@ -2829,25 +2854,28 @@ class CanvasScene(QGraphicsScene):
             Qt.PenCapStyle.RoundCap,
         )
         painter.setPen(pen)
-        sp = _GRID_SPACING
+        sp = self._lod_spacing(_GRID_SPACING, self._device_scale(painter), 9.0)
 
         left = math.floor(rect.left() / sp) * sp
         top = math.floor(rect.top() / sp) * sp
         right = rect.right()
         bottom = rect.bottom()
 
+        dots = QPolygonF()
         y = top
         while y <= bottom:
             x = left
             while x <= right:
-                painter.drawPoint(QPointF(x, y))
+                dots.append(QPointF(x, y))
                 x += sp
             y += sp
+        if not dots.isEmpty():
+            painter.drawPoints(dots)
 
     def _draw_squares(self, painter: QPainter, rect: QRectF) -> None:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self._theme_colors["dot_grid"]))
-        sp = _GRID_SPACING
+        sp = self._lod_spacing(_GRID_SPACING, self._device_scale(painter), 9.0)
         square_size = 2.4
 
         left = math.floor(rect.left() / sp) * sp
@@ -2855,11 +2883,12 @@ class CanvasScene(QGraphicsScene):
         right = rect.right()
         bottom = rect.bottom()
 
+        squares: list[QRectF] = []
         y = top
         while y <= bottom:
             x = left
             while x <= right:
-                painter.drawRect(
+                squares.append(
                     QRectF(
                         x - square_size / 2.0,
                         y - square_size / 2.0,
@@ -2869,19 +2898,25 @@ class CanvasScene(QGraphicsScene):
                 )
                 x += sp
             y += sp
+        if squares:
+            painter.drawRects(squares)
 
     def _draw_lined(self, painter: QPainter, rect: QRectF) -> None:
         pen = QPen(QColor(self._theme_colors["lined"]), 0.8)
         painter.setPen(pen)
-        sp = _GRID_SPACING * 1.2  # slightly wider for lines
+        base = _GRID_SPACING * 1.2  # slightly wider for lines
+        sp = self._lod_spacing(base, self._device_scale(painter), 6.0)
 
         top = math.floor(rect.top() / sp) * sp
         bottom = rect.bottom()
 
+        lines: list[QLineF] = []
         y = top
         while y <= bottom:
-            painter.drawLine(QLineF(rect.left(), y, rect.right(), y))
+            lines.append(QLineF(rect.left(), y, rect.right(), y))
             y += sp
+        if lines:
+            painter.drawLines(lines)
 
     def _draw_cornell(self, painter: QPainter, rect: QRectF) -> None:
         title_y = 120.0
@@ -2933,13 +2968,14 @@ class CanvasScene(QGraphicsScene):
             sp = _GRID_SPACING * 1.2
 
             top = math.ceil((page_top + title_y) / sp) * sp
+            lines: list[QLineF] = []
             y = top
             while y <= bottom_y:
                 if visible_notes_rect.top() <= y <= visible_notes_rect.bottom():
-                    painter.drawLine(
-                        QLineF(notes_rect.left(), y, notes_rect.right(), y)
-                    )
+                    lines.append(QLineF(notes_rect.left(), y, notes_rect.right(), y))
                 y += sp
+            if lines:
+                painter.drawLines(lines)
 
     def _draw_music_lines(self, painter: QPainter, rect: QRectF) -> None:
         pen = QPen(QColor(self._theme_colors["music"]), 0.8)
@@ -2950,12 +2986,15 @@ class CanvasScene(QGraphicsScene):
         pitch = group_height + group_gap
 
         start = math.floor(rect.top() / pitch) * pitch
+        lines: list[QLineF] = []
         y = start
         while y <= rect.bottom():
             for i in range(5):
                 ly = y + i * line_gap
-                painter.drawLine(QLineF(rect.left(), ly, rect.right(), ly))
+                lines.append(QLineF(rect.left(), ly, rect.right(), ly))
             y += pitch
+        if lines:
+            painter.drawLines(lines)
 
     def _draw_custom_background(
         self, painter: QPainter, rect: QRectF, image_path: str | None

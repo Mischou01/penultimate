@@ -63,11 +63,12 @@ class CanvasView(QGraphicsView):
         # View config
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        # BoundingRectViewportUpdate repaints one rect per frame instead of
+        # SmartViewportUpdate's heuristic mix of region splits and backing-store
+        # blits — same measured cost while drawing, none of the stale-blit
+        # artifacts (chunks of neighbouring strokes replaced by background).
         self.setViewportUpdateMode(
-            QGraphicsView.ViewportUpdateMode.SmartViewportUpdate
-        )
-        self.setOptimizationFlag(
-            QGraphicsView.OptimizationFlag.DontSavePainterState, True
+            QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
         )
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -119,11 +120,14 @@ class CanvasView(QGraphicsView):
     _MIN_TOUCH_PINCH_STEP = 1 / 1.15
     _TOUCH_PINCH_ACTIVATION_THRESHOLD_PX = 8.0
     _TOUCH_PAN_DEADZONE_PX = 2.5
+    # Upper zoom bound.  Past ~400% the live-drawing repaint area grows fast for
+    # little benefit, so it's capped here (clamps both ctrl+scroll and pinch).
+    _MAX_ZOOM = 4.0
     # Predefined zoom levels — evenly spaced perceptually (~1.2–1.35× per step).
     # Ctrl+scroll snaps to these; pinch/gesture still interpolates continuously.
     _ZOOM_STOPS = [
         0.10, 0.15, 0.20, 0.25, 0.33, 0.50, 0.75,
-        1.00, 1.25, 1.50, 2.00, 2.50, 3.00, 4.00, 5.00,
+        1.00, 1.25, 1.50, 2.00, 2.50, 3.00, 4.00,
     ]
 
     def _scene_distance_for_pixels(self, pixels: float) -> float:
@@ -448,7 +452,7 @@ class CanvasView(QGraphicsView):
         return self._zoom_factor
 
     def zoom_to(self, factor: float) -> None:
-        factor = max(0.1, min(factor, 5.0))
+        factor = max(0.1, min(factor, self._MAX_ZOOM))
         scale = factor / self._zoom_factor
         self.scale(scale, scale)
         self._zoom_factor = factor
@@ -477,6 +481,17 @@ class CanvasView(QGraphicsView):
         self.zoom_to(1.0)
         self.centerOn(bounds.center())
 
+    def _scene_pos(self, posf: QPointF) -> QPointF:
+        """Map a sub-pixel viewport position to the scene without rounding.
+
+        ``mapToScene`` only accepts an integer ``QPoint``, which quantizes the
+        stylus' sub-pixel precision to whole device pixels and stair-steps slow
+        strokes.  Inverting the viewport transform preserves the fractional
+        coordinate the tablet actually reported.
+        """
+        inv, ok = self.viewportTransform().inverted()
+        return inv.map(posf) if ok else self.mapToScene(posf.toPoint())
+
     # ── Tablet events (stylus) ───────────────────────────────────────
 
     def tabletEvent(self, a0: QTabletEvent | None) -> None:
@@ -488,13 +503,13 @@ class CanvasView(QGraphicsView):
         QToolTip.hideText()
         view_pos = a0.position().toPoint()
         self._last_cursor_view_pos = view_pos
-        self._apply_tool_cursor(view_pos)
-        pos = self.mapToScene(view_pos)
+        pos = self._scene_pos(a0.position())
         pressure = a0.pressure()
 
         etype = a0.type()
         _cdebug(f"tabletEvent: {etype.name} drawing={self._is_drawing}")
         if etype == QEvent.Type.TabletPress:
+            self._apply_tool_cursor(view_pos)
             self._mark_tablet_activity(stroke_active=True)
             self._is_drawing = True
             self._tool.on_press(pos, pressure, a0.modifiers())
@@ -674,7 +689,7 @@ class CanvasView(QGraphicsView):
                     super().mousePressEvent(event)
                     return
 
-            pos = self.mapToScene(event.position().toPoint())
+            pos = self._scene_pos(event.position())
             if self._hovering_ruler_handle:
                 self._scene.set_ruler_handle_state(hovered=False, active=False)
                 self._hovering_ruler_handle = False
@@ -749,7 +764,7 @@ class CanvasView(QGraphicsView):
             return
 
         if self._is_drawing:
-            pos = self.mapToScene(event.position().toPoint())
+            pos = self._scene_pos(event.position())
             self._tool.on_move(pos, 0.5, event.modifiers())
             event.accept()
             return
@@ -795,7 +810,7 @@ class CanvasView(QGraphicsView):
             return
 
         if self._is_drawing and event.button() == Qt.MouseButton.LeftButton:
-            pos = self.mapToScene(event.position().toPoint())
+            pos = self._scene_pos(event.position())
             self._tool.on_release(pos, 0.5, event.modifiers())
             self._is_drawing = False
             event.accept()
