@@ -734,6 +734,23 @@ class TextBoxItem(QGraphicsTextItem):
                 | Qt.KeyboardModifier.MetaModifier
             )
         )
+        if editor.command_active:
+            # While typing a \command, navigation/confirm keys resolve it rather
+            # than acting on the equation. Escape abandons it (keeps literal text).
+            if key == Qt.Key.Key_Escape:
+                editor.cancel_command()
+                return True
+            if key in {
+                Qt.Key.Key_Return,
+                Qt.Key.Key_Enter,
+                Qt.Key.Key_Tab,
+                Qt.Key.Key_Left,
+                Qt.Key.Key_Right,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
+            }:
+                editor.commit_command()
+                return True
         if key == Qt.Key.Key_Escape:
             self._end_math_edit()
             return True

@@ -5,7 +5,16 @@ from __future__ import annotations
 import unittest
 
 from src.core.math_edit import MathEditController, iter_slots, owner_of_slot
-from src.core.math_model import Atom, Fraction, Row, Script, new_fraction, symbol_atom
+from src.core.math_model import (
+    Accent,
+    Atom,
+    Fraction,
+    Root,
+    Row,
+    Script,
+    new_fraction,
+    symbol_atom,
+)
 
 
 def controller(root: Row | None = None) -> MathEditController:
@@ -118,6 +127,66 @@ class SymbolTests(unittest.TestCase):
         c = controller()
         c.insert_node(symbol_atom(r"\pi"))
         self.assertEqual(c.root.to_latex(), r"\pi")
+
+
+class CommandAutocompleteTests(unittest.TestCase):
+    @staticmethod
+    def _type(c: MathEditController, s: str) -> None:
+        for ch in s:
+            c.type_char(ch)
+
+    def test_command_builds_fraction(self) -> None:
+        c = controller()
+        self._type(c, "\\frac ")
+        self.assertEqual(len(c.root.children), 1)
+        self.assertIsInstance(c.root.children[0], Fraction)
+        self.assertFalse(c.command_active)
+
+    def test_command_builds_sqrt(self) -> None:
+        c = controller()
+        self._type(c, "\\sqrt ")
+        self.assertIsInstance(c.root.children[0], Root)
+
+    def test_command_builds_accent(self) -> None:
+        c = controller()
+        self._type(c, "\\vec ")
+        self.assertIsInstance(c.root.children[0], Accent)
+
+    def test_command_inserts_symbol(self) -> None:
+        c = controller()
+        self._type(c, "\\alpha ")
+        self.assertEqual(c.root.to_latex(), r"\alpha")
+
+    def test_nonletter_terminates_then_inserts(self) -> None:
+        c = controller()
+        self._type(c, "\\alpha+")
+        self.assertEqual(c.root.to_latex(), r"\alpha+")
+
+    def test_commit_without_terminator(self) -> None:
+        c = controller()
+        self._type(c, "\\sqrt")
+        self.assertTrue(c.command_active)
+        c.commit_command()
+        self.assertIsInstance(c.root.children[0], Root)
+
+    def test_unknown_command_stays_literal(self) -> None:
+        c = controller()
+        self._type(c, "\\zzz ")
+        self.assertEqual(c.root.to_latex(), r"\zzz")
+
+    def test_escape_cancels_to_literal(self) -> None:
+        c = controller()
+        self._type(c, "\\al")
+        c.cancel_command()
+        self.assertFalse(c.command_active)
+        self.assertEqual(c.root.to_latex(), r"\al")
+
+    def test_backspace_edits_buffer(self) -> None:
+        c = controller()
+        self._type(c, "\\alp")
+        c.backspace()  # drop the 'p'; buffer -> "al"
+        self._type(c, "pha ")  # "al" + "pha" -> "alpha"
+        self.assertEqual(c.root.to_latex(), r"\alpha")
 
 
 if __name__ == "__main__":

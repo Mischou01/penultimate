@@ -28,7 +28,29 @@ from .math_model import (
     Root,
     Row,
     Script,
+    SYMBOL_GLYPHS,
+    new_accent,
+    new_bigop,
+    new_fraction,
+    new_root,
+    symbol_atom,
 )
+
+
+# Word-trigger commands: type ``\`` + name + space/Tab/Enter to build these.
+_COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
+    "frac": new_fraction,
+    "sqrt": new_root,
+    "sum": lambda: new_bigop(r"\sum"),
+    "int": lambda: new_bigop(r"\int"),
+    "prod": lambda: new_bigop(r"\prod"),
+    "hat": lambda: new_accent("hat"),
+    "bar": lambda: new_accent("bar"),
+    "vec": lambda: new_accent("vec"),
+    "dot": lambda: new_accent("dot"),
+    "tilde": lambda: new_accent("tilde"),
+    "overline": lambda: new_accent("overline"),
+}
 
 
 def construct_slots(node: MathNode) -> list[Row]:
@@ -132,6 +154,15 @@ class MathEditController:
         self.caret_visible = True
         self._on_change = on_change
         self._timer = None
+        # `\command` autocomplete capture state.
+        self._cmd_active = False
+        self._cmd_buffer = ""
+        self._cmd_anchor_row: Row | None = None
+        self._cmd_anchor_index = 0
+
+    @property
+    def command_active(self) -> bool:
+        return self._cmd_active
 
     # -- lifecycle ------------------------------------------------------- #
     def attach_blink(self, on_blink: Callable[[], None]) -> None:
@@ -175,7 +206,12 @@ class MathEditController:
         self.insert_node(Atom(text, latex))
 
     def type_char(self, ch: str) -> None:
-        if ch == "/":
+        if self._cmd_active:
+            self._type_in_command(ch)
+            return
+        if ch == "\\":
+            self._begin_command()
+        elif ch == "/":
             self._build_fraction()
         elif ch == "^":
             self._build_script(sup=True)
@@ -183,6 +219,64 @@ class MathEditController:
             self._build_script(sup=False)
         elif ch:
             self.insert_atom(ch)
+
+    # -- \command autocomplete ------------------------------------------- #
+    def _begin_command(self) -> None:
+        """Start capturing a ``\\name`` command; literal chars stay visible."""
+        self._cmd_active = True
+        self._cmd_buffer = ""
+        self._cmd_anchor_row = self.cursor_row
+        self._cmd_anchor_index = self.cursor_index
+        self.insert_atom("\\")
+
+    def _type_in_command(self, ch: str) -> None:
+        if ch.isalpha():
+            self._cmd_buffer += ch
+            self.insert_atom(ch)
+            return
+        if ch in (" ", "\t"):
+            self.commit_command()
+            return
+        # A non-letter ends the command, then is processed on its own.
+        self.commit_command()
+        if ch:
+            self.type_char(ch)
+
+    def _command_node(self, buffer: str) -> MathNode | None:
+        builder = _COMMAND_BUILDERS.get(buffer)
+        if builder is not None:
+            return builder()
+        token = "\\" + buffer
+        if token in SYMBOL_GLYPHS:
+            return symbol_atom(token)
+        return None
+
+    def commit_command(self) -> bool:
+        """Resolve the pending ``\\name`` into a node; unknown names stay literal."""
+        if not self._cmd_active:
+            return False
+        buffer = self._cmd_buffer
+        anchor_row = self._cmd_anchor_row
+        anchor_index = self._cmd_anchor_index
+        self._cmd_active = False
+        self._cmd_buffer = ""
+        self._cmd_anchor_row = None
+        node = self._command_node(buffer)
+        if node is None or anchor_row is None:
+            return False
+        # Drop the literal run we showed while typing (backslash + letters).
+        del anchor_row.children[anchor_index : anchor_index + 1 + len(buffer)]
+        self.cursor_row = anchor_row
+        self.cursor_index = anchor_index
+        self.insert_node(node)
+        return True
+
+    def cancel_command(self) -> None:
+        """Abandon command capture, leaving the literal text as typed."""
+        self._cmd_active = False
+        self._cmd_buffer = ""
+        self._cmd_anchor_row = None
+        self._move_caret()
 
     def _pop_preceding(self) -> MathNode | None:
         if self.cursor_index > 0:
@@ -223,6 +317,13 @@ class MathEditController:
 
     # -- deletion -------------------------------------------------------- #
     def backspace(self) -> None:
+        if self._cmd_active:
+            if self._cmd_buffer:
+                self._cmd_buffer = self._cmd_buffer[:-1]
+            else:
+                # Deleting the leading backslash ends command capture.
+                self._cmd_active = False
+                self._cmd_anchor_row = None
         if self.cursor_index > 0:
             del self.cursor_row.children[self.cursor_index - 1]
             self.cursor_index -= 1
