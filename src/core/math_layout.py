@@ -41,6 +41,17 @@ _SHRINK = {DISPLAY: 1.0, TEXT: 1.0, SCRIPT: 0.72, SCRIPTSCRIPT: 0.55}
 # Atom glyphs that get a little air around them.
 _BINARY = set("+-=<>×÷±∓·∗⋆≈≠≤≥≡∼∝→←↔⇒⇐⇔↦∪∩⊕⊗")
 
+# Characters that form a single number (so "12" / "2.5" stay tight, not "1 2").
+_NUMERIC = set("0123456789.")
+
+
+def _is_numeric_atom(node: MathNode | None) -> bool:
+    return (
+        isinstance(node, Atom)
+        and node.text != ""
+        and all(c in _NUMERIC for c in node.text)
+    )
+
 
 def _smaller(style: int) -> int:
     return min(style + 1, SCRIPTSCRIPT)
@@ -210,6 +221,7 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
     descent = 0.0
     cursor_xs = [0.0]
     prev_binary = False
+    prev_child: MathNode | None = None
     for index, child in enumerate(node.children):
         box = _layout_node(child, base, base_em, style)
         gap = 0.0
@@ -217,6 +229,10 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
             is_binary = isinstance(child, Atom) and child.text in _BINARY
             if is_binary or prev_binary:
                 gap = m.em * 0.16
+            elif _is_numeric_atom(prev_child) and not _is_numeric_atom(child):
+                # Implicit multiplication: a hair of air after a coefficient
+                # (2x, 2π, 2·frac) without splitting multi-digit numbers.
+                gap = m.em * 0.06
         cursor_x += gap
         placements.append((box, cursor_x, 0.0))
         cursor_x += box.width
@@ -224,6 +240,7 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
         ascent = max(ascent, box.ascent)
         descent = max(descent, box.descent)
         prev_binary = isinstance(child, Atom) and child.text in _BINARY
+        prev_child = child
 
     return LBox(
         cursor_x,

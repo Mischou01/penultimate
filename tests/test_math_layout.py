@@ -59,6 +59,20 @@ class LayoutSmokeTests(unittest.TestCase):
         self.assertGreater(image.width(), 1)
         self.assertGreater(image.height(), 1)
 
+    def test_coefficient_gets_implicit_space(self) -> None:
+        w2 = layout_formula(from_latex("2"), self.font).width
+        wx = layout_formula(from_latex("x"), self.font).width
+        # "2x" is a coefficient times a variable: a hair wider than 2 and x tight.
+        self.assertGreater(layout_formula(from_latex("2x"), self.font).width, w2 + wx)
+
+    def test_multidigit_number_stays_tight(self) -> None:
+        w1 = layout_formula(from_latex("1"), self.font).width
+        w2 = layout_formula(from_latex("2"), self.font).width
+        # "12" is one number, not 1·2 — no implicit-multiplication space.
+        self.assertAlmostEqual(
+            layout_formula(from_latex("12"), self.font).width, w1 + w2, delta=0.01
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
