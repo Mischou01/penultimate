@@ -359,6 +359,37 @@ class BigOp(MathNode):
         )
 
 
+# latex command per accent kind; the glyph/mark itself is drawn by the layout.
+ACCENT_LATEX: dict[str, str] = {
+    "hat": r"\hat",
+    "bar": r"\bar",
+    "vec": r"\vec",
+    "dot": r"\dot",
+    "tilde": r"\tilde",
+    "overline": r"\overline",
+}
+
+
+@_register("accent")
+@dataclass
+class Accent(MathNode):
+    """A nucleus decorated with a mark above it (hat/bar/vec/dot/tilde)."""
+
+    nucleus: Row = field(default_factory=Row)
+    kind: str = "hat"
+
+    def to_latex(self) -> str:
+        cmd = ACCENT_LATEX.get(self.kind, r"\hat")
+        return cmd + "{" + self.nucleus.to_latex() + "}"
+
+    def to_dict(self) -> dict:
+        return {"type": "accent", "kind": self.kind, "nucleus": self.nucleus.to_dict()}
+
+    @staticmethod
+    def from_dict(data: dict) -> "Accent":
+        return Accent(Row.from_dict(data["nucleus"]), data.get("kind", "hat"))
+
+
 # --------------------------------------------------------------------------- #
 # Construction helpers (used by the palette and type-to-build)
 # --------------------------------------------------------------------------- #
@@ -379,6 +410,10 @@ def new_bigop(op: str, limits: bool = True) -> BigOp:
     return BigOp(op, lower=Row() if limits else None, upper=Row() if limits else None)
 
 
+def new_accent(kind: str = "hat") -> Accent:
+    return Accent(Row(), kind)
+
+
 def symbol_atom(latex_cmd: str) -> Atom:
     """Build an atom for a named symbol, e.g. ``symbol_atom(r"\\alpha")``."""
     glyph = SYMBOL_GLYPHS.get(latex_cmd, latex_cmd)
@@ -391,6 +426,9 @@ def symbol_atom(latex_cmd: str) -> Atom:
 
 # Multi-letter operators we expose as BigOp nodes; everything else maps to atoms.
 _BIG_OP_NAMES = set(BIG_OPS)
+
+# latex command -> accent kind, e.g. ``\hat`` -> ``hat``.
+_ACCENT_BY_CMD = {cmd: kind for kind, cmd in ACCENT_LATEX.items()}
 
 
 def from_latex(source: str) -> Row:
@@ -498,6 +536,9 @@ class _Parser:
 
         if cmd in _BIG_OP_NAMES:
             return BigOp(cmd)
+
+        if cmd in _ACCENT_BY_CMD:
+            return Accent(self._read_arg_row(), _ACCENT_BY_CMD[cmd])
 
         glyph = SYMBOL_GLYPHS.get(cmd)
         if glyph is not None:

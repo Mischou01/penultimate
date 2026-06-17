@@ -31,7 +31,7 @@ from PyQt6.QtGui import (
     QPainterPath,
 )
 
-from .math_model import Atom, BigOp, Fraction, MathNode, Root, Row, Script
+from .math_model import Accent, Atom, BigOp, Fraction, MathNode, Root, Row, Script
 
 
 # Style levels: index into a shrink factor, TeX-style.
@@ -160,6 +160,8 @@ def _layout_node(node: MathNode, base: QFont, base_em: float, style: int) -> LBo
         return _layout_script(node, base, base_em, style)
     if isinstance(node, BigOp):
         return _layout_bigop(node, base, base_em, style)
+    if isinstance(node, Accent):
+        return _layout_accent(node, base, base_em, style)
     return LBox(0.0, 0.0, 0.0, node=node)
 
 
@@ -420,6 +422,66 @@ def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
         placements.append((lower, (width - lower.width) / 2.0, lower_baseline))
 
     return LBox(width, ascent, descent, draw_op, placements, node=node)
+
+
+def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBox:
+    m = _styled(base, base_em, style)
+    inner = _layout_node(node.nucleus, base, base_em, style)
+    rule = m.rule
+    gap = m.em * 0.06
+    mark_h = m.em * 0.16
+    kind = node.kind
+    width = inner.width
+    ascent = inner.ascent + gap + mark_h
+    descent = inner.descent
+    full = kind == "overline"
+
+    def draw_mark(painter: QPainter, x: float, y: float) -> None:
+        painter.save()
+        pen = painter.pen()
+        pen.setWidthF(rule)
+        pen.setStyle(Qt.PenStyle.SolidLine)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        inset = 0.0 if full else min(m.em * 0.1, width * 0.2)
+        left = x + inset
+        right = x + width - inset
+        cx = x + width / 2.0
+        mark_bot = y - inner.ascent - gap
+        mark_top = mark_bot - mark_h
+        mid = (mark_top + mark_bot) / 2.0
+        if kind in ("bar", "overline"):
+            painter.drawLine(QPointF(left, mark_bot), QPointF(right, mark_bot))
+        elif kind == "hat":
+            path = QPainterPath()
+            path.moveTo(left, mark_bot)
+            path.lineTo(cx, mark_top)
+            path.lineTo(right, mark_bot)
+            painter.drawPath(path)
+        elif kind == "vec":
+            painter.drawLine(QPointF(left, mid), QPointF(right, mid))
+            head = mark_h * 0.7
+            path = QPainterPath()
+            path.moveTo(right - head, mid - head * 0.55)
+            path.lineTo(right, mid)
+            path.lineTo(right - head, mid + head * 0.55)
+            painter.drawPath(path)
+        elif kind == "dot":
+            r = max(rule, m.em * 0.045)
+            painter.setBrush(pen.color())
+            painter.drawEllipse(QPointF(cx, mid), r, r)
+        elif kind == "tilde":
+            w = right - left
+            path = QPainterPath()
+            path.moveTo(left, mid)
+            path.cubicTo(left + w * 0.3, mark_top, left + w * 0.4, mid, cx, mid)
+            path.cubicTo(left + w * 0.6, mark_bot, right - w * 0.1, mid, right, mid)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+        painter.restore()
+
+    return LBox(width, ascent, descent, draw_mark, [(inner, 0.0, 0.0)], node=node)
 
 
 # --------------------------------------------------------------------------- #

@@ -20,6 +20,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 
 from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
 from .math_model import (
+    Accent,
     Atom,
     BigOp,
     Fraction,
@@ -53,6 +54,8 @@ def construct_slots(node: MathNode) -> list[Row]:
         if node.upper is not None:
             slots.append(node.upper)
         return slots
+    if isinstance(node, Accent):
+        return [node.nucleus]
     return []
 
 
@@ -72,6 +75,8 @@ def first_slot(node: MathNode) -> Row | None:
     if isinstance(node, BigOp):
         slots = construct_slots(node)
         return slots[0] if slots else None
+    if isinstance(node, Accent):
+        return node.nucleus
     return None
 
 

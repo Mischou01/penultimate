@@ -41,6 +41,7 @@ from .math_model import (
     PALETTE,
     Row,
     SYMBOL_GLYPHS,
+    new_accent,
     new_bigop,
     new_fraction,
     new_root,
@@ -795,6 +796,19 @@ class TextBoxItem(QGraphicsTextItem):
         for label, op in (("Sum   Σ", r"\sum"), ("Integral   ∫", r"\int"), ("Product   ∏", r"\prod")):
             menu.addAction(label).triggered.connect(
                 lambda _checked=False, o=op: self._insert_equation_node(new_bigop(o))
+            )
+        menu.addSeparator()
+        accents = add_rounded_submenu(menu, "Accent")
+        for label, kind in (
+            ("Hat   x̂", "hat"),
+            ("Bar   x̄", "bar"),
+            ("Vector   x⃗", "vec"),
+            ("Dot   ẋ", "dot"),
+            ("Tilde   x̃", "tilde"),
+            ("Overline   x̅", "overline"),
+        ):
+            accents.addAction(label).triggered.connect(
+                lambda _checked=False, k=kind: self._insert_equation_node(new_accent(k))
             )
         menu.addSeparator()
         symbols = add_rounded_submenu(menu, "Symbols")

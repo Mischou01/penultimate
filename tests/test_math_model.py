@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from src.core.math_model import (
+    Accent,
     Atom,
     BigOp,
     Fraction,
@@ -14,6 +15,7 @@ from src.core.math_model import (
     Script,
     SYMBOL_GLYPHS,
     from_latex,
+    new_accent,
     new_fraction,
     new_root,
     symbol_atom,
@@ -93,6 +95,12 @@ class LatexRoundTripTests(unittest.TestCase):
         r"x_{i}",
         r"\sum_{i=0}^{n}",
         r"\alpha+\beta",
+        r"\hat{x}",
+        r"\vec{v}",
+        r"\bar{y}",
+        r"\tilde{a}",
+        r"\dot{x}",
+        r"\overline{ab}",
     ]
 
     def test_latex_roundtrips_through_model(self) -> None:
@@ -122,6 +130,15 @@ class HelpersTests(unittest.TestCase):
         atom = symbol_atom(r"\pi")
         self.assertEqual(atom.text, SYMBOL_GLYPHS[r"\pi"])
         self.assertEqual(atom.to_latex(), r"\pi")
+
+    def test_new_accent_has_empty_nucleus(self) -> None:
+        acc = new_accent("vec")
+        self.assertEqual(acc.kind, "vec")
+        self.assertTrue(acc.nucleus.is_empty())
+
+    def test_accent_parses(self) -> None:
+        row = from_latex(r"\hat{x}")
+        self.assertEqual(row, Row([Accent(Row([Atom("x")]), "hat")]))
 
 
 if __name__ == "__main__":
