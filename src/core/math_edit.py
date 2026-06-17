@@ -25,6 +25,7 @@ from .math_model import (
     BigOp,
     Fraction,
     MathNode,
+    Matrix,
     Root,
     Row,
     Script,
@@ -78,6 +79,8 @@ def construct_slots(node: MathNode) -> list[Row]:
         return slots
     if isinstance(node, Accent):
         return [node.nucleus]
+    if isinstance(node, Matrix):
+        return [cell for row in node.rows for cell in row]
     return []
 
 
@@ -99,6 +102,11 @@ def first_slot(node: MathNode) -> Row | None:
         return slots[0] if slots else None
     if isinstance(node, Accent):
         return node.nucleus
+    if isinstance(node, Matrix):
+        for row in node.rows:
+            if row:
+                return row[0]
+        return None
     return None
 
 

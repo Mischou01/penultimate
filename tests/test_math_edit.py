@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import unittest
 
-from src.core.math_edit import MathEditController, iter_slots, owner_of_slot
+from src.core.math_edit import (
+    MathEditController,
+    construct_slots,
+    first_slot,
+    iter_slots,
+    owner_of_slot,
+)
 from src.core.math_model import (
     Accent,
     Atom,
     Fraction,
+    Matrix,
     Root,
     Row,
     Script,
     new_fraction,
+    new_matrix,
     symbol_atom,
 )
 
@@ -127,6 +135,32 @@ class SymbolTests(unittest.TestCase):
         c = controller()
         c.insert_node(symbol_atom(r"\pi"))
         self.assertEqual(c.root.to_latex(), r"\pi")
+
+
+class MatrixEditTests(unittest.TestCase):
+    def test_cells_are_slots_in_row_major_order(self) -> None:
+        mat = new_matrix(2, 2, "pmatrix")
+        slots = construct_slots(mat)
+        self.assertEqual(
+            slots, [mat.rows[0][0], mat.rows[0][1], mat.rows[1][0], mat.rows[1][1]]
+        )
+
+    def test_first_slot_is_top_left(self) -> None:
+        mat = new_matrix(2, 3, "bmatrix")
+        self.assertIs(first_slot(mat), mat.rows[0][0])
+
+    def test_tab_walks_every_cell(self) -> None:
+        root = Row([new_matrix(2, 2, "pmatrix")])
+        c = MathEditController("eq", root)
+        # root + 4 cells are all tab-navigable slots.
+        self.assertEqual(len(iter_slots(root)), 5)
+        c.cursor_row = root
+        c.cursor_index = 0
+        visited = {id(root)}
+        for _ in range(4):
+            c.tab(forward=True)
+            visited.add(id(c.cursor_row))
+        self.assertEqual(len(visited), 5)
 
 
 class CommandAutocompleteTests(unittest.TestCase):

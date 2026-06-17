@@ -26,6 +26,9 @@ CASES = [
     r"x^2 + y_i",
     r"\sum_{i=0}^{n} i^2",
     r"\frac{-b \pm \sqrt{b^2-4ac}}{2a}",
+    r"\hat{x} + \vec{v}",
+    r"\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}",
+    r"\begin{bmatrix}x \\ y \\ z\end{bmatrix}",
 ]
 
 

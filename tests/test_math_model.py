@@ -10,6 +10,7 @@ from src.core.math_model import (
     BigOp,
     Fraction,
     MathNode,
+    Matrix,
     Root,
     Row,
     Script,
@@ -17,6 +18,7 @@ from src.core.math_model import (
     from_latex,
     new_accent,
     new_fraction,
+    new_matrix,
     new_root,
     symbol_atom,
 )
@@ -139,6 +141,39 @@ class HelpersTests(unittest.TestCase):
     def test_accent_parses(self) -> None:
         row = from_latex(r"\hat{x}")
         self.assertEqual(row, Row([Accent(Row([Atom("x")]), "hat")]))
+
+    def test_new_matrix_dimensions(self) -> None:
+        mat = new_matrix(3, 2, "bmatrix")
+        self.assertEqual((mat.n_rows, mat.n_cols), (3, 2))
+        self.assertEqual(mat.delim, "bmatrix")
+        self.assertTrue(all(cell.is_empty() for row in mat.rows for cell in row))
+
+
+class MatrixTests(unittest.TestCase):
+    def test_parses_cells(self) -> None:
+        mat = from_latex(r"\begin{pmatrix}a & b \\ c & d\end{pmatrix}").children[0]
+        self.assertIsInstance(mat, Matrix)
+        self.assertEqual(
+            [[c.to_latex() for c in row] for row in mat.rows],
+            [["a", "b"], ["c", "d"]],
+        )
+        self.assertEqual(mat.delim, "pmatrix")
+
+    def test_column_vector(self) -> None:
+        mat = from_latex(r"\begin{bmatrix}1 \\ 2\end{bmatrix}").children[0]
+        self.assertEqual((mat.n_rows, mat.n_cols), (2, 1))
+
+    def test_latex_round_trip(self) -> None:
+        mat = from_latex(r"\begin{vmatrix}1 & 2 \\ 3 & 4\end{vmatrix}").children[0]
+        self.assertEqual(from_latex(mat.to_latex()).children[0], mat)
+
+    def test_dict_round_trip(self) -> None:
+        mat = from_latex(r"\begin{pmatrix}x^2 & y \\ z & w\end{pmatrix}").children[0]
+        self.assertEqual(MathNode.from_dict(mat.to_dict()), mat)
+
+    def test_unknown_env_falls_back(self) -> None:
+        mat = from_latex(r"\begin{zmatrix}a\end{zmatrix}").children[0]
+        self.assertEqual(mat.delim, "matrix")
 
 
 if __name__ == "__main__":

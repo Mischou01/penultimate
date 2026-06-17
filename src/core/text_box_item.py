@@ -44,6 +44,7 @@ from .math_model import (
     new_accent,
     new_bigop,
     new_fraction,
+    new_matrix,
     new_root,
     new_script,
     symbol_atom,
@@ -826,6 +827,19 @@ class TextBoxItem(QGraphicsTextItem):
         ):
             accents.addAction(label).triggered.connect(
                 lambda _checked=False, k=kind: self._insert_equation_node(new_accent(k))
+            )
+        matrices = add_rounded_submenu(menu, "Matrix")
+        for label, r, c, delim in (
+            ("2×2  ( )", 2, 2, "pmatrix"),
+            ("3×3  ( )", 3, 3, "pmatrix"),
+            ("2×2  [ ]", 2, 2, "bmatrix"),
+            ("Column vector  ( )", 2, 1, "pmatrix"),
+            ("Determinant  | |", 2, 2, "vmatrix"),
+        ):
+            matrices.addAction(label).triggered.connect(
+                lambda _checked=False, r=r, c=c, d=delim: self._insert_equation_node(
+                    new_matrix(r, c, d)
+                )
             )
         menu.addSeparator()
         symbols = add_rounded_submenu(menu, "Symbols")

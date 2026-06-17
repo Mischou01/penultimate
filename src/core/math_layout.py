@@ -31,7 +31,18 @@ from PyQt6.QtGui import (
     QPainterPath,
 )
 
-from .math_model import Accent, Atom, BigOp, Fraction, MathNode, Root, Row, Script
+from .math_model import (
+    Accent,
+    Atom,
+    BigOp,
+    Fraction,
+    MATRIX_DELIMS,
+    MathNode,
+    Matrix,
+    Root,
+    Row,
+    Script,
+)
 
 
 # Style levels: index into a shrink factor, TeX-style.
@@ -173,6 +184,8 @@ def _layout_node(node: MathNode, base: QFont, base_em: float, style: int) -> LBo
         return _layout_bigop(node, base, base_em, style)
     if isinstance(node, Accent):
         return _layout_accent(node, base, base_em, style)
+    if isinstance(node, Matrix):
+        return _layout_matrix(node, base, base_em, style)
     return LBox(0.0, 0.0, 0.0, node=node)
 
 
@@ -499,6 +512,120 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
         painter.restore()
 
     return LBox(width, ascent, descent, draw_mark, [(inner, 0.0, 0.0)], node=node)
+
+
+def _draw_delim(
+    painter: QPainter, ch: str, x0: float, x1: float, top: float, bot: float, left: bool
+) -> None:
+    """Draw one matrix delimiter (paren/bracket/brace/bar) into the x/y band."""
+    if ch == "|":
+        midx = (x0 + x1) / 2.0
+        painter.drawLine(QPointF(midx, top), QPointF(midx, bot))
+        return
+    if ch in "[]":
+        path = QPainterPath()
+        if left:
+            path.moveTo(x1, top)
+            path.lineTo(x0, top)
+            path.lineTo(x0, bot)
+            path.lineTo(x1, bot)
+        else:
+            path.moveTo(x0, top)
+            path.lineTo(x1, top)
+            path.lineTo(x1, bot)
+            path.lineTo(x0, bot)
+        painter.drawPath(path)
+        return
+    if ch in "(){}":
+        h = bot - top
+        path = QPainterPath()
+        if left:
+            path.moveTo(x1, top)
+            path.cubicTo(x0, top + h * 0.18, x0, bot - h * 0.18, x1, bot)
+        else:
+            path.moveTo(x0, top)
+            path.cubicTo(x1, top + h * 0.18, x1, bot - h * 0.18, x0, bot)
+        painter.drawPath(path)
+
+
+def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBox:
+    m = _styled(base, base_em, style)
+    n_rows = node.n_rows
+    n_cols = node.n_cols
+
+    # Lay out cells into a dense grid, padding ragged/short rows with empties.
+    grid: list[list[LBox]] = []
+    for row in node.rows:
+        boxes = [_layout_node(cell, base, base_em, style) for cell in row]
+        while len(boxes) < n_cols:
+            boxes.append(_layout_node(Row(), base, base_em, style))
+        grid.append(boxes)
+
+    col_gap = m.em * 0.6
+    row_gap = m.em * 0.35
+    col_w = [0.0] * n_cols
+    row_asc = [0.0] * n_rows
+    row_desc = [0.0] * n_rows
+    for ri, boxes in enumerate(grid):
+        for ci, box in enumerate(boxes):
+            col_w[ci] = max(col_w[ci], box.width)
+            row_asc[ri] = max(row_asc[ri], box.ascent)
+            row_desc[ri] = max(row_desc[ri], box.descent)
+
+    content_h = sum(row_asc[i] + row_desc[i] for i in range(n_rows)) + max(
+        0, n_rows - 1
+    ) * row_gap
+    content_w = sum(col_w) + max(0, n_cols - 1) * col_gap
+    axis = m.axis
+
+    open_d, close_d = MATRIX_DELIMS.get(node.delim, ("", ""))
+    has_delims = open_d != ""
+    side_pad = m.em * 0.4 if has_delims else m.em * 0.08
+
+    width = content_w + 2 * side_pad
+    ascent = axis + content_h / 2.0
+    descent = content_h / 2.0 - axis
+
+    placements: list[tuple[LBox, float, float]] = []
+    y = -ascent
+    for ri in range(n_rows):
+        y += row_asc[ri]
+        cx = side_pad
+        for ci in range(n_cols):
+            box = grid[ri][ci]
+            dx = cx + (col_w[ci] - box.width) / 2.0
+            placements.append((box, dx, y))
+            cx += col_w[ci] + col_gap
+        y += row_desc[ri] + row_gap
+
+    def draw_delims(painter: QPainter, x: float, yb: float) -> None:
+        if not has_delims:
+            return
+        painter.save()
+        pen = painter.pen()
+        pen.setWidthF(max(1.0, m.rule))
+        pen.setStyle(Qt.PenStyle.SolidLine)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        top = yb - ascent
+        bot = yb + descent
+        _draw_delim(
+            painter, open_d, x + side_pad * 0.25, x + side_pad * 0.85, top, bot, True
+        )
+        _draw_delim(
+            painter,
+            close_d,
+            x + width - side_pad * 0.85,
+            x + width - side_pad * 0.25,
+            top,
+            bot,
+            False,
+        )
+        painter.restore()
+
+    return LBox(width, ascent, descent, draw_delims, placements, node=node)
 
 
 # --------------------------------------------------------------------------- #

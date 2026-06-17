@@ -16,9 +16,9 @@ A formula is a tree of :class:`MathNode`. The two cross-cutting types are:
 Everything round-trips three ways: ``to_latex`` / ``from_latex`` for interop and
 type-to-build, and ``to_dict`` / ``from_dict`` for the save file.
 
-Scope (v1): Fraction, Root (incl. nth-root), Script (sup/sub), BigOp
-(sum/int/prod with limits), plus the Greek + symbol palette. Matrices, cases and
-accents/vectors are intentionally deferred to a later session.
+Scope: Fraction, Root (incl. nth-root), Script (sup/sub), BigOp
+(sum/int/prod with limits), Accent (hat/bar/vec/dot/tilde/overline), Matrix
+(p/b/v-matrix), plus the Greek + symbol palette. Cases/piecewise are deferred.
 """
 
 from __future__ import annotations
@@ -390,6 +390,54 @@ class Accent(MathNode):
         return Accent(Row.from_dict(data["nucleus"]), data.get("kind", "hat"))
 
 
+# matrix environment name -> (open delimiter, close delimiter).
+MATRIX_DELIMS: dict[str, tuple[str, str]] = {
+    "matrix": ("", ""),
+    "pmatrix": ("(", ")"),
+    "bmatrix": ("[", "]"),
+    "vmatrix": ("|", "|"),
+    "Bmatrix": ("{", "}"),
+}
+
+
+@_register("matrix")
+@dataclass
+class Matrix(MathNode):
+    """A grid of cells (each an editable Row) with optional bracket delimiters."""
+
+    rows: list[list[Row]] = field(default_factory=list)
+    delim: str = "pmatrix"
+
+    @property
+    def n_rows(self) -> int:
+        return len(self.rows)
+
+    @property
+    def n_cols(self) -> int:
+        return max((len(r) for r in self.rows), default=0)
+
+    def to_latex(self) -> str:
+        body = r" \\ ".join(
+            " & ".join(cell.to_latex() for cell in row) for row in self.rows
+        )
+        env = self.delim if self.delim in MATRIX_DELIMS else "matrix"
+        return r"\begin{" + env + "}" + body + r"\end{" + env + "}"
+
+    def to_dict(self) -> dict:
+        return {
+            "type": "matrix",
+            "delim": self.delim,
+            "rows": [[cell.to_dict() for cell in row] for row in self.rows],
+        }
+
+    @staticmethod
+    def from_dict(data: dict) -> "Matrix":
+        return Matrix(
+            [[Row.from_dict(c) for c in row] for row in data.get("rows", [])],
+            data.get("delim", "pmatrix"),
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Construction helpers (used by the palette and type-to-build)
 # --------------------------------------------------------------------------- #
@@ -414,6 +462,10 @@ def new_accent(kind: str = "hat") -> Accent:
     return Accent(Row(), kind)
 
 
+def new_matrix(rows: int = 2, cols: int = 2, delim: str = "pmatrix") -> Matrix:
+    return Matrix([[Row() for _ in range(cols)] for _ in range(rows)], delim)
+
+
 def symbol_atom(latex_cmd: str) -> Atom:
     """Build an atom for a named symbol, e.g. ``symbol_atom(r"\\alpha")``."""
     glyph = SYMBOL_GLYPHS.get(latex_cmd, latex_cmd)
@@ -429,6 +481,46 @@ _BIG_OP_NAMES = set(BIG_OPS)
 
 # latex command -> accent kind, e.g. ``\hat`` -> ``hat``.
 _ACCENT_BY_CMD = {cmd: kind for kind, cmd in ACCENT_LATEX.items()}
+
+
+def _split_matrix_rows(body: str) -> list[str]:
+    """Split a matrix body on top-level ``\\\\`` row separators."""
+    rows: list[str] = []
+    depth = 0
+    last = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "\\" and depth == 0 and i + 1 < n and body[i + 1] == "\\":
+            rows.append(body[last:i])
+            i += 2
+            last = i
+            continue
+        i += 1
+    rows.append(body[last:])
+    return rows
+
+
+def _split_matrix_cells(row: str) -> list[str]:
+    """Split a matrix row on top-level ``&`` column separators."""
+    cells: list[str] = []
+    depth = 0
+    last = 0
+    for i, ch in enumerate(row):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "&" and depth == 0:
+            cells.append(row[last:i])
+            last = i + 1
+    cells.append(row[last:])
+    return cells
 
 
 def from_latex(source: str) -> Row:
@@ -534,6 +626,10 @@ class _Parser:
             content = self._read_braced() or ""
             return Atom(content) if content else None
 
+        if cmd == r"\begin":
+            env = self._read_braced() or ""
+            return self._parse_matrix(env)
+
         if cmd in _BIG_OP_NAMES:
             return BigOp(cmd)
 
@@ -547,6 +643,37 @@ class _Parser:
         # Unknown command: surface it literally without the backslash noise.
         name = cmd[1:] if cmd.startswith("\\") else cmd
         return Atom(name) if name else None
+
+    def _parse_matrix(self, env: str) -> MathNode:
+        # Capture the raw body up to the matching ``\end{...}`` (honouring nesting).
+        start = self.i
+        depth = 1
+        body_end = self.n
+        while self.i < self.n:
+            if self.s.startswith(r"\begin", self.i):
+                depth += 1
+                self.i += len(r"\begin")
+            elif self.s.startswith(r"\end", self.i):
+                depth -= 1
+                if depth == 0:
+                    body_end = self.i
+                    self.i += len(r"\end")
+                    self._read_braced()  # consume the {env} after \end
+                    break
+                self.i += len(r"\end")
+            else:
+                self.i += 1
+        body = self.s[start:body_end]
+        delim = env if env in MATRIX_DELIMS else "matrix"
+        raw_rows = _split_matrix_rows(body)
+        rows = [
+            [_Parser(cell).parse_row() for cell in _split_matrix_cells(raw)]
+            for raw in raw_rows
+        ]
+        # Drop a trailing all-empty row left by a final ``\\``.
+        if len(rows) > 1 and all(cell.is_empty() for cell in rows[-1]):
+            rows.pop()
+        return Matrix(rows, delim)
 
     def _read_braced_arg(self) -> str:
         self._skip_ws()
