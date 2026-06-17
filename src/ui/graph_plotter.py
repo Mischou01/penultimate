@@ -56,9 +56,10 @@ try:
     _HAS_SYMPY = True
     _X = Symbol("x")
     _Y = Symbol("y")
+    _T = Symbol("t")  # parameter for polar (θ) and parametric (t) plots
     _TRANSFORMS = standard_transformations + (implicit_multiplication_application,)
     _SYMPY_LOCALS: dict = {
-        "x": _X, "y": _Y,
+        "x": _X, "y": _Y, "t": _T, "theta": _T, "θ": _T,
         "pi": sympy.pi, "e": sympy.E, "inf": sympy.oo,
         "sin": sympy.sin, "cos": sympy.cos, "tan": sympy.tan,
         "sec": sympy.sec, "csc": sympy.csc, "cot": sympy.cot,
@@ -141,6 +142,96 @@ def _parse_3d(expr_str: str) -> tuple[Optional[Callable], Optional[str]]:
         return None, str(exc)
 
 
+def _parse_param_expr(expr_str: str) -> tuple[Optional[Callable], Optional[str]]:
+    """Parse a single expression in the parameter ``t`` -> callable(t)."""
+    if not _HAS_SYMPY:
+        return None, "sympy not available"
+    s = _preprocess(expr_str.strip())
+    if not s:
+        return None, None
+    try:
+        sym = parse_expr(s, local_dict=_SYMPY_LOCALS, transformations=_TRANSFORMS)
+        raw = lambdify(_T, sym, modules=["numpy", _NP_EXTRAS])
+
+        def f(t: np.ndarray) -> np.ndarray:
+            r = raw(t)
+            return (
+                np.full_like(t, float(r), dtype=float)
+                if np.isscalar(r)
+                else np.asarray(r, dtype=float)
+            )
+
+        return f, None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _split_top_comma(s: str) -> list[str]:
+    """Split on top-level commas (not inside parentheses/brackets)."""
+    parts: list[str] = []
+    depth = 0
+    last = 0
+    for i, ch in enumerate(s):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(s[last:i])
+            last = i + 1
+    parts.append(s[last:])
+    return parts
+
+
+def _parse_polar(expr_str: str):
+    """Parse ``r(θ)`` and return a sampler ``θ -> (x, y)`` plus an error string."""
+    f, err = _parse_param_expr(expr_str)
+    if f is None:
+        return None, err
+
+    def sample(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        r = f(theta)
+        return r * np.cos(theta), r * np.sin(theta)
+
+    return sample, None
+
+
+def _parse_parametric(expr_str: str):
+    """Parse ``x(t), y(t)`` and return a sampler ``t -> (x, y)`` plus an error."""
+    parts = _split_top_comma(expr_str)
+    if len(parts) != 2:
+        return None, "expected  x(t), y(t)"
+    fx, ex = _parse_param_expr(parts[0])
+    fy, ey = _parse_param_expr(parts[1])
+    if fx is None or fy is None:
+        return None, ex or ey or "invalid expression"
+
+    def sample(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return fx(t), fy(t)
+
+    return sample, None
+
+
+def _nearest_point(curves, px, py, xspan, yspan):
+    """Nearest plotted sample to (px, py), distances normalised by view span.
+
+    ``curves`` is a list of ``(label, xs, ys)``. Returns ``(d2, label, x, y)``
+    where ``d2`` is the squared normalised distance, or ``None`` if no finite
+    sample exists.
+    """
+    best = None
+    for label, xs, ys in curves:
+        dx = (np.asarray(xs, dtype=float) - px) / xspan
+        dy = (np.asarray(ys, dtype=float) - py) / yspan
+        d2 = dx * dx + dy * dy
+        if not np.any(np.isfinite(d2)):
+            continue
+        i = int(np.nanargmin(d2))
+        if best is None or d2[i] < best[0]:
+            best = (float(d2[i]), label, float(xs[i]), float(ys[i]))
+    return best
+
+
 # ── FunctionRow ────────────────────────────────────────────────────────────────
 
 class FunctionRow(QWidget):
@@ -181,6 +272,15 @@ class FunctionRow(QWidget):
             if mode == "3d"
             else f"f{idx}(x)  e.g. x^2, sin(x)"
         )
+        self._edit.setPlaceholderText(ph)
+
+    def set_plot_type(self, ptype: str, idx: int) -> None:
+        if ptype == "polar":
+            ph = f"r{idx}(θ)  e.g. sin(3θ), 1+cos(θ)"
+        elif ptype == "parametric":
+            ph = f"x{idx}(t), y{idx}(t)  e.g. cos(t), sin(t)"
+        else:
+            ph = f"f{idx}(x)  e.g. x^2, sin(x)"
         self._edit.setPlaceholderText(ph)
 
     @property
@@ -254,6 +354,8 @@ class GraphPlotterWindow(QWidget):
         self._deriv_info: list[str] = []
         self._current_plot_theme = "Default"
         self._mode = "2d"
+        self._plot_type = "cartesian"  # 2D interpretation: cartesian/polar/parametric
+        self._hover_curves: list[tuple] = []  # (label, xdata, ydata) for hover readout
 
         self._pan_start_px: Optional[tuple[float, float]] = None
         self._pan_xlim: Optional[tuple[float, float]] = None
@@ -267,6 +369,8 @@ class GraphPlotterWindow(QWidget):
         # Compiled-expression caches (avoid re-parsing on view/style changes)
         self._cache_2d: dict[str, tuple] = {}
         self._cache_3d: dict[str, tuple] = {}
+        self._cache_polar: dict[str, tuple] = {}
+        self._cache_param: dict[str, tuple] = {}
 
         # Foreground colour of the active plot theme (set in _apply_plot_style)
         self._axis_fg = "#e8e5dc"
@@ -402,6 +506,28 @@ class GraphPlotterWindow(QWidget):
     def _build_domain_section(self) -> None:
         self._left.addWidget(self._section_title("Domain"))
 
+        # 2D plot-type selector (Cartesian / Polar / Parametric).
+        self._plot_type_row = QWidget()
+        pt_lay = QHBoxLayout(self._plot_type_row)
+        pt_lay.setContentsMargins(0, 0, 0, 0)
+        pt_lay.setSpacing(4)
+        pt_grp = QButtonGroup(self)
+        pt_grp.setExclusive(True)
+        self._pt_btns: dict[str, QPushButton] = {}
+        for label, ptype in (
+            ("y=f(x)", "cartesian"),
+            ("Polar", "polar"),
+            ("Param", "parametric"),
+        ):
+            btn = self._chip(label, checkable=True)
+            btn.clicked.connect(lambda _, p=ptype: self._set_plot_type(p))
+            pt_grp.addButton(btn)
+            pt_lay.addWidget(btn)
+            self._pt_btns[ptype] = btn
+        self._pt_btns["cartesian"].setChecked(True)
+        pt_lay.addStretch()
+        self._left.addWidget(self._plot_type_row)
+
         def spin(val: float) -> QDoubleSpinBox:
             s = QDoubleSpinBox()
             s.setRange(-1_000_000, 1_000_000)
@@ -422,6 +548,22 @@ class GraphPlotterWindow(QWidget):
         x_row.addWidget(self._x_max)
         x_row.addStretch()
         self._left.addLayout(x_row)
+
+        # Parameter range for polar (θ) / parametric (t); hidden for cartesian.
+        self._param_row = QWidget()
+        pr_lay = QHBoxLayout(self._param_row)
+        pr_lay.setContentsMargins(0, 0, 0, 0)
+        pr_lay.setSpacing(4)
+        self._param_label = QLabel("t")
+        pr_lay.addWidget(self._param_label)
+        self._t_min = spin(0.0)
+        pr_lay.addWidget(self._t_min)
+        pr_lay.addWidget(QLabel("to"))
+        self._t_max = spin(6.28)
+        pr_lay.addWidget(self._t_max)
+        pr_lay.addStretch()
+        self._param_row.setVisible(False)
+        self._left.addWidget(self._param_row)
 
         # 3D: y input range
         self._y_input_row = QWidget()
@@ -518,6 +660,25 @@ class GraphPlotterWindow(QWidget):
         )
         self._left.addLayout(lw_row)
 
+        # 3D surface opacity (hidden in 2D).
+        self._opacity_row = QWidget()
+        op_lay = QHBoxLayout(self._opacity_row)
+        op_lay.setContentsMargins(0, 0, 0, 0)
+        op_lay.setSpacing(6)
+        op_lay.addWidget(QLabel("Opacity"))
+        self._opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self._opacity_slider.setRange(10, 100)
+        self._opacity_slider.setValue(80)
+        op_lay.addWidget(self._opacity_slider, 1)
+        self._opacity_label = QLabel("0.80")
+        self._opacity_label.setFixedWidth(34)
+        op_lay.addWidget(self._opacity_label)
+        self._opacity_slider.valueChanged.connect(
+            lambda v: (self._opacity_label.setText(f"{v/100:.2f}"), self._schedule_replot())
+        )
+        self._opacity_row.setVisible(False)
+        self._left.addWidget(self._opacity_row)
+
         tog_row = QHBoxLayout()
         tog_row.setSpacing(6)
         self._grid_btn = self._chip("Grid", checkable=True)
@@ -593,10 +754,11 @@ class GraphPlotterWindow(QWidget):
 
         self._y_input_row.setVisible(is_3d)
         self._y_output_row.setVisible(not is_3d)
-        self._deriv_btn.setVisible(not is_3d)
-
-        for i, row in enumerate(self._func_rows):
-            row.set_mode(mode, i + 1)
+        self._deriv_btn.setVisible(not is_3d and self._plot_type == "cartesian")
+        self._opacity_row.setVisible(is_3d)
+        self._plot_type_row.setVisible(not is_3d)
+        self._sync_param_row_visibility()
+        self._refresh_row_placeholders()
 
         if _HAS_MPL:
             # Disconnect Axes3D mouse handlers before destroying the axes
@@ -624,7 +786,10 @@ class GraphPlotterWindow(QWidget):
             return
         idx = len(self._func_rows)
         row = FunctionRow(_COLORS[idx % len(_COLORS)], idx + 1, self._func_container)
-        row.set_mode(self._mode, idx + 1)
+        if self._mode == "3d":
+            row.set_mode("3d", idx + 1)
+        else:
+            row.set_plot_type(self._plot_type, idx + 1)
         row.changed.connect(self._schedule_replot)
         row.remove_requested.connect(self._remove_function_row)
         row.apply_palette(self._dark, self._palette)
@@ -710,7 +875,11 @@ class GraphPlotterWindow(QWidget):
             )
             self._canvas.draw_idle()
             return
-        if self._pan_start_px is None or self._pan_xlim is None or self._pan_ylim is None:
+        if self._pan_start_px is None:
+            # Not dragging: show the nearest sample's coordinates.
+            self._update_hover(event)
+            return
+        if self._pan_xlim is None or self._pan_ylim is None:
             return
         if event.x is None or event.y is None:
             return
@@ -810,6 +979,33 @@ class GraphPlotterWindow(QWidget):
         self._current_plot_theme = theme
         self._schedule_replot()
 
+    def _set_plot_type(self, ptype: str) -> None:
+        if ptype == self._plot_type:
+            return
+        self._plot_type = ptype
+        self._sync_param_row_visibility()
+        if ptype in ("polar", "parametric"):
+            self._param_label.setText("θ" if ptype == "polar" else "t")
+            for spin, val in ((self._t_min, 0.0), (self._t_max, 6.28)):
+                spin.blockSignals(True)
+                spin.setValue(val)
+                spin.blockSignals(False)
+        # Derivative readout is cartesian-only.
+        self._deriv_btn.setVisible(ptype == "cartesian")
+        self._refresh_row_placeholders()
+        self._schedule_replot()
+
+    def _sync_param_row_visibility(self) -> None:
+        show = self._mode == "2d" and self._plot_type in ("polar", "parametric")
+        self._param_row.setVisible(show)
+
+    def _refresh_row_placeholders(self) -> None:
+        for i, row in enumerate(self._func_rows):
+            if self._mode == "3d":
+                row.set_mode("3d", i + 1)
+            else:
+                row.set_plot_type(self._plot_type, i + 1)
+
     def _schedule_replot(self) -> None:
         if _HAS_MPL:
             self._replot_timer.start(_EDIT_DEBOUNCE_MS)
@@ -832,6 +1028,24 @@ class GraphPlotterWindow(QWidget):
             self._cache_3d[expr] = cached
         return cached
 
+    def _compile_polar(self, expr: str) -> tuple:
+        cached = self._cache_polar.get(expr)
+        if cached is None:
+            if len(self._cache_polar) > 64:
+                self._cache_polar.clear()
+            cached = _parse_polar(expr)
+            self._cache_polar[expr] = cached
+        return cached
+
+    def _compile_param(self, expr: str) -> tuple:
+        cached = self._cache_param.get(expr)
+        if cached is None:
+            if len(self._cache_param) > 64:
+                self._cache_param.clear()
+            cached = _parse_parametric(expr)
+            self._cache_param[expr] = cached
+        return cached
+
     def _replot(self) -> None:
         if self._mode == "3d":
             self._replot_3d()
@@ -848,6 +1062,8 @@ class GraphPlotterWindow(QWidget):
         n = self._res_slider.value()
         lw = self._lw_slider.value() / 10.0
         x_vals = np.linspace(x_min, x_max, n)
+        ptype = self._plot_type
+        param = np.linspace(self._t_min.value(), self._t_max.value(), n)
 
         self._ax.cla()
         self._apply_plot_style()
@@ -858,25 +1074,42 @@ class GraphPlotterWindow(QWidget):
 
         has_data = False
         derivs: list[str] = []
+        self._hover_curves = []
 
         for row in self._func_rows:
             expr = row.expression
             if not expr:
                 row.mark_error(False)
                 continue
-            f, dstr, err = self._compile_2d(expr)
-            if f is None:
-                row.mark_error(bool(err))
-                continue
-            row.mark_error(False)
             try:
-                y_vals = f(x_vals)
-                y_vals = np.where(np.isfinite(y_vals), y_vals, np.nan)
+                if ptype == "polar":
+                    sampler, err = self._compile_polar(expr)
+                    if sampler is None:
+                        row.mark_error(bool(err))
+                        continue
+                    xs, ys = sampler(param)
+                elif ptype == "parametric":
+                    sampler, err = self._compile_param(expr)
+                    if sampler is None:
+                        row.mark_error(bool(err))
+                        continue
+                    xs, ys = sampler(param)
+                else:
+                    f, dstr, err = self._compile_2d(expr)
+                    if f is None:
+                        row.mark_error(bool(err))
+                        continue
+                    xs = x_vals
+                    ys = f(x_vals)
+                    if dstr:
+                        derivs.append(f"f′ = {dstr}")
+                row.mark_error(False)
+                xs = np.asarray(xs, dtype=float)
+                ys = np.where(np.isfinite(np.asarray(ys, dtype=float)), ys, np.nan)
                 label = expr if self._legend_btn.isChecked() else None
-                self._ax.plot(x_vals, y_vals, color=row.color, linewidth=lw, label=label)
+                self._ax.plot(xs, ys, color=row.color, linewidth=lw, label=label)
+                self._hover_curves.append((expr, xs, ys))
                 has_data = True
-                if dstr:
-                    derivs.append(f"f′ = {dstr}")
             except Exception:
                 row.mark_error(True)
 
@@ -917,8 +1150,7 @@ class GraphPlotterWindow(QWidget):
         self._ax.cla()
         self._apply_plot_style()
 
-        active = sum(1 for r in self._func_rows if r.expression)
-        alpha = 0.72 if active > 1 else 0.88
+        alpha = self._opacity_slider.value() / 100.0
 
         for row in self._func_rows:
             expr = row.expression
@@ -1015,10 +1247,40 @@ class GraphPlotterWindow(QWidget):
     def _update_info_bar(self) -> None:
         if not hasattr(self, "_info_bar"):
             return
-        if self._mode == "2d" and self._deriv_btn.isChecked() and self._deriv_info:
+        if (
+            self._mode == "2d"
+            and self._plot_type == "cartesian"
+            and self._deriv_btn.isChecked()
+            and self._deriv_info
+        ):
             self._info_bar.setText("   |   ".join(self._deriv_info[:4]))
         else:
             self._info_bar.setText("")
+
+    def _update_hover(self, event) -> None:
+        """Show the nearest plotted sample's coordinates in the info bar."""
+        if not hasattr(self, "_info_bar"):
+            return
+        if (
+            self._mode == "3d"
+            or event.inaxes != self._ax
+            or event.xdata is None
+            or event.ydata is None
+            or not self._hover_curves
+        ):
+            self._update_info_bar()
+            return
+        xl = self._ax.get_xlim()
+        yl = self._ax.get_ylim()
+        xspan = (xl[1] - xl[0]) or 1.0
+        yspan = (yl[1] - yl[0]) or 1.0
+        best = _nearest_point(self._hover_curves, event.xdata, event.ydata, xspan, yspan)
+        # Only show when the cursor is within ~5% of the view diagonal of a curve.
+        if best is None or best[0] > 0.0025:
+            self._update_info_bar()
+            return
+        _, label, x, y = best
+        self._info_bar.setText(f"{label}:   ({x:.4g}, {y:.4g})")
 
     # ── Export ────────────────────────────────────────────────────────
 
