@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import uuid
 
-from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF
+from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF, QTimer
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -124,6 +124,14 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_btn_pressed = False
         self.text_box = text_box
         self._sync_in_progress = False
+        # Coalesce per-keystroke model sync: toHtml()/equation-rescan/layout-size
+        # are costly, so debounce them and flush immediately at structural points
+        # (blur, paste, table ops) via direct sync_to_model() calls. Created early
+        # because overridden setters below (e.g. setTextWidth) call sync_to_model.
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.setInterval(180)
+        self._sync_timer.timeout.connect(self.sync_to_model)
         self._last_tab_keypress_monotonic = 0.0
         self._spell_highlighter: MultiLanguageSpellChecker | None = None
         self._auto_text_color = "color:" not in text_box.html.lower()
@@ -157,7 +165,7 @@ class TextBoxItem(QGraphicsTextItem):
         doc.setDefaultTextOption(
             QTextOption(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         )
-        doc.contentsChanged.connect(self.sync_to_model)
+        doc.contentsChanged.connect(self._schedule_sync)
 
         # Initialize spell checker (disabled by default)
         self._spell_highlighter = MultiLanguageSpellChecker(doc, language="en")
@@ -1408,9 +1416,17 @@ class TextBoxItem(QGraphicsTextItem):
                 QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
             )
 
+    def _schedule_sync(self) -> None:
+        """Debounce model sync while typing; structural edits flush directly."""
+        if self._sync_in_progress:
+            return
+        self._sync_timer.start()
+
     def sync_to_model(self) -> None:
         if self._sync_in_progress:
             return
+        # A direct/structural sync supersedes any pending debounced one.
+        self._sync_timer.stop()
         self._sync_in_progress = True
         try:
             scene_obj: Any = self.scene()
