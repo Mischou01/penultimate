@@ -42,6 +42,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QGraphicsView, QScrollBar, QToolTip
 
 from .canvas_scene import CanvasScene
+from .smooth_scroll import attach_smooth_scrolling
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
 from .text_box_item import TextBoxItem
@@ -93,6 +94,11 @@ class CanvasView(QGraphicsView):
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
         self.setMouseTracking(True)
+
+        # Eased wheel scrolling (Ctrl+wheel zoom and touchpad deltas pass through).
+        self._smooth_scroller = attach_smooth_scrolling(
+            self, px_per_notch=90.0, smoothing=0.22
+        )
 
         self._ignore_touch_while_pen_active = True
         self._touch_active = False

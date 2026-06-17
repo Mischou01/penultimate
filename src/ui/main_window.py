@@ -11,10 +11,8 @@ import uuid
 from PyQt6.QtCore import QEvent as QtEvent
 from PyQt6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, QTimer
 from PyQt6.QtGui import (
-    QAction,
     QColor,
     QImageReader,
-    QKeySequence,
     QPageLayout,
     QPageSize,
     QPainter,
@@ -41,6 +39,7 @@ from PyQt6.QtWidgets import (
 
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
+from ..core.shortcuts import ShortcutManager
 from ..core.tools import (
     EraserTool,
     HighlighterTool,
@@ -198,6 +197,7 @@ class MainWindow(QMainWindow):
         # ── Data ─────────────────────────────────────────────────────
         self.current_workspace_path: str | None = None
         self._notebook = None  # Will be initialized in _init_workspace
+        self._dirty = False  # Unsaved-changes flag driving the save indicator
         self._init_workspace()
 
         # ── Core ─────────────────────────────────────────────────────
@@ -253,7 +253,7 @@ class MainWindow(QMainWindow):
         self._toolbar.redo_requested.connect(self._scene.redo)
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_requested.connect(self._on_text_color_requested)
-        self._toolbar.text_size_changed.connect(self._scene.apply_text_size)
+        self._toolbar.text_size_changed.connect(self._on_text_size_changed)
         self._toolbar.background_style_changed.connect(
             self._on_background_style_changed
         )
@@ -275,6 +275,10 @@ class MainWindow(QMainWindow):
         self._scene.text_format_changed.connect(self._toolbar.set_text_style)
         self._scene.navigation_requested.connect(self._on_navigation_requested)
         self._scene.set_title_suggestion_provider(self._get_title_suggestions)
+        # Save-status: any stroke, media or text edit flags unsaved changes.
+        self._scene.stroke_added.connect(self._mark_dirty)
+        self._scene.media_changed.connect(self._mark_dirty)
+        self._scene.content_changed.connect(self._mark_dirty)
         self._sidebar.page_selected.connect(self._on_page_selected)
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
         self._sidebar.new_page_requested.connect(self._on_new_page)
@@ -298,42 +302,9 @@ class MainWindow(QMainWindow):
         )
         self._sidebar.open_pages_changed.connect(self._persist_session)
 
-        # ── Keyboard shortcuts ───────────────────────────────────────
-        self._add_shortcut("Ctrl+Z", self._scene.undo)
-        self._add_shortcut("Ctrl+Shift+Z", self._scene.redo)
-        self._add_shortcut("Ctrl+Y", self._scene.redo)
-        self._add_shortcut("Ctrl+S", self._save)
-        self._add_shortcut("Ctrl+E", self._export_pdf)
-        self._add_shortcut("Ctrl+O", self._on_open_notebook)
-        self._add_shortcut("Ctrl+N", self._new_notebook)
-        self._add_shortcut("Ctrl+G", self._open_graph_view)
-        self._add_shortcut("Ctrl+P", self._open_graph_plotter)
-        self._add_shortcut(
-            "Ctrl++", lambda: self._view.zoom_to(self._view.zoom_level * 1.2)
-        )
-        self._add_shortcut(
-            "Ctrl+Alt+-", lambda: self._view.zoom_to(self._view.zoom_level / 1.2)
-        )
-        self._add_shortcut("Ctrl+0", lambda: self._view.zoom_to(1.0))
-
-        self._add_shortcut("Ctrl+Shift+8", self._scene.insert_bullet_list)
-        self._add_shortcut("Ctrl+Shift+7", self._scene.insert_numbered_list)
-        self._add_shortcut("Ctrl+Shift+9", self._scene.insert_checklist)
-
-        # ── Tab/page navigation ──────────────────────────────────────
-        self._add_shortcut("Shift+Tab", lambda: self._cycle_page(False))
-        self._add_shortcut("Ctrl+Tab", lambda: self._cycle_page(True))
-        self._add_shortcut("Ctrl+W", self._close_active_tab)
-        self._add_shortcut("Ctrl+D", self._open_today_daily_page)
-
-        # ── Tool shortcuts (Ctrl+Shift) ──────────────────────────────
-        self._add_shortcut("Ctrl+Shift+1", lambda: self._switch_tool(ToolType.PEN))
-        self._add_shortcut(
-            "Ctrl+Shift+2", lambda: self._switch_tool(ToolType.HIGHLIGHTER)
-        )
-        self._add_shortcut("Ctrl+Shift+3", lambda: self._switch_tool(ToolType.ERASER))
-        self._add_shortcut("Ctrl+Shift+4", lambda: self._switch_tool(ToolType.SELECT))
-        self._add_shortcut("Ctrl+Shift+5", lambda: self._switch_tool(ToolType.TEXT))
+        # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
+        self._shortcuts = ShortcutManager(self)
+        self._register_shortcuts()
 
         # ── Pen state ────────────────────────────────────────────────
         self._pen_color = "#000000"
@@ -389,7 +360,24 @@ class MainWindow(QMainWindow):
 
         self._apply_style()
 
+        # Start clean: attach the dirty callback only after startup mutations
+        # (daily-note creation, etc.) have already been saved to disk.
+        self._attach_dirty_callback()
+        self._mark_clean()
+
     # ── Helpers ──────────────────────────────────────────────────────
+
+    def _attach_dirty_callback(self) -> None:
+        self._notebook.set_dirty_callback(self._mark_dirty)
+
+    def _mark_dirty(self) -> None:
+        if not self._dirty:
+            self._dirty = True
+            self._toolbar.set_unsaved(True)
+
+    def _mark_clean(self) -> None:
+        self._dirty = False
+        self._toolbar.set_unsaved(False)
 
     def _init_workspace(self) -> None:
         settings = QSettings("Penultimate", "NoteTaking")
@@ -423,24 +411,53 @@ class MainWindow(QMainWindow):
 
         selected_dir = Path(selected_path)
         selected_dir.mkdir(parents=True, exist_ok=True)
+
+        if not self._load_or_init_workspace(selected_dir):
+            # Selected folder wasn't usable (not a workspace, not empty) —
+            # fall back to a guaranteed-safe default rather than leaving
+            # the app without a notebook.
+            selected_dir = Path.home() / "Documents" / "penultimate_workspace"
+            selected_dir.mkdir(parents=True, exist_ok=True)
+            if not self._load_or_init_workspace(selected_dir):
+                self._notebook = self._create_default_notebook("My Notebook")
+
         settings.setValue("last_workspace_path", str(selected_dir))
         self.current_workspace_path = str(selected_dir)
 
-        if (selected_dir / "workspace.json").is_file():
-            try:
-                self._notebook = load_workspace(selected_dir)
-                return
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Failed to load workspace:\n{e}")
+    def _register_shortcuts(self) -> None:
+        reg = self._shortcuts.register
+        reg("undo", self._scene.undo)
+        reg("redo", self._scene.redo)
+        reg("redo_alt", self._scene.redo)
+        reg("bullet_list", self._scene.insert_bullet_list)
+        reg("numbered_list", self._scene.insert_numbered_list)
+        reg("checklist", self._scene.insert_checklist)
+        reg("new", self._new_notebook)
+        reg("open", self._on_open_notebook)
+        reg("save", self._save)
+        reg("save_as", self._save_as)
+        reg("export_pdf", self._export_pdf)
+        reg("zoom_in", lambda: self._view.zoom_to(self._view.zoom_level * 1.2))
+        reg("zoom_out", lambda: self._view.zoom_to(self._view.zoom_level / 1.2))
+        reg("zoom_reset", lambda: self._view.zoom_to(1.0))
+        reg("graph_view", self._open_graph_view)
+        reg("graph_plotter", self._open_graph_plotter)
+        reg("next_page", lambda: self._cycle_page(True))
+        reg("prev_page", lambda: self._cycle_page(False))
+        reg("close_tab", self._close_active_tab)
+        reg("daily_page", self._open_today_daily_page)
+        reg("tool_pen", lambda: self._switch_tool(ToolType.PEN))
+        reg("tool_highlighter", lambda: self._switch_tool(ToolType.HIGHLIGHTER))
+        reg("tool_eraser", lambda: self._switch_tool(ToolType.ERASER))
+        reg("tool_select", lambda: self._switch_tool(ToolType.SELECT))
+        reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
 
-        self._notebook = self._create_default_notebook("My Notebook")
-        save_workspace(selected_dir, self._notebook)
+    def _open_shortcuts_dialog(self) -> None:
+        from ..ui.shortcuts_dialog import ShortcutsDialog
 
-    def _add_shortcut(self, key: str, callback) -> None:
-        action = QAction(self)
-        action.setShortcut(QKeySequence(key))
-        action.triggered.connect(callback)
-        self.addAction(action)
+        self._dismiss_settings_popup()
+        dialog = ShortcutsDialog(self._shortcuts, self._palette, self)
+        dialog.exec()
 
     def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
         """Wrap an embedded tool in a page with a slim 'back to notes' header."""
@@ -1026,6 +1043,12 @@ class MainWindow(QMainWindow):
     def _on_text_style_changed(self, bold: bool, italic: bool, underline: bool) -> None:
         self._scene.apply_text_style(bold=bold, italic=italic, underline=underline)
 
+    def _on_text_size_changed(self, size: int) -> None:
+        # Resize the current selection (if any) and make the chosen size the
+        # default for text typed into newly created boxes.
+        self._scene.set_default_text_point_size(size)
+        self._scene.apply_text_size(size)
+
     def _on_text_color_requested(self) -> None:
         color = QColorDialog.getColor(QColor(self._pen_color), self, "Text color")
         if color.isValid():
@@ -1217,6 +1240,10 @@ class MainWindow(QMainWindow):
 
         spacing = 38.0
         start_y = viewport_center.y() - (height / 2.0)
+        # On infinite canvases the title/tag band lives at the very top; keep the
+        # first card from landing on it when inserting near the top of the page.
+        if page.size_px is None:
+            start_y = max(start_y, self._scene.content_safe_top_y())
 
         source_uid = uuid.uuid4().hex[:12]
         suffix = source.suffix.lower() or ".pdf"
@@ -1240,6 +1267,8 @@ class MainWindow(QMainWindow):
             )
             self._scene.add_media_item(media_item)
 
+        # Make sure the whole stack is reachable by scrolling on infinite layouts.
+        self._scene.ensure_scene_rect_covers_non_fixed_content()
         self._notebook.touch()
 
     def _open_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
@@ -1371,6 +1400,7 @@ class MainWindow(QMainWindow):
         )
         popup.theme_mode_changed.connect(self._on_theme_mode_changed)
         popup.graph_plotter_requested.connect(self._open_graph_plotter)
+        popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
         popup.daily_schedule_changed.connect(self._on_daily_schedule_changed)
         self._settings_popup = popup
@@ -1471,7 +1501,18 @@ class MainWindow(QMainWindow):
         if page is None:
             return
 
-        if page.size_px is not None:
+        # An empty layout_value means "duplicate current format". A specific
+        # format only stacks a sheet when it matches the current page; a
+        # different format becomes a new, correctly-sized page of its own.
+        requested_layout: PageLayout | None = None
+        if layout_value:
+            try:
+                requested_layout = PageLayout(layout_value)
+            except ValueError:
+                requested_layout = None
+        same_format = requested_layout is None or requested_layout == page.layout
+
+        if page.size_px is not None and same_format:
             # For fixed layouts, append a new canvas sheet to the current page.
             page.sheet_count += 1
             if self.current_workspace_path:
@@ -1497,12 +1538,7 @@ class MainWindow(QMainWindow):
         if section_uid is None:
             return
 
-        target_layout = page.layout
-        if layout_value:
-            try:
-                target_layout = PageLayout(layout_value)
-            except ValueError:
-                pass
+        target_layout = requested_layout if requested_layout is not None else page.layout
 
         section = self._notebook.find_section(section_uid)
         new_page = self._notebook.add_page(
@@ -1876,6 +1912,7 @@ class MainWindow(QMainWindow):
         if self.current_workspace_path:
             self._scene.sync_text_items_to_model()
             save_workspace(self.current_workspace_path, self._notebook)
+            self._mark_clean()
         else:
             self._save_as()
 
@@ -1889,6 +1926,7 @@ class MainWindow(QMainWindow):
         if path:
             self.current_workspace_path = path
             save_workspace(path, self._notebook)
+            self._mark_clean()
             settings = QSettings("Penultimate", "NoteTaking")
             settings.setValue("last_workspace_path", path)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
@@ -2044,41 +2082,77 @@ class MainWindow(QMainWindow):
             rect = rect.united(fallback)
         return rect
 
+    @staticmethod
+    def _dir_is_empty(path: Path) -> bool:
+        junk = {".DS_Store", "Thumbs.db"}
+        return not any(entry.name not in junk for entry in path.iterdir())
+
+    def _load_or_init_workspace(
+        self, selected_dir: Path, *, confirm_existing: bool = False
+    ) -> bool:
+        """Load `selected_dir` as a workspace, or initialize it as a new one if empty.
+
+        Returns False (after showing a message) if the folder is neither a
+        valid workspace nor empty enough to become one.
+        """
+        workspace_file = selected_dir / "workspace.json"
+        if workspace_file.is_file():
+            if confirm_existing:
+                reply = QMessageBox.question(
+                    self,
+                    "Notebook Already Exists",
+                    f'"{selected_dir.name}" already contains a notebook. '
+                    "Open it instead?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return False
+            try:
+                self._notebook = load_workspace(selected_dir)
+                return True
+            except Exception as e:
+                QMessageBox.warning(self, "Error", f"Failed to open workspace:\n{e}")
+                return False
+
+        if not self._dir_is_empty(selected_dir):
+            note_hint = ""
+            if any(selected_dir.glob("*.note")):
+                note_hint = (
+                    "\n\nHint: This folder contains .note files. "
+                    "Use Import Legacy Notebook to import them."
+                )
+            QMessageBox.information(
+                self,
+                "Invalid Workspace",
+                "That folder is not a valid workspace, and isn't empty. "
+                "Select a folder that contains workspace.json, or an empty "
+                f"folder to start a new notebook there.{note_hint}",
+            )
+            return False
+
+        self._notebook = self._create_default_notebook(selected_dir.name or "New Notebook")
+        save_workspace(selected_dir, self._notebook)
+        return True
+
     def _on_open_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self,
-            "Open Workspace",
+            "Open Workspace (or select an empty folder to create one)",
             self._notebook_dialog_dir(ensure_notebooks_dir=False),
         )
-        if path:
-            selected_dir = Path(path)
-            workspace_file = selected_dir / "workspace.json"
-            if not workspace_file.is_file():
-                note_hint = ""
-                if any(selected_dir.glob("*.note")):
-                    note_hint = (
-                        "\n\nHint: This folder contains .note files. "
-                        "Use Import Legacy Notebook to import them."
-                    )
-                QMessageBox.information(
-                    self,
-                    "Invalid Workspace",
-                    "That folder is not a valid workspace. "
-                    "Please select a folder that contains workspace.json."
-                    f"{note_hint}",
-                )
-                return
-            try:
-                self._notebook = load_workspace(path)
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Failed to open workspace:\n{e}")
-                return
-            self.current_workspace_path = path
-            settings = QSettings("Penultimate", "NoteTaking")
-            settings.setValue("last_workspace_path", path)
-            self.setWindowTitle(f"penultimate — {Path(path).name}")
-            self._sidebar.load_notebook(self._notebook)
-            self._load_initial_selection()
+        if not path:
+            return
+        selected_dir = Path(path)
+        if not self._load_or_init_workspace(selected_dir):
+            return
+        self.current_workspace_path = path
+        settings = QSettings("Penultimate", "NoteTaking")
+        settings.setValue("last_workspace_path", path)
+        self.setWindowTitle(f"penultimate — {selected_dir.name}")
+        self._sidebar.load_notebook(self._notebook)
+        self._load_initial_selection()
+        self._attach_dirty_callback()
+        self._mark_clean()
 
     def _on_import_legacy(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2100,13 +2174,28 @@ class MainWindow(QMainWindow):
                 save_workspace(self.current_workspace_path, self._notebook)
             self._sidebar.load_notebook(self._notebook)
             self._load_initial_selection()
+            self._attach_dirty_callback()
+            self._mark_clean()
 
     def _new_notebook(self) -> None:
-        self._notebook = self._create_default_notebook("New Notebook")
-        self.current_workspace_path = None
-        self.setWindowTitle("penultimate")
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "New Notebook — choose or create an empty folder",
+            self._notebook_dialog_dir(ensure_notebooks_dir=True),
+        )
+        if not path:
+            return
+        selected_dir = Path(path)
+        if not self._load_or_init_workspace(selected_dir, confirm_existing=True):
+            return
+        self.current_workspace_path = path
+        settings = QSettings("Penultimate", "NoteTaking")
+        settings.setValue("last_workspace_path", path)
+        self.setWindowTitle(f"penultimate — {selected_dir.name}")
         self._sidebar.load_notebook(self._notebook)
         self._load_initial_selection()
+        self._attach_dirty_callback()
+        self._mark_clean()
 
     def _autosave(self) -> None:
         """Silent autosave of the current page to the workspace."""
@@ -2129,6 +2218,7 @@ class MainWindow(QMainWindow):
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
             )
+            self._mark_clean()
         except Exception as exc:
             print(f"Autosave failed: {exc}")
 

@@ -111,6 +111,7 @@ class CanvasScene(QGraphicsScene):
     delete_current_page_requested = pyqtSignal()
     text_format_changed = pyqtSignal(bool, bool, bool)
     navigation_requested = pyqtSignal(str, str)  # "page"|"tag", target_name
+    content_changed = pyqtSignal()  # text edited/formatted — for save-status
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -133,6 +134,8 @@ class CanvasScene(QGraphicsScene):
         self._ruler_rotation_handle_active = False
         self._page_header_item: PageHeaderItem | None = None
         self._page_metadata_item: PageMetadataItem | None = None
+        # Point size applied to newly created text boxes (chosen in the toolbar).
+        self._default_text_point_size: float | None = None
 
         # Undo / Redo stacks  (simple item-level for now)
         self._undo_stack: list[tuple[str, Any]] = []
@@ -195,6 +198,7 @@ class CanvasScene(QGraphicsScene):
             else:
                 self.addItem(item)
             item.set_theme_mode(self._theme_is_dark)
+            self._register_text_item(item)
 
         header_item = PageHeaderItem(page.title)
         header_item.apply_theme_text_color(self._theme_colors["text_default"])
@@ -319,6 +323,21 @@ class CanvasScene(QGraphicsScene):
             return None
         x_anchor, _ = self._header_anchor_x_for_page(page)
         return QPointF(x_anchor, _HEADER_TOP_MARGIN)
+
+    def content_safe_top_y(self) -> float:
+        """Y just below the page title/tag band.
+
+        Used to keep freshly inserted content (e.g. a multi-page PDF dropped at
+        the top of an infinite canvas) from landing on top of the header.
+        """
+        y = _HEADER_TOP_MARGIN
+        header = self._page_header_item
+        if header is not None:
+            y = max(y, header.pos().y() + header.boundingRect().height())
+        metadata = self._page_metadata_item
+        if metadata is not None:
+            y = max(y, metadata.pos().y() + metadata.boundingRect().height())
+        return y + 16.0
 
     def _expanded_non_fixed_scene_rect(
         self, target: QRectF, padding: float = _NON_FIXED_SCENE_MARGIN
@@ -621,6 +640,8 @@ class CanvasScene(QGraphicsScene):
 
         page.text_boxes.append(text_box)
         item = TextBoxItem(text_box)
+        if self._default_text_point_size is not None:
+            item.set_base_point_size(self._default_text_point_size)
         # The I-beam cursor's hotspot is vertically centred, so a click lands at
         # the caret's middle; lift the box by half a line so the text sits at the
         # click point instead of a bit below it.
@@ -632,7 +653,9 @@ class CanvasScene(QGraphicsScene):
             self.addItem(item)
 
         item.apply_theme_text_color(self._theme_colors["text_default"])
+        item.set_theme_mode(self._theme_is_dark)
         self._apply_spell_config_to_text_item(item)
+        self._register_text_item(item)
         if best_media is None:
             self.clamp_text_item_to_page_bounds(item)
         item.sync_to_model()
@@ -826,7 +849,10 @@ class CanvasScene(QGraphicsScene):
 
     def clamp_media_item_to_page_bounds(self, item: MediaGraphicsItem) -> bool:
         page = self.current_page
-        if page is not None and page.size_px is not None:
+        if page is not None and page.size_px is None:
+            # Non-fixed layouts grow to fit their content; expand the scene rect
+            # so inserted media (e.g. a multi-page PDF) stays scrollable instead
+            # of falling outside the reachable area.
             self.ensure_scene_rect_covers_rect(item.sceneBoundingRect())
 
         if page is not None and page.layout == PageLayout.SEMI_INFINITE:
@@ -1053,6 +1079,20 @@ class CanvasScene(QGraphicsScene):
             item.enable_spell_check()
         else:
             item.disable_spell_check()
+
+    def _register_text_item(self, item: TextBoxItem) -> None:
+        """Relay a text box's content edits to ``content_changed`` so the UI can
+        flag unsaved changes. The connection is made after construction, so the
+        initial setHtml never counts as an edit."""
+        doc = item.document()
+        if doc is not None:
+            doc.contentsChanged.connect(self.content_changed)
+
+    def set_default_text_point_size(self, point_size: float | None) -> None:
+        """Set the font size used for text typed into newly created boxes."""
+        self._default_text_point_size = (
+            float(point_size) if point_size else None
+        )
 
     def set_selection_theme_colors(
         self,
@@ -2095,7 +2135,9 @@ class CanvasScene(QGraphicsScene):
                 text_box = TextBox.from_dict(text_data)
                 item = TextBoxItem(text_box)
                 item.apply_theme_text_color(self._theme_colors["text_default"])
+                item.set_theme_mode(self._theme_is_dark)
                 self._apply_spell_config_to_text_item(item)
+                self._register_text_item(item)
                 page.text_boxes.append(text_box)
                 self.addItem(item)
                 self.clamp_text_item_to_page_bounds(item)

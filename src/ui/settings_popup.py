@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.page import BackgroundStyle, PageLayout, RulerStyle
 
 
@@ -53,6 +54,7 @@ class SettingsPopup(QFrame):
     pressure_smoothing_changed = pyqtSignal(float)
     ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
     graph_plotter_requested = pyqtSignal()
+    shortcuts_requested = pyqtSignal()
     daily_pages_toggled = pyqtSignal(bool)
     daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
 
@@ -173,6 +175,7 @@ class SettingsPopup(QFrame):
             self._scroll_area.viewport(),
             QScroller.ScrollerGestureType.LeftMouseButtonGesture,
         )
+        attach_smooth_scrolling(self._scroll_area, px_per_notch=55.0, smoothing=0.25)
         panel_layout.addWidget(self._scroll_area)
 
         content = QWidget(self)
@@ -212,6 +215,7 @@ class SettingsPopup(QFrame):
         self._add_eraser_section(content_layout)
         self._add_zoom_section(content_layout)
         self._add_tools_section(content_layout)
+        self._add_keyboard_section(content_layout)
 
     def _add_section_title(self, layout: QVBoxLayout, text: str) -> None:
         label = QLabel(text)
@@ -225,10 +229,15 @@ class SettingsPopup(QFrame):
         grid.setVerticalSpacing(6)
 
         new_btn = self._chip("New")
+        new_btn.setToolTip("Pick or create an empty folder to start a new notebook")
         new_btn.clicked.connect(self.new_notebook_requested.emit)
         grid.addWidget(new_btn, 0, 0)
 
         open_btn = self._chip("Open")
+        open_btn.setToolTip(
+            "Open an existing notebook folder, or select an empty one to "
+            "create a new notebook there"
+        )
         open_btn.clicked.connect(self.open_notebook_requested.emit)
         grid.addWidget(open_btn, 0, 1)
 
@@ -586,6 +595,19 @@ class SettingsPopup(QFrame):
         plotter_btn.setToolTip("Open math function plotter (Ctrl+P)")
         plotter_btn.clicked.connect(self.graph_plotter_requested.emit)
         row.addWidget(plotter_btn)
+
+        row.addStretch()
+        root.addLayout(row)
+
+    def _add_keyboard_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Keyboard")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+
+        shortcuts_btn = self._chip("Customize Shortcuts…")
+        shortcuts_btn.setToolTip("Rebind keyboard shortcuts")
+        shortcuts_btn.clicked.connect(self.shortcuts_requested.emit)
+        row.addWidget(shortcuts_btn)
 
         row.addStretch()
         root.addLayout(row)

@@ -1,0 +1,334 @@
+"""Interactive editing controller for an inline equation.
+
+Owns a slot *cursor* over a live :class:`~src.core.math_model.Row` tree (the
+same object held in the text box's registry, so mutating it re-renders for
+free) and turns key/mouse input into structural edits: typing into the active
+box, Tab/Shift-Tab between the empty boxes, arrow navigation, backspace/unwrap,
+and the type-to-build operators ``/`` ``^`` ``_``. It also paints the editing
+decorations (active-slot highlight + blinking caret) on top of a laid-out box.
+
+The structural logic is Qt-free and unit-tested; only the optional caret-blink
+timer and :meth:`draw_decorations` touch Qt.
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from PyQt6.QtCore import QPointF, QRectF
+from PyQt6.QtGui import QColor, QPainter, QPen
+
+from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
+from .math_model import (
+    Atom,
+    BigOp,
+    Fraction,
+    MathNode,
+    Root,
+    Row,
+    Script,
+)
+
+
+def construct_slots(node: MathNode) -> list[Row]:
+    """The editable slots a construct exposes, left-to-right / primary-first."""
+    if isinstance(node, Fraction):
+        return [node.num, node.den]
+    if isinstance(node, Root):
+        slots = [node.radicand]
+        if node.index is not None:
+            slots.append(node.index)
+        return slots
+    if isinstance(node, Script):
+        slots = [node.base]
+        if node.sup is not None:
+            slots.append(node.sup)
+        if node.sub is not None:
+            slots.append(node.sub)
+        return slots
+    if isinstance(node, BigOp):
+        slots = []
+        if node.lower is not None:
+            slots.append(node.lower)
+        if node.upper is not None:
+            slots.append(node.upper)
+        return slots
+    return []
+
+
+def first_slot(node: MathNode) -> Row | None:
+    """Where the caret should land right after inserting ``node``."""
+    if isinstance(node, Fraction):
+        return node.num
+    if isinstance(node, Root):
+        return node.radicand
+    if isinstance(node, Script):
+        # Prefer an empty script slot (the new box) over the base.
+        if node.sup is not None and node.sup.is_empty():
+            return node.sup
+        if node.sub is not None and node.sub.is_empty():
+            return node.sub
+        return node.base
+    if isinstance(node, BigOp):
+        slots = construct_slots(node)
+        return slots[0] if slots else None
+    return None
+
+
+def iter_slots(root: Row) -> list[Row]:
+    """All slots in document order (for Tab navigation)."""
+    out: list[Row] = []
+
+    def visit(row: Row) -> None:
+        out.append(row)
+        for child in row.children:
+            for slot in construct_slots(child):
+                visit(slot)
+
+    visit(root)
+    return out
+
+
+def owner_of_slot(root: Row, slot: Row) -> tuple[Row, int, MathNode] | None:
+    """Return ``(container_row, index, construct)`` owning ``slot``.
+
+    ``container_row[index]`` is the construct whose slot is ``slot``. Returns
+    ``None`` when ``slot`` is the root. Uses identity, not value equality (two
+    empty rows are equal but distinct).
+    """
+    result: tuple[Row, int, MathNode] | None = None
+
+    def visit(row: Row) -> None:
+        nonlocal result
+        for index, child in enumerate(row.children):
+            slots = construct_slots(child)
+            if any(s is slot for s in slots):
+                result = (row, index, child)
+                return
+            for s in slots:
+                visit(s)
+                if result is not None:
+                    return
+
+    visit(root)
+    return result
+
+
+class MathEditController:
+    ACCENT = "#c96442"
+
+    def __init__(
+        self, equation_id: str, root: Row, on_change: Callable[[], None] | None = None
+    ) -> None:
+        self.equation_id = equation_id
+        self.root = root
+        self.cursor_row: Row = root
+        self.cursor_index: int = len(root.children)
+        self.caret_visible = True
+        self._on_change = on_change
+        self._timer = None
+
+    # -- lifecycle ------------------------------------------------------- #
+    def attach_blink(self, on_blink: Callable[[], None]) -> None:
+        from PyQt6.QtCore import QTimer
+
+        self._timer = QTimer()
+        self._timer.setInterval(530)
+        self._timer.timeout.connect(lambda: (self._toggle_caret(), on_blink()))
+        self._timer.start()
+
+    def detach(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+
+    def _toggle_caret(self) -> None:
+        self.caret_visible = not self.caret_visible
+
+    def _changed(self) -> None:
+        self.caret_visible = True
+        if self._on_change is not None:
+            self._on_change()
+
+    def _move_caret(self) -> None:
+        # Cursor moved but tree unchanged: keep caret solid, still repaint.
+        self.caret_visible = True
+        if self._on_change is not None:
+            self._on_change()
+
+    # -- insertion ------------------------------------------------------- #
+    def insert_node(self, node: MathNode) -> None:
+        self.cursor_row.children.insert(self.cursor_index, node)
+        self.cursor_index += 1
+        target = first_slot(node)
+        if target is not None:
+            self.cursor_row = target
+            self.cursor_index = len(target.children)
+        self._changed()
+
+    def insert_atom(self, text: str, latex: str | None = None) -> None:
+        self.insert_node(Atom(text, latex))
+
+    def type_char(self, ch: str) -> None:
+        if ch == "/":
+            self._build_fraction()
+        elif ch == "^":
+            self._build_script(sup=True)
+        elif ch == "_":
+            self._build_script(sup=False)
+        elif ch:
+            self.insert_atom(ch)
+
+    def _pop_preceding(self) -> MathNode | None:
+        if self.cursor_index > 0:
+            self.cursor_index -= 1
+            return self.cursor_row.children.pop(self.cursor_index)
+        return None
+
+    def _build_fraction(self) -> None:
+        prev = self._pop_preceding()
+        frac = Fraction(Row([prev] if prev is not None else []), Row())
+        self.cursor_row.children.insert(self.cursor_index, frac)
+        self.cursor_index += 1
+        # Land in the numerator if it is empty, else the denominator.
+        target = frac.num if prev is None else frac.den
+        self.cursor_row = target
+        self.cursor_index = len(target.children)
+        self._changed()
+
+    def _build_script(self, sup: bool) -> None:
+        prev = self._pop_preceding()
+        if isinstance(prev, Script):
+            script = prev
+            if sup and script.sup is None:
+                script.sup = Row()
+            elif not sup and script.sub is None:
+                script.sub = Row()
+        else:
+            base = Row([prev] if prev is not None else [])
+            script = Script(base, sup=Row() if sup else None, sub=None if sup else Row())
+        self.cursor_row.children.insert(self.cursor_index, script)
+        self.cursor_index += 1
+        target = script.sup if sup else script.sub
+        if target is None:
+            target = script.base
+        self.cursor_row = target
+        self.cursor_index = len(target.children)
+        self._changed()
+
+    # -- deletion -------------------------------------------------------- #
+    def backspace(self) -> None:
+        if self.cursor_index > 0:
+            del self.cursor_row.children[self.cursor_index - 1]
+            self.cursor_index -= 1
+            self._changed()
+            return
+        loc = owner_of_slot(self.root, self.cursor_row)
+        if loc is None:
+            return
+        container, index, construct = loc
+        self.cursor_row = container
+        self.cursor_index = index
+        if all(slot.is_empty() for slot in construct_slots(construct)):
+            del container.children[index]
+        self._changed()
+
+    # -- navigation ------------------------------------------------------ #
+    def tab(self, forward: bool = True) -> None:
+        slots = iter_slots(self.root)
+        ids = [id(s) for s in slots]
+        try:
+            cur = ids.index(id(self.cursor_row))
+        except ValueError:
+            cur = 0
+        nxt = (cur + (1 if forward else -1)) % len(slots)
+        self.cursor_row = slots[nxt]
+        self.cursor_index = len(self.cursor_row.children)
+        self._move_caret()
+
+    def move_horizontal(self, right: bool) -> bool:
+        if right:
+            if self.cursor_index < len(self.cursor_row.children):
+                self.cursor_index += 1
+                self._move_caret()
+                return True
+            loc = owner_of_slot(self.root, self.cursor_row)
+            if loc is None:
+                return False
+            container, index, _ = loc
+            self.cursor_row = container
+            self.cursor_index = index + 1
+            self._move_caret()
+            return True
+        if self.cursor_index > 0:
+            self.cursor_index -= 1
+            self._move_caret()
+            return True
+        loc = owner_of_slot(self.root, self.cursor_row)
+        if loc is None:
+            return False
+        container, index, _ = loc
+        self.cursor_row = container
+        self.cursor_index = index
+        self._move_caret()
+        return True
+
+    def move_vertical(self, down: bool) -> bool:
+        loc = owner_of_slot(self.root, self.cursor_row)
+        if loc is None:
+            return False
+        _, _, construct = loc
+        target: Row | None = None
+        if isinstance(construct, Fraction):
+            if down and self.cursor_row is construct.num:
+                target = construct.den
+            elif not down and self.cursor_row is construct.den:
+                target = construct.num
+        elif isinstance(construct, Script):
+            order = [construct.sup, construct.base, construct.sub]
+            order = [s for s in order if s is not None]
+            if self.cursor_row in order:
+                i = order.index(self.cursor_row)
+                j = i + (1 if down else -1)
+                if 0 <= j < len(order):
+                    target = order[j]
+        if target is None:
+            return False
+        self.cursor_row = target
+        self.cursor_index = min(self.cursor_index, len(target.children))
+        self._move_caret()
+        return True
+
+    def move_to_point(self, box: LBox, px: float, py: float) -> bool:
+        hit = hit_test_slot(slot_map(box), px, py)
+        if hit is None:
+            return False
+        geo, index = hit
+        self.cursor_row = geo.row
+        self.cursor_index = index
+        self._move_caret()
+        return True
+
+    # -- decorations ----------------------------------------------------- #
+    def draw_decorations(
+        self, painter: QPainter, ox: float, baseline_y: float, box: LBox
+    ) -> None:
+        geo: SlotGeometry | None = slot_map(box).get(id(self.cursor_row))
+        if geo is None:
+            return
+        top = baseline_y + geo.baseline_y - geo.ascent
+        height = geo.ascent + geo.descent
+        painter.save()
+        highlight = QColor(self.ACCENT)
+        highlight.setAlphaF(0.10)
+        painter.fillRect(
+            QRectF(ox + geo.left - 1, top, geo.width + 2, height), highlight
+        )
+        if self.caret_visible:
+            i = min(self.cursor_index, len(geo.cursor_xs) - 1)
+            cx = ox + geo.cursor_xs[i]
+            pen = QPen(QColor(self.ACCENT))
+            pen.setWidthF(1.4)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx, top), QPointF(cx, top + height))
+        painter.restore()

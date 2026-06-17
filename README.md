@@ -32,6 +32,7 @@ penultimate is a lightweight PyQt6 desktop app for freehand ink notes on an infi
 - Periodic autosave (default 30 seconds, configurable or off).
 - Shift-assisted shape cleanup for pen strokes on release (line, rectangle, ellipse).
 - Image and PDF insertion onto pages (movable/selectable; stored inside `.note`).
+- Rounded dropdown menus and combo popups with smooth, genuinely transparent corners (no faint square outline), via translucent compositing.
 
 ## Tech Stack
 - Python 3.12+
@@ -42,7 +43,7 @@ penultimate is a lightweight PyQt6 desktop app for freehand ink notes on an infi
 ## Project Structure
 - `src/main.py` — app entry point.
 - `src/ui/` — window, toolbar, sidebar widgets.
-- `src/core/` — canvas scene/view, tools, stroke rendering.
+- `src/core/` — canvas scene/view, tools, stroke rendering, `rounded_menu.py` (square-free rounded menus).
 - `src/model/` — notebook/section/page/stroke data models and serialization.
 - `src/io/file_io.py` — `.note` read/write and autosave path helpers.
 

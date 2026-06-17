@@ -25,6 +25,15 @@ class Notebook:
     created_at: float = field(default_factory=time.time)
     modified_at: float = field(default_factory=time.time)
 
+    def __post_init__(self) -> None:
+        # Set by the UI to be notified of every mutation (for the save-status
+        # indicator). Not a dataclass field, so it never gets serialized.
+        self._dirty_callback = None
+
+    def set_dirty_callback(self, callback) -> None:
+        """Register a no-arg callable invoked whenever the notebook changes."""
+        self._dirty_callback = callback
+
     def add_section(self, section: Section | None = None) -> Section:
         section = section or Section(title=f"Section {len(self.sections) + 1}")
         self.sections.append(section)
@@ -139,6 +148,9 @@ class Notebook:
 
     def touch(self) -> None:
         self.modified_at = time.time()
+        callback = getattr(self, "_dirty_callback", None)
+        if callback is not None:
+            callback()
 
     def load_page_content(
         self, section_uid: str, page_uid: str, workspace_path: str | object

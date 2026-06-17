@@ -8,7 +8,6 @@ from PyQt6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QSignalBlocker, pyq
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
-    QBitmap,
     QColor,
     QIcon,
     QPainter,
@@ -35,6 +34,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.rounded_menu import RoundedMenu
 from ..core.tools import ToolType
 from ..model.page import BackgroundStyle, RulerStyle
 
@@ -141,34 +141,8 @@ def _configure_toolbar_combo_popup_container(combo: QComboBox) -> None:
     # Window flags and WA_TranslucentBackground must be set BEFORE the native
     # window is created (i.e. in _pre_configure_popup_container, pre-show).
     # Calling setWindowFlags on an already-shown popup triggers X11 window
-    # recreation which resets WA_TranslucentBackground and any mask — so we
-    # intentionally do NOT touch flags or attributes here.
-
-
-def _apply_popup_rounded_mask(combo: "QComboBox", radius: float = 10.0) -> None:
-    """Clip the popup container to a rounded rectangle via a window mask.
-
-    WA_TranslucentBackground only works with an active compositor; this mask
-    approach clips the window's visible region at the X11 level and works on
-    every setup.
-    """
-    view = combo.view()
-    if not isinstance(view, QListView):
-        return
-    container = view.window()
-    if container is None or not container.isVisible():
-        return
-    size = container.size()
-    if size.isEmpty():
-        return
-    bitmap = QBitmap(size)
-    bitmap.fill(Qt.GlobalColor.color0)
-    painter = QPainter(bitmap)
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, size.width(), size.height()), radius, radius)
-    painter.fillPath(path, Qt.GlobalColor.color1)
-    painter.end()
-    container.setMask(bitmap)
+    # recreation which resets WA_TranslucentBackground — so we intentionally do
+    # NOT touch flags or attributes here.
 
 
 class _ChevronComboBox(QComboBox):
@@ -219,9 +193,6 @@ class _ChevronComboBox(QComboBox):
         if isinstance(view, QListView):
             _configure_toolbar_combo_popup_view(view)
         _configure_toolbar_combo_popup_container(self)
-        # Apply rounded mask synchronously — showPopup() finishes geometry
-        # before returning, so the size is already final at this point.
-        _apply_popup_rounded_mask(self)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -305,6 +276,44 @@ class _MenuChevronToolButton(QToolButton):
         size = 3
         painter.drawLine(center.x() - size, center.y() - 1, center.x(), center.y() + 2)
         painter.drawLine(center.x(), center.y() + 2, center.x() + size, center.y() - 1)
+        painter.end()
+
+
+class _SaveStatusIndicator(QWidget):
+    """A small, translucent dot that flags whether changes are unsaved.
+
+    Warm red while there are unsaved edits, soft green once everything is on
+    disk — sits beside the settings button so the status is glanceable.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(18, 36)
+        self._unsaved = False
+        self.setToolTip("All changes saved")
+
+    def set_unsaved(self, unsaved: bool) -> None:
+        if self._unsaved == unsaved:
+            return
+        self._unsaved = unsaved
+        self.setToolTip("Unsaved changes" if unsaved else "All changes saved")
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._unsaved:
+            color = QColor("#d97757")  # warm red, clearly visible
+            color.setAlpha(205)
+        else:
+            color = QColor("#7faa7f")  # muted green, intentionally faint
+            color.setAlpha(95)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        size = 10
+        x = (self.width() - size) / 2.0
+        y = (self.height() - size) / 2.0
+        painter.drawRoundedRect(QRectF(x, y, size, size), 2.5, 2.5)
         painter.end()
 
 
@@ -603,7 +612,7 @@ class ToolBar(QWidget):
         page_group.addWidget(self._ruler_style_btn)
 
         self._ruler_style_actions: dict[RulerStyle, QAction] = {}
-        ruler_menu = QMenu(self._ruler_style_btn)
+        ruler_menu = RoundedMenu(self._ruler_style_btn)
         ruler_group = QActionGroup(ruler_menu)
         ruler_group.setExclusive(True)
 
@@ -634,6 +643,9 @@ class ToolBar(QWidget):
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         layout.addWidget(self._zoom_label)
+
+        self._save_indicator = _SaveStatusIndicator()
+        layout.addWidget(self._save_indicator)
 
         self._settings_btn = QToolButton()
         self._settings_btn.setText("☰")
@@ -903,7 +915,7 @@ class ToolBar(QWidget):
         self.width_changed.emit(self._current_width)
 
     def _attach_pen_style_menu(self, button: QToolButton) -> None:
-        menu = QMenu(button)
+        menu = RoundedMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
@@ -933,7 +945,7 @@ class ToolBar(QWidget):
         self._sync_pen_menu_checked()
 
     def _attach_select_style_menu(self, button: QToolButton) -> None:
-        menu = QMenu(button)
+        menu = RoundedMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
@@ -963,7 +975,7 @@ class ToolBar(QWidget):
         self._sync_select_menu_checked()
 
     def _attach_text_size_menu(self, button: QToolButton) -> None:
-        menu = QMenu(button)
+        menu = RoundedMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
@@ -1073,6 +1085,9 @@ class ToolBar(QWidget):
 
     def set_zoom_text(self, factor: float) -> None:
         self._zoom_label.setText(f"{int(factor * 100)}%")
+
+    def set_unsaved(self, unsaved: bool) -> None:
+        self._save_indicator.set_unsaved(unsaved)
 
     def settings_anchor_pos(self) -> QPoint:
         return self._settings_btn.mapToGlobal(self._settings_btn.rect().bottomRight())

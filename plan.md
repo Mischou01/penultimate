@@ -44,6 +44,32 @@
   now centres the heading at `x=0` (consistent with A4/A5/templated layouts).
 - Full suite: 143 passing.
 
+## Done — Rounded menu corners (faint square outline)
+
+Dropdown menus (font-size, pen/select/ruler style, sidebar and text-box context
+menus and their submenus) styled with `border-radius: 10px` still painted an
+opaque rectangular window background, so the corners outside the rounded border
+read as a faint square outline — most visible over a light page.
+
+- New `core/rounded_menu.py`: `RoundedMenu(QMenu)` sets only
+  `WA_TranslucentBackground` — the corners become genuinely transparent and the
+  compositor antialiases the QSS rounded border smoothly (the same approach the
+  settings popup uses). `add_rounded_submenu(parent, title)` gives submenus the
+  same treatment, since `QMenu.addMenu(title)` returns a plain `QMenu`.
+- Swapped the rounded `QMenu(...)` / `.addMenu(...)` sites in `ui/toolbar.py`,
+  `ui/sidebar.py`, and `core/text_box_item.py` over to these.
+- **No window mask.** A first pass used a 1-bit `QBitmap` mask as a
+  no-compositor fallback, but a mask can only clip at hard pixel boundaries, so
+  it re-introduced jagged, stair-stepped corners on top of the smooth ones.
+  Removed it from `RoundedMenu` *and* from the toolbar combo popups
+  (`_apply_popup_rounded_mask` deleted) — both now rely on translucency alone,
+  matching the look of the settings popup.
+- The native, unstyled context menus (canvas page-add, PDF text, media item)
+  are left as-is — they are not rounded, so they never showed the artifact.
+- Verified on-screen: smooth antialiased corners (window-id capture), no
+  stair-stepping; grabbed menu corner pixel `(0,0,0,0)` (was opaque
+  `(253,252,248,255)`). Full suite: 184 passing.
+
 ## Backlog (from earlier sessions)
 - Interactive LaTeX rendering.
 - Google Calendar integration for the daily schedule.

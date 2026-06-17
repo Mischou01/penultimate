@@ -1,0 +1,142 @@
+"""Central, rebindable keyboard-shortcut registry.
+
+Every global shortcut is declared once in ``SHORTCUT_DEFS`` with a stable id,
+human label, and category. ``ShortcutManager`` builds a ``QAction`` per id,
+applies the user's saved overrides (QSettings), and lets the settings UI rebind
+them live — no restart required.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, NamedTuple
+
+from PyQt6.QtCore import QObject, QSettings
+from PyQt6.QtGui import QAction, QKeySequence
+from PyQt6.QtWidgets import QWidget
+
+
+class ShortcutDef(NamedTuple):
+    id: str
+    label: str
+    category: str
+    default: str
+
+
+# Order here is the order shown in the editor (grouped by category).
+SHORTCUT_DEFS: list[ShortcutDef] = [
+    ShortcutDef("undo", "Undo", "Editing", "Ctrl+Z"),
+    ShortcutDef("redo", "Redo", "Editing", "Ctrl+Shift+Z"),
+    ShortcutDef("redo_alt", "Redo (alternate)", "Editing", "Ctrl+Y"),
+    ShortcutDef("bullet_list", "Bullet list", "Editing", "Ctrl+Shift+8"),
+    ShortcutDef("numbered_list", "Numbered list", "Editing", "Ctrl+Shift+7"),
+    ShortcutDef("checklist", "Checklist", "Editing", "Ctrl+Shift+9"),
+    ShortcutDef("new", "New notebook", "File", "Ctrl+N"),
+    ShortcutDef("open", "Open notebook", "File", "Ctrl+O"),
+    ShortcutDef("save", "Save", "File", "Ctrl+S"),
+    ShortcutDef("save_as", "Save as", "File", "Ctrl+Shift+S"),
+    ShortcutDef("export_pdf", "Export PDF", "File", "Ctrl+E"),
+    ShortcutDef("zoom_in", "Zoom in", "View & Zoom", "Ctrl++"),
+    ShortcutDef("zoom_out", "Zoom out", "View & Zoom", "Ctrl+Alt+-"),
+    ShortcutDef("zoom_reset", "Reset zoom", "View & Zoom", "Ctrl+0"),
+    ShortcutDef("graph_view", "Open graph view", "View & Zoom", "Ctrl+G"),
+    ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+P"),
+    ShortcutDef("next_page", "Next page", "Navigation", "Ctrl+Tab"),
+    ShortcutDef("prev_page", "Previous page", "Navigation", "Shift+Tab"),
+    ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),
+    ShortcutDef("daily_page", "Today's daily page", "Navigation", "Ctrl+D"),
+    ShortcutDef("tool_pen", "Pen tool", "Tools", "Ctrl+Shift+1"),
+    ShortcutDef("tool_highlighter", "Highlighter tool", "Tools", "Ctrl+Shift+2"),
+    ShortcutDef("tool_eraser", "Eraser tool", "Tools", "Ctrl+Shift+3"),
+    ShortcutDef("tool_select", "Select tool", "Tools", "Ctrl+Shift+4"),
+    ShortcutDef("tool_text", "Text tool", "Tools", "Ctrl+Shift+5"),
+]
+
+_SETTINGS_GROUP = "shortcuts"
+
+
+def _normalize(key: str) -> str:
+    """Round-trip a key string through QKeySequence for a canonical form."""
+    return QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText)
+
+
+class ShortcutManager(QObject):
+    def __init__(self, host: QWidget) -> None:
+        super().__init__(host)
+        self._host = host
+        self._defs = {d.id: d for d in SHORTCUT_DEFS}
+        self._actions: dict[str, QAction] = {}
+        self._overrides: dict[str, str] = self._load_overrides()
+
+    # ── registration ────────────────────────────────────────────────
+    def register(self, action_id: str, callback: Callable[[], None]) -> None:
+        action = QAction(self._host)
+        action.setShortcut(QKeySequence(self.binding(action_id)))
+        action.triggered.connect(callback)
+        self._host.addAction(action)
+        self._actions[action_id] = action
+
+    # ── queries ─────────────────────────────────────────────────────
+    def definitions(self) -> list[ShortcutDef]:
+        return list(SHORTCUT_DEFS)
+
+    def label(self, action_id: str) -> str:
+        d = self._defs.get(action_id)
+        return d.label if d else action_id
+
+    def default_binding(self, action_id: str) -> str:
+        d = self._defs.get(action_id)
+        return d.default if d else ""
+
+    def binding(self, action_id: str) -> str:
+        return self._overrides.get(action_id, self.default_binding(action_id))
+
+    def find_conflict(self, action_id: str, key: str) -> str | None:
+        """Return the id of another shortcut already bound to ``key``."""
+        if not key:
+            return None
+        target = _normalize(key)
+        for d in SHORTCUT_DEFS:
+            if d.id == action_id:
+                continue
+            if _normalize(self.binding(d.id)) == target:
+                return d.id
+        return None
+
+    # ── mutation ────────────────────────────────────────────────────
+    def set_binding(self, action_id: str, key: str) -> None:
+        key = _normalize(key.strip()) if key else ""
+        if key == self.default_binding(action_id):
+            self._overrides.pop(action_id, None)
+        else:
+            self._overrides[action_id] = key
+        action = self._actions.get(action_id)
+        if action is not None:
+            action.setShortcut(QKeySequence(key))
+        self._save_overrides()
+
+    def reset(self, action_id: str) -> None:
+        self.set_binding(action_id, self.default_binding(action_id))
+
+    def reset_all(self) -> None:
+        for action_id in list(self._defs):
+            self.reset(action_id)
+
+    # ── persistence ─────────────────────────────────────────────────
+    def _load_overrides(self) -> dict[str, str]:
+        settings = QSettings("Penultimate", "NoteTaking")
+        settings.beginGroup(_SETTINGS_GROUP)
+        overrides: dict[str, str] = {}
+        for action_id in self._defs:
+            value = settings.value(action_id, "", type=str)
+            if value:
+                overrides[action_id] = value
+        settings.endGroup()
+        return overrides
+
+    def _save_overrides(self) -> None:
+        settings = QSettings("Penultimate", "NoteTaking")
+        settings.beginGroup(_SETTINGS_GROUP)
+        settings.remove("")  # clear stale keys, then rewrite current overrides
+        for action_id, key in self._overrides.items():
+            settings.setValue(action_id, key)
+        settings.endGroup()

@@ -8,6 +8,8 @@ import time
 
 from typing import Any, cast
 
+import uuid
+
 from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF
 from PyQt6.QtGui import (
     QBrush,
@@ -17,6 +19,7 @@ from PyQt6.QtGui import (
     QPen,
     QTextBlockFormat,
     QTextFormat,
+    QTextImageFormat,
     QTextOption,
     QTextCursor,
     QTextCharFormat,
@@ -32,6 +35,20 @@ from .markdown_autoformat import (
     detect_inline_emphasis,
     is_horizontal_rule,
 )
+from .math_edit import MathEditController, iter_slots
+from .math_model import (
+    MathNode,
+    PALETTE,
+    Row,
+    SYMBOL_GLYPHS,
+    new_bigop,
+    new_fraction,
+    new_root,
+    new_script,
+    symbol_atom,
+)
+from .math_object import MathObjectInterface, equation_id_of, equation_name
+from .rounded_menu import RoundedMenu, add_rounded_submenu
 from .spell_checker import MultiLanguageSpellChecker
 
 
@@ -111,6 +128,23 @@ class TextBoxItem(QGraphicsTextItem):
         self._spell_highlighter: MultiLanguageSpellChecker | None = None
         self._auto_text_color = "color:" not in text_box.html.lower()
         self._latex_capture_start_pos: int | None = None
+        self._dark = False
+        # True while one of our QMenus is open: suppresses the focus-out
+        # finalize so an empty box isn't removed before the chosen action runs.
+        self._menu_active = False
+
+        # Interactive equations: register our image handler and rehydrate the
+        # stored models *before* setHtml so the <img src="eqn:id"> markers in the
+        # saved html render immediately.
+        self._equations: dict[str, Row] = {}
+        self._math_editor: MathEditController | None = None
+        self._math_edit_pos: int | None = None
+        self._math_interface = MathObjectInterface(self)
+        self.document().documentLayout().registerHandler(
+            QTextFormat.ObjectTypes.ImageObject, self._math_interface
+        )
+        self._hydrate_equations(text_box.equations)
+
         self.setHtml(text_box.html)
         self.setPos(text_box.x, text_box.y)
         self.setRotation(text_box.rotation)
@@ -160,6 +194,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def set_theme_mode(self, dark: bool) -> None:
         """Update highlighter and completer colors for the current theme."""
+        self._dark = dark
         if self._spell_highlighter is not None:
             self._spell_highlighter.set_theme_mode(dark)
         
@@ -194,6 +229,14 @@ class TextBoxItem(QGraphicsTextItem):
     def mark_text_color_custom(self) -> None:
         self._auto_text_color = False
 
+    def set_base_point_size(self, point_size: float) -> None:
+        """Set the document's default font size so text typed into an empty box
+        uses *point_size* (without needing an explicit per-character format)."""
+        doc = cast(QTextDocument, self.document())
+        font = doc.defaultFont()
+        font.setPointSizeF(float(point_size))
+        doc.setDefaultFont(font)
+
     def begin_editing(self) -> None:
         self.prepareGeometryChange()
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
@@ -202,6 +245,8 @@ class TextBoxItem(QGraphicsTextItem):
         self._last_tab_keypress_monotonic = 0.0
 
     def end_editing(self) -> None:
+        if self._math_editor is not None:
+            self._end_math_edit()
         self.prepareGeometryChange()
         cursor = self.textCursor()
         if cursor.hasSelection():
@@ -218,9 +263,17 @@ class TextBoxItem(QGraphicsTextItem):
 
     def focusOutEvent(self, event) -> None:
         self._hide_completer()
-        if event.reason() == Qt.FocusReason.ActiveWindowFocusReason:
+        if self._menu_active or event.reason() in (
+            Qt.FocusReason.ActiveWindowFocusReason,
+            Qt.FocusReason.PopupFocusReason,
+        ):
+            # A popup (toolbar text-size menu, combo, etc.) or window switch took
+            # focus; keep the editing state — and the text selection — intact so
+            # the box isn't finalized away and the chosen format still applies.
             super().focusOutEvent(event)
             return
+        if self._math_editor is not None:
+            self._end_math_edit()
 
         scene_obj: Any = self.scene()
         finalize = None
@@ -536,6 +589,275 @@ class TextBoxItem(QGraphicsTextItem):
         self.sync_to_model()
         return True
 
+    # ── Interactive equations ────────────────────────────────────────
+    def _hydrate_equations(self, data: dict | None) -> None:
+        self._equations = {}
+        for eqid, payload in (data or {}).items():
+            try:
+                node = MathNode.from_dict(payload)
+            except Exception:
+                continue
+            self._equations[eqid] = node if isinstance(node, Row) else Row([node])
+
+    # MathHost protocol used by the inline object renderer.
+    def resolve_equation(self, eqid: str) -> Row | None:
+        return self._equations.get(eqid)
+
+    def active_math_editor(self) -> MathEditController | None:
+        return self._math_editor
+
+    def math_ink_color(self) -> QColor:
+        return self.defaultTextColor()
+
+    def insert_math(self, model: Row | None = None) -> str:
+        """Insert an interactive equation at the cursor and start editing it."""
+        if not self.is_editing():
+            self.begin_editing()
+        if model is None:
+            model = Row()
+        eqid = uuid.uuid4().hex[:8]
+        self._equations[eqid] = model
+        cursor = self.textCursor()
+        fmt = QTextImageFormat()
+        fmt.setName(equation_name(eqid))
+        fmt.setFont(cursor.charFormat().font())
+        fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+        cursor.insertImage(fmt)
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+        self._begin_math_edit(eqid)
+        return eqid
+
+    def _iter_equation_positions(self):
+        doc = cast(QTextDocument, self.document())
+        block = doc.begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                if frag.isValid():
+                    cf = frag.charFormat()
+                    if cf.isImageFormat():
+                        eqid = equation_id_of(cf)
+                        if eqid is not None:
+                            yield eqid, frag.position()
+                it += 1
+            block = block.next()
+
+    def _find_equation_pos(self, eqid: str) -> int | None:
+        for found, pos in self._iter_equation_positions():
+            if found == eqid:
+                return pos
+        return None
+
+    def _equation_id_at_point(self, point: QPointF) -> str | None:
+        doc = cast(QTextDocument, self.document())
+        layout = doc.documentLayout()
+        if layout is None:
+            return None
+        hit = layout.hitTest(point, Qt.HitTestAccuracy.FuzzyHit)
+        if hit < 0:
+            return None
+        for eqid, pos in self._iter_equation_positions():
+            if pos <= hit <= pos + 1:
+                return eqid
+        return None
+
+    def _begin_math_edit(self, eqid: str) -> None:
+        self._end_math_edit()
+        model = self._equations.get(eqid)
+        if model is None:
+            return
+        self._math_edit_pos = self._find_equation_pos(eqid)
+        editor = MathEditController(eqid, model, on_change=self._on_math_changed)
+        empty = next((s for s in iter_slots(model) if s.is_empty()), None)
+        if empty is not None:
+            editor.cursor_row = empty
+            editor.cursor_index = 0
+        self._math_editor = editor
+        editor.attach_blink(self._on_math_blink)
+        self.update()
+
+    def _end_math_edit(self) -> None:
+        if self._math_editor is not None:
+            self._math_editor.detach()
+            self._math_editor = None
+        if self._math_edit_pos is not None:
+            self._math_edit_pos = None
+            self.update()
+            self.sync_to_model()
+
+    def _exit_math_to_doc(self, after: bool) -> None:
+        pos = self._math_edit_pos
+        self._end_math_edit()
+        if pos is None:
+            return
+        doc = cast(QTextDocument, self.document())
+        target = pos + (1 if after else 0)
+        target = max(0, min(target, doc.characterCount() - 1))
+        cursor = self.textCursor()
+        cursor.setPosition(target)
+        self.setTextCursor(cursor)
+
+    def _on_math_changed(self) -> None:
+        if self._math_edit_pos is not None:
+            cast(QTextDocument, self.document()).markContentsDirty(
+                self._math_edit_pos, 1
+            )
+        self.update()
+        self.sync_to_model()
+
+    def _on_math_blink(self) -> None:
+        self.update()
+
+    def _handle_math_key(self, event: QKeyEvent) -> bool:
+        editor = self._math_editor
+        if editor is None:
+            return False
+        key = event.key()
+        mods = event.modifiers()
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        command = bool(
+            mods
+            & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.AltModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+        )
+        if key == Qt.Key.Key_Escape:
+            self._end_math_edit()
+            return True
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            self._exit_math_to_doc(after=True)
+            return True
+        if key == Qt.Key.Key_Backtab or (key == Qt.Key.Key_Tab and shift):
+            editor.tab(forward=False)
+            return True
+        if key == Qt.Key.Key_Tab:
+            editor.tab(forward=True)
+            return True
+        if key == Qt.Key.Key_Backspace:
+            editor.backspace()
+            return True
+        if key == Qt.Key.Key_Right:
+            if not editor.move_horizontal(right=True):
+                self._exit_math_to_doc(after=True)
+            return True
+        if key == Qt.Key.Key_Left:
+            if not editor.move_horizontal(right=False):
+                self._exit_math_to_doc(after=False)
+            return True
+        if key == Qt.Key.Key_Up:
+            editor.move_vertical(down=False)
+            return True
+        if key == Qt.Key.Key_Down:
+            editor.move_vertical(down=True)
+            return True
+        text = event.text()
+        if text and text.isprintable() and not command:
+            editor.type_char(text)
+            return True
+        # Swallow anything else so it doesn't leak into the text document.
+        return True
+
+    # ── Equation insertion palette ───────────────────────────────────
+    def _insert_equation_node(self, node: MathNode) -> None:
+        """Insert a construct/symbol: into the live equation if one is being
+        edited, otherwise wrap it in a new inline equation and start editing."""
+        if self._math_editor is not None:
+            self._math_editor.insert_node(node)
+        else:
+            self.insert_math(Row([node]))
+
+    def build_equation_menu(self, parent: QMenu) -> QMenu:
+        menu = add_rounded_submenu(parent, "Insert equation")
+        items = [
+            ("Fraction   a⁄b", new_fraction),
+            ("Square root   √", new_root),
+            ("Nth root   ⁿ√", lambda: new_root(nth=True)),
+            ("Superscript   xⁿ", lambda: new_script(sup=True)),
+            ("Subscript   xₙ", lambda: new_script(sup=False)),
+        ]
+        for label, factory in items:
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, f=factory: self._insert_equation_node(f())
+            )
+        menu.addSeparator()
+        for label, op in (("Sum   Σ", r"\sum"), ("Integral   ∫", r"\int"), ("Product   ∏", r"\prod")):
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, o=op: self._insert_equation_node(new_bigop(o))
+            )
+        menu.addSeparator()
+        symbols = add_rounded_submenu(menu, "Symbols")
+        for category, commands in PALETTE.items():
+            sub = add_rounded_submenu(symbols, category)
+            for command in commands:
+                glyph = SYMBOL_GLYPHS.get(command, command)
+                sub.addAction(f"{glyph}    {command}").triggered.connect(
+                    lambda _checked=False, c=command: self._insert_equation_node(
+                        symbol_atom(c)
+                    )
+                )
+        return menu
+
+    # ── Styled context menus ─────────────────────────────────────────
+    def _menu_stylesheet(self) -> str:
+        if self._dark:
+            bg, border, text = "#262624", "#3e3e38", "#e8e5dc"
+            separator, disabled = "#3e3e38", "#6f6d66"
+        else:
+            bg, border, text = "#fdfcf8", "#dad9d4", "#3d3929"
+            separator, disabled = "#e8e6df", "#b0ada4"
+        accent = MathEditController.ACCENT
+        return f"""
+            QMenu {{
+                background-color: {bg};
+                border: 1px solid {border};
+                border-radius: 10px;
+                padding: 6px;
+                color: {text};
+            }}
+            QMenu::item {{
+                padding: 7px 26px 7px 14px;
+                border-radius: 7px;
+                margin: 1px 4px;
+                background: transparent;
+            }}
+            QMenu::item:selected {{
+                background-color: {accent};
+                color: #fffaf6;
+            }}
+            QMenu::item:disabled {{
+                color: {disabled};
+            }}
+            QMenu::separator {{
+                height: 1px;
+                background: {separator};
+                margin: 5px 10px;
+            }}
+            QMenu::right-arrow {{
+                width: 12px;
+                height: 12px;
+                margin-right: 10px;
+            }}
+        """
+
+    def _make_menu(self) -> QMenu:
+        """A QMenu styled to match the app (parentless menus skip the
+        window-level stylesheet, hence the explicit theming)."""
+        menu = RoundedMenu()
+        menu.setStyleSheet(self._menu_stylesheet())
+        return menu
+
+    def _exec_menu(self, menu: QMenu, global_pos) -> None:
+        """Show *menu* with focus-out finalize suppressed for its lifetime."""
+        self._menu_active = True
+        try:
+            menu.exec(global_pos)
+        finally:
+            self._menu_active = False
+
     def sceneEvent(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:
             key_event = cast(QKeyEvent, event)
@@ -549,12 +871,24 @@ class TextBoxItem(QGraphicsTextItem):
         return super().sceneEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
+        eqid = self._equation_id_at_point(event.pos())
+        if eqid is not None:
+            if not self.is_editing():
+                self.begin_editing()
+            self._begin_math_edit(eqid)
+            event.accept()
+            return
         self.begin_editing()
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
             return
+
+        if self._math_editor is not None:
+            if self._handle_math_key(event):
+                event.accept()
+                return
 
         if self._completer_popup and self._completer_popup.isVisible():
             if event.key() == Qt.Key.Key_Up:
@@ -906,7 +1240,7 @@ class TextBoxItem(QGraphicsTextItem):
                 # Show menu
                 scene_obj: Any = self.scene()
                 if scene_obj is not None:
-                    menu = QMenu()
+                    menu = self._make_menu()
                     add_row_action = menu.addAction("+ Row below")
                     add_row_action.triggered.connect(
                         lambda checked=False: getattr(
@@ -940,7 +1274,7 @@ class TextBoxItem(QGraphicsTextItem):
                     )
                     
                     menu.aboutToHide.connect(self._on_table_menu_hidden)
-                    menu.exec(event.screenPos())
+                    self._exec_menu(menu, event.screenPos())
                 event.accept()
                 return
 
@@ -997,14 +1331,44 @@ class TextBoxItem(QGraphicsTextItem):
         self.text_box.width = width
         self.sync_to_model()
 
+    # Padding reserved around the text so the active-state indicator (drawn in
+    # paint) has room without ever painting outside boundingRect. Kept constant
+    # so the geometry doesn't change on selection (no prepareGeometryChange).
+    _INDICATOR_PAD = 3.0
+
     def boundingRect(self) -> QRectF:
         rect = super().boundingRect()
         if self.is_editing():
             cursor = self.textCursor()
             if cursor.currentTable() is not None:
                 # Expand top to include the dropdown icon
-                return rect.adjusted(0, -20, 0, 0)
-        return rect
+                rect = rect.adjusted(0, -20, 0, 0)
+        return rect.adjusted(
+            -self._INDICATOR_PAD,
+            -self._INDICATOR_PAD,
+            self._INDICATOR_PAD,
+            self._INDICATOR_PAD,
+        )
+
+    def _paint_active_indicator(self, painter: QPainter) -> None:
+        """Draw a subtle rounded outline around the box so its bounds are
+        visible while it's being edited or is selected."""
+        inner = QGraphicsTextItem.boundingRect(self)
+        if self.is_editing() and self.textCursor().currentTable() is not None:
+            inner = inner.adjusted(0, -20, 0, 0)
+        rect = inner.adjusted(-2.0, -2.0, 2.0, 2.0)
+
+        color = QColor(150, 145, 134, 120) if self._dark else QColor(150, 140, 122, 130)
+        pen = QPen(color, 1.0)
+        pen.setCosmetic(True)  # stays a hairline at any zoom level
+        if not self.is_editing():
+            pen.setStyle(Qt.PenStyle.DashLine)
+
+        painter.save()
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 4.0, 4.0)
+        painter.restore()
 
     def paint(
         self, painter: QPainter | None, option, widget: QWidget | None = None
@@ -1018,6 +1382,9 @@ class TextBoxItem(QGraphicsTextItem):
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
         super().paint(painter, option, widget)
+
+        if self.is_editing() or self.isSelected():
+            self._paint_active_indicator(painter)
 
         rect = self._get_table_dropdown_rect()
         if rect is not None:
@@ -1056,6 +1423,16 @@ class TextBoxItem(QGraphicsTextItem):
             self.text_box.y = self.pos().y()
             self.text_box.rotation = self.rotation()
             self.text_box.html = self.toHtml()
+            # Persist equation models, dropping any whose marker was deleted.
+            html = self.text_box.html
+            self._equations = {
+                eqid: model
+                for eqid, model in self._equations.items()
+                if equation_name(eqid) in html
+            }
+            self.text_box.equations = {
+                eqid: model.to_dict() for eqid, model in self._equations.items()
+            }
             doc = cast(QTextDocument, self.document())
             layout = doc.documentLayout()
             if layout is not None:
@@ -1169,7 +1546,7 @@ class TextBoxItem(QGraphicsTextItem):
             super().contextMenuEvent(event)
             return
 
-        menu = QMenu()
+        menu = self._make_menu()
 
         # Get cursor at click position
         pos_in_item = self.mapFromScene(event.scenePos())
@@ -1236,10 +1613,12 @@ class TextBoxItem(QGraphicsTextItem):
             lambda checked=False: self._apply_list_or_table_action("table_3")
         )
 
+        self.build_equation_menu(menu)
+
         scene_obj: Any = self.scene()
         table = clicked_cursor.currentTable()
         if table is not None and scene_obj is not None:
-            table_menu = menu.addMenu("Table")
+            table_menu = add_rounded_submenu(menu, "Table")
 
             add_row_action = table_menu.addAction("+ Row below")
             add_row_action.triggered.connect(
@@ -1270,4 +1649,4 @@ class TextBoxItem(QGraphicsTextItem):
             )
 
         # Show the menu at the event position
-        menu.exec(event.screenPos())
+        self._exec_menu(menu, event.screenPos())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import QPoint, QSettings, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -19,6 +20,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.rounded_menu import RoundedMenu, add_rounded_submenu
+from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.notebook import Notebook
 from ..model.page import Page
 from ..model.section import Section
@@ -119,6 +122,10 @@ class Sidebar(QWidget):
         pages_view_layout.setSpacing(0)
         self._open_list = QListWidget()
         self._open_list.setObjectName("openPagesList")
+        self._open_list.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        attach_smooth_scrolling(self._open_list, px_per_notch=55.0, smoothing=0.25)
         self._open_list.itemClicked.connect(self._on_open_item_clicked)
         self._open_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._open_list.customContextMenuRequested.connect(
@@ -133,6 +140,10 @@ class Sidebar(QWidget):
         self._tree = QTreeWidget()
         self._tree.setObjectName("sidebarTree")
         self._tree.setHeaderHidden(True)
+        self._tree.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        attach_smooth_scrolling(self._tree, px_per_notch=55.0, smoothing=0.25)
         self._tree.setDragDropMode(QTreeWidget.DragDropMode.InternalMove)
         self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
@@ -306,7 +317,7 @@ class Sidebar(QWidget):
         if not token or "|" not in token:
             return
         section_uid, page_uid = token.split("|", 1)
-        menu = QMenu(self)
+        menu = RoundedMenu(self)
         close_action = menu.addAction("Close Tab")
         close_action.triggered.connect(
             lambda _=False, s=section_uid, p=page_uid: self._close_open_page(s, p)
@@ -597,7 +608,7 @@ class Sidebar(QWidget):
 
     def _open_context_menu(self, pos: QPoint) -> None:
         item = self._tree.itemAt(pos)
-        menu = QMenu(self)
+        menu = RoundedMenu(self)
 
         cleanup_action = menu.addAction("Delete Empty Sections…")
         cleanup_action.triggered.connect(self.delete_empty_sections_requested.emit)
@@ -650,7 +661,7 @@ class Sidebar(QWidget):
                         )
                     )
 
-                    move_menu = menu.addMenu("Move to Section")
+                    move_menu = add_rounded_submenu(menu, "Move to Section")
                     if self._notebook is not None:
                         moved = False
                         for section in self._notebook.sections:
