@@ -224,6 +224,47 @@ class CommandAutocompleteTests(unittest.TestCase):
         self.assertEqual(c.root.to_latex(), r"\alpha")
 
 
+class MatrixStructureTests(unittest.TestCase):
+    def _editor_in_cell(self, rows=2, cols=2):
+        m = new_matrix(rows, cols, "pmatrix")
+        c = controller(Row([m]))
+        c.cursor_row = m.rows[0][0]
+        c.cursor_index = 0
+        return c, m
+
+    def test_in_matrix_detection(self) -> None:
+        c, _ = self._editor_in_cell()
+        self.assertTrue(c.in_matrix)
+        c.cursor_row = c.root
+        self.assertFalse(c.in_matrix)
+
+    def test_add_row_below_and_above(self) -> None:
+        c, m = self._editor_in_cell()
+        self.assertTrue(c.add_matrix_row(below=True))
+        self.assertEqual(m.n_rows, 3)
+        self.assertTrue(c.add_matrix_row(below=False))
+        self.assertEqual(m.n_rows, 4)
+        self.assertIs(c.cursor_row, m.rows[c.matrix_context()[1]][0])
+
+    def test_add_and_remove_column(self) -> None:
+        c, m = self._editor_in_cell()
+        self.assertTrue(c.add_matrix_column(after=True))
+        self.assertEqual(m.n_cols, 3)
+        self.assertTrue(c.remove_matrix_column())
+        self.assertEqual(m.n_cols, 2)
+
+    def test_cannot_shrink_below_one(self) -> None:
+        c, m = self._editor_in_cell(rows=1, cols=1)
+        self.assertFalse(c.remove_matrix_row())
+        self.assertFalse(c.remove_matrix_column())
+        self.assertEqual((m.n_rows, m.n_cols), (1, 1))
+
+    def test_ops_noop_outside_matrix(self) -> None:
+        c = controller()
+        self.assertFalse(c.add_matrix_row())
+        self.assertFalse(c.add_matrix_column())
+
+
 class SuggestionTests(unittest.TestCase):
     @staticmethod
     def _type(c: MathEditController, s: str) -> None:

@@ -103,6 +103,8 @@ class LatexRoundTripTests(unittest.TestCase):
         r"\tilde{a}",
         r"\dot{x}",
         r"\overline{ab}",
+        r"\mathbb{R}",
+        r"\mathbb{Z}",
     ]
 
     def test_latex_roundtrips_through_model(self) -> None:
@@ -116,6 +118,20 @@ class LatexRoundTripTests(unittest.TestCase):
                 row = from_latex(case)
                 clone = MathNode.from_dict(row.to_dict())
                 self.assertEqual(row, clone)
+
+
+class NumberSetTests(unittest.TestCase):
+    def test_shorthand_renders_and_exports_mathbb(self) -> None:
+        atom = symbol_atom(r"\R")
+        self.assertEqual(atom.text, "ℝ")
+        self.assertEqual(atom.to_latex(), r"\mathbb{R}")
+
+    def test_shorthand_parses_to_mathbb(self) -> None:
+        self.assertEqual(from_latex(r"\R").to_latex(), r"\mathbb{R}")
+
+    def test_mathbb_parses_to_glyph(self) -> None:
+        row = from_latex(r"\mathbb{Q}")
+        self.assertEqual(row.children[0].text, "ℚ")
 
 
 class HelpersTests(unittest.TestCase):

@@ -75,6 +75,10 @@ class MathHost(Protocol):
 
     def math_ink_color(self) -> QColor: ...
 
+    def record_equation_geometry(
+        self, eqid: str, box: LBox, ox: float, baseline_y: float
+    ) -> None: ...
+
 
 class MathDecorator(Protocol):
     """The slice of the edit controller the renderer draws on top of a box."""
@@ -129,6 +133,10 @@ class MathObjectInterface(QObject, QTextObjectInterface):
 
         ox = rect.left() + PAD
         baseline_y = rect.top() + PAD + pad_top + box.ascent
+
+        # Remember where this equation drew (item coords) so a double-click can
+        # be mapped onto the slot under the pointer.
+        self._host.record_equation_geometry(eqid, box, ox, baseline_y)
 
         editor = self._host.active_math_editor()
         if editor is not None and editor.equation_id == eqid:

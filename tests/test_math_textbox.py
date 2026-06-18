@@ -7,10 +7,12 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, Qt  # noqa: E402
+from PyQt6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PyQt6.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu  # noqa: E402
 
+from src.core.math_layout import layout_formula, slot_map  # noqa: E402
+from src.core.math_model import Atom, Fraction, Row, new_matrix  # noqa: E402
 from src.core.text_box_item import TextBoxItem  # noqa: E402
 from src.model.text_box import TextBox  # noqa: E402
 
@@ -87,6 +89,33 @@ class EquationIntegrationTests(unittest.TestCase):
         item.keyPressEvent(self._key(Qt.Key.Key_Backspace))
         self.assertIsNone(item._math_editor)
         self.assertEqual(len(item._equations), 0)
+
+    def test_enter_in_matrix_adds_row(self) -> None:
+        item = TextBoxItem(TextBox())
+        item.begin_editing()
+        eqid = item.insert_math(Row([new_matrix(2, 2, "pmatrix")]))
+        ed = item._math_editor
+        self.assertTrue(ed.in_matrix)
+        before = ed.matrix_context()[0].n_rows
+        item.keyPressEvent(self._key(Qt.Key.Key_Return, "\r"))
+        self.assertIsNotNone(item._math_editor)  # grew the grid, didn't exit
+        self.assertEqual(ed.matrix_context()[0].n_rows, before + 1)
+
+    def test_double_click_lands_in_clicked_slot(self) -> None:
+        den = Row([Atom("2")])
+        frac = Fraction(Row([Atom("1")]), den)
+        item = TextBoxItem(TextBox())
+        item.begin_editing()
+        eqid = item.insert_math(Row([frac]))
+        item._end_math_edit()
+        # Seed geometry the way drawObject would, then "click" the denominator.
+        box = layout_formula(item._equations[eqid], item.font())
+        ox, baseline_y = 5.0, 20.0
+        item.record_equation_geometry(eqid, box, ox, baseline_y)
+        geo = slot_map(box)[id(den)]
+        at = QPointF(ox + geo.left + geo.width / 2, baseline_y + geo.baseline_y)
+        item._begin_math_edit(eqid, at_point=at)
+        self.assertIs(item._math_editor.cursor_row, den)
 
     def test_save_reload_roundtrip(self) -> None:
         tb = TextBox()

@@ -153,6 +153,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._equations: dict[str, Row] = {}
         self._math_editor: MathEditController | None = None
         self._math_edit_pos: int | None = None
+        # Last painted geometry per equation (LBox, ox, baseline_y) in item
+        # coords, so a double-click can land the caret in the slot it hit.
+        self._equation_geometry: dict[str, tuple] = {}
         self._math_interface = MathObjectInterface(self)
         self.document().documentLayout().registerHandler(
             QTextFormat.ObjectTypes.ImageObject, self._math_interface
@@ -624,6 +627,9 @@ class TextBoxItem(QGraphicsTextItem):
     def resolve_equation(self, eqid: str) -> Row | None:
         return self._equations.get(eqid)
 
+    def record_equation_geometry(self, eqid, box, ox, baseline_y) -> None:
+        self._equation_geometry[eqid] = (box, ox, baseline_y)
+
     def active_math_editor(self) -> MathEditController | None:
         return self._math_editor
 
@@ -719,7 +725,7 @@ class TextBoxItem(QGraphicsTextItem):
                 return eqid
         return None
 
-    def _begin_math_edit(self, eqid: str) -> None:
+    def _begin_math_edit(self, eqid: str, at_point: QPointF | None = None) -> None:
         self._end_math_edit()
         model = self._equations.get(eqid)
         if model is None:
@@ -731,10 +737,20 @@ class TextBoxItem(QGraphicsTextItem):
         )
         self._math_edit_pos = self._find_equation_pos(eqid)
         editor = MathEditController(eqid, model, on_change=self._on_math_changed)
-        empty = next((s for s in iter_slots(model) if s.is_empty()), None)
-        if empty is not None:
-            editor.cursor_row = empty
-            editor.cursor_index = 0
+        # Land where the user clicked if we can map it onto a slot; otherwise
+        # fall back to the first empty box.
+        placed = False
+        geom = self._equation_geometry.get(eqid)
+        if at_point is not None and geom is not None:
+            box, ox, baseline_y = geom
+            placed = editor.move_to_point(
+                box, at_point.x() - ox, at_point.y() - baseline_y
+            )
+        if not placed:
+            empty = next((s for s in iter_slots(model) if s.is_empty()), None)
+            if empty is not None:
+                editor.cursor_row = empty
+                editor.cursor_index = 0
         self._math_editor = editor
         editor.attach_blink(self._on_math_blink)
         self.update()
@@ -840,6 +856,10 @@ class TextBoxItem(QGraphicsTextItem):
             self._end_math_edit()
             return True
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            # Inside a matrix, Enter grows the grid (new row below) — like a
+            # table. Shift+Enter still exits to the document.
+            if not shift and editor.add_matrix_row(below=True):
+                return True
             self._exit_math_to_doc(after=True)
             return True
         if key == Qt.Key.Key_Backtab or (key == Qt.Key.Key_Tab and shift):
@@ -1062,6 +1082,31 @@ class TextBoxItem(QGraphicsTextItem):
                 )
         return menu
 
+    def _add_matrix_edit_menu(self, parent: QMenu) -> None:
+        """Row/column controls, only while the caret is inside a matrix cell."""
+        editor = self._math_editor
+        if editor is None or not editor.in_matrix:
+            return
+        sub = add_rounded_submenu(parent, "Edit matrix")
+
+        def run(fn):
+            return lambda _checked=False: (fn(), self._on_math_changed())
+
+        for label, fn in (
+            ("+ Row above", lambda: editor.add_matrix_row(below=False)),
+            ("+ Row below", lambda: editor.add_matrix_row(below=True)),
+        ):
+            sub.addAction(label).triggered.connect(run(fn))
+        sub.addSeparator()
+        for label, fn in (
+            ("+ Column left", lambda: editor.add_matrix_column(after=False)),
+            ("+ Column right", lambda: editor.add_matrix_column(after=True)),
+        ):
+            sub.addAction(label).triggered.connect(run(fn))
+        sub.addSeparator()
+        sub.addAction("− Row").triggered.connect(run(editor.remove_matrix_row))
+        sub.addAction("− Column").triggered.connect(run(editor.remove_matrix_column))
+
     # ── Styled context menus ─────────────────────────────────────────
     def _menu_stylesheet(self) -> str:
         if self._dark:
@@ -1136,7 +1181,7 @@ class TextBoxItem(QGraphicsTextItem):
         if eqid is not None:
             if not self.is_editing():
                 self.begin_editing()
-            self._begin_math_edit(eqid)
+            self._begin_math_edit(eqid, at_point=event.pos())
             event.accept()
             return
         self.begin_editing()
@@ -1867,6 +1912,7 @@ class TextBoxItem(QGraphicsTextItem):
         )
 
         self.build_equation_menu(menu)
+        self._add_matrix_edit_menu(menu)
 
         scene_obj: Any = self.scene()
         table = clicked_cursor.currentTable()

@@ -543,6 +543,86 @@ class MathEditController:
         self._move_caret()
         return True
 
+    # -- matrix structure ------------------------------------------------ #
+    def matrix_context(self) -> tuple[Matrix, int, int] | None:
+        """``(matrix, row, col)`` when the caret sits directly in a matrix cell."""
+        loc = owner_of_slot(self.root, self.cursor_row)
+        if loc is None:
+            return None
+        _, _, construct = loc
+        if not isinstance(construct, Matrix):
+            return None
+        for r, row in enumerate(construct.rows):
+            for c, cell in enumerate(row):
+                if cell is self.cursor_row:
+                    return construct, r, c
+        return None
+
+    @property
+    def in_matrix(self) -> bool:
+        return self.matrix_context() is not None
+
+    def _normalize_matrix(self, matrix: Matrix) -> None:
+        """Pad ragged rows so every row has ``n_cols`` cells."""
+        cols = matrix.n_cols
+        for row in matrix.rows:
+            while len(row) < cols:
+                row.append(Row())
+
+    def add_matrix_row(self, below: bool = True) -> bool:
+        ctx = self.matrix_context()
+        if ctx is None:
+            return False
+        matrix, r, c = ctx
+        self._normalize_matrix(matrix)
+        new_row = [Row() for _ in range(matrix.n_cols)]
+        at = r + 1 if below else r
+        matrix.rows.insert(at, new_row)
+        self.cursor_row = new_row[min(c, len(new_row) - 1)]
+        self.cursor_index = 0
+        self._changed()
+        return True
+
+    def add_matrix_column(self, after: bool = True) -> bool:
+        ctx = self.matrix_context()
+        if ctx is None:
+            return False
+        matrix, r, c = ctx
+        self._normalize_matrix(matrix)
+        at = c + 1 if after else c
+        for row in matrix.rows:
+            row.insert(min(at, len(row)), Row())
+        self.cursor_row = matrix.rows[r][min(at, len(matrix.rows[r]) - 1)]
+        self.cursor_index = 0
+        self._changed()
+        return True
+
+    def remove_matrix_row(self) -> bool:
+        ctx = self.matrix_context()
+        if ctx is None or len(ctx[0].rows) <= 1:
+            return False
+        matrix, r, c = ctx
+        del matrix.rows[r]
+        nr = min(r, len(matrix.rows) - 1)
+        self.cursor_row = matrix.rows[nr][min(c, len(matrix.rows[nr]) - 1)]
+        self.cursor_index = len(self.cursor_row.children)
+        self._changed()
+        return True
+
+    def remove_matrix_column(self) -> bool:
+        ctx = self.matrix_context()
+        if ctx is None or ctx[0].n_cols <= 1:
+            return False
+        matrix, r, c = ctx
+        self._normalize_matrix(matrix)
+        for row in matrix.rows:
+            del row[c]
+        nc = min(c, matrix.n_cols - 1)
+        self.cursor_row = matrix.rows[r][nc]
+        self.cursor_index = len(self.cursor_row.children)
+        self._changed()
+        return True
+
     def move_to_point(self, box: LBox, px: float, py: float) -> bool:
         hit = hit_test_slot(slot_map(box), px, py)
         if hit is None:

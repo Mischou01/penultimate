@@ -135,6 +135,18 @@ MISC: dict[str, str] = {
     r"\aleph": "ℵ",
 }
 
+# Blackboard-bold number sets. Typed with the short \R-style command, rendered
+# as the unicode double-struck glyph, but serialised as honest \mathbb{X} latex
+# (see SET_LATEX + symbol_atom). \mathbb{X} also parses back to these.
+SETS: dict[str, str] = {
+    r"\R": "ℝ",
+    r"\C": "ℂ",
+    r"\N": "ℕ",
+    r"\Z": "ℤ",
+    r"\Q": "ℚ",
+}
+SET_LATEX: dict[str, str] = {cmd: r"\mathbb{" + cmd[1:] + "}" for cmd in SETS}
+
 # Large operators rendered as BigOp (own node) rather than inline atoms.
 BIG_OPS: dict[str, str] = {
     r"\sum": "∑",
@@ -146,7 +158,14 @@ BIG_OPS: dict[str, str] = {
 }
 
 # Flat latex -> glyph map for inline (atom) symbols, used by the parser.
-SYMBOL_GLYPHS: dict[str, str] = {**GREEK, **OPERATORS, **RELATIONS, **ARROWS, **MISC}
+SYMBOL_GLYPHS: dict[str, str] = {
+    **GREEK,
+    **OPERATORS,
+    **RELATIONS,
+    **ARROWS,
+    **MISC,
+    **SETS,
+}
 # Reverse map glyph -> latex, for serialising atoms back to latex.
 GLYPH_TO_LATEX: dict[str, str] = {glyph: cmd for cmd, glyph in SYMBOL_GLYPHS.items()}
 
@@ -158,6 +177,7 @@ PALETTE: dict[str, list[str]] = {
     "Relations": list(RELATIONS),
     "Arrows": list(ARROWS),
     "Misc": list(MISC),
+    "Sets": list(SETS),
 }
 
 
@@ -483,7 +503,10 @@ def new_matrix(rows: int = 2, cols: int = 2, delim: str = "pmatrix") -> Matrix:
 def symbol_atom(latex_cmd: str) -> Atom:
     """Build an atom for a named symbol, e.g. ``symbol_atom(r"\\alpha")``."""
     glyph = SYMBOL_GLYPHS.get(latex_cmd, latex_cmd)
-    return Atom(text=glyph, latex=latex_cmd if latex_cmd in SYMBOL_GLYPHS else None)
+    if latex_cmd not in SYMBOL_GLYPHS:
+        return Atom(text=glyph, latex=None)
+    # Number sets render from the short \R-style key but serialise as \mathbb{R}.
+    return Atom(text=glyph, latex=SET_LATEX.get(latex_cmd, latex_cmd))
 
 
 # --------------------------------------------------------------------------- #
@@ -640,6 +663,14 @@ class _Parser:
             content = self._read_braced() or ""
             return Atom(content) if content else None
 
+        if cmd == r"\mathbb":
+            self._skip_ws()
+            arg = (self._read_braced() or "").strip()
+            set_cmd = "\\" + arg
+            if set_cmd in SETS:
+                return symbol_atom(set_cmd)
+            return Atom(arg) if arg else None
+
         if cmd == r"\begin":
             env = self._read_braced() or ""
             return self._parse_matrix(env)
@@ -650,9 +681,9 @@ class _Parser:
         if cmd in _ACCENT_BY_CMD:
             return Accent(self._read_arg_row(), _ACCENT_BY_CMD[cmd])
 
-        glyph = SYMBOL_GLYPHS.get(cmd)
-        if glyph is not None:
-            return Atom(glyph, latex=cmd)
+        if cmd in SYMBOL_GLYPHS:
+            # Route through symbol_atom so number sets keep their \mathbb latex.
+            return symbol_atom(cmd)
 
         # Unknown command: surface it literally without the backslash noise.
         name = cmd[1:] if cmd.startswith("\\") else cmd
