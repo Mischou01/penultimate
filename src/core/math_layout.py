@@ -45,6 +45,10 @@ from .math_model import (
 )
 
 
+# Tints for the literal run of a `\command` being typed (set on Atom.pending).
+PENDING_OK = "#4f9d69"   # recognised, or still a viable prefix
+PENDING_BAD = "#cf5a4e"  # cannot resolve to any command/symbol
+
 # Style levels: index into a shrink factor, TeX-style.
 DISPLAY, TEXT, SCRIPT, SCRIPTSCRIPT = 0, 1, 2, 3
 _SHRINK = {DISPLAY: 1.0, TEXT: 1.0, SCRIPT: 0.72, SCRIPTSCRIPT: 0.55}
@@ -193,9 +197,18 @@ def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
     m = _styled(base, base_em, style)
     text = node.text
     font = m.font
+    pending = node.pending
 
     def draw(painter: QPainter, x: float, y: float) -> None:
         painter.setFont(font)
+        if pending is not None:
+            painter.save()
+            pen = painter.pen()
+            pen.setColor(QColor(PENDING_OK if pending == "ok" else PENDING_BAD))
+            painter.setPen(pen)
+            painter.drawText(QPointF(x, y), text)
+            painter.restore()
+            return
         painter.drawText(QPointF(x, y), text)
 
     return LBox(

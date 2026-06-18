@@ -6,6 +6,7 @@ import unittest
 
 from src.core.math_edit import (
     MathEditController,
+    command_suggestions,
     construct_slots,
     first_slot,
     iter_slots,
@@ -221,6 +222,45 @@ class CommandAutocompleteTests(unittest.TestCase):
         c.backspace()  # drop the 'p'; buffer -> "al"
         self._type(c, "pha ")  # "al" + "pha" -> "alpha"
         self.assertEqual(c.root.to_latex(), r"\alpha")
+
+
+class SuggestionTests(unittest.TestCase):
+    @staticmethod
+    def _type(c: MathEditController, s: str) -> None:
+        for ch in s:
+            c.type_char(ch)
+
+    def test_prefix_match_and_preview(self) -> None:
+        out = command_suggestions("inf")
+        self.assertEqual(out, [("infty", "∞")])
+
+    def test_empty_prefix_yields_nothing(self) -> None:
+        self.assertEqual(command_suggestions(""), [])
+
+    def test_shortest_match_ranks_first(self) -> None:
+        names = [name for name, _ in command_suggestions("pi")]
+        self.assertIn("pi", names)
+        self.assertLess(names.index("pi"), names.index("varpi"))
+
+    def test_limit_is_respected(self) -> None:
+        self.assertLessEqual(len(command_suggestions("a", limit=3)), 3)
+
+    def test_editor_exposes_live_suggestions(self) -> None:
+        c = controller()
+        self._type(c, "\\fra")
+        self.assertEqual(c.command_buffer, "fra")
+        self.assertIn("frac", [name for name, _ in c.suggestions()])
+
+    def test_accept_suggestion_overrides_typed_text(self) -> None:
+        c = controller()
+        self._type(c, "\\inf")  # only "\inf" is in the document
+        self.assertTrue(c.commit_command("infty"))
+        self.assertEqual(c.root.to_latex(), r"\infty")
+
+    def test_no_suggestions_when_idle(self) -> None:
+        c = controller()
+        self.assertEqual(c.suggestions(), [])
+        self.assertEqual(c.command_buffer, "")
 
 
 if __name__ == "__main__":

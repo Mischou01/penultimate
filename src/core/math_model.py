@@ -52,10 +52,19 @@ GREEK: dict[str, str] = {
     r"\rho": "ρ",
     r"\sigma": "σ",
     r"\tau": "τ",
+    r"\upsilon": "υ",
     r"\phi": "φ",
     r"\chi": "χ",
     r"\psi": "ψ",
     r"\omega": "ω",
+    # Variant lowercase letterforms.
+    r"\varepsilon": "ε",
+    r"\vartheta": "ϑ",
+    r"\varkappa": "ϰ",
+    r"\varphi": "ϕ",
+    r"\varrho": "ϱ",
+    r"\varpi": "ϖ",
+    r"\varsigma": "ς",
     r"\Gamma": "Γ",
     r"\Delta": "Δ",
     r"\Theta": "Θ",
@@ -63,6 +72,7 @@ GREEK: dict[str, str] = {
     r"\Xi": "Ξ",
     r"\Pi": "Π",
     r"\Sigma": "Σ",
+    r"\Upsilon": "Υ",
     r"\Phi": "Φ",
     r"\Psi": "Ψ",
     r"\Omega": "Ω",
@@ -193,6 +203,10 @@ class Atom(MathNode):
 
     text: str
     latex: str | None = None
+    # Transient editor flag while a `\command` is being typed: "ok" (recognised
+    # or still a viable prefix → green) or "bad" (cannot resolve → red), so the
+    # layout can tint the literal run. Never serialised; excluded from equality.
+    pending: str | None = field(default=None, compare=False)
 
     def to_latex(self) -> str:
         if self.latex is not None:

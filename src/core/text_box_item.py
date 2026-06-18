@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import uuid
 
-from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF, QTimer
+from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF, QSettings, QTimer
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -26,7 +26,7 @@ from PyQt6.QtGui import (
     QSyntaxHighlighter,
 )
 from PyQt6.QtGui import QTextDocument, QContextMenuEvent
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QFrame
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
 
 from ..model.text_box import TextBox
 from .markdown_autoformat import (
@@ -37,6 +37,7 @@ from .markdown_autoformat import (
 )
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
+    Atom,
     MathNode,
     PALETTE,
     Row,
@@ -52,6 +53,9 @@ from .math_model import (
 from .math_object import MathObjectInterface, equation_id_of, equation_name
 from .rounded_menu import RoundedMenu, add_rounded_submenu
 from .spell_checker import MultiLanguageSpellChecker
+
+# Tab stop for the text document, in px. Half of Qt's 80px default.
+_TAB_STOP_PX = 40.0
 
 
 class TextBoxItem(QGraphicsTextItem):
@@ -164,9 +168,12 @@ class TextBoxItem(QGraphicsTextItem):
         # Drop the default 4px margin so the caret/text render at the item's
         # top-left (i.e. exactly where the user clicked), not inset from it.
         doc.setDocumentMargin(0)
-        doc.setDefaultTextOption(
-            QTextOption(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        text_option = QTextOption(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
+        # Tighter tab stop: Qt's 80px default felt oversized, so halve it.
+        text_option.setTabStopDistance(_TAB_STOP_PX)
+        doc.setDefaultTextOption(text_option)
         doc.contentsChanged.connect(self._schedule_sync)
 
         # Initialize spell checker (disabled by default)
@@ -174,6 +181,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._spell_highlighter.disable()
         
         self._completer_popup: QListWidget | None = None
+        # Translucent \command suggestion popup for the inline equation editor.
+        self._math_suggest_popup: QListWidget | None = None
+        self._math_suggest_enabled = True
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
@@ -273,6 +283,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def focusOutEvent(self, event) -> None:
         self._hide_completer()
+        self._hide_math_suggestions()
         if self._menu_active or event.reason() in (
             Qt.FocusReason.ActiveWindowFocusReason,
             Qt.FocusReason.PopupFocusReason,
@@ -638,6 +649,41 @@ class TextBoxItem(QGraphicsTextItem):
         self._begin_math_edit(eqid)
         return eqid
 
+    def _start_inline_equation(self) -> None:
+        """Type-`\\` entry point: open an inline equation already in \\command
+        capture, so ``\\frac``/``\\alpha``/``\\bmatrix`` + space build directly."""
+        self.insert_math(Row())
+        editor = self._math_editor
+        if editor is not None:
+            editor.type_char("\\")
+
+    def _discard_active_equation(self) -> None:
+        """Throw away the equation being edited (no commit) and remove its
+        marker from the text. Used when the user backs out of an auto-started
+        one, so a bare ``\\`` never lingers in the document."""
+        editor = self._math_editor
+        if editor is None:
+            return
+        self._hide_math_suggestions()
+        eqid = editor.equation_id
+        pos = self._math_edit_pos
+        editor.detach()
+        self._math_editor = None
+        self._math_edit_pos = None
+        self._equations.pop(eqid, None)
+        if pos is not None:
+            doc = cast(QTextDocument, self.document())
+            cursor = self.textCursor()
+            cursor.setPosition(min(pos, doc.characterCount() - 1))
+            cursor.setPosition(
+                min(pos + 1, doc.characterCount() - 1),
+                QTextCursor.MoveMode.KeepAnchor,
+            )
+            cursor.removeSelectedText()
+            self.setTextCursor(cursor)
+        self.update()
+        self.sync_to_model()
+
     def _iter_equation_positions(self):
         doc = cast(QTextDocument, self.document())
         block = doc.begin()
@@ -678,6 +724,11 @@ class TextBoxItem(QGraphicsTextItem):
         model = self._equations.get(eqid)
         if model is None:
             return
+        self._math_suggest_enabled = bool(
+            QSettings("Penultimate", "NoteTaking").value(
+                "math_suggestions", True, type=bool
+            )
+        )
         self._math_edit_pos = self._find_equation_pos(eqid)
         editor = MathEditController(eqid, model, on_change=self._on_math_changed)
         empty = next((s for s in iter_slots(model) if s.is_empty()), None)
@@ -689,7 +740,13 @@ class TextBoxItem(QGraphicsTextItem):
         self.update()
 
     def _end_math_edit(self) -> None:
+        self._hide_math_suggestions()
         if self._math_editor is not None:
+            # Finalize any half-typed \command so its literal run isn't left
+            # tinted green/red after the editor closes.
+            if self._math_editor.command_active:
+                if not self._math_editor.commit_command():
+                    self._math_editor.cancel_command()
             self._math_editor.detach()
             self._math_editor = None
         if self._math_edit_pos is not None:
@@ -735,11 +792,37 @@ class TextBoxItem(QGraphicsTextItem):
                 | Qt.KeyboardModifier.MetaModifier
             )
         )
+        popup = self._math_suggest_popup
+        if popup is not None and popup.isVisible():
+            # The suggestion popup grabs navigation/accept keys; everything else
+            # (letters, backspace) falls through and refreshes it below.
+            if key == Qt.Key.Key_Down:
+                popup.setCurrentRow(min(popup.count() - 1, popup.currentRow() + 1))
+                return True
+            if key == Qt.Key.Key_Up or key == Qt.Key.Key_Backtab or (
+                key == Qt.Key.Key_Tab and shift
+            ):
+                popup.setCurrentRow(max(0, popup.currentRow() - 1))
+                return True
+            if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} or (
+                key == Qt.Key.Key_Tab and not shift
+            ):
+                self._accept_math_suggestion()
+                return True
+            if key == Qt.Key.Key_Escape:
+                # Dismiss the popup only; the \command keeps capturing.
+                self._hide_math_suggestions()
+                return True
         if editor.command_active:
             # While typing a \command, navigation/confirm keys resolve it rather
-            # than acting on the equation. Escape abandons it (keeps literal text).
+            # than acting on the equation. Escape abandons it (keeps literal text,
+            # unless the \command is the whole of an auto-started equation -> drop
+            # it so a bare backslash isn't left in the document).
             if key == Qt.Key.Key_Escape:
+                whole = editor.command_is_whole_equation()
                 editor.cancel_command()
+                if whole:
+                    self._discard_active_equation()
                 return True
             if key in {
                 Qt.Key.Key_Return,
@@ -751,6 +834,7 @@ class TextBoxItem(QGraphicsTextItem):
                 Qt.Key.Key_Down,
             }:
                 editor.commit_command()
+                self._update_math_suggestions()
                 return True
         if key == Qt.Key.Key_Escape:
             self._end_math_edit()
@@ -766,6 +850,12 @@ class TextBoxItem(QGraphicsTextItem):
             return True
         if key == Qt.Key.Key_Backspace:
             editor.backspace()
+            # Backspacing past the start of an auto-started equation empties it;
+            # drop the now-empty equation and fall back to the text caret.
+            if not editor.root.children:
+                self._discard_active_equation()
+            else:
+                self._update_math_suggestions()
             return True
         if key == Qt.Key.Key_Right:
             if not editor.move_horizontal(right=True):
@@ -784,9 +874,126 @@ class TextBoxItem(QGraphicsTextItem):
         text = event.text()
         if text and text.isprintable() and not command:
             editor.type_char(text)
+            self._update_math_suggestions()
             return True
         # Swallow anything else so it doesn't leak into the text document.
         return True
+
+    # ── Equation \command suggestions ────────────────────────────────
+    def _update_math_suggestions(self) -> None:
+        """Show/refresh/hide the suggestion popup to match the editor state."""
+        editor = self._math_editor
+        if editor is None or not self._math_suggest_enabled or not editor.command_active:
+            self._hide_math_suggestions()
+            return
+        items = editor.suggestions()
+        if not items:
+            self._hide_math_suggestions()
+            return
+        self._show_math_suggestions(items)
+
+    def _ensure_math_suggest_popup(self) -> QListWidget:
+        popup = self._math_suggest_popup
+        if popup is not None:
+            return popup
+        popup = QListWidget()
+        popup.setWindowFlags(
+            Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
+        )
+        popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        popup.setFrameShape(QFrame.Shape.NoFrame)
+        popup.setUniformItemSizes(True)
+        popup.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        popup.itemClicked.connect(lambda item: self._accept_math_suggestion())
+        # See-through panel so it floats over the page like a code completer.
+        popup.setStyleSheet(
+            """
+            QListWidget {
+                background-color: rgba(38, 38, 36, 0.92);
+                border: 1px solid rgba(201, 100, 66, 0.55);
+                border-radius: 9px;
+                color: #e8e5dc;
+                padding: 3px;
+                outline: none;
+            }
+            QListWidget::item {
+                padding: 3px 9px;
+                border-radius: 6px;
+            }
+            QListWidget::item:selected {
+                background-color: rgba(201, 100, 66, 0.92);
+                color: #fffaf6;
+            }
+            """
+        )
+        self._math_suggest_popup = popup
+        return popup
+
+    def _show_math_suggestions(self, items: list[tuple[str, str]]) -> None:
+        pos = self._math_edit_pos
+        scene_obj = self.scene()
+        if pos is None or scene_obj is None or not scene_obj.views():
+            self._hide_math_suggestions()
+            return
+        popup = self._ensure_math_suggest_popup()
+        previous = (
+            popup.currentItem().data(Qt.ItemDataRole.UserRole)
+            if popup.currentItem() is not None
+            else None
+        )
+        popup.clear()
+        select_row = 0
+        for row, (name, preview) in enumerate(items):
+            label = f"{preview}  \\{name}" if preview else f"\\{name}"
+            list_item = QListWidgetItem(label)
+            list_item.setData(Qt.ItemDataRole.UserRole, name)
+            popup.addItem(list_item)
+            if name == previous:
+                select_row = row
+        popup.setCurrentRow(select_row)
+
+        # Anchor just below the equation glyph, mapped to the view's screen.
+        doc = cast(QTextDocument, self.document())
+        cursor = QTextCursor(doc)
+        cursor.setPosition(pos)
+        block = cursor.block()
+        block_rect = doc.documentLayout().blockBoundingRect(block)
+        x, y = block_rect.left(), block_rect.bottom()
+        layout = block.layout()
+        if layout is not None:
+            pos_in_block = pos - block.position()
+            line = layout.lineForTextPosition(pos_in_block)
+            if line.isValid():
+                x = layout.position().x() + line.cursorToX(pos_in_block)[0]
+                y = block_rect.top() + line.y() + line.height()
+        view = scene_obj.views()[0]
+        screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(QPointF(x, y))))
+
+        row_h = 26
+        popup.setFixedWidth(180)
+        popup.setFixedHeight(popup.count() * row_h + 8)
+        popup.move(screen_pos.x(), screen_pos.y() + 4)
+        if not popup.isVisible():
+            popup.show()
+
+    def _hide_math_suggestions(self) -> None:
+        if self._math_suggest_popup is not None:
+            self._math_suggest_popup.hide()
+
+    def _accept_math_suggestion(self) -> None:
+        editor = self._math_editor
+        popup = self._math_suggest_popup
+        if editor is None or popup is None:
+            return
+        item = popup.currentItem()
+        if item is None:
+            return
+        name = item.data(Qt.ItemDataRole.UserRole)
+        self._hide_math_suggestions()
+        if editor.commit_command(name):
+            self._on_math_changed()
 
     # ── Equation insertion palette ───────────────────────────────────
     def _insert_equation_node(self, node: MathNode) -> None:
@@ -842,9 +1049,10 @@ class TextBoxItem(QGraphicsTextItem):
                 )
             )
         menu.addSeparator()
-        symbols = add_rounded_submenu(menu, "Symbols")
+        # Symbol categories sit directly on this menu (no extra "Symbols" hop) so
+        # the cascade is one level shallower and less likely to run off-screen.
         for category, commands in PALETTE.items():
-            sub = add_rounded_submenu(symbols, category)
+            sub = add_rounded_submenu(menu, category)
             for command in commands:
                 glyph = SYMBOL_GLYPHS.get(command, command)
                 sub.addAction(f"{glyph}    {command}").triggered.connect(
@@ -993,11 +1201,7 @@ class TextBoxItem(QGraphicsTextItem):
             super().keyPressEvent(event)
             return
         if self.is_latex_capture_shortcut(event):
-            cursor = self.textCursor()
-            start = cursor.position()
-            cursor.insertText("\\")
-            self.setTextCursor(cursor)
-            self._start_latex_capture_at(start)
+            self._start_inline_equation()
             event.accept()
             return
         if (
@@ -1087,22 +1291,10 @@ class TextBoxItem(QGraphicsTextItem):
             event.accept()
             return
         if self.is_backslash_input_event(event):
-            if (
-                event.text() == "\\"
-                and event.modifiers() != Qt.KeyboardModifier.NoModifier
-            ):
-                cursor = self.textCursor()
-                start = cursor.position()
-                cursor.insertText("\\")
-                self.setTextCursor(cursor)
-                self._start_latex_capture_at(start)
-                event.accept()
-                return
-            super().keyPressEvent(event)
-            cursor = self.textCursor()
-            start = cursor.position() - 1
-            if start >= 0 and self.toPlainText()[start : start + 1] == "\\":
-                self._start_latex_capture_at(start)
+            # Typing `\` starts a structured inline equation already in command
+            # capture, so `\frac`/`\alpha`/`\bmatrix` + space build directly.
+            self._start_inline_equation()
+            event.accept()
             return
         super().keyPressEvent(event)
         self._active_latex_capture_range()

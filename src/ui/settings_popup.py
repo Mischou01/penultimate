@@ -55,6 +55,7 @@ class SettingsPopup(QFrame):
     ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
     graph_plotter_requested = pyqtSignal()
     shortcuts_requested = pyqtSignal()
+    math_suggestions_toggled = pyqtSignal(bool)
     daily_pages_toggled = pyqtSignal(bool)
     daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
 
@@ -215,6 +216,7 @@ class SettingsPopup(QFrame):
         self._add_eraser_section(content_layout)
         self._add_zoom_section(content_layout)
         self._add_tools_section(content_layout)
+        self._add_equations_section(content_layout)
         self._add_keyboard_section(content_layout)
 
     def _add_section_title(self, layout: QVBoxLayout, text: str) -> None:
@@ -599,6 +601,20 @@ class SettingsPopup(QFrame):
         row.addStretch()
         root.addLayout(row)
 
+    def _add_equations_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Equations")
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._math_suggest_btn = self._toggle_chip("Suggestion popup")
+        self._math_suggest_btn.setToolTip(
+            "Show a see-through list of matching commands while typing \\… in an "
+            "equation (e.g. \\inf → \\infty). Tab/Enter accepts."
+        )
+        self._math_suggest_btn.toggled.connect(self.math_suggestions_toggled.emit)
+        row.addWidget(self._math_suggest_btn)
+        row.addStretch()
+        root.addLayout(row)
+
     def _add_keyboard_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Keyboard")
         row = QHBoxLayout()
@@ -790,6 +806,12 @@ class SettingsPopup(QFrame):
             button = self._pressure_smoothing_buttons[values[0]]
             blocker = QSignalBlocker(button)
             button.setChecked(True)
+            del blocker
+
+    def set_math_suggestions_enabled(self, enabled: bool) -> None:
+        if hasattr(self, "_math_suggest_btn"):
+            blocker = QSignalBlocker(self._math_suggest_btn)
+            self._math_suggest_btn.setChecked(enabled)
             del blocker
 
     def set_daily_pages_enabled(self, enabled: bool) -> None:

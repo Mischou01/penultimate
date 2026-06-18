@@ -340,6 +340,9 @@ class MainWindow(QMainWindow):
         self._daily_schedule_end = int(
             settings.value("daily_schedule_end", 18) or 18
         )
+        self._math_suggestions_enabled = settings.value(
+            "math_suggestions", True, type=bool
+        )
 
         # ── Autosave timer ───────────────────────────────────────────
         self._autosave_timer = QTimer(self)
@@ -841,6 +844,13 @@ class MainWindow(QMainWindow):
         )
         if self._settings_popup is not None:
             self._settings_popup.set_daily_pages_enabled(self._daily_pages_enabled)
+
+    def _on_math_suggestions_toggled(self, enabled: bool) -> None:
+        # Read live from QSettings by each text box when an equation edit starts.
+        self._math_suggestions_enabled = bool(enabled)
+        QSettings("Penultimate", "NoteTaking").setValue(
+            "math_suggestions", self._math_suggestions_enabled
+        )
 
     def _on_daily_schedule_changed(self, start: int, end: int) -> None:
         self._daily_schedule_start = max(0, min(start, 23))
@@ -1403,6 +1413,7 @@ class MainWindow(QMainWindow):
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
         popup.daily_schedule_changed.connect(self._on_daily_schedule_changed)
+        popup.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         self._settings_popup = popup
         popup.update_theme(self._palette, self._theme_is_dark)
         return popup
@@ -2794,6 +2805,7 @@ class MainWindow(QMainWindow):
         popup.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
         popup.set_daily_pages_enabled(self._daily_pages_enabled)
         popup.set_daily_schedule(self._daily_schedule_start, self._daily_schedule_end)
+        popup.set_math_suggestions_enabled(self._math_suggestions_enabled)
 
         page = self._scene.current_page
         if page is None:

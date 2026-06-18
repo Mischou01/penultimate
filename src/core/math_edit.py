@@ -33,6 +33,7 @@ from .math_model import (
     new_accent,
     new_bigop,
     new_fraction,
+    new_matrix,
     new_root,
     symbol_atom,
 )
@@ -51,7 +52,68 @@ _COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
     "dot": lambda: new_accent("dot"),
     "tilde": lambda: new_accent("tilde"),
     "overline": lambda: new_accent("overline"),
+    # Start a 2x2 matrix; add rows/cols from the right-click menu.
+    "matrix": lambda: new_matrix(2, 2, "pmatrix"),
+    "pmatrix": lambda: new_matrix(2, 2, "pmatrix"),
+    "bmatrix": lambda: new_matrix(2, 2, "bmatrix"),
+    "vmatrix": lambda: new_matrix(2, 2, "vmatrix"),
 }
+
+# Names that can still grow into a valid command (for green vs red feedback).
+_COMMAND_NAMES = set(_COMMAND_BUILDERS) | {cmd[1:] for cmd in SYMBOL_GLYPHS}
+
+# Short glyph/label shown beside each completion. Inline symbols use their glyph
+# (resolved from SYMBOL_GLYPHS); the structural builders have no single glyph so
+# they get a tiny pictogram of what they insert.
+_CONSTRUCT_PREVIEWS: dict[str, str] = {
+    "frac": "▢⁄▢",
+    "sqrt": "√▢",
+    "sum": "∑",
+    "int": "∫",
+    "prod": "∏",
+    "hat": "x̂",
+    "bar": "x̄",
+    "vec": "x⃗",
+    "dot": "ẋ",
+    "tilde": "x̃",
+    "overline": "x̅",
+    "matrix": "(▦)",
+    "pmatrix": "(▦)",
+    "bmatrix": "[▦]",
+    "vmatrix": "|▦|",
+}
+
+
+def _completion_preview(name: str) -> str:
+    glyph = SYMBOL_GLYPHS.get("\\" + name)
+    if glyph is not None:
+        return glyph
+    return _CONSTRUCT_PREVIEWS.get(name, "")
+
+
+def command_suggestions(prefix: str, limit: int = 8) -> list[tuple[str, str]]:
+    """``(name, preview)`` completions for a partial ``\\name`` (no backslash).
+
+    Prefix matches rank above substring matches; within each group the shortest
+    name wins (so ``\\pi`` beats ``\\varpi``), then alphabetical. Empty prefix
+    yields nothing, so a bare ``\\`` never dumps the whole catalogue.
+    """
+    prefix = prefix.lower()
+    if not prefix:
+        return []
+    starts = sorted(
+        (n for n in _COMMAND_NAMES if n.lower().startswith(prefix)),
+        key=lambda n: (len(n), n),
+    )
+    rest = sorted(
+        (
+            n
+            for n in _COMMAND_NAMES
+            if prefix in n.lower() and not n.lower().startswith(prefix)
+        ),
+        key=lambda n: (len(n), n),
+    )
+    return [(n, _completion_preview(n)) for n in (starts + rest)[:limit]]
 
 
 def construct_slots(node: MathNode) -> list[Row]:
@@ -172,6 +234,17 @@ class MathEditController:
     def command_active(self) -> bool:
         return self._cmd_active
 
+    @property
+    def command_buffer(self) -> str:
+        """The partial ``\\name`` captured so far (letters only, no backslash)."""
+        return self._cmd_buffer if self._cmd_active else ""
+
+    def suggestions(self, limit: int = 8) -> list[tuple[str, str]]:
+        """``(name, preview)`` completions for the in-progress ``\\command``."""
+        if not self._cmd_active:
+            return []
+        return command_suggestions(self._cmd_buffer, limit)
+
     # -- lifecycle ------------------------------------------------------- #
     def attach_blink(self, on_blink: Callable[[], None]) -> None:
         from PyQt6.QtCore import QTimer
@@ -236,11 +309,13 @@ class MathEditController:
         self._cmd_anchor_row = self.cursor_row
         self._cmd_anchor_index = self.cursor_index
         self.insert_atom("\\")
+        self._refresh_command_highlight()
 
     def _type_in_command(self, ch: str) -> None:
         if ch.isalpha():
             self._cmd_buffer += ch
             self.insert_atom(ch)
+            self._refresh_command_highlight()
             return
         if ch in (" ", "\t"):
             self.commit_command()
@@ -249,6 +324,47 @@ class MathEditController:
         self.commit_command()
         if ch:
             self.type_char(ch)
+
+    # -- command feedback (green = resolves/viable, red = dead) ----------- #
+    def _pending_atoms(self) -> list[Atom]:
+        """The literal ``\\name`` atoms shown while capturing a command."""
+        if not self._cmd_active or self._cmd_anchor_row is None:
+            return []
+        start = self._cmd_anchor_index
+        end = start + 1 + len(self._cmd_buffer)
+        return [
+            a
+            for a in self._cmd_anchor_row.children[start:end]
+            if isinstance(a, Atom)
+        ]
+
+    def _command_recognizable(self, buffer: str) -> bool:
+        """True while ``buffer`` is still a prefix of (or an exact) command."""
+        if buffer == "":
+            return True
+        if buffer in _COMMAND_BUILDERS or ("\\" + buffer) in SYMBOL_GLYPHS:
+            return True
+        return any(name.startswith(buffer) for name in _COMMAND_NAMES)
+
+    def _refresh_command_highlight(self) -> None:
+        status = "ok" if self._command_recognizable(self._cmd_buffer) else "bad"
+        for atom in self._pending_atoms():
+            atom.pending = status
+
+    def _clear_pending(self) -> None:
+        for atom in self._pending_atoms():
+            atom.pending = None
+
+    def command_is_whole_equation(self) -> bool:
+        """True when the pending ``\\name`` run is the entire equation.
+
+        Lets the host discard an equation that was auto-started by typing
+        ``\\`` if the user immediately abandons the command (Escape), so no
+        stray backslash is left behind in the text.
+        """
+        if not self._cmd_active or self._cmd_anchor_row is not self.root:
+            return False
+        return len(self._pending_atoms()) == len(self.root.children)
 
     def _command_node(self, buffer: str) -> MathNode | None:
         builder = _COMMAND_BUILDERS.get(buffer)
@@ -259,21 +375,32 @@ class MathEditController:
             return symbol_atom(token)
         return None
 
-    def commit_command(self) -> bool:
-        """Resolve the pending ``\\name`` into a node; unknown names stay literal."""
+    def commit_command(self, name: str | None = None) -> bool:
+        """Resolve the pending ``\\name`` into a node; unknown names stay literal.
+
+        ``name`` overrides what was typed — used when accepting a suggestion
+        (e.g. typed ``\\inf`` but picked ``\\infty``). The literal run removed
+        from the document is always what was actually typed, not ``name``.
+        """
         if not self._cmd_active:
             return False
-        buffer = self._cmd_buffer
+        typed = self._cmd_buffer
+        target = name if name is not None else typed
         anchor_row = self._cmd_anchor_row
         anchor_index = self._cmd_anchor_index
+        node = self._command_node(target)
+        if node is None or anchor_row is None:
+            # Unknown name: keep it literal, but drop the pending tint.
+            self._clear_pending()
+            self._cmd_active = False
+            self._cmd_buffer = ""
+            self._cmd_anchor_row = None
+            return False
         self._cmd_active = False
         self._cmd_buffer = ""
         self._cmd_anchor_row = None
-        node = self._command_node(buffer)
-        if node is None or anchor_row is None:
-            return False
         # Drop the literal run we showed while typing (backslash + letters).
-        del anchor_row.children[anchor_index : anchor_index + 1 + len(buffer)]
+        del anchor_row.children[anchor_index : anchor_index + 1 + len(typed)]
         self.cursor_row = anchor_row
         self.cursor_index = anchor_index
         self.insert_node(node)
@@ -281,6 +408,7 @@ class MathEditController:
 
     def cancel_command(self) -> None:
         """Abandon command capture, leaving the literal text as typed."""
+        self._clear_pending()
         self._cmd_active = False
         self._cmd_buffer = ""
         self._cmd_anchor_row = None
@@ -335,6 +463,8 @@ class MathEditController:
         if self.cursor_index > 0:
             del self.cursor_row.children[self.cursor_index - 1]
             self.cursor_index -= 1
+            if self._cmd_active:
+                self._refresh_command_highlight()
             self._changed()
             return
         loc = owner_of_slot(self.root, self.cursor_row)

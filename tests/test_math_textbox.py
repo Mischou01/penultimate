@@ -8,7 +8,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QEvent, Qt  # noqa: E402
-from PyQt6.QtGui import QFocusEvent  # noqa: E402
+from PyQt6.QtGui import QFocusEvent, QKeyEvent  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from src.core.text_box_item import TextBoxItem  # noqa: E402
@@ -45,6 +45,48 @@ class EquationIntegrationTests(unittest.TestCase):
         for ch in "1/2":
             ed.type_char(ch)
         self.assertEqual(item._equations[eqid].to_latex(), r"\frac{1}{2}")
+
+    @staticmethod
+    def _key(key, text=""):
+        return QKeyEvent(
+            QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text
+        )
+
+    def test_backslash_key_starts_equation_and_builds(self) -> None:
+        item = TextBoxItem(TextBox())
+        item.begin_editing()
+        item.keyPressEvent(self._key(Qt.Key.Key_Backslash, "\\"))
+        self.assertIsNotNone(item._math_editor)
+        self.assertTrue(item._math_editor.command_active)
+        for k, t in (
+            (Qt.Key.Key_F, "f"),
+            (Qt.Key.Key_R, "r"),
+            (Qt.Key.Key_A, "a"),
+            (Qt.Key.Key_C, "c"),
+            (Qt.Key.Key_Space, " "),
+        ):
+            item.keyPressEvent(self._key(k, t))
+        eqid = item._math_editor.equation_id
+        self.assertEqual(item._equations[eqid].to_latex(), r"\frac{}{}")
+
+    def test_escape_discards_autostarted_equation(self) -> None:
+        item = TextBoxItem(TextBox())
+        item.begin_editing()
+        item.keyPressEvent(self._key(Qt.Key.Key_Backslash, "\\"))
+        self.assertEqual(len(item._equations), 1)
+        item.keyPressEvent(self._key(Qt.Key.Key_Escape))
+        # No equation and no stray backslash left behind.
+        self.assertIsNone(item._math_editor)
+        self.assertEqual(len(item._equations), 0)
+        self.assertNotIn("\\", item.toPlainText())
+
+    def test_backspace_out_of_autostarted_equation(self) -> None:
+        item = TextBoxItem(TextBox())
+        item.begin_editing()
+        item.keyPressEvent(self._key(Qt.Key.Key_Backslash, "\\"))
+        item.keyPressEvent(self._key(Qt.Key.Key_Backspace))
+        self.assertIsNone(item._math_editor)
+        self.assertEqual(len(item._equations), 0)
 
     def test_save_reload_roundtrip(self) -> None:
         tb = TextBox()
