@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import uuid
 
-from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPointF, QSettings, QTimer
+from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPoint, QPointF, QRect, QSettings, QSize, QTimer
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -50,6 +50,7 @@ from .math_model import (
     new_script,
     symbol_atom,
 )
+from .glass_popup import GlassPopup, blur_pixmap
 from .math_object import MathObjectInterface, equation_id_of, equation_name
 from .rounded_menu import RoundedMenu, add_rounded_submenu
 from .spell_checker import MultiLanguageSpellChecker
@@ -184,8 +185,10 @@ class TextBoxItem(QGraphicsTextItem):
         self._spell_highlighter.disable()
         
         self._completer_popup: QListWidget | None = None
-        # Translucent \command suggestion popup for the inline equation editor.
+        # Frosted-glass \command suggestion popup for the inline equation
+        # editor: a GlassPopup container hosting the list below.
         self._math_suggest_popup: QListWidget | None = None
+        self._math_suggest_glass: GlassPopup | None = None
         self._math_suggest_enabled = True
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
@@ -917,39 +920,50 @@ class TextBoxItem(QGraphicsTextItem):
         if popup is not None:
             return popup
         popup = QListWidget()
-        popup.setWindowFlags(
-            Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
-        )
-        popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         popup.setFrameShape(QFrame.Shape.NoFrame)
         popup.setUniformItemSizes(True)
         popup.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        popup.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Transparent so the glass backdrop shows through the rows.
+        popup.viewport().setAutoFillBackground(False)
         popup.itemClicked.connect(lambda item: self._accept_math_suggestion())
-        # See-through panel so it floats over the page like a code completer.
-        popup.setStyleSheet(
-            """
-            QListWidget {
-                background-color: rgba(38, 38, 36, 0.92);
-                border: 1px solid rgba(201, 100, 66, 0.55);
-                border-radius: 9px;
-                color: #e8e5dc;
-                padding: 3px;
+
+        glass = GlassPopup()
+        glass.set_content(popup)
+        self._math_suggest_popup = popup
+        self._math_suggest_glass = glass
+        return popup
+
+    def _style_math_suggest_popup(self, popup: QListWidget) -> None:
+        """Transparent rows over the frosted glass — only the selection/hover
+        get a fill, so the blurred backdrop reads through in both themes."""
+        if self._dark:
+            text, hover = "#f0ede4", "rgba(255, 255, 255, 0.10)"
+        else:
+            text, hover = "#3d3929", "rgba(120, 110, 95, 0.14)"
+        popup.setStyleSheet(f"""
+            QListWidget {{
+                background: transparent;
+                border: none;
                 outline: none;
-            }
-            QListWidget::item {
-                padding: 3px 9px;
-                border-radius: 6px;
-            }
-            QListWidget::item:selected {
+                color: {text};
+            }}
+            QListWidget::item {{
+                padding: 5px 12px;
+                border-radius: 7px;
+                margin: 1px 2px;
+            }}
+            QListWidget::item:hover {{
+                background-color: {hover};
+            }}
+            QListWidget::item:selected {{
                 background-color: rgba(201, 100, 66, 0.92);
                 color: #fffaf6;
-            }
-            """
-        )
-        self._math_suggest_popup = popup
-        return popup
+            }}
+        """)
+        if self._math_suggest_glass is not None:
+            self._math_suggest_glass.set_theme(self._dark)
 
     def _show_math_suggestions(self, items: list[tuple[str, str]]) -> None:
         pos = self._math_edit_pos
@@ -991,16 +1005,33 @@ class TextBoxItem(QGraphicsTextItem):
         view = scene_obj.views()[0]
         screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(QPointF(x, y))))
 
-        row_h = 26
-        popup.setFixedWidth(180)
-        popup.setFixedHeight(popup.count() * row_h + 8)
-        popup.move(screen_pos.x(), screen_pos.y() + 4)
-        if not popup.isVisible():
-            popup.show()
+        self._style_math_suggest_popup(popup)
+        glass = self._math_suggest_glass
+        assert glass is not None
+        row_h = popup.sizeHintForRow(0)
+        if row_h <= 0:
+            row_h = 28
+        # Size the list to fit every row (+2px item margin) so no scrollbar
+        # ever appears, then grow the glass by its frosted margin.
+        m = GlassPopup.MARGIN
+        popup.setFixedSize(190, popup.count() * (row_h + 2) + 4)
+        glass.setFixedSize(popup.width() + 2 * m, popup.height() + 2 * m)
+        glass.move(screen_pos.x() - m, screen_pos.y() + 4)
+
+        self._refresh_glass_backdrop(view, glass)
+        if not glass.isVisible():
+            glass.show()
+
+    def _refresh_glass_backdrop(self, view, glass: GlassPopup) -> None:
+        """Snapshot the canvas region behind the glass, blur it, hand it over."""
+        viewport = view.viewport()
+        top_left = viewport.mapFromGlobal(QPoint(glass.x(), glass.y()))
+        snapshot = viewport.grab(QRect(top_left, glass.size()))
+        glass.set_backdrop(blur_pixmap(snapshot, radius=22.0))
 
     def _hide_math_suggestions(self) -> None:
-        if self._math_suggest_popup is not None:
-            self._math_suggest_popup.hide()
+        if self._math_suggest_glass is not None:
+            self._math_suggest_glass.hide()
 
     def _accept_math_suggestion(self) -> None:
         editor = self._math_editor
