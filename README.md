@@ -1,157 +1,162 @@
-# penultimate
+# Penultimate
 
-## Overview
-penultimate is a lightweight PyQt6 desktop app for freehand ink notes on an infinite or fixed-size page canvas. It currently focuses on fast inking, simple page management, and local `.note` file persistence.
+A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
+built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
+native interactive equation editor, and fully local `.note` files — no account,
+no cloud, no telemetry.
 
-## Current Features
-- Pen, highlighter, eraser, lasso select, and text box tools.
-- Drawn toolbar icons for Pen/Highlighter/Eraser (replacing emoji-style labels).
-- Pen stroke styles: solid, dashed, dotted (saved in notebook files).
-- Select styles: lasso, rectangle, ellipse.
-- Rich text boxes with per-character formatting:
-  - bold, italic, underline
-  - text color
-  - text size
-  - minimal LaTeX insertion helper
-- Notebook hierarchy: sections with nested pages.
-- Sidebar section/page rename (inline edit) and drag/drop move:
-  - sections reorder at top level
-  - pages reorder inside a section or move across sections
-- Background styles: dot grid, lines, squares, music lines, blank, and custom image.
-- Zoom and pan:
-  - Ctrl+wheel zoom
-  - touchscreen pinch zoom gesture
-  - native trackpad zoom gesture (when supported by platform/Qt)
-  - middle mouse or Space+drag pan
-- Top-right settings hamburger with autosave interval options.
-- Theme mode options in settings: Light, Dark, Auto (Auto follows system/app palette brightness).
-  - Default-ink strokes (drawn with the default pen colour) automatically follow the theme — black in light mode, white in dark mode — so saved notes stay legible when the theme changes. Explicitly coloured strokes keep their colour.
-- Daily notes: an optional planning page (Priorities / Schedule / To-do / Notes) that opens on launch (toggle in settings, or `Ctrl+D`). Daily pages are stored in a hidden section, so they never clutter the sidebar.
-- Select tool transform overlay supports moving selected strokes/text, resizing from edge/corner handles, and rotating via a rotate handle.
-- Open/save `.note` notebooks.
-- Periodic autosave (default 30 seconds, configurable or off).
-- Shift-assisted shape cleanup for pen strokes on release (line, rectangle, ellipse).
-- Image and PDF insertion onto pages (movable/selectable; stored inside `.note`).
-- Rounded dropdown menus and combo popups with smooth, genuinely transparent corners (no faint square outline), via translucent compositing.
+> Status: actively developed (v0.2.0). Built and tested on Linux (X11 / XWayland).
 
-## Tech Stack
-- Python 3.12+
-- PyQt6
-- Built-in dataclass-based model layer (`Notebook`, `Section`, `Page`, `Stroke`)
-- Zip + JSON file storage for notebook documents
+---
 
-## Project Structure
-- `src/main.py` — app entry point.
-- `src/ui/` — window, toolbar, sidebar widgets.
-- `src/core/` — canvas scene/view, tools, stroke rendering, `rounded_menu.py` (square-free rounded menus).
-- `src/model/` — notebook/section/page/stroke data models and serialization.
-- `src/io/file_io.py` — `.note` read/write and autosave path helpers.
+## Highlights
 
-## Data Model and File Format (.note)
-- `.note` is a zip bundle.
-- Main manifest: `notebook.json`.
-- Current serialized model:
-  - Notebook: `version`, metadata, `sections`.
-  - Section: `uid`, `title`, timestamps, `pages`.
-- Page: layout, background, optional background image path, strokes, text boxes, media items.
-- TextBox: position/size/rotation, HTML rich text content, timestamps.
-- Stroke: `uid`, style (`color`, `base_width`, `tool`, `line_style`), optional `shape`, sampled `points`.
-- MediaItem: `uid`, `kind` (`image`/`pdf`), position/size/rotation, optional `source_path`, bundled `asset_path`, and `page_index` for PDFs.
-- Stroke points are stored as tuples: `(x, y, pressure, timestamp)`.
-- Format version is now `3`.
-- Backward compatibility:
-  - Legacy v1 notebooks with top-level `pages` are auto-migrated on load.
-  - Migrated pages are placed into a default `Section 1`.
-- Missing optional fields (for example `shape`, `line_style`, text box `rotation`) are defaulted safely on load.
-- Media assets are stored under `assets/` inside the `.note` zip and linked from page `media_items`.
+- **Smooth freehand inking** — pressure-aware pen, highlighter, and eraser with
+  adaptive curve smoothing and shape cleanup (snap a rough stroke to a clean
+  line / rectangle / ellipse on release).
+- **Native interactive equations** — a built-in MathQuill/OneNote-style editor.
+  Type `\` anywhere in a text box to start an equation, then build it with
+  `\command` autocomplete and a frosted-glass suggestion popup
+  (fractions, roots, sub/superscripts, sums/integrals/products, matrices,
+  accents/vectors, Greek, blackboard-bold sets, and more). Equations are vector
+  drawn, so they stay crisp at any zoom and re-open for editing on double-click.
+- **Graph plotter** — plot functions, polar and parametric curves, and 3D
+  surfaces from the settings panel, then drop the result onto the page.
+- **Markdown-style autoformatting** in text boxes, plus `[[wiki-links]]` between
+  pages and `#tags`.
+- **Daily notes** — an optional planning page (Priorities / Schedule / To-do /
+  Notes) that can open on launch (`Ctrl+D`), stored in a hidden section so it
+  never clutters the sidebar.
+- **Notebook hierarchy** — sections containing pages, with inline rename and
+  drag-and-drop reordering / moving across sections.
+- **Rich text boxes** — per-character bold / italic / underline, colour, and
+  size; spell-checking.
+- **Images & PDFs** — drop image files or multi-page PDFs onto a page; move,
+  scale, and rotate them; extract/copy selectable PDF text.
+- **Backgrounds** — dot grid, lines, squares, music staves, blank, or a custom
+  image.
+- **Theme aware** — Light, Dark, or Auto (follows the system palette). Default
+  ink follows the theme so saved notes stay legible.
+- **Fluid navigation** — Ctrl+wheel and pinch/trackpad zoom, space-drag / middle
+  -mouse pan, and globally eased smooth scrolling.
+- **Rebindable keyboard shortcuts** and periodic autosave.
 
-## Sidebar Behavior
-- Sections are top-level tree items.
-- Pages are child items under each section.
-- Selecting a page loads it into the canvas.
-- Selecting a section (without selecting a page) clears the active canvas page.
-- `+ Section` adds a new section.
-- `+ Page` adds a page to the selected section (or the selected page's parent section; falls back to the first section).
-- Double-click or use edit key to rename sections/pages inline.
-- Drag/drop supports section reordering and page moves across sections.
+---
 
-## Running the App
-1. Create/activate a Python virtual environment.
-2. Install project dependencies (`PyQt6`) from `pyproject.toml`.
-3. Run via either:
-   - `python -m src.main`
-   - installed script entrypoint: `penultimate`
+## Installation
 
-## Autosave
-- Autosave default is every 30 seconds.
-- Interval can be changed from the toolbar hamburger settings menu: Off, 15s, 30s, 60s, 120s.
-- Location: `~/.local/share/penultimate/autosave/`.
-- Files are keyed by notebook UID and saved as `.note`.
-- Autosave errors are printed to stdout.
+Penultimate targets **Python 3.12+**.
 
-## Text Boxes and Minimal LaTeX
-- Select the **Text** tool and click on the canvas to insert a text box.
-- Use toolbar controls to apply bold/italic/underline, text color, and text size.
-- Use the LaTeX field (`fx`) to insert minimal converted symbols into the active text box.
-- Supported examples include Greek tokens like `\alpha`, `\beta`, `\gamma`, and simple superscript/subscript patterns like `^2`, `_2`, `^{10}`, `_{10}`.
+```bash
+# 1. Clone
+git clone https://github.com/Mischou01/penultimate.git
+cd penultimate
 
-## Inserting Images and PDFs
-- Use the toolbar **Img** button to insert an image file (`.png`, `.jpg`, `.jpeg`, `.bmp`, `.gif`, `.webp`).
-- Use the toolbar **PDF** button to insert a PDF.
-  - You can insert all pages as a linked vertical stack, or just the first page.
-  - Multi-page insertion keeps pages grouped by source for quick navigation/cleanup.
-- Right-click a PDF card for actions:
-  - `Go to PDF Page...` (jumps selection to that page card)
-  - `Copy Page Text` (extract/copy selectable text from the current PDF page)
-  - `Open Text Selector` (opens a readable text panel with copy support)
-  - `Delete This PDF Page` / `Delete Entire PDF`
-- Inserted media lands near the current viewport center and can be selected/moved/scaled/rotated with the existing selection overlay.
-- Saving writes media into the `.note` bundle under `assets/`, so notes are portable across machines.
+# 2. Create and activate a virtual environment
+python -m venv .venv
+source .venv/bin/activate
 
-## Shape Recognition Tuning
-- Recognition logic lives in `src/core/tools.py` inside `PenTool._recognize_shape`.
-- For circles/squares, tune these values first:
-  - `circle_radius_error` threshold (radius consistency)
-  - `circle_error` threshold (fit-to-circle quality)
-  - `square_corner_ratio` threshold (how corner-heavy a stroke is)
-  - `square_edge_ratio` / `edge_ratio` checks (edge-likeness)
-- Workflow for tuning:
-  1. Draw a few circles and squares in-app with recognition set to **Auto**.
-  2. Adjust one threshold at a time in `PenTool._recognize_shape`.
-  3. Re-run `python -m unittest tests.test_shape_recognition -v`.
-  4. Keep the tests green while improving your real-world feel.
+# 3. Install the app and its dependencies
+pip install -e .
+```
 
-## Known Limitations
-- LaTeX support is intentionally minimal and does not render full math layout.
-- Rich text editing currently targets active/selected text boxes only.
-- Custom background images are loaded from local file paths; missing files are ignored gracefully.
-- Selection transforms are practical but not mathematically exact for all mixed multi-select combinations; text resize is width-driven and preserves readable minimum width.
-- PDF rendering currently uses page previews per inserted card (good quality but not a live embedded PDF viewer).
+This pulls in the runtime dependencies declared in `pyproject.toml`:
+`PyQt6`, `pypdfium2` (PDF rendering), `matplotlib` + `numpy` (graph plotter),
+and `sympy` (equation/math support).
 
-## Current Gaps
-- No audio objects yet.
-- No OCR, search indexing, tags, or rich page templates.
-- No cloud sync, collaboration, account model, or conflict handling.
-- Undo/redo is currently simple item-level, not full command history.
-- No explicit recovery UI for autosave snapshots.
+### Linux display notes
 
+Penultimate runs on the **xcb** (X11 / XWayland) platform plugin, which gives
+the most reliable stylus and tablet behaviour. If you are on Wayland and run
+into input quirks, launch with:
 
-### Phase 1 — Core Ink Stability
-- Tune shape recognition thresholds and add basic tests. (In progress; thresholds/tests now present, still tunable)
-- Improve undo/redo consistency across all editing operations. (In progress)
-- Add visible autosave/recovery feedback. (Pending)
+```bash
+QT_QPA_PLATFORM=xcb penultimate
+```
 
-### Phase 2 — Content Types
-- Improve text box transform precision and richer formatting workflows.
-- Add image insertion and transform controls. (Initial support shipped: image/PDF insert + transform)
-- Expand page/background/template options.
+---
 
-### Phase 3 — Productivity Features
-- Search across notebook content.
-- Better organization (page ordering, richer metadata).
-- Export/interop improvements (PDF/image quality, compatibility).
+## Running
 
-### Phase 4 — Sync and Collaboration
-- Optional cloud sync backend.
-- Multi-device state + conflict resolution.
-- Shared notebooks and real-time collaboration.
+After installation, start the app with either:
+
+```bash
+penultimate          # installed console script
+# or
+python -m src.main   # straight from a source checkout
+```
+
+A second console script, `penultimate-convert`, is available for command-line
+notebook conversion.
+
+---
+
+## Usage at a glance
+
+| Action | How |
+| --- | --- |
+| Switch tools | Toolbar (Pen / Highlighter / Eraser / Select / Text / Image / PDF) |
+| Start an equation | Select the **Text** tool, click to place a box, type `\` |
+| Accept a `\command` | `Tab` / `Enter` (navigate the popup with `↑` / `↓`, dismiss with `Esc`) |
+| Move between equation slots | `Tab` / `Shift+Tab`; arrow keys step in/out |
+| Open daily notes | `Ctrl+D` |
+| Zoom | `Ctrl` + scroll wheel, or pinch / trackpad gesture |
+| Pan | Middle-mouse drag, or hold `Space` and drag |
+| Settings | Top-right hamburger (theme, autosave, equation popup, plotter, shortcuts) |
+
+Keyboard shortcuts are rebindable from **Settings → Shortcuts**.
+
+---
+
+## File format (`.note`)
+
+A `.note` file is a zip bundle containing a `notebook.json` manifest plus any
+embedded media under `assets/`. The model is a straightforward dataclass tree:
+
+- **Notebook** → `version`, metadata, `sections`
+- **Section** → `uid`, `title`, timestamps, `pages`
+- **Page** → layout, background, strokes, text boxes, media items
+- **Stroke** → style (`color`, `base_width`, `tool`, `line_style`), optional
+  recognised `shape`, and sampled `(x, y, pressure, timestamp)` points
+- **TextBox** → position / size / rotation and HTML rich-text content (with any
+  embedded equation models)
+- **MediaItem** → `image` or `pdf`, geometry, and the bundled asset path
+
+Older notebooks are migrated automatically on load; missing optional fields are
+defaulted safely. Autosaves are written to
+`~/.local/share/penultimate/autosave/`.
+
+---
+
+## Project structure
+
+```
+src/
+  main.py            App entry point
+  cli_convert.py     Command-line notebook converter
+  ui/                Main window, toolbar, sidebar, settings popup
+  core/              Canvas scene/view, tools, stroke rendering,
+                     equation editor (math_*.py), glass_popup.py,
+                     rounded menus, shortcuts, smooth scroll
+  model/             Notebook / Section / Page / Stroke data models
+  io/                .note read/write and autosave helpers
+```
+
+---
+
+## Roadmap
+
+- **Ink & editing** — fuller undo/redo command history; visible autosave /
+  recovery feedback.
+- **Equations** — cases / piecewise constructs; insertion entry from the
+  toolbar.
+- **Productivity** — search across notebook content; richer page metadata and
+  templates; export / interop improvements.
+- **Sync** — optional cloud backend and multi-device state (longer term).
+
+---
+
+## License
+
+No license has been chosen yet — until one is added, all rights are reserved by
+the author.

@@ -10,8 +10,18 @@ dist/
 venv/
 
 # Editor / IDE
+.idea
 .idea/
+.vscode
 .vscode/
+
+# Tests & local fixtures (kept on disk, not published)
+/tests/
+/test.pdf
+/plan.md
+
+# Logs
+*.log
 
 # Local scratch & experiments (kept out of the repo)
 /patch_*.py
@@ -19,6 +29,14 @@ venv/
 /test_html*.py
 /test_text_box.py
 /test_table_html.py
+/bench_stroke.py
+/check_stroke_holes.py
+/repro_*.py
+/repro_*.png
+
+# Tooling / editor / AI assistants
+/.claude/
+/.mcp.json
 
 # User shell dotfiles that live in the working directory
 /.bashrc

@@ -1,3 +1,0 @@
-[console_scripts]
-penultimate = src.main:main
-penultimate-convert = src.cli_convert:main
