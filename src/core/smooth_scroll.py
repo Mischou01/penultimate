@@ -38,6 +38,14 @@ class SmoothScroller(QObject):
             Qt.Orientation.Vertical: False,
             Qt.Orientation.Horizontal: False,
         }
+        # The scrollbar value we last wrote ourselves. If the bar has moved to
+        # anything else between ticks, some other source scrolled it (item-view
+        # auto-scroll on click/drag, ensureVisible, a Wayland resize nudge) and
+        # the easing must yield instead of yanking the view back to its target.
+        self._expected = {
+            Qt.Orientation.Vertical: None,
+            Qt.Orientation.Horizontal: None,
+        }
         self._timer = QTimer(self)
         self._timer.setInterval(self._INTERVAL_MS)
         self._timer.timeout.connect(self._step)
@@ -49,6 +57,19 @@ class SmoothScroller(QObject):
         if orient == Qt.Orientation.Vertical:
             return self._area.verticalScrollBar()
         return self._area.horizontalScrollBar()
+
+    def cancel(self) -> None:
+        """Abort any in-flight eased scroll.
+
+        A direct scrollbar move (drag/touch/trackpad pan, zoom anchoring) must
+        win immediately; without this the easing timer keeps stepping toward its
+        stale target on the next tick and yanks the view back.
+        """
+        self._active[Qt.Orientation.Vertical] = False
+        self._active[Qt.Orientation.Horizontal] = False
+        self._expected[Qt.Orientation.Vertical] = None
+        self._expected[Qt.Orientation.Horizontal] = None
+        self._timer.stop()
 
     def eventFilter(self, obj, event):  # noqa: N802 (Qt signature)
         if (
@@ -85,6 +106,7 @@ class SmoothScroller(QObject):
 
         if not self._active[orient]:
             self._target[orient] = float(bar.value())
+            self._expected[orient] = bar.value()
         self._target[orient] -= delta / 120.0 * self._px_per_notch
         self._target[orient] = max(
             bar.minimum(), min(bar.maximum(), self._target[orient])
@@ -102,18 +124,26 @@ class SmoothScroller(QObject):
             if bar is None:
                 self._active[orient] = False
                 continue
+            # Another scroll source moved the bar since our last write — yield.
+            expected = self._expected[orient]
+            if expected is not None and bar.value() != expected:
+                self._active[orient] = False
+                self._expected[orient] = None
+                continue
             target = max(bar.minimum(), min(bar.maximum(), self._target[orient]))
             self._target[orient] = target
             current = bar.value()
             diff = target - current
             if abs(diff) <= 1.0:
                 bar.setValue(round(target))
+                self._expected[orient] = bar.value()
                 self._active[orient] = False
                 continue
             stepv = diff * self._smoothing
             if abs(stepv) < 1.0:
                 stepv = 1.0 if stepv > 0 else -1.0
             bar.setValue(round(current + stepv))
+            self._expected[orient] = bar.value()
 
         if not (
             self._active[Qt.Orientation.Vertical]

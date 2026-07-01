@@ -25,7 +25,7 @@ def _cdebug(msg: str) -> None:
     if _CURSOR_DEBUG:
         print(f"[cursor] {msg}", flush=True)
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QCursor,
     QInputDevice,
@@ -72,7 +72,12 @@ class CanvasView(QGraphicsView):
             QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
         )
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        # Resize anchor stays on the view *centre*, not under the mouse. On
+        # Wayland the window can get nudged by a pixel mid-interaction (toolbar
+        # size-hint / compositor resize fight); AnchorUnderMouse would re-anchor
+        # the scene to the moving cursor on each of those, yanking content around
+        # and rubber-banding pans/zooms. Centre anchoring keeps it stable.
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
@@ -80,6 +85,7 @@ class CanvasView(QGraphicsView):
         self._is_drawing = False
         self._is_panning = False
         self._last_pan_pos = QPointF()
+        self._pan_residual = QPointF()
         self._zoom_factor = 1.0
         self._space_held = False
         self._dragging_ruler_center = False
@@ -112,6 +118,21 @@ class CanvasView(QGraphicsView):
         self._last_tablet_activity_ts = 0.0
         self._last_cursor_view_pos: QPoint | None = None
         self._override_active = False
+        self._last_override_cursor: QCursor | Qt.CursorShape | None = None
+
+        # On native Wayland the compositor owns the stylus cursor and Qt can
+        # neither restyle nor hide it (verified: even a blank QCursor leaves the
+        # OS tablet dot on screen), so the override cursor can't show a per-tool
+        # pen cursor. Instead we paint the tool glyph ourselves in drawForeground
+        # at the pen's hover position; the unavoidable OS dot then sits at its
+        # centre like a brush reticle. On xcb the override cursor works, so this
+        # is skipped there to avoid doubling the (real, working) hardware cursor.
+        from PyQt6.QtWidgets import QApplication as _QApp
+
+        _app = _QApp.instance()
+        self._pen_ring_enabled = _app is not None and _app.platformName() != "xcb"
+        self._pen_ring_pos: QPointF | None = None
+        self._pen_ring_visible = False
 
         if _CURSOR_DEBUG:
             from PyQt6.QtWidgets import QApplication
@@ -201,12 +222,25 @@ class CanvasView(QGraphicsView):
         # cursor shows for the pen regardless. Restored in _clear_override_cursor.
         from PyQt6.QtWidgets import QApplication
 
+        # get_cursor() returns a cached instance and CursorShape values are enum
+        # singletons, so identity is stable while the tool/width/colour are
+        # unchanged — skip the churn of re-pushing the same cursor every hover.
+        if self._override_active and cursor is self._last_override_cursor:
+            return
         qcursor = cursor if isinstance(cursor, QCursor) else QCursor(cursor)
         if self._override_active:
-            QApplication.changeOverrideCursor(qcursor)
+            # changeOverrideCursor edits the override-stack top in place, but Qt's
+            # Wayland backend does not re-send that to the stylus cursor surface,
+            # so the pen cursor sticks on whatever was first set (it never updates
+            # after a toolbar tool switch). A restore+set pops and re-pushes,
+            # forcing the compositor to adopt the new cursor; on xcb this is
+            # equivalent to changeOverrideCursor.
+            QApplication.restoreOverrideCursor()
+            QApplication.setOverrideCursor(qcursor)
         else:
             QApplication.setOverrideCursor(qcursor)
             self._override_active = True
+        self._last_override_cursor = cursor
 
     def _clear_override_cursor(self) -> None:
         if not self._override_active:
@@ -215,6 +249,7 @@ class CanvasView(QGraphicsView):
 
         QApplication.restoreOverrideCursor()
         self._override_active = False
+        self._last_override_cursor = None
 
     def _apply_tool_cursor(self, view_pos: QPoint | None = None) -> None:
         if self._is_panning or self._space_held:
@@ -257,6 +292,61 @@ class CanvasView(QGraphicsView):
             self.viewport().unsetCursor()
             self._clear_override_cursor()
 
+    # ── Painted pen cursor (Wayland: compositor won't let us set/hide it) ────
+
+    _PEN_RING_HALF = 26  # dirty-rect half-size around the glyph (logical px)
+
+    def _pen_ring_dirty_rect(self) -> QRect | None:
+        pos = self._pen_ring_pos
+        if pos is None:
+            return None
+        h = self._PEN_RING_HALF
+        return QRect(int(pos.x()) - h, int(pos.y()) - h, 2 * h, 2 * h)
+
+    def _pen_ring_visible_at(self, scene_pos: QPointF) -> bool:
+        return (
+            self._scene.is_inside_page_bounds(scene_pos)
+            and not self._space_held
+            and not self._is_panning
+            and not self._hovering_ruler_handle
+            and not self._hovering_ruler_rotation_handle
+        )
+
+    def _set_pen_ring(self, view_pos: QPointF | None, visible: bool) -> None:
+        """Move/show/hide the painted pen glyph, repainting only its footprint."""
+        if not self._pen_ring_enabled:
+            return
+        old = self._pen_ring_dirty_rect() if self._pen_ring_visible else None
+        self._pen_ring_pos = view_pos
+        self._pen_ring_visible = bool(visible and view_pos is not None)
+        new = self._pen_ring_dirty_rect() if self._pen_ring_visible else None
+        vp = self.viewport()
+        if old is not None:
+            vp.update(old)
+        if new is not None and new != old:
+            vp.update(new)
+
+    def drawForeground(self, painter: QPainter, rect) -> None:
+        super().drawForeground(painter, rect)
+        if not (self._pen_ring_enabled and self._pen_ring_visible):
+            return
+        pos = self._pen_ring_pos
+        if pos is None:
+            return
+        cursor = self._tool.get_cursor()
+        if not isinstance(cursor, QCursor):
+            return
+        pm = cursor.pixmap()
+        if pm.isNull():
+            return
+        hot = cursor.hotSpot()
+        # resetTransform: draw the glyph in viewport pixels at the pen position,
+        # a fixed size regardless of zoom (matching how OS cursors behave).
+        painter.save()
+        painter.resetTransform()
+        painter.drawPixmap(QPointF(pos.x() - hot.x(), pos.y() - hot.y()), pm)
+        painter.restore()
+
     def set_tool(self, tool: CanvasTool) -> None:
         if not isinstance(tool, TextTool):
             self._scene.finalize_active_text_item(clear_selection=True)
@@ -287,10 +377,21 @@ class CanvasView(QGraphicsView):
         return (dx * dx + dy * dy) ** 0.5
 
     def _pan_by_view_delta(self, delta: QPointF) -> None:
+        # A direct scroll must override any eased wheel scroll still settling,
+        # or the SmoothScroller timer fights this and snaps the view back.
+        self._smooth_scroller.cancel()
+        # Scrollbars are integer-valued; accumulate the truncated sub-pixel part
+        # so slow drags (<1px per event) still move instead of registering zero.
+        self._pan_residual += delta
+        dx = int(self._pan_residual.x())
+        dy = int(self._pan_residual.y())
+        if dx == 0 and dy == 0:
+            return
+        self._pan_residual -= QPointF(dx, dy)
         h_scroll = cast(QScrollBar, self.horizontalScrollBar())
         v_scroll = cast(QScrollBar, self.verticalScrollBar())
-        h_scroll.setValue(h_scroll.value() - int(delta.x()))
-        v_scroll.setValue(v_scroll.value() - int(delta.y()))
+        h_scroll.setValue(h_scroll.value() - dx)
+        v_scroll.setValue(v_scroll.value() - dy)
 
     def _mark_tablet_activity(self, stroke_active: bool | None = None) -> None:
         self._last_tablet_activity_ts = time.monotonic()
@@ -516,6 +617,7 @@ class CanvasView(QGraphicsView):
         _cdebug(f"tabletEvent: {etype.name} drawing={self._is_drawing}")
         if etype == QEvent.Type.TabletPress:
             self._apply_tool_cursor(view_pos)
+            self._set_pen_ring(a0.position(), False)  # hidden while drawing
             self._mark_tablet_activity(stroke_active=True)
             self._is_drawing = True
             self._tool.on_press(pos, pressure, a0.modifiers())
@@ -528,6 +630,7 @@ class CanvasView(QGraphicsView):
                 self._mark_tablet_activity(stroke_active=False)
                 self._update_ruler_handle_hover(pos)
                 self._apply_tool_cursor(view_pos)
+                self._set_pen_ring(a0.position(), self._pen_ring_visible_at(pos))
             a0.accept()
         elif etype == QEvent.Type.TabletRelease:
             if self._is_drawing:
@@ -535,6 +638,7 @@ class CanvasView(QGraphicsView):
                 self._is_drawing = False
             self._mark_tablet_activity(stroke_active=False)
             self._apply_tool_cursor(view_pos)
+            self._set_pen_ring(a0.position(), self._pen_ring_visible_at(pos))
             a0.accept()
         else:
             super().tabletEvent(a0)
@@ -557,6 +661,9 @@ class CanvasView(QGraphicsView):
         if self._space_held or event.button() == Qt.MouseButton.MiddleButton:
             self._is_panning = True
             self._last_pan_pos = event.position()
+            self._pan_residual = QPointF()
+            self._smooth_scroller.cancel()
+            self._set_pen_ring(None, False)
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             self._scene.set_ruler_handle_state(hovered=False, active=False)
             self._scene.set_ruler_rotation_handle_state(hovered=False, active=False)
@@ -775,6 +882,10 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
+        # A genuine mouse hover reached here (synthesized-from-pen moves were
+        # suppressed above): the mouse has its own working cursor, so drop the
+        # painted pen glyph to avoid showing both.
+        self._set_pen_ring(None, False)
         self._update_ruler_handle_hover(self.mapToScene(event.position().toPoint()))
         self._apply_tool_cursor(event.position().toPoint())
 
@@ -836,8 +947,20 @@ class CanvasView(QGraphicsView):
                 return
             self._zoom_by_stops(delta > 0)
             event.accept()
-        else:
-            super().wheelEvent(event)
+            return
+
+        # High-resolution trackpad scroll carries an exact pixelDelta. Pan by it
+        # directly (same path as touch panning). QGraphicsView's default wheel
+        # handling ignores pixelDelta and scrolls by the coarse angleDelta —
+        # several lines per event — which at the trackpad's high event rate reads
+        # as chunky jumping/tearing.
+        pixel = event.pixelDelta()
+        if not pixel.isNull():
+            self._pan_by_view_delta(QPointF(pixel))
+            event.accept()
+            return
+
+        super().wheelEvent(event)
 
     def _cursor_anchor_view_pos(self) -> QPointF:
         return QPointF(self.viewport().mapFromGlobal(QCursor.pos()))
@@ -887,6 +1010,7 @@ class CanvasView(QGraphicsView):
             self._clear_tablet_activity_state()
             self._reset_touch_state()
             self._clear_override_cursor()
+            self._set_pen_ring(None, False)
 
         touch_types = {
             QEvent.Type.TouchBegin,
@@ -974,6 +1098,13 @@ class CanvasView(QGraphicsView):
                     self._apply_tool_cursor()
                 event.accept()
                 return True
+            # Two-finger panning is delivered as high-resolution wheel events
+            # (handled in wheelEvent). The same motion ALSO emits Pan/Rotate
+            # native gestures; if they reach QGraphicsView they trigger a second,
+            # competing scroll that fights the wheel pan and makes it tear/jump.
+            # Swallow every non-zoom native gesture so the wheel is the sole pan.
+            event.accept()
+            return True
         return super().event(event)
 
     def _apply_zoom_factor(
@@ -1108,6 +1239,7 @@ class CanvasView(QGraphicsView):
 
     def leaveEvent(self, event) -> None:
         self._clear_override_cursor()
+        self._set_pen_ring(None, False)
         self._scene.set_ruler_handle_state(hovered=False)
         self._scene.set_ruler_rotation_handle_state(hovered=False)
         self._hovering_ruler_handle = False
