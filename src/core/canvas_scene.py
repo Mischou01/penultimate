@@ -45,6 +45,7 @@ from ..model.page import (
 )
 from ..model.stroke import Stroke
 from ..model.text_box import TextBox
+from . import pdf_render
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
@@ -110,6 +111,7 @@ class CanvasScene(QGraphicsScene):
     remove_last_sheet_requested = pyqtSignal()
     delete_current_page_requested = pyqtSignal()
     text_format_changed = pyqtSignal(bool, bool, bool)
+    text_color_state_changed = pyqtSignal(str)  # caret/selection ink for toolbar
     navigation_requested = pyqtSignal(str, str)  # "page"|"tag", target_name
     content_changed = pyqtSignal()  # text edited/formatted — for save-status
 
@@ -603,6 +605,16 @@ class CanvasScene(QGraphicsScene):
         clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
         return clipped_start, clipped_end
 
+    def prepare_media_for_export(self) -> None:
+        """Force synchronous, high-res media renders before scene.render().
+
+        PDF cards normally rasterise lazily and async — an export would
+        otherwise embed loading placeholders (or screen-res cached pixmaps).
+        """
+        for item in self.items():
+            if isinstance(item, MediaGraphicsItem):
+                item.ensure_export_render()
+
     def clear_active_page(self) -> None:
         """Reset scene state when no page is selected."""
         self.sync_text_items_to_model()
@@ -728,6 +740,7 @@ class CanvasScene(QGraphicsScene):
         if not targets:
             return
         self.delete_selected_items(targets)
+        pdf_render.drop_document(targets[0]._pdf_cache_key())
 
     def select_pdf_group_page_item(
         self, media_item: MediaItem, page_number_one_based: int
@@ -1002,6 +1015,8 @@ class CanvasScene(QGraphicsScene):
         item.sync_to_model()
         item.end_editing()
         item.clearFocus()
+        # No caret anymore — snap the toolbar swatch back to the default ink.
+        self.notify_text_color(self._theme_colors["text_default"])
 
         if self._is_text_item_empty(item):
             self._remove_text_item(item)
@@ -1126,6 +1141,9 @@ class CanvasScene(QGraphicsScene):
 
     def notify_text_format(self, bold: bool, italic: bool, underline: bool) -> None:
         self.text_format_changed.emit(bold, italic, underline)
+
+    def notify_text_color(self, color: str) -> None:
+        self.text_color_state_changed.emit(color)
 
     def request_navigation(self, nav_type: str, target: str) -> None:
         """Route a navigation request (from a link/tag click) to the main window."""

@@ -1,20 +1,28 @@
-"""Modern settings popup used by the top toolbar settings button."""
+"""Settings popup used by the top toolbar settings button.
+
+Drawn as a piece of the toolbar island: the same frosted glass (a blurred
+snapshot of the window behind it), the same painted shadow, and the same
+sliding selection lozenge — each exclusive chip group parks a
+:class:`SlidingPill` behind its checked chip, so QSS keeps every checked
+background transparent and the pill provides the state.
+"""
 
 from __future__ import annotations
 
 from PyQt6.QtCore import (
     QEasingCurve,
     QPoint,
-    QPropertyAnimation,
+    QRect,
+    QRectF,
     QSignalBlocker,
     Qt,
+    QVariantAnimation,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QFrame,
-    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -25,8 +33,30 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.glass_menu import RevealEffect, capture_backdrop
+from ..core.glass_popup import css_color as _css
+from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.island import paint_shadow
+from ..core.sliding_pill import SlidingPill, hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.page import BackgroundStyle, PageLayout, RulerStyle
+
+
+def _rgba(hex_color: str, alpha: int) -> str:
+    color = QColor(hex_color)
+    color.setAlpha(alpha)
+    return _css(color)
+
+
+# Used until the host's first update_theme() supplies the live palette.
+_FALLBACK_DARK = {
+    "settings_bg": "#262624",
+    "text": "#e8e5dc",
+    "muted_text": "#9a978d",
+    "checked": "#3a302b",
+    "checked_border": "#d97757",
+    "checked_text": "#f0b79c",
+}
 
 
 class SettingsPopup(QFrame):
@@ -59,70 +89,26 @@ class SettingsPopup(QFrame):
     daily_pages_toggled = pyqtSignal(bool)
     daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
 
+    PAD = 11  # shadow slack around the glass card (see glass_menu.SHADOW_PAD)
+    RADIUS = 16.0
+    PILL_RADIUS = 8.0
+    REVEAL_MS = 170
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("settingsPopup")
         self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        # Both attributes must be set before the native window exists, and the
+        # compositor's popup shadow would trace the square window rect.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        
-        # Style the popup as a floating card
-        self.setStyleSheet("""
-            #settingsPopup {
-                background-color: transparent;
-            }
-            #settingsPopupPanel {
-                background-color: #262624;
-                border: 1px solid #3e3e38;
-                border-radius: 16px;
-            }
-            #settingsPopupContent {
-                background-color: transparent;
-            }
-            QLabel {
-                color: #e8e5dc;
-                font-family: 'Segoe UI', 'Inter', sans-serif;
-            }
-            QLabel#settingsTitle {
-                font-size: 18px;
-                font-weight: bold;
-                color: #e8e5dc;
-            }
-            QLabel[sectionTitle="true"] {
-                font-weight: 700;
-                font-size: 13px;
-                color: #d97757;
-                margin-top: 12px;
-                margin-bottom: 2px;
-                text-transform: uppercase;
-                letter-spacing: 0.5px;
-            }
-            QPushButton[chip="true"] {
-                background-color: #30302e;
-                border: 1px solid #52514a;
-                border-radius: 8px;
-                color: #e8e5dc;
-                padding: 6px 12px;
-                font-size: 13px;
-            }
-            QPushButton[chip="true"]:hover {
-                background-color: #383836;
-                border-color: #d97757;
-                color: #f3efe7;
-            }
-            QPushButton[chip="true"]:checked {
-                background-color: #3a302b;
-                border-color: #d97757;
-                color: #f0b79c;
-                font-weight: 600;
-            }
-            QScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-        """)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, True)
 
-        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
-        self._slide_anim = QPropertyAnimation(self, b"pos", self)
+        self._dark = True
+        self._tint = QColor(38, 38, 36, 208)
+        self._backdrop: QPixmap | None = None
+        self._backdrop_mean: QColor | None = None
+        self._pills: list[SlidingPill] = []
 
         self._autosave_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
@@ -136,27 +122,15 @@ class SettingsPopup(QFrame):
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
 
         self._build_ui()
+        self.update_theme(_FALLBACK_DARK, dark=True)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)  # Room for shadow
+        inset = self.PAD + 4
+        root.setContentsMargins(inset, inset, inset, inset)
         root.setSpacing(0)
 
-        self._panel = QFrame(self)
-        self._panel.setObjectName("settingsPopupPanel")
-        
-        shadow = QGraphicsDropShadowEffect(self._panel)
-        shadow.setBlurRadius(20)
-        shadow.setColor(QColor(0, 0, 0, 100))
-        shadow.setOffset(0, 4)
-        self._panel.setGraphicsEffect(shadow)
-        
-        panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(0, 0, 0, 0)
-        panel_layout.setSpacing(0)
-        root.addWidget(self._panel)
-
-        self._scroll_area = QScrollArea(self._panel)
+        self._scroll_area = QScrollArea(self)
         self._scroll_area.setWidgetResizable(True)
         self._scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll_area.setHorizontalScrollBarPolicy(
@@ -177,14 +151,15 @@ class SettingsPopup(QFrame):
             QScroller.ScrollerGestureType.LeftMouseButtonGesture,
         )
         attach_smooth_scrolling(self._scroll_area, px_per_notch=55.0, smoothing=0.25)
-        panel_layout.addWidget(self._scroll_area)
+        root.addWidget(self._scroll_area)
 
         content = QWidget(self)
         content.setObjectName("settingsPopupContent")
         self._scroll_area.setWidget(content)
+        self._content = content
 
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(14, 14, 14, 14)
+        content_layout.setContentsMargins(10, 10, 10, 10)
         content_layout.setSpacing(10)
 
         header_row = QHBoxLayout()
@@ -295,6 +270,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_render_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Rendering")
@@ -331,6 +307,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_view_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "View Update Mode")
@@ -355,6 +332,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_layout_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Page Layout")
@@ -384,6 +362,7 @@ class SettingsPopup(QFrame):
             grid.addWidget(button, idx // 3, idx % 3)
             self._layout_buttons[layout] = button
         root.addLayout(grid)
+        self._attach_pill(group)
 
     def _add_background_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Background")
@@ -414,6 +393,7 @@ class SettingsPopup(QFrame):
             self._background_buttons[style] = button
 
         root.addLayout(grid)
+        self._attach_pill(group)
 
     def _add_pen_style_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Pen Style")
@@ -482,6 +462,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_pen_stabilization_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Pen Stabilization")
@@ -507,6 +488,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_pressure_smoothing_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Pressure Smoothing")
@@ -532,6 +514,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_palm_rejection_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Palm Rejection")
@@ -567,6 +550,7 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._attach_pill(group)
 
     def _add_zoom_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Quick Zoom")
@@ -636,9 +620,62 @@ class SettingsPopup(QFrame):
         return button
 
     def _toggle_chip(self, text: str) -> QPushButton:
+        """A standalone on/off chip — checked state is styled in QSS, since a
+        sliding pill only makes sense between the chips of an exclusive group."""
         button = self._chip(text)
+        button.setProperty("toggleChip", True)
         button.setCheckable(True)
         return button
+
+    def _attach_pill(self, group: QButtonGroup) -> None:
+        """Park the island's sliding selection lozenge behind *group*'s
+        checked chip; QSS keeps checked chip backgrounds transparent."""
+
+        def checked_rect() -> QRect | None:
+            button = group.checkedButton()
+            return button.geometry() if button is not None else None
+
+        pill = SlidingPill(self._content, checked_rect, radius=self.PILL_RADIUS)
+        group.buttonToggled.connect(lambda _button, _checked: pill.sync())
+        self._pills.append(pill)
+
+    # ── glass material ───────────────────────────────────────────────
+    def _glass_area(self) -> QRect:
+        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+
+    def _refresh_backdrop(self) -> None:
+        self._backdrop = capture_backdrop(self, self._glass_area())
+        self._backdrop_mean = mean_color(self._backdrop)
+
+    def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self._refresh_backdrop()  # geometry is already final by now
+        # windowOpacity/pos animations don't work for popup windows on
+        # Wayland; the paint-level reveal (fade + settle) works everywhere.
+        effect = RevealEffect(self)
+        self.setGraphicsEffect(effect)
+        reveal = QVariantAnimation(self)
+        reveal.setDuration(self.REVEAL_MS)
+        reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
+        reveal.setStartValue(0.0)
+        reveal.setEndValue(1.0)
+        reveal.valueChanged.connect(effect.set_progress)
+        reveal.finished.connect(lambda: self.setGraphicsEffect(None))
+        reveal.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+        super().showEvent(a0)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        rect = QRectF(self._glass_area()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_shadow(painter, rect, self.RADIUS, self._dark)
+        paint_glass(
+            painter,
+            rect,
+            self.RADIUS,
+            self._backdrop,
+            tinted(self._tint, self._backdrop_mean),
+            self._dark,
+        )
+        painter.end()
 
     def _on_background_clicked(self, style: BackgroundStyle) -> None:
         if style == BackgroundStyle.CUSTOM:
@@ -648,8 +685,8 @@ class SettingsPopup(QFrame):
 
     def open_at(self, anchor_pos: QPoint) -> None:
         parent = self.parentWidget()
-        max_width = 380
-        max_height = 620
+        max_width = 380 + 2 * self.PAD
+        max_height = 620 + 2 * self.PAD
         if parent is not None:
             available_width = parent.frameGeometry().width() - 20
             available_height = parent.frameGeometry().height() - 20
@@ -663,8 +700,10 @@ class SettingsPopup(QFrame):
         height = min(self.sizeHint().height(), max_height)
         self.resize(width, height)
 
-        x = anchor_pos.x() - self.width()
-        y = anchor_pos.y() + 8
+        # The widget is PAD bigger than the card all round: anchor the card's
+        # edge, not the shadow slack's.
+        x = anchor_pos.x() - self.width() + self.PAD
+        y = anchor_pos.y() + 8 - self.PAD
 
         if parent is not None:
             bounds = parent.frameGeometry()
@@ -684,30 +723,11 @@ class SettingsPopup(QFrame):
             else:
                 y = max(min_y, min(y, max_y))
 
-        end_pos = QPoint(x, y)
-        start_pos = QPoint(x, y - 8 if y >= 8 else y)
-
-        self.move(start_pos)
+        self.move(QPoint(x, y))
         scrollbar = self._scroll_area.verticalScrollBar()
         if scrollbar is not None:
             scrollbar.setValue(0)
-        self.setWindowOpacity(0.0)
-        self.show()
-
-        self._fade_anim.stop()
-        self._fade_anim.setDuration(130)
-        self._fade_anim.setStartValue(0.0)
-        self._fade_anim.setEndValue(1.0)
-        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        self._slide_anim.stop()
-        self._slide_anim.setDuration(150)
-        self._slide_anim.setStartValue(start_pos)
-        self._slide_anim.setEndValue(end_pos)
-        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        self._fade_anim.start()
-        self._slide_anim.start()
+        self.show()  # showEvent grabs the backdrop and runs the reveal
 
     def set_autosave_interval(self, interval_ms: int) -> None:
         button = self._autosave_buttons.get(interval_ms)
@@ -839,22 +859,36 @@ class SettingsPopup(QFrame):
             del blocker
 
     def update_theme(self, palette: dict[str, str], dark: bool) -> None:
-        """Apply current theme colors to the popup's own styling."""
+        """Apply current theme colors to the glass and the chips."""
+        self._dark = dark
+        self._tint = QColor(palette["settings_bg"])
+        self._tint.setAlpha(208 if dark else 200)
+
+        # Chips are thinner pours of the same hover glass the menus use.
+        hover_fill, hover_edge = hover_colors(dark)
+        chip_fill = QColor(hover_fill)
+        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
+        chip_edge = QColor(hover_edge)
+        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
+
+        # Checked chips in exclusive groups wear the sliding pill instead.
+        pill_fill = QColor(palette["checked"])
+        pill_fill.setAlpha(165 if dark else 150)
+        pill_edge = QColor(255, 255, 255, 70 if dark else 130)
+        for pill in self._pills:
+            pill.set_colors(pill_fill, pill_edge)
+
+        scroll_handle = (
+            "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
+        )
         self.setStyleSheet(f"""
-            #settingsPopup {{
-                background-color: transparent;
-            }}
-            #settingsPopupPanel {{
-                background-color: {palette["settings_bg"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: 16px;
-            }}
-            #settingsPopupContent {{
+            #settingsPopup, #settingsPopupContent {{
                 background-color: transparent;
             }}
             QLabel {{
                 color: {palette["text"]};
                 font-family: 'Segoe UI', 'Inter', sans-serif;
+                background: transparent;
             }}
             QLabel#settingsTitle {{
                 font-size: 18px;
@@ -871,23 +905,27 @@ class SettingsPopup(QFrame):
                 letter-spacing: 0.5px;
             }}
             QPushButton[chip="true"] {{
-                background-color: {palette["chip"]};
-                border: 1px solid {palette["control_border"]};
+                background-color: {_css(chip_fill)};
+                border: 1px solid {_css(chip_edge)};
                 border-radius: 8px;
                 color: {palette["text"]};
                 padding: 6px 12px;
                 font-size: 13px;
             }}
             QPushButton[chip="true"]:hover {{
-                background-color: {palette["hover"]};
-                border-color: {palette["checked"]};
-                color: {palette["text"]};
+                background-color: {_css(hover_fill)};
+                border-color: {_css(hover_edge)};
             }}
             QPushButton[chip="true"]:checked {{
-                background-color: {palette["checked"]};
-                border-color: {palette["checked_border"]};
+                background-color: transparent;
+                border-color: transparent;
                 color: {palette["checked_text"]};
                 font-weight: 600;
+            }}
+            QPushButton[toggleChip="true"]:checked {{
+                background-color: {_rgba(palette["checked"], 150)};
+                border: 1px solid {_rgba(palette["checked_border"], 150)};
+                color: {palette["checked_text"]};
             }}
             QScrollArea {{
                 border: none;
@@ -895,17 +933,23 @@ class SettingsPopup(QFrame):
             }}
             QScrollBar:vertical {{
                 border: none;
-                background: transparent;
+                /* "transparent" would expose the palette pre-fill, not the
+                   glass — paint a deliberate groove instead. */
+                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
+                border-radius: 4px;
                 width: 8px;
                 margin: 0px;
             }}
             QScrollBar::handle:vertical {{
-                background: {palette["control_border"]};
+                background: {scroll_handle};
                 min-height: 20px;
                 border-radius: 4px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
             }}
             #settingsCloseBtn {{
                 background: transparent;
@@ -916,9 +960,9 @@ class SettingsPopup(QFrame):
             }}
             #settingsCloseBtn:hover {{
                 color: {palette["text"]};
-                background: {palette["hover"]};
+                background: {_css(hover_fill)};
             }}
         """)
-        
-        # Update the close button specifically since it's added in content_layout
-        # We can use a property or find child. But simpler to just let CSS handle it if we give it an object name.
+        if self.isVisible():
+            self._refresh_backdrop()  # the window behind just restyled too
+        self.update()

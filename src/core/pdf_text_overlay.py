@@ -11,36 +11,25 @@ from PyQt6.QtWidgets import QApplication, QGraphicsObject, QMenu
 if typing.TYPE_CHECKING:
     from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
     from .media_item_graphics import MediaGraphicsItem
+    from .pdf_render import PdfTextData
 
 
 class PdfTextOverlayItem(QGraphicsObject):
     def __init__(
         self,
         media_item_graphics: MediaGraphicsItem,
-        pdf_page,
+        text_data: PdfTextData,
         parent: MediaGraphicsItem | None = None,
     ):
         super().__init__(parent)
         self.media_item_graphics = media_item_graphics
-        self.textpage = pdf_page.get_textpage()
-        self.char_count = self.textpage.count_chars()
-
-        # Get PDF page dimensions (PDF points)
-        self.pdf_width, self.pdf_height = pdf_page.get_size()
-
-        # Extract all character boxes and text to avoid keeping pypdfium2 objects alive
-        self._char_boxes = []
-        for i in range(self.char_count):
-            self._char_boxes.append(self.textpage.get_charbox(i))
-
-        if self.char_count > 0:
-            self._full_text = self.textpage.get_text_range(0, self.char_count)
-        else:
-            self._full_text = ""
-
-        # Now we can safely forget the pypdfium2 objects since the document will be closed
-        self.pdf_page = None
-        self.textpage = None
+        # Char boxes and text arrive pre-extracted (on the render worker), so
+        # no pypdfium2 objects are held here.
+        self._char_boxes = list(text_data.char_boxes)
+        self.char_count = len(self._char_boxes)
+        self._full_text = text_data.text
+        self.pdf_width = text_data.page_width
+        self.pdf_height = text_data.page_height
 
         self._selection_start = -1
         self._selection_end = -1

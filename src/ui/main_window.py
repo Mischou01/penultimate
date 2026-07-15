@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 import hashlib
@@ -17,9 +17,10 @@ from PyQt6.QtGui import (
     QPageSize,
     QPainter,
     QPdfWriter,
+    QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QColorDialog,
+    QApplication,
     QCheckBox,
     QFileDialog,
     QGraphicsView,
@@ -39,7 +40,11 @@ from PyQt6.QtWidgets import (
 
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
+from ..core.glass_menu import set_glass_theme
+from ..core.glass_popup import blur_pixmap
+from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
+from ..core.text_search import search_notebook
 from ..core.tools import (
     EraserTool,
     HighlighterTool,
@@ -72,6 +77,7 @@ from ..model.page import (
 )
 from ..model.section import Section
 from ..model.text_box import TextBox
+from ..ui.search_panel import NotebookSearchPanel
 from ..ui.sidebar import Sidebar
 from ..ui.toolbar import ToolBar
 
@@ -79,10 +85,16 @@ if TYPE_CHECKING:
     from ..ui.graph_plotter import GraphPlotterWindow
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
+    from ..ui.shortcuts_dialog import ShortcutsPanel
 
 
 _AUTOSAVE_DIR = Path.home() / ".local" / "share" / "penultimate" / "autosave"
 _AUTOSAVE_INTERVAL_MS = 30_000  # 30 seconds
+
+# Open tabs are a "what am I working on right now" list, not history: a gap this
+# long (app closed, or machine asleep) means the next launch starts fresh.
+_SESSION_MAX_IDLE = timedelta(hours=6)
+_SESSION_TICK_MS = 60_000
 
 # Daily-note template text box: left edge sits under the centred page heading.
 _DAILY_TEXTBOX_X = -65.0
@@ -211,16 +223,24 @@ class MainWindow(QMainWindow):
         )  # Connect toolbar to scene for text box access
         self._sidebar = Sidebar()
         self._settings_popup: SettingsPopup | None = None
+        self._shortcuts_panel: ShortcutsPanel | None = None
         self._graph_window: GraphWindow | None = None
         self._graph_plotter: GraphPlotterWindow | None = None
 
         # ── Layout ───────────────────────────────────────────────────
         central = QWidget()
+        self._central = central
         root_layout = QVBoxLayout(central)
+        self._root_layout = root_layout
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
         root_layout.addWidget(self._toolbar)
+
+        # Fullscreen state — in fullscreen the toolbar detaches into a
+        # floating dock overlaid on the canvas (see _enter_fullscreen).
+        self._is_fullscreen = False
+        self._pre_fullscreen_sidebar_visible = True
 
         self._hover_strip = SidebarHoverStrip()
         self._hover_strip.toggled.connect(self._on_sidebar_toggled)
@@ -242,6 +262,20 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
+        # ── Notebook search (Ctrl+F) ─────────────────────────────────
+        # Floating panel overlaid on the canvas; the window does the searching.
+        self._search_panel = NotebookSearchPanel(self._view.viewport())
+        self._search_panel.hide()
+        self._search_panel.query_changed.connect(self._on_search_query)
+        self._search_panel.activated.connect(self._on_search_activated)
+        # Emitted once the exit animation has finished, not when it starts.
+        self._search_panel.closed.connect(self._on_search_closed)
+        self._view.viewport().installEventFilter(self)
+        # Overlays are children of the viewport, and scrolling it physically
+        # drags them along (resizes too, via AnchorViewCenter) — pin them back.
+        for bar in (self._view.horizontalScrollBar(), self._view.verticalScrollBar()):
+            bar.valueChanged.connect(self._on_canvas_scrolled)
+
         # ── Signal wiring ────────────────────────────────────────────
         self._toolbar.tool_changed.connect(self._on_tool_changed)
         self._toolbar.color_changed.connect(self._on_color_changed)
@@ -252,7 +286,7 @@ class MainWindow(QMainWindow):
         self._toolbar.undo_requested.connect(self._scene.undo)
         self._toolbar.redo_requested.connect(self._scene.redo)
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
-        self._toolbar.text_color_requested.connect(self._on_text_color_requested)
+        self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
         self._toolbar.background_style_changed.connect(
             self._on_background_style_changed
@@ -263,8 +297,19 @@ class MainWindow(QMainWindow):
         self._toolbar.image_insert_requested.connect(self._on_insert_image_requested)
         self._toolbar.pdf_insert_requested.connect(self._on_insert_pdf_requested)
         self._toolbar.settings_requested.connect(self._open_settings_popup)
+        self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
         self._view.zoom_changed.connect(self._toolbar.set_zoom_text)
+        self._view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
+        # Stylus side-button hold → temporary tool; release restores the
+        # previous one. "eraser" is the pen's dedicated eraser button/end.
+        self._stylus_hold_tools = {
+            "eraser": ToolType.ERASER,
+            "barrel": ToolType.SELECT,
+            "middle": ToolType.SELECT,
+            "right": ToolType.SELECT,
+        }
+        self._stylus_hold_prev_tool: ToolType | None = None
         self._scene.ruler_center_changed.connect(self._on_ruler_center_changed)
         self._scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         self._scene.pdf_text_requested.connect(self._open_pdf_text_selector)
@@ -273,6 +318,9 @@ class MainWindow(QMainWindow):
         self._scene.remove_last_sheet_requested.connect(self._on_remove_last_sheet_requested)
         self._scene.delete_current_page_requested.connect(self._on_delete_current_page_from_canvas)
         self._scene.text_format_changed.connect(self._toolbar.set_text_style)
+        self._scene.text_color_state_changed.connect(
+            self._toolbar.set_current_text_color
+        )
         self._scene.navigation_requested.connect(self._on_navigation_requested)
         self._scene.set_title_suggestion_provider(self._get_title_suggestions)
         # Save-status: any stroke, media or text edit flags unsaved changes.
@@ -349,6 +397,12 @@ class MainWindow(QMainWindow):
         self._autosave_timer.timeout.connect(self._autosave)
         self._autosave_interval_ms = _AUTOSAVE_INTERVAL_MS
         self._autosave_timer.start(self._autosave_interval_ms)
+
+        # ── Session watchdog (catches suspend/resume, not just relaunch) ──
+        self._session_seen_at = datetime.now()
+        self._session_timer = QTimer(self)
+        self._session_timer.timeout.connect(self._session_tick)
+        self._session_timer.start(_SESSION_TICK_MS)
 
         # ── Initial state ────────────────────────────────────────────
         self._sidebar.load_notebook(self._notebook)
@@ -445,6 +499,8 @@ class MainWindow(QMainWindow):
         reg("zoom_reset", lambda: self._view.zoom_to(1.0))
         reg("graph_view", self._open_graph_view)
         reg("graph_plotter", self._open_graph_plotter)
+        reg("find", self._open_search)
+        reg("toggle_fullscreen", self._toggle_fullscreen)
         reg("next_page", lambda: self._cycle_page(True))
         reg("prev_page", lambda: self._cycle_page(False))
         reg("close_tab", self._close_active_tab)
@@ -456,11 +512,47 @@ class MainWindow(QMainWindow):
         reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
 
     def _open_shortcuts_dialog(self) -> None:
-        from ..ui.shortcuts_dialog import ShortcutsDialog
-
         self._dismiss_settings_popup()
-        dialog = ShortcutsDialog(self._shortcuts, self._palette, self)
-        dialog.exec()
+        self._show_canvas()
+        if self._shortcuts_panel is None:
+            from ..ui.shortcuts_dialog import ShortcutsPanel
+
+            self._shortcuts_panel = ShortcutsPanel(
+                self._shortcuts, self._view.viewport()
+            )
+            self._shortcuts_panel.hide()
+            self._shortcuts_panel.closed.connect(self._on_shortcuts_closed)
+        panel = self._shortcuts_panel
+        already_open = panel.is_open()
+        panel.set_theme(self._theme_is_dark, self._palette)
+        panel.open_animated()
+        self._position_shortcuts_panel()
+        if not already_open:
+            panel.play_open()
+            # Watch every press in the app so a click anywhere else dismisses us.
+            QApplication.instance().installEventFilter(self)
+
+    def _position_shortcuts_panel(self) -> None:
+        panel = self._shortcuts_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        card_h = min(620, max(240, viewport.height() - 56))
+        panel.set_card_size(panel.CARD_W, card_h)
+        x = max(12, (viewport.width() - panel.CARD_W) // 2)
+        y = max(12, (viewport.height() - card_h) // 2)
+        panel.move_card(x, y)
+        self._refresh_overlay_backdrop(panel)
+
+    def _on_shortcuts_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _on_canvas_scrolled(self) -> None:
+        if self._search_panel.isVisible():
+            self._position_search_panel()
+        if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
+            self._position_shortcuts_panel()
 
     def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
         """Wrap an embedded tool in a page with a slim 'back to notes' header."""
@@ -598,7 +690,13 @@ class MainWindow(QMainWindow):
         return None
 
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
-        """Handle navigation requests from the canvas (links/tags)."""
+        """Handle navigation requests from the canvas (links/tags/urls)."""
+        if nav_type == "url":
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(target))
+            return
         if nav_type == "page":
             # Find page by title
             for section in self._notebook.sections:
@@ -625,10 +723,200 @@ class MainWindow(QMainWindow):
         titles.sort(key=lambda t: (not t.lower().startswith(prefix), t))
         return titles[:10]
 
+    # ── Notebook search (Ctrl+F) ─────────────────────────────────────
+    def _open_search(self) -> None:
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        already_open = self._search_panel.is_open()
+        self._search_panel.set_theme(self._theme_is_dark, self._palette)
+        self._search_panel.open_animated()
+        self._position_search_panel()
+        if not already_open:
+            self._search_panel.play_open()
+            # Watch every press in the app so a click anywhere else dismisses us.
+            QApplication.instance().installEventFilter(self)
+        self._search_panel.focus_input()
+        self._on_search_query(self._search_panel.query())
+
+    def _position_search_panel(self) -> None:
+        view_w = self._view.viewport().width()
+        x = max(12, (view_w - self._search_panel.CARD_W) // 2)
+        self._search_panel.move_card(x, 14)
+        self._refresh_overlay_backdrop(self._search_panel)
+
+    def _refresh_overlay_backdrop(self, panel) -> None:
+        """Snapshot the canvas behind an overlay panel (find, shortcuts), blur
+        it, hand it over so the panel reads as frosted glass."""
+        if not panel.isVisible():
+            return
+        # The card, not the widget: the panel keeps slack around it for its shadow.
+        geo = panel.card_geometry()  # viewport coords — the panel is a viewport child
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
+        dpr = panel.devicePixelRatioF()
+        snap = QPixmap(round(geo.width() * dpr), round(geo.height() * dpr))
+        snap.setDevicePixelRatio(dpr)
+        snap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(snap)
+        # render() draws the scene + grid only, never the panel widget itself.
+        self._view.render(
+            painter,
+            QRectF(0, 0, geo.width(), geo.height()),
+            geo,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+        )
+        painter.end()
+        panel.set_backdrop(blur_pixmap(snap, radius=22.0))
+
+    def _on_search_query(self, query: str) -> None:
+        if not self._search_panel.isVisible():
+            return
+        if not query or self._notebook is None:
+            self._search_panel.set_results([])
+            self._position_search_panel()
+            return
+        # Reflect live edits and pull in any lazily-stored pages before scanning.
+        self._scene.sync_text_items_to_model()
+        for section in self._notebook.sections:
+            for page in section.pages:
+                if not page.is_loaded and self.current_workspace_path:
+                    page.load_content(self.current_workspace_path)
+        self._search_panel.set_results(search_notebook(self._notebook.sections, query))
+        self._position_search_panel()
+
+    def _on_search_activated(
+        self, section_uid: str, page_uid: str, text_box_uid: str
+    ) -> None:
+        query = self._search_panel.query()
+        self._close_search()
+        self._sidebar.select_page(section_uid, page_uid)
+        self._show_canvas()
+        if text_box_uid and query:
+            # Defer so the new page's items exist and are laid out.
+            QTimer.singleShot(0, lambda: self._focus_search_match(text_box_uid, query))
+
+    def _focus_search_match(self, text_box_uid: str, query: str) -> None:
+        from ..core.text_box_item import TextBoxItem
+
+        needle = query.lower()
+        for item in self._scene.items():
+            if isinstance(item, TextBoxItem) and item.text_box.uid == text_box_uid:
+                start = item.toPlainText().lower().find(needle)
+                rect = (
+                    item.search_match_rect(start, len(needle)) if start != -1 else None
+                )
+                if rect is not None:
+                    self._view.ensureVisible(item.mapRectToScene(rect), 90, 90)
+                    item.flash_search_match(start, len(needle))
+                else:
+                    self._view.ensureVisible(item, 80, 80)
+                return
+
+    def _close_search(self) -> None:
+        """Start the exit animation; `_on_search_closed` finishes the job."""
+        if self._search_panel.is_open():
+            self._search_panel.close_animated()
+
+    def _on_search_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _open_overlays(self) -> list:
+        """The floating glass overlays (find, shortcuts) currently open."""
+        return [
+            panel
+            for panel in (self._search_panel, self._shortcuts_panel)
+            if panel is not None and panel.is_open()
+        ]
+
+    def _release_overlay_filter(self) -> None:
+        """Drop the app-wide press watcher once no overlay needs it."""
+        if not self._open_overlays():
+            QApplication.instance().removeEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        etype = event.type()
+        if obj is self._view.viewport() and etype == QtEvent.Type.Resize:
+            if self._search_panel.isVisible():
+                self._position_search_panel()
+            if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
+                self._position_shortcuts_panel()
+        # App-wide while an overlay is open: a press outside all of them
+        # dismisses them. Swallow that press so it doesn't also land on the
+        # canvas as a stroke.
+        elif etype in (
+            QtEvent.Type.MouseButtonPress,
+            QtEvent.Type.TabletPress,
+        ):
+            open_panels = self._open_overlays()
+            where = getattr(event, "globalPosition", None)
+            if open_panels and where is not None:
+                pos = where().toPoint()
+                if not any(panel.contains_global(pos) for panel in open_panels):
+                    for panel in open_panels:
+                        panel.close_animated()
+                    return True
+        return super().eventFilter(obj, event)
+
     def _on_sidebar_toggled(self) -> None:
         is_visible = not self._sidebar.isVisible()
         self._sidebar.setVisible(is_visible)
         self._hover_strip.set_sidebar_visible(is_visible)
+
+    # ── Fullscreen / floating dock ───────────────────────────────────
+
+    def _toggle_fullscreen(self) -> None:
+        if self._is_fullscreen:
+            self._exit_fullscreen()
+        else:
+            self._enter_fullscreen()
+
+    def _enter_fullscreen(self) -> None:
+        if self._is_fullscreen:
+            return
+        self._is_fullscreen = True
+        self._pre_fullscreen_sidebar_visible = self._sidebar.isVisible()
+
+        # Hide the chrome: sidebar + its hover strip yield the full canvas.
+        self._sidebar.setVisible(False)
+        self._hover_strip.setVisible(False)
+
+        # Lift the toolbar out of the top row so it floats over the canvas. It
+        # already paints itself as an island, so nothing about its look changes
+        # — only what sits behind it.
+        self._root_layout.removeWidget(self._toolbar)
+        self._toolbar.setParent(self._central)
+
+        self.showFullScreen()
+        self._toolbar.show()
+        self._toolbar.raise_()
+        self._toolbar.set_fullscreen_state(True)
+        self._reposition_dock()
+
+    def _exit_fullscreen(self) -> None:
+        if not self._is_fullscreen:
+            return
+        self._is_fullscreen = False
+
+        self._root_layout.insertWidget(0, self._toolbar)
+        self._toolbar.set_fullscreen_state(False)
+
+        self._sidebar.setVisible(self._pre_fullscreen_sidebar_visible)
+        self._hover_strip.setVisible(True)
+        self._hover_strip.set_sidebar_visible(self._pre_fullscreen_sidebar_visible)
+
+        self.showNormal()
+
+    def _reposition_dock(self) -> None:
+        if not getattr(self, "_is_fullscreen", False):
+            return
+        self._toolbar.adjustSize()
+        hint = self._toolbar.sizeHint()
+        width = min(hint.width(), self._central.width() - 32)
+        x = (self._central.width() - width) // 2
+        # y=6 on top of the toolbar's own 10px shadow margin.
+        self._toolbar.setGeometry(x, 6, width, hint.height())
+        self._toolbar.raise_()
 
     def _cycle_page(self, forward: bool) -> None:
         if self._scene.is_text_editing_active():
@@ -701,10 +989,44 @@ class MainWindow(QMainWindow):
             settings.setValue(
                 active_key, f"{location[0]}|{location[1]}" if location else ""
             )
+        seen_key = self._session_key("last_seen")
+        if seen_key is not None:
+            settings.setValue(seen_key, datetime.now().isoformat())
+
+    def _session_is_fresh(self) -> bool:
+        """True if this workspace was in use recently enough to keep its tabs."""
+        seen_key = self._session_key("last_seen")
+        if seen_key is None:
+            return False
+        raw = str(QSettings("Penultimate", "NoteTaking").value(seen_key, "") or "")
+        try:
+            last_seen = datetime.fromisoformat(raw)
+        except ValueError:
+            return False
+        return datetime.now() - last_seen < _SESSION_MAX_IDLE
+
+    def _session_tick(self) -> None:
+        """A wall-clock jump means the machine slept — start the day fresh."""
+        now = datetime.now()
+        gap = now - self._session_seen_at
+        self._session_seen_at = now
+        if gap > _SESSION_MAX_IDLE:
+            self._begin_new_session()
+
+    def _begin_new_session(self) -> None:
+        """Drop the previous session's tabs, keeping only where we are now."""
+        page = self._scene.current_page
+        location = (
+            self._find_page_location(page.uid) if page is not None else None
+        )
+        self._sidebar.restore_open_pages([location] if location else [])
+        self._persist_session()
+        if self._daily_pages_enabled:
+            self._maybe_open_daily_page()
 
     def _load_persisted_open_pages(self) -> list[tuple[str, str]]:
         open_key = self._session_key("open_pages")
-        if open_key is None:
+        if open_key is None or not self._session_is_fresh():
             return []
         raw = QSettings("Penultimate", "NoteTaking").value(open_key, [])
         if isinstance(raw, str):
@@ -869,10 +1191,23 @@ class MainWindow(QMainWindow):
     # ── Slots ────────────────────────────────────────────────────────
 
     def _on_tool_changed(self, ttype: ToolType) -> None:
+        # An explicit toolbar pick overrides any pending hold-restore.
+        self._stylus_hold_prev_tool = None
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
         self._sync_toolbar_width_for_tool(ttype)
         self._apply_tool()
+        self._reposition_dock()
+
+    def _on_stylus_hold_changed(self, channel: str | None) -> None:
+        mapped = self._stylus_hold_tools.get(channel) if channel else None
+        if mapped is not None:
+            if self._stylus_hold_prev_tool is None:
+                self._stylus_hold_prev_tool = self._current_tool_type
+            self._switch_tool(mapped)
+        elif self._stylus_hold_prev_tool is not None:
+            prev, self._stylus_hold_prev_tool = self._stylus_hold_prev_tool, None
+            self._switch_tool(prev)
 
     def _switch_tool(self, ttype: ToolType) -> None:
         """Switch to a tool via keyboard shortcut."""
@@ -882,6 +1217,7 @@ class MainWindow(QMainWindow):
         self._toolbar.sync_active_tool(ttype)
         self._sync_toolbar_width_for_tool(ttype)
         self._apply_tool()
+        self._reposition_dock()
 
     def _sync_toolbar_width_for_tool(self, ttype: ToolType) -> None:
         if ttype == ToolType.HIGHLIGHTER:
@@ -1059,10 +1395,8 @@ class MainWindow(QMainWindow):
         self._scene.set_default_text_point_size(size)
         self._scene.apply_text_size(size)
 
-    def _on_text_color_requested(self) -> None:
-        color = QColorDialog.getColor(QColor(self._pen_color), self, "Text color")
-        if color.isValid():
-            self._scene.apply_text_color(color.name())
+    def _on_text_color_changed(self, color: str) -> None:
+        self._scene.apply_text_color(color)
 
     def _on_background_style_changed(self, style: BackgroundStyle) -> None:
         page = self._scene.current_page
@@ -2014,6 +2348,7 @@ class MainWindow(QMainWindow):
                     page.load_content(self.current_workspace_path)
 
                 export_scene.load_page(page)
+                export_scene.prepare_media_for_export()
                 export_rect = self._pdf_export_rect(export_scene, page)
                 self._apply_pdf_page_layout(writer, export_rect)
 
@@ -2260,6 +2595,9 @@ class MainWindow(QMainWindow):
                     "tree_selected_bg": "#3a302b",
                     "tree_selected_text": "#f0b79c",
                     "hover": "#383836",
+                    # Translucent so the sliding pill still reads through a
+                    # button it happens to pass under.
+                    "tool_hover": "rgba(232, 229, 220, 0.10)",
                     "checked": "#3a302b",
                     "checked_border": "#d97757",
                     "checked_text": "#f0b79c",
@@ -2290,6 +2628,7 @@ class MainWindow(QMainWindow):
                     "tree_selected_bg": "#f5ddd0",
                     "tree_selected_text": "#9a4a2c",
                     "hover": "#eae6db",
+                    "tool_hover": "rgba(61, 57, 41, 0.07)",
                     "checked": "#f5ddd0",
                     "checked_border": "#c96442",
                     "checked_text": "#9a4a2c",
@@ -2306,13 +2645,7 @@ class MainWindow(QMainWindow):
                 }
 
             self._toolbar.set_background_combo_arrow_color(palette["combo_arrow"])
-            self._toolbar.set_combo_popup_theme(
-                background=palette["combo_popup_bg"],
-                border=palette["group_border"],
-                text=palette["text"],
-                hover=palette["combo_popup_hover"],
-                selected=palette["combo_popup_selected"],
-            )
+            set_glass_theme(dark)  # menus/combo popups are their own windows
             self._palette = palette
             self._scene.set_theme_mode(dark=dark)
 
@@ -2324,6 +2657,11 @@ class MainWindow(QMainWindow):
 
             if self._graph_plotter is not None:
                 self._graph_plotter.set_theme(dark, palette)
+
+            self._search_panel.set_theme(dark, palette)
+
+            if self._shortcuts_panel is not None:
+                self._shortcuts_panel.set_theme(dark, palette)
 
             if self._pen_color_auto and theme_changed:
                 self._pen_color = self._default_pen_color(dark)
@@ -2337,6 +2675,24 @@ class MainWindow(QMainWindow):
                 guide=QColor(palette["checked"]),
             )
 
+            # Selection pills replace the checked-state backgrounds below.
+            pill_fill = QColor(palette["checked"])
+            pill_edge = QColor(palette["checked_border"])
+            hover_fill, hover_edge = hover_colors(dark)
+            self._toolbar.set_pill_colors(pill_fill, pill_edge)
+            self._toolbar.set_slider_theme(
+                QColor(palette["slider"]), QColor(palette["slider_handle"]), dark
+            )
+            self._sidebar.set_pill_colors(
+                pill_fill, pill_edge, hover_fill, hover_edge
+            )
+
+            # The toolbar and sidebar paint themselves as floating islands, so
+            # their surface comes from here rather than from the stylesheet.
+            island_tint = QColor(palette["toolbar"])
+            self._toolbar.set_island_theme(island_tint, dark)
+            self._sidebar.set_island_theme(island_tint, dark)
+
             self.setStyleSheet(
                 f"""
             QMainWindow {{ background: {palette["window"]}; }}
@@ -2345,8 +2701,8 @@ class MainWindow(QMainWindow):
                 border: none;
             }}
             #topToolbar {{
-                background: {palette["toolbar"]};
-                border-bottom: 1px solid {palette["group_border"]};
+                background: transparent;
+                border: none;
             }}
             #toolbarGroup {{
                 background: {palette["group"]};
@@ -2373,18 +2729,22 @@ class MainWindow(QMainWindow):
                 border-color: {palette["checked_border"]};
                 color: {palette["checked_text"]};
             }}
+            /* The tool group is a segmented control: the sliding pill *is* the
+               selected segment's background, so the segments themselves must
+               never paint an opaque fill — one would occlude the pill mid-flight
+               (it is lowered behind them) and flash on the button being left. */
             #topToolbar QToolButton[isToolButton="true"][toolActive="false"] {{
-                background: {palette["control"]};
+                background: transparent;
                 border-color: transparent;
                 color: {palette["text"]};
             }}
             #topToolbar QToolButton[isToolButton="true"][toolActive="false"]:hover {{
-                background: {palette["hover"]};
-                border-color: {palette["group_border"]};
+                background: {palette["tool_hover"]};
+                border-color: transparent;
             }}
             #topToolbar QToolButton[isToolButton="true"][toolActive="true"] {{
-                background: {palette["checked"]};
-                border-color: {palette["checked_border"]};
+                background: transparent;
+                border-color: transparent;
                 color: {palette["checked_text"]};
             }}
             #topToolbar QToolButton[hasDropMenu="true"] {{
@@ -2394,11 +2754,11 @@ class MainWindow(QMainWindow):
                 background: {palette["hover"]};
             }}
             #topToolbar QToolButton[hasDropMenu="true"][isToolButton="true"][toolActive="false"]:hover {{
-                background: {palette["hover"]};
+                background: {palette["tool_hover"]};
             }}
             #topToolbar QToolButton[hasDropMenu="true"][isToolButton="true"][toolActive="true"] {{
-                background: {palette["checked"]};
-                border-color: {palette["checked_border"]};
+                background: transparent;
+                border-color: transparent;
                 color: {palette["checked_text"]};
             }}
             #topToolbar QToolButton[hasDropMenu="true"]::menu-button {{
@@ -2418,14 +2778,29 @@ class MainWindow(QMainWindow):
                 height: 0px;
                 border: none;
             }}
-            #topToolbar QToolButton[chipColor="true"] {{
+            #topToolbar QToolButton#colorSwatchBtn {{
                 border: 1px solid {palette["control_border"]};
                 border-radius: 15px;
-                padding: 0px;
+                padding: 0px 18px 0px 0px;
             }}
-            #topToolbar QToolButton[chipColor="true"]:checked {{
-                border: 2px solid {palette["checked_border"]};
-                background: {palette["checked"]};
+            #topToolbar QToolButton#colorSwatchBtn::menu-button {{
+                width: 0px;
+                margin: 0px;
+            }}
+            #topToolbar QToolButton#colorSwatchBtn:hover {{
+                border-color: {palette["checked_border"]};
+            }}
+            #topToolbar QToolButton#textColorBtn {{
+                border: 1px solid {palette["control_border"]};
+                border-radius: 15px;
+                padding: 0px 18px 0px 0px;
+            }}
+            #topToolbar QToolButton#textColorBtn::menu-button {{
+                width: 0px;
+                margin: 0px;
+            }}
+            #topToolbar QToolButton#textColorBtn:hover {{
+                border-color: {palette["checked_border"]};
             }}
             #topToolbar QLabel {{ color: {palette["text"]}; }}
             #zoomLabel {{
@@ -2444,6 +2819,14 @@ class MainWindow(QMainWindow):
             #settingsBtn:hover {{
                 background: {palette["hover"]};
                 color: {palette["text"]};
+            }}
+            #fullscreenBtn {{
+                border: 1px solid transparent;
+                border-radius: 12px;
+                background: transparent;
+            }}
+            #fullscreenBtn:hover {{
+                background: {palette["hover"]};
             }}
             #topToolbar QComboBox, #topToolbar QLineEdit {{
                 border: 1px solid {palette["group_border"]};
@@ -2525,14 +2908,9 @@ class MainWindow(QMainWindow):
                 letter-spacing: 0.3px;
             }}
             QLabel {{ color: {palette["text"]}; }}
-            #sidebarRoot {{
-                background: {palette["toolbar"]};
-                border-right: 1px solid {palette["group_border"]};
-            }}
-            #sidebarTitleCard, #sidebarButtonsCard {{
-                background: {palette["group"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: 12px;
+            #sidebarRoot, #sidebarHeader, #sidebarButtons {{
+                background: transparent;
+                border: none;
             }}
             #sidebarTitle {{
                 color: {palette["muted_text"]};
@@ -2540,36 +2918,36 @@ class MainWindow(QMainWindow):
                 font-weight: 600;
                 letter-spacing: 0.3px;
             }}
+            #sidebarSegment {{
+                background: {palette["window"]};
+                border: 1px solid {palette["group_border"]};
+                border-radius: 13px;
+            }}
             #sidebarTab {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: 9px;
-                background: {palette["control"]};
+                border: none;
+                background: transparent;
                 color: {palette["muted_text"]};
                 padding: 5px 8px;
                 font-size: 12px;
                 font-weight: 600;
                 outline: none;
             }}
-            #sidebarTab:hover {{ background: {palette["hover"]}; }}
             #sidebarTab:checked {{
-                background: {palette["checked"]};
-                border-color: {palette["checked_border"]};
                 color: {palette["checked_text"]};
             }}
             QListWidget#openPagesList {{
-                border: 1px solid {palette["tree_border"]};
-                border-radius: 14px;
-                background: {palette["tree"]};
-                padding: 6px;
+                border: none;
+                background: transparent;
+                padding: 0px;
                 outline: none;
             }}
             QListWidget#openPagesList::item {{
-                border-radius: 8px;
+                border-radius: 10px;
                 margin: 2px 0;
                 padding: 0px;
             }}
             QListWidget#openPagesList::item:selected {{
-                background: {palette.get("tree_selected_bg", palette["selection"])};
+                background: transparent;
             }}
             #openTabLabel {{
                 color: {palette.get("tree_text", palette["text"])};
@@ -2589,26 +2967,27 @@ class MainWindow(QMainWindow):
                 color: {palette["text"]};
             }}
             QTreeWidget {{
-                border: 1px solid {palette["tree_border"]};
-                border-radius: 14px;
-                background: {palette["tree"]};
+                border: none;
+                background: transparent;
                 color: {palette.get("tree_text", palette["text"])};
                 font-size: 13px;
-                padding: 8px;
+                padding: 0px;
                 outline: none;
-                show-decoration-selected: 0;
+                selection-background-color: transparent;
+                selection-color: {palette.get("tree_selected_text", palette["text"])};
             }}
-            QTreeWidget::item {{ 
-                padding: 7px 10px;
-                border-radius: 8px;
+            /* The row backgrounds are painted by the tree itself (a pill that
+               slides between rows), so the stylesheet only sets text colour —
+               any background here would come out as two lozenges, one over the
+               indent strip and one over the label. */
+            QTreeWidget::item {{
+                padding: 7px 8px;
+                background: transparent;
                 color: {palette.get("tree_text", palette["text"])};
             }}
             QTreeWidget::item:selected {{
-                background: {palette.get("tree_selected_bg", palette["selection"])};
+                background: transparent;
                 color: {palette.get("tree_selected_text", palette["text"])};
-            }}
-            QTreeWidget::item:hover {{
-                background: {palette["hover"]};
             }}
             QTreeWidget QMenu {{
                 background: {palette["group"]};
@@ -2629,6 +3008,27 @@ class MainWindow(QMainWindow):
                 height: 1px;
                 background: {palette["group_border"]};
                 margin: 4px 8px;
+            }}
+            #sidebarRoot QScrollBar:vertical {{
+                background: transparent;
+                width: 8px;
+                margin: 2px 0;
+            }}
+            #sidebarRoot QScrollBar::handle:vertical {{
+                background: {palette["slider"]};
+                border-radius: 4px;
+                min-height: 28px;
+            }}
+            #sidebarRoot QScrollBar::handle:vertical:hover {{
+                background: {palette["slider_handle"]};
+            }}
+            #sidebarRoot QScrollBar::add-line:vertical,
+            #sidebarRoot QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            #sidebarRoot QScrollBar::add-page:vertical,
+            #sidebarRoot QScrollBar::sub-page:vertical {{
+                background: transparent;
             }}
             QPushButton {{
                 padding: 4px 10px;
@@ -2767,6 +3167,10 @@ class MainWindow(QMainWindow):
             return False
         window_color = self.palette().window().color()
         return window_color.lightness() < 128
+
+    def resizeEvent(self, a0) -> None:
+        super().resizeEvent(a0)
+        self._reposition_dock()
 
     def changeEvent(self, a0) -> None:
         event_type = None

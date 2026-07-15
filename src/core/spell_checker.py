@@ -10,6 +10,31 @@ from PyQt6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocume
 from spellchecker import SpellChecker
 
 
+# Bare-domain (www.) and explicit-scheme web links. Shared by the highlighter
+# (to colour/skip them) and TextBoxItem (to make them clickable).
+URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s<>]+", re.IGNORECASE)
+_URL_TRAILING = ".,;:!?)]}'\"»…"
+
+
+def iter_url_spans(text: str):
+    """Yield ``(start, end, url)`` for each web link in *text*.
+
+    Trailing sentence punctuation is trimmed off the match so a link at the end
+    of a sentence opens cleanly (``…example.com.`` → ``example.com``).
+    """
+    for match in URL_PATTERN.finditer(text):
+        start, end = match.start(), match.end()
+        while end > start and text[end - 1] in _URL_TRAILING:
+            end -= 1
+        if end > start:
+            yield start, end, text[start:end]
+
+
+def normalize_url(url: str) -> str:
+    """Give bare ``www.`` links an https scheme so the browser opens them."""
+    return "https://" + url if url.lower().startswith("www.") else url
+
+
 class MultiLanguageSpellChecker(QSyntaxHighlighter):
     """Real-time spell checker supporting multiple languages.
 
@@ -103,6 +128,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
 
         self.link_format = QTextCharFormat()
         self.tag_format = QTextCharFormat()
+        self.url_format = QTextCharFormat()
+        self.url_format.setFontUnderline(True)
         self._dark = True
         self._apply_theme_colors()
 
@@ -118,9 +145,11 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         if self._dark:
             self.link_format.setForeground(QColor("#e0875f"))
             self.tag_format.setForeground(QColor("#d6a444"))
+            self.url_format.setForeground(QColor("#7fa6c4"))
         else:
             self.link_format.setForeground(QColor("#c15f3c"))
             self.tag_format.setForeground(QColor("#a9772a"))
+            self.url_format.setForeground(QColor("#3f72a0"))
         self.rehighlight()
 
     @classmethod
@@ -158,6 +187,16 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             self.setFormat(start, end - start, self._latex_command_format)
 
         ignored_ranges: list[tuple[int, int]] = list(latex_ranges)
+
+        url_ranges: list[tuple[int, int]] = []
+        for start, end, _url in iter_url_spans(text):
+            url_ranges.append((start, end))
+            ignored_ranges.append((start, end))
+            self.setFormat(start, end - start, self.url_format)
+
+        def _within_url(start: int, end: int) -> bool:
+            return any(start < u_end and end > u_start for u_start, u_end in url_ranges)
+
         for match in self._WIKI_LINK_PATTERN.finditer(text):
             if not match.group(1).strip():
                 continue
@@ -167,6 +206,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
 
         for match in self._TAG_PATTERN.finditer(text):
             start, end = match.start(), match.end()
+            if _within_url(start, end):  # e.g. an anchor in example.com/#frag
+                continue
             ignored_ranges.append((start, end))
             self.setFormat(start, end - start, self.tag_format)
 

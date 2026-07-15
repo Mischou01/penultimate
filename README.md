@@ -23,7 +23,9 @@ no cloud, no telemetry.
 - **Graph plotter** — plot functions, polar and parametric curves, and 3D
   surfaces from the settings panel, then drop the result onto the page.
 - **Markdown-style autoformatting** in text boxes, plus `[[wiki-links]]` between
-  pages and `#tags`.
+  pages, `#tags`, and clickable web links that open in your browser.
+- **Full-text search** — `Ctrl+F` searches every page in the notebook and jumps
+  straight to a hit, flashing the match in place.
 - **Daily notes** — an optional planning page (Priorities / Schedule / To-do /
   Notes) that can open on launch (`Ctrl+D`), stored in a hidden section so it
   never clutters the sidebar.
@@ -32,13 +34,18 @@ no cloud, no telemetry.
 - **Rich text boxes** — per-character bold / italic / underline, colour, and
   size; spell-checking.
 - **Images & PDFs** — drop image files or multi-page PDFs onto a page; move,
-  scale, and rotate them; extract/copy selectable PDF text.
+  scale, and rotate them; extract/copy selectable PDF text. Large multi-page
+  PDFs render lazily off the UI thread, so pages stay responsive.
 - **Backgrounds** — dot grid, lines, squares, music staves, blank, or a custom
   image.
 - **Theme aware** — Light, Dark, or Auto (follows the system palette). Default
   ink follows the theme so saved notes stay legible.
 - **Fluid navigation** — Ctrl+wheel and pinch/trackpad zoom, space-drag / middle
   -mouse pan, and globally eased smooth scrolling.
+- **Stylus side buttons** — hold a pen barrel button to switch to a temporary
+  eraser (or other mapped tool) and release to snap back to the previous one.
+- **Liquid-glass interface** — the toolbar, sidebar, menus, sliders, and popups
+  are drawn as translucent frosted-glass islands that sit beside the canvas.
 - **Rebindable keyboard shortcuts** and periodic autosave.
 
 ---
@@ -100,6 +107,7 @@ notebook conversion.
 | Accept a `\command` | `Tab` / `Enter` (navigate the popup with `↑` / `↓`, dismiss with `Esc`) |
 | Move between equation slots | `Tab` / `Shift+Tab`; arrow keys step in/out |
 | Open daily notes | `Ctrl+D` |
+| Search the notebook | `Ctrl+F`, then click a result to jump to it |
 | Zoom | `Ctrl` + scroll wheel, or pinch / trackpad gesture |
 | Pan | Middle-mouse drag, or hold `Space` and drag |
 | Settings | Top-right hamburger (theme, autosave, equation popup, plotter, shortcuts) |
@@ -134,10 +142,13 @@ defaulted safely. Autosaves are written to
 src/
   main.py            App entry point
   cli_convert.py     Command-line notebook converter
-  ui/                Main window, toolbar, sidebar, settings popup
+  ui/                Main window, toolbar, sidebar, settings popup,
+                     graph plotter, search panel
   core/              Canvas scene/view, tools, stroke rendering,
-                     equation editor (math_*.py), glass_popup.py,
-                     rounded menus, shortcuts, smooth scroll
+                     equation editor (math_*.py), notebook search,
+                     async PDF pipeline, liquid-glass UI (island /
+                     glass menus / glass slider / sliding pill),
+                     shortcuts, smooth scroll
   model/             Notebook / Section / Page / Stroke data models
   io/                .note read/write and autosave helpers
 ```
@@ -150,8 +161,8 @@ src/
   recovery feedback.
 - **Equations** — cases / piecewise constructs; insertion entry from the
   toolbar.
-- **Productivity** — search across notebook content; richer page metadata and
-  templates; export / interop improvements.
+- **Productivity** — richer page metadata and templates; export / interop
+  improvements.
 - **Sync** — optional cloud backend and multi-device state (longer term).
 
 ---

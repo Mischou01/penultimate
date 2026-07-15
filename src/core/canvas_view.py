@@ -55,6 +55,9 @@ class CanvasView(QGraphicsView):
     """Main drawing surface."""
 
     zoom_changed = pyqtSignal(float)
+    # str channel ("eraser" | "middle" | "right") while a stylus side button /
+    # eraser end is held, None when released. Carries object to allow None.
+    stylus_hold_changed = pyqtSignal(object)
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -84,6 +87,8 @@ class CanvasView(QGraphicsView):
         # Internal state
         self._is_drawing = False
         self._is_panning = False
+        self._stylus_hold_channel: str | None = None
+        self._phantom_left_hold = False
         self._last_pan_pos = QPointF()
         self._pan_residual = QPointF()
         self._zoom_factor = 1.0
@@ -601,6 +606,48 @@ class CanvasView(QGraphicsView):
 
     # ── Tablet events (stylus) ───────────────────────────────────────
 
+    def _update_stylus_hold(self, event: QTabletEvent) -> None:
+        """Track held stylus side buttons / the eraser end as a hold channel.
+
+        Evaluated on every tablet event: buttons() covers both hover presses
+        and press-before-touch, pointerType() covers pens whose second button
+        flips the tool to an eraser pointer instead of sending a button.
+        Changes are deferred while a stroke is in flight — switching tools
+        mid-stroke would orphan it — and re-evaluated on the next event.
+        """
+        etype = event.type()
+        if (
+            etype == QEvent.Type.TabletPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.pointerType() == QPointingDevice.PointerType.Pen
+            and event.pressure() == 0.0
+        ):
+            # This pen's barrel button reaches us as a *left* press while
+            # hovering (XWayland emulation); a real tip touch always carries
+            # pressure > 0, so a zero-pressure left press must be the button.
+            self._phantom_left_hold = True
+        elif (
+            etype == QEvent.Type.TabletRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self._phantom_left_hold = False
+
+        if event.pointerType() == QPointingDevice.PointerType.Eraser:
+            channel = "eraser"
+        elif event.buttons() & Qt.MouseButton.MiddleButton:
+            channel = "middle"
+        elif event.buttons() & Qt.MouseButton.RightButton:
+            channel = "right"
+        elif self._phantom_left_hold:
+            channel = "barrel"
+        else:
+            channel = None
+        if channel == self._stylus_hold_channel or self._is_drawing:
+            return
+        self._stylus_hold_channel = channel
+        _cdebug(f"stylus hold channel -> {channel}")
+        self.stylus_hold_changed.emit(channel)
+
     def tabletEvent(self, a0: QTabletEvent | None) -> None:
         if a0 is None:
             return
@@ -614,7 +661,20 @@ class CanvasView(QGraphicsView):
         pressure = a0.pressure()
 
         etype = a0.type()
-        _cdebug(f"tabletEvent: {etype.name} drawing={self._is_drawing}")
+        _cdebug(
+            f"tabletEvent: {etype.name} drawing={self._is_drawing} "
+            f"button={a0.button()!r} buttons={a0.buttons()!r} "
+            f"pointer={a0.pointerType()!r}"
+        )
+        self._update_stylus_hold(a0)
+        # Side-button presses/releases are tool modifiers, never strokes.
+        # That includes the barrel button's phantom zero-pressure left press.
+        if etype in (QEvent.Type.TabletPress, QEvent.Type.TabletRelease) and (
+            a0.button() != Qt.MouseButton.LeftButton
+            or (etype == QEvent.Type.TabletPress and self._phantom_left_hold)
+        ):
+            a0.accept()
+            return
         if etype == QEvent.Type.TabletPress:
             self._apply_tool_cursor(view_pos)
             self._set_pen_ring(a0.position(), False)  # hidden while drawing
@@ -623,6 +683,20 @@ class CanvasView(QGraphicsView):
             self._tool.on_press(pos, pressure, a0.modifiers())
             a0.accept()
         elif etype == QEvent.Type.TabletMove:
+            # While the barrel button holds left at the X level, tip contact
+            # sends no press/release events — only a pressure edge.
+            if self._phantom_left_hold and self._is_drawing != (pressure > 0.0):
+                if pressure > 0.0:
+                    self._set_pen_ring(a0.position(), False)
+                    self._mark_tablet_activity(stroke_active=True)
+                    self._is_drawing = True
+                    self._tool.on_press(pos, pressure, a0.modifiers())
+                else:
+                    self._tool.on_release(pos, pressure, a0.modifiers())
+                    self._is_drawing = False
+                    self._mark_tablet_activity(stroke_active=False)
+                a0.accept()
+                return
             if self._is_drawing:
                 self._mark_tablet_activity(stroke_active=True)
                 self._tool.on_move(pos, pressure, a0.modifiers())
@@ -649,6 +723,10 @@ class CanvasView(QGraphicsView):
         if event is None:
             return
         
+        _cdebug(
+            f"mousePress: button={event.button()!r} "
+            f"synthesized={self._is_mouse_synthesized(event)}"
+        )
         # Hide any active completers on any click
         self._scene.hide_completers()
         

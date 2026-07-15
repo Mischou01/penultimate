@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QPoint, QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import (
+    QEvent,
+    QPoint,
+    QRect,
+    QRectF,
+    QSettings,
+    Qt,
+    QVariantAnimation,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QFontMetrics, QPainter
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -20,7 +30,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.rounded_menu import RoundedMenu, add_rounded_submenu
+from ..core.island import MARGIN, paint_island
+from ..core.glass_menu import GlassMenu, add_glass_submenu
+from ..core.sliding_pill import (
+    HoverPill,
+    SlidingPill,
+    hover_colors,
+    paint_pill,
+    spring_curve,
+)
 from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.notebook import Notebook
 from ..model.page import Page
@@ -33,6 +51,206 @@ _ROLE_PAGE_UID = Qt.ItemDataRole.UserRole + 2
 
 _KIND_SECTION = "section"
 _KIND_PAGE = "page"
+
+_INNER_PAD = 8  # breathing room between the island's edge and its contents
+_ROW_RADIUS = 10.0
+
+
+class _ElidingLabel(QLabel):
+    """A label that shrinks instead of forcing its row wider than the panel.
+
+    A plain QLabel reports its full text width as its minimum, which pushed the
+    open-pages rows past the viewport and summoned a horizontal scrollbar.
+    """
+
+    def minimumSizeHint(self):  # noqa: N802 (Qt override)
+        hint = super().minimumSizeHint()
+        hint.setWidth(24)
+        return hint
+
+    def sizeHint(self):  # noqa: N802 (Qt override)
+        hint = super().sizeHint()
+        hint.setWidth(24)  # the layout stretches us; never widen the row
+        return hint
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        metrics = QFontMetrics(self.font())
+        text = metrics.elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, self.width()
+        )
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(self.rect(), int(self.alignment()), text)
+        p.end()
+
+
+class _PillTreeWidget(QTreeWidget):
+    """A tree whose selection is a pill that slides between rows.
+
+    Qt paints an item view's row background twice — once across the indent strip
+    left of the label, once across the label itself — and a stylesheet can only
+    reach both through the same ``::item`` rule, so a rounded background comes
+    out as two lozenges stuck together. Painting the selection ourselves, under
+    the rows, sidesteps that entirely and buys the same sliding lozenge the
+    sidebar's view toggle uses.
+    """
+
+    _DURATION_MS = 280
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self._fill = QColor(120, 110, 95, 60)
+        self._edge = QColor(255, 255, 255, 60)
+        self._hover_fill, self._hover_edge = hover_colors(False)
+        self._pill: QRectF | None = None
+        self._hover = HoverPill(self, lambda: self.viewport().update())
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(self._DURATION_MS)
+        self._anim.setEasingCurve(spring_curve())
+        self._anim.valueChanged.connect(self._on_anim_tick)
+        self.itemSelectionChanged.connect(lambda: self.sync_pill())
+        self.itemExpanded.connect(lambda _: self.sync_pill(animate=False))
+        self.itemCollapsed.connect(lambda _: self.sync_pill(animate=False))
+        self.verticalScrollBar().valueChanged.connect(
+            lambda _: self.sync_pill(animate=False)
+        )
+
+    def clear(self) -> None:
+        self._hover.clear()
+        super().clear()
+
+    def set_pill_colors(
+        self, fill: QColor, edge: QColor, hover: QColor, hover_edge: QColor
+    ) -> None:
+        self._fill = QColor(fill)
+        self._edge = QColor(edge)
+        self._hover_fill = QColor(hover)
+        self._hover_edge = QColor(hover_edge)
+        self.viewport().update()
+
+    def _selected_row_rect(self) -> QRectF | None:
+        item = self.currentItem()
+        if item is None or not item.isSelected():
+            return None
+        rect = self.visualItemRect(item)
+        if not rect.isValid() or rect.height() <= 0:
+            return None
+        # Span the full row, under the expand arrow — the rows paint on top.
+        return QRectF(1, rect.y(), self.viewport().width() - 2, rect.height())
+
+    def _on_anim_tick(self, value) -> None:
+        self._pill = value
+        self.viewport().update()
+
+    def sync_pill(self, animate: bool = True) -> None:
+        rect = self._selected_row_rect()
+        self._anim.stop()
+        if rect is None:
+            self._pill = None
+            self.viewport().update()
+            return
+        if animate and self._pill is not None:
+            self._anim.setStartValue(self._pill)
+            self._anim.setEndValue(rect)
+            self._anim.start()
+        else:
+            self._pill = rect
+            self.viewport().update()
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().mouseMoveEvent(e)
+        item = self.itemAt(e.pos())
+        rect = None
+        if item is not None:
+            row = self.visualItemRect(item)
+            if row.isValid() and row.height() > 0:
+                rect = QRectF(1, row.y(), self.viewport().width() - 2, row.height())
+        self._hover.move_to(rect)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().leaveEvent(a0)
+        self._hover.move_to(None)
+
+    def resizeEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(e)
+        self.sync_pill(animate=False)
+
+    def paintEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._hover.rect is not None and self._hover.rect != self._pill:
+            paint_pill(
+                p,
+                self._hover.rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                _ROW_RADIUS,
+                self._hover_fill,
+                self._hover_edge,
+            )
+        if self._pill is not None:
+            paint_pill(
+                p,
+                self._pill.adjusted(0.5, 0.5, -0.5, -0.5),
+                _ROW_RADIUS,
+                self._fill,
+                self._edge,
+            )
+        p.end()
+        super().paintEvent(e)
+
+
+class _HoverListWidget(QListWidget):
+    """Open-tabs list wearing the shared springing hover lozenge.
+
+    Every row is covered by an item widget, so the viewport never sees mouse
+    moves — hover is caught by filtering the row widgets' Enter events
+    instead. The widget's geometry *is* the row rect, so no lookup needed.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._hover_fill, self._hover_edge = hover_colors(False)
+        self._hover = HoverPill(self, lambda: self.viewport().update())
+        self.verticalScrollBar().valueChanged.connect(
+            lambda _: self._hover.move_to(None)
+        )
+
+    def set_hover_colors(self, fill: QColor, edge: QColor) -> None:
+        self._hover_fill = QColor(fill)
+        self._hover_edge = QColor(edge)
+        self.viewport().update()
+
+    def clear(self) -> None:
+        self._hover.clear()
+        super().clear()
+
+    def setItemWidget(self, item, widget) -> None:  # noqa: N802 (Qt override)
+        super().setItemWidget(item, widget)
+        if widget is not None:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        if event.type() == QEvent.Type.Enter and obj.parent() is self.viewport():
+            self._hover.move_to(QRectF(obj.geometry()).adjusted(1.0, 0.0, -1.0, 0.0))
+        return super().eventFilter(obj, event)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().leaveEvent(a0)
+        self._hover.move_to(None)
+
+    def paintEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if self._hover.rect is not None:
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            paint_pill(
+                p,
+                self._hover.rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                _ROW_RADIUS,
+                self._hover_fill,
+                self._hover_edge,
+            )
+            p.end()
+        super().paintEvent(e)
 
 
 class Sidebar(QWidget):
@@ -56,7 +274,9 @@ class Sidebar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("sidebarRoot")
-        self.setFixedWidth(222)
+        self.setFixedWidth(232)  # island is this minus the shadow margins
+        self._island_tint = QColor(250, 249, 245)
+        self._island_dark = False
         self._notebook: Notebook | None = None
         self._sync_blocked = False
         # Open "tabs" — pages the user has opened this session (session tabs).
@@ -69,23 +289,30 @@ class Sidebar(QWidget):
         self._set_view_mode("pages" if saved_mode == "pages" else "notebook")
 
     def _build_ui(self) -> None:
+        pad = MARGIN + _INNER_PAD
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(pad, pad, pad, pad)
+        layout.setSpacing(10)
 
-        title_card = QFrame(self)
-        title_card.setObjectName("sidebarTitleCard")
-        title_layout = QVBoxLayout(title_card)
-        title_layout.setContentsMargins(10, 8, 10, 8)
+        # One island, not a stack of cards: the header, the tree and the
+        # buttons are sections of a single panel.
+        header = QWidget(self)
+        header.setObjectName("sidebarHeader")
+        title_layout = QVBoxLayout(header)
+        title_layout.setContentsMargins(0, 0, 0, 0)
         title_layout.setSpacing(8)
-        self._title = QLabel("Notebook")
+        self._title = _ElidingLabel("Notebook")
         self._title.setObjectName("sidebarTitle")
         title_layout.addWidget(self._title)
 
-        # View toggle: notebook tree <-> open page tabs
-        tabs_row = QHBoxLayout()
-        tabs_row.setContentsMargins(0, 0, 0, 0)
-        tabs_row.setSpacing(6)
+        # View toggle: notebook tree <-> open page tabs. The two buttons are
+        # transparent — the only chrome is the pill sliding between them inside
+        # this recessed track.
+        segment = QWidget(header)
+        segment.setObjectName("sidebarSegment")
+        tabs_row = QHBoxLayout(segment)
+        tabs_row.setContentsMargins(3, 3, 3, 3)
+        tabs_row.setSpacing(0)
         self._view_group = QButtonGroup(self)
         self._view_group.setExclusive(True)
         self._notebook_tab_btn = QPushButton("Notebook")
@@ -104,8 +331,11 @@ class Sidebar(QWidget):
         self._view_group.addButton(self._pages_tab_btn)
         tabs_row.addWidget(self._notebook_tab_btn)
         tabs_row.addWidget(self._pages_tab_btn)
-        title_layout.addLayout(tabs_row)
-        layout.addWidget(title_card)
+        title_layout.addWidget(segment)
+        layout.addWidget(header)
+
+        # The checked segment is drawn by a pill that slides between the two.
+        self._view_pill = SlidingPill(segment, self._checked_tab_rect, radius=10.0)
 
         # Swappable body: notebook tree view vs open-pages list view
         self._stack = QStackedWidget(self)
@@ -120,10 +350,14 @@ class Sidebar(QWidget):
         pages_view_layout = QVBoxLayout(self._pages_view)
         pages_view_layout.setContentsMargins(0, 0, 0, 0)
         pages_view_layout.setSpacing(0)
-        self._open_list = QListWidget()
+        self._open_list = _HoverListWidget()
         self._open_list.setObjectName("openPagesList")
+        self._open_list.setFrameShape(QListWidget.Shape.NoFrame)
         self._open_list.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self._open_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         attach_smooth_scrolling(self._open_list, px_per_notch=55.0, smoothing=0.25)
         self._open_list.itemClicked.connect(self._on_open_item_clicked)
@@ -132,17 +366,31 @@ class Sidebar(QWidget):
             self._open_pages_context_menu
         )
         pages_view_layout.addWidget(self._open_list)
+        self._tab_pill = SlidingPill(
+            self._open_list.viewport(), self._active_tab_row_rect, radius=10.0
+        )
+        self._open_list.verticalScrollBar().valueChanged.connect(
+            lambda _: self._tab_pill.sync(animate=False)
+        )
 
         self._stack.addWidget(self._tree_view)
         self._stack.addWidget(self._pages_view)
 
         # Section/page tree
-        self._tree = QTreeWidget()
+        self._tree = _PillTreeWidget()
         self._tree.setObjectName("sidebarTree")
         self._tree.setHeaderHidden(True)
+        self._tree.setFrameShape(QTreeWidget.Shape.NoFrame)
         self._tree.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
+        # Let the column track the viewport so long titles elide instead of
+        # spawning a horizontal scrollbar across the bottom of the panel.
+        self._tree.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         attach_smooth_scrolling(self._tree, px_per_notch=55.0, smoothing=0.25)
         self._tree.setDragDropMode(QTreeWidget.DragDropMode.InternalMove)
         self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -153,6 +401,12 @@ class Sidebar(QWidget):
         )
         self._tree.itemSelectionChanged.connect(self._on_selection_changed)
         self._tree.itemChanged.connect(self._on_item_changed)
+        self._tree.itemExpanded.connect(
+            lambda item: self._record_section_expansion(item, expanded=True)
+        )
+        self._tree.itemCollapsed.connect(
+            lambda item: self._record_section_expansion(item, expanded=False)
+        )
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._open_context_menu)
         tree_model = self._tree.model()
@@ -160,28 +414,65 @@ class Sidebar(QWidget):
             tree_model.rowsMoved.connect(self._on_rows_moved)
         tree_view_layout.addWidget(self._tree)
 
-        buttons_card = QFrame(self)
-        buttons_card.setObjectName("sidebarButtonsCard")
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(10, 8, 10, 8)
+        buttons = QWidget(self)
+        buttons.setObjectName("sidebarButtons")
+        btn_row = QHBoxLayout(buttons)
+        btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(8)
         add_section_btn = QPushButton("+ Section")
         add_section_btn.setObjectName("sidebarBtn")
         add_section_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         add_section_btn.clicked.connect(self.new_section_requested.emit)
-        btn_row.addWidget(add_section_btn)
+        btn_row.addWidget(add_section_btn, 1)
 
         add_page_btn = QPushButton("+ Page")
         add_page_btn.setObjectName("sidebarBtn")
         add_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         add_page_btn.clicked.connect(self._request_new_page)
-        btn_row.addWidget(add_page_btn)
+        btn_row.addWidget(add_page_btn, 1)
 
-        btn_row.addStretch()
-        buttons_card.setLayout(btn_row)
-        tree_view_layout.addWidget(buttons_card)
+        tree_view_layout.addWidget(buttons)
+
+    # ── Floating island ──────────────────────────────────────────────
+    def set_island_theme(self, tint: QColor, dark: bool) -> None:
+        self._island_tint = QColor(tint)
+        self._island_dark = dark
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        rect = QRectF(self.rect()).adjusted(
+            MARGIN + 0.5, MARGIN + 0.5, -MARGIN - 0.5, -MARGIN - 0.5
+        )
+        paint_island(p, rect, self._island_tint, self._island_dark)
+        p.end()
 
     # ── View toggle / open tabs ──────────────────────────────────────
+    def _checked_tab_rect(self) -> QRect | None:
+        for btn in (self._notebook_tab_btn, self._pages_tab_btn):
+            if btn.isChecked():
+                return btn.geometry()
+        return None
+
+    def _active_tab_row_rect(self) -> QRect | None:
+        item = self._open_list.currentItem()
+        if item is None or self._active_open is None:
+            return None
+        rect = self._open_list.visualItemRect(item)
+        if not rect.isValid() or rect.height() <= 0:
+            return None
+        # visualItemRect spans the full viewport, so the pill's stroke would sit
+        # right on the edge and read as clipped. Hold it off by a hair.
+        return rect.adjusted(1, 0, -1, 0)
+
+    def set_pill_colors(
+        self, fill: QColor, edge: QColor, hover: QColor, hover_edge: QColor
+    ) -> None:
+        self._view_pill.set_colors(fill, edge)
+        self._tab_pill.set_colors(fill, edge)
+        self._tree.set_pill_colors(fill, edge, hover, hover_edge)
+        self._open_list.set_hover_colors(hover, hover_edge)
+
     def _set_view_mode(self, mode: str) -> None:
         mode = "pages" if mode == "pages" else "notebook"
         if mode == "pages":
@@ -190,6 +481,7 @@ class Sidebar(QWidget):
         else:
             self._stack.setCurrentWidget(self._tree_view)
             self._notebook_tab_btn.setChecked(True)
+        self._view_pill.sync()
         settings = QSettings("Penultimate", "NoteTaking")
         settings.setValue("sidebar_view_mode", mode)
 
@@ -263,6 +555,7 @@ class Sidebar(QWidget):
             if (section_uid, page_uid) == self._active_open:
                 self._open_list.setCurrentItem(item)
         self._open_list.blockSignals(False)
+        self._tab_pill.sync()
 
     def _make_open_row(
         self, section_uid: str, page_uid: str, title: str
@@ -270,10 +563,11 @@ class Sidebar(QWidget):
         row = QWidget()
         row.setObjectName("openTabRow")
         row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(8, 5, 6, 5)
+        row_layout.setContentsMargins(10, 5, 6, 5)
         row_layout.setSpacing(6)
-        label = QLabel(title or "Untitled")
+        label = _ElidingLabel(title or "Untitled")
         label.setObjectName("openTabLabel")
+        label.setToolTip(title or "Untitled")
         row_layout.addWidget(label, 1)
         close_btn = QPushButton("✕")
         close_btn.setObjectName("openTabClose")
@@ -317,7 +611,7 @@ class Sidebar(QWidget):
         if not token or "|" not in token:
             return
         section_uid, page_uid = token.split("|", 1)
-        menu = RoundedMenu(self)
+        menu = GlassMenu(self)
         close_action = menu.addAction("Close Tab")
         close_action.triggered.connect(
             lambda _=False, s=section_uid, p=page_uid: self._close_open_page(s, p)
@@ -331,11 +625,38 @@ class Sidebar(QWidget):
         self._active_open = None
         self.refresh()
 
+    # ── Section collapse persistence ─────────────────────────────────
+    _COLLAPSED_SECTIONS_KEY = "sidebar_collapsed_sections"
+
+    def _collapsed_section_uids(self) -> set[str]:
+        raw = QSettings("Penultimate", "NoteTaking").value(
+            self._COLLAPSED_SECTIONS_KEY, []
+        )
+        if isinstance(raw, str):  # QSettings returns a lone element as str
+            return {raw} if raw else set()
+        return {str(uid) for uid in (raw or [])}
+
+    def _record_section_expansion(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        if item.data(0, _ROLE_KIND) != _KIND_SECTION:
+            return
+        uid = item.data(0, _ROLE_SECTION_UID)
+        if not uid:
+            return
+        collapsed = self._collapsed_section_uids()
+        if expanded:
+            collapsed.discard(uid)
+        else:
+            collapsed.add(uid)
+        QSettings("Penultimate", "NoteTaking").setValue(
+            self._COLLAPSED_SECTIONS_KEY, sorted(collapsed)
+        )
+
     def refresh(self) -> None:
         self._sync_blocked = True
         self._tree.blockSignals(True)
         self._tree.clear()
         if self._notebook:
+            collapsed_uids = self._collapsed_section_uids()
             for section in self._notebook.sections:
                 if getattr(section, "hidden", False):
                     continue  # storage-only section (e.g. daily notes)
@@ -362,7 +683,7 @@ class Sidebar(QWidget):
                     )
                     section_item.addChild(page_item)
 
-                section_item.setExpanded(True)
+                section_item.setExpanded(section.uid not in collapsed_uids)
 
         self._tree.blockSignals(False)
         self._sync_blocked = False
@@ -377,6 +698,9 @@ class Sidebar(QWidget):
                 item.data(0, _ROLE_SECTION_UID) == section_uid
                 and item.data(0, _ROLE_PAGE_UID) == page_uid
             ):
+                parent = item.parent()
+                if parent is not None and not parent.isExpanded():
+                    parent.setExpanded(True)
                 self._tree.setCurrentItem(item)
                 return
 
@@ -393,6 +717,8 @@ class Sidebar(QWidget):
         for i in range(top_count):
             section_item = self._tree.topLevelItem(i)
             if section_item and section_item.childCount() > 0:
+                if not section_item.isExpanded():
+                    section_item.setExpanded(True)
                 self._tree.setCurrentItem(section_item.child(0))
                 return True
         return False
@@ -608,7 +934,7 @@ class Sidebar(QWidget):
 
     def _open_context_menu(self, pos: QPoint) -> None:
         item = self._tree.itemAt(pos)
-        menu = RoundedMenu(self)
+        menu = GlassMenu(self)
 
         cleanup_action = menu.addAction("Delete Empty Sections…")
         cleanup_action.triggered.connect(self.delete_empty_sections_requested.emit)
@@ -661,7 +987,7 @@ class Sidebar(QWidget):
                         )
                     )
 
-                    move_menu = add_rounded_submenu(menu, "Move to Section")
+                    move_menu = add_glass_submenu(menu, "Move to Section")
                     if self._notebook is not None:
                         moved = False
                         for section in self._notebook.sections:

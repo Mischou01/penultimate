@@ -398,6 +398,95 @@ class PenTool(CanvasTool):
         return smoothed
 
     @staticmethod
+    def _resample_by_arc_length(
+        points: list[Point], count: int
+    ) -> list[tuple[float, float]]:
+        """Evenly redistribute *count* samples along the path by arc length.
+
+        Endpoints are preserved exactly; this strips the speed-dependent point
+        clustering of raw input so a spline through the result follows the drawn
+        trajectory without inheriting its jitter."""
+        if count < 2 or len(points) < 2:
+            return [(p.x, p.y) for p in points]
+        cumulative = [0.0]
+        for i in range(1, len(points)):
+            cumulative.append(
+                cumulative[-1]
+                + math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+            )
+        total = cumulative[-1]
+        if total <= 1e-9:
+            return [(points[0].x, points[0].y), (points[-1].x, points[-1].y)]
+        out: list[tuple[float, float]] = []
+        step = total / (count - 1)
+        seg = 0
+        for k in range(count):
+            target = total if k == count - 1 else k * step
+            while seg < len(points) - 2 and cumulative[seg + 1] < target:
+                seg += 1
+            seg_len = cumulative[seg + 1] - cumulative[seg]
+            ratio = 0.0 if seg_len <= 1e-12 else (target - cumulative[seg]) / seg_len
+            x = points[seg].x + (points[seg + 1].x - points[seg].x) * ratio
+            y = points[seg].y + (points[seg + 1].y - points[seg].y) * ratio
+            out.append((x, y))
+        return out
+
+    @staticmethod
+    def _polyline_length(points: list[Point]) -> float:
+        return sum(
+            math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+            for i in range(1, len(points))
+        )
+
+    @staticmethod
+    def _taubin_smooth(
+        nodes: list[tuple[float, float]],
+        passes: int,
+        lam: float = 0.55,
+        mu: float = -0.58,
+    ) -> list[tuple[float, float]]:
+        """Shrink-free low-pass smoothing of an open polyline (endpoints pinned).
+
+        A plain moving average drags an arc toward its chord, flattening the very
+        curvature we want to keep. Taubin's λ/μ pair (a positive smoothing step
+        followed by a negative 'un-shrink' step) strips high-frequency wobble and
+        local hiccups while preserving the overall trajectory, so the result reads
+        as a clean curve rather than a slightly-less-jittery one."""
+        if len(nodes) < 5:
+            return nodes
+        pts = list(nodes)
+        for _ in range(passes):
+            for factor in (lam, mu):
+                updated = [pts[0]]
+                for i in range(1, len(pts) - 1):
+                    lx = (pts[i - 1][0] + pts[i + 1][0]) * 0.5 - pts[i][0]
+                    ly = (pts[i - 1][1] + pts[i + 1][1]) * 0.5 - pts[i][1]
+                    updated.append((pts[i][0] + factor * lx, pts[i][1] + factor * ly))
+                updated.append(pts[-1])
+                pts = updated
+        return pts
+
+    @classmethod
+    def _smooth_curve_control_points(
+        cls, points: list[Point], diagonal: float
+    ) -> list[tuple[float, float]]:
+        """Sparse, smooth control points for a beautified freehand curve.
+
+        Arc-length resampling to a handful of nodes plus shrink-free Taubin
+        smoothing keeps the curve's overall path while erasing hand-wobble and
+        local hiccups — the renderer then draws a centripetal Catmull-Rom spline
+        through these nodes."""
+        path_len = cls._polyline_length(points)
+        spacing = max(9.0, diagonal * 0.07)
+        count = int(round(path_len / spacing)) + 1
+        count = max(4, min(count, 40))
+        sampled = cls._resample_by_arc_length(points, count)
+        # More nodes = finer sampling = more high-frequency content to wash out,
+        # so scale the iteration count with node density (bounded).
+        passes = max(4, min(10, len(sampled) // 3))
+        return cls._taubin_smooth(sampled, passes)
+
+    @staticmethod
     def _trim_trailing_hook_for_recognition(points: list[Point]) -> list[Point]:
         if len(points) < 10:
             return points
@@ -1022,6 +1111,26 @@ class PenTool(CanvasTool):
             out.append(Point(first_x, first_y, avg_pressure, t1))
             return out
 
+        def make_rectangle_vertices() -> list[tuple[float, float]]:
+            # Snap a near-square bounding box to a perfect square, mirroring the
+            # ellipse→circle snap below.
+            rx_min, rx_max, ry_min, ry_max = x_min, x_max, y_min, y_max
+            rw = rx_max - rx_min
+            rh = ry_max - ry_min
+            longer = max(rw, rh)
+            if longer > 0 and (longer - min(rw, rh)) / longer <= 0.18:
+                half = (rw + rh) / 4.0
+                cx = (rx_min + rx_max) / 2.0
+                cy = (ry_min + ry_max) / 2.0
+                rx_min, rx_max = cx - half, cx + half
+                ry_min, ry_max = cy - half, cy + half
+            return [
+                (rx_min, ry_min),
+                (rx_max, ry_min),
+                (rx_max, ry_max),
+                (rx_min, ry_max),
+            ]
+
         closed_path_len = path_len + close_dist
 
         if not is_closed and chord > 1e-6:
@@ -1048,6 +1157,42 @@ class PenTool(CanvasTool):
                             ),
                         ],
                     )
+
+            arrow = self._recognize_arrow(
+                dense_points, diagonal, avg_pressure, t0, t1
+            )
+            if arrow is not None:
+                return arrow
+
+            axes = self._recognize_axes(
+                dense_points, diagonal, avg_pressure, t0, t1
+            )
+            if axes is not None:
+                return axes
+
+            # Smoothed freehand curve: beautify a deliberate open curve while
+            # keeping the drawn shape. The min-deviation rejects what was
+            # essentially a straight line; the turn limit rejects scribbles/loops
+            # and is measured on the *smoothed* control points so hand-wobble
+            # can't inflate it past the threshold.
+            if path_len >= 30.0 and 1.02 <= line_ratio <= 4.0:
+                max_dev = max(
+                    self._distance_to_line(p, start, end) for p in dense_points
+                )
+                if max_dev >= max(3.0, diagonal * 0.03):
+                    control = self._smooth_curve_control_points(dense_points, diagonal)
+                    if len(control) >= 2:
+                        duration = t1 - t0
+                        denom = max(1, len(control) - 1)
+                        control_points = [
+                            Point(x, y, avg_pressure, t0 + duration * (i / denom))
+                            for i, (x, y) in enumerate(control)
+                        ]
+                        open_turn = self._total_abs_turn(
+                            control_points, closed=False
+                        ) / (2.0 * math.pi)
+                        if open_turn <= 1.25:
+                            return ("curve", control_points)
             return None
 
         if w < 12.0 or h < 12.0:
@@ -1181,13 +1326,7 @@ class PenTool(CanvasTool):
                 peak_gap_cv = std_gap / mean_gap
 
         if len(peak_indices) == 4 and amplitude >= 0.2 and turn_complexity <= 1.9:
-            rect_vertices = [
-                (x_min, y_min),
-                (x_max, y_min),
-                (x_max, y_max),
-                (x_min, y_max),
-            ]
-            return ("rectangle", build_closed_shape_points(rect_vertices))
+            return ("rectangle", build_closed_shape_points(make_rectangle_vertices()))
 
         if (
             len(peak_indices) == 3
@@ -1198,13 +1337,7 @@ class PenTool(CanvasTool):
             and peak_gap_cv is not None
             and peak_gap_cv >= 0.20
         ):
-            rect_vertices = [
-                (x_min, y_min),
-                (x_max, y_min),
-                (x_max, y_max),
-                (x_min, y_max),
-            ]
-            return ("rectangle", build_closed_shape_points(rect_vertices))
+            return ("rectangle", build_closed_shape_points(make_rectangle_vertices()))
 
         if (
             len(peak_indices) == 3
@@ -1270,6 +1403,225 @@ class PenTool(CanvasTool):
         if denom <= 1e-6:
             return math.hypot(p.x - a.x, p.y - a.y)
         return abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / denom
+
+    @staticmethod
+    def _peel_arrowhead(
+        verts: list[Point], min_shaft: float
+    ) -> tuple[int, int] | None:
+        """Peel a 1–2 barb arrowhead off the END of *verts*.
+
+        Returns ``(tip_index, barb_count)`` for the smallest split where
+        ``verts[tip_index:]`` is a valid head — short segments folding back
+        against the shaft's *local* end direction — and ``verts[:tip_index + 1]``
+        is a shaft of at least *min_shaft* path length.  Using the local end
+        direction rather than the global tail→tip chord is what lets a *curved*
+        shaft's head be found: the barbs fold back from the end tangent, which on
+        a bent shaft points nowhere near the chord.  ``None`` if there's no head.
+        """
+        n = len(verts)
+        # The head is at most three trailing vertices: barb, return-to-tip, barb.
+        for tip_idx in range(max(1, n - 4), n - 1):
+            shaft = verts[: tip_idx + 1]
+            shaft_len = PenTool._polyline_length(shaft)
+            if shaft_len < min_shaft:
+                continue
+            tip = verts[tip_idx]
+            fx = tip.x - verts[tip_idx - 1].x
+            fy = tip.y - verts[tip_idx - 1].y
+            flen = math.hypot(fx, fy)
+            if flen <= 1e-6:
+                continue
+            fx /= flen
+            fy /= flen
+            # A barb is identified by *folding back*, not by length: on a curved
+            # shaft the head is small next to the long arc, so a length-scaled
+            # floor would wrongly swallow it. min_barb only fends off tiny
+            # pen-lift hooks; return_tol skips the near-tip return of a V head.
+            min_barb = max(9.0, 0.05 * shaft_len)
+            return_tol = max(14.0, 0.12 * shaft_len)
+            barb_count = 0
+            valid = True
+            for hv in verts[tip_idx + 1:]:
+                bx = hv.x - tip.x
+                by = hv.y - tip.y
+                blen = math.hypot(bx, by)
+                if blen > 0.65 * shaft_len:
+                    valid = False
+                    break  # spills past the head ⇒ wrong tip, not an arrowhead
+                cos_fwd = (bx * fx + by * fy) / blen if blen > 1e-6 else 1.0
+                # ~10°–67° off the reverse axis ⇒ cos ∈ [-0.985, -0.40]; rejects
+                # the gentler splay of ✓ / V / L corners and a straight backtrack.
+                if -0.985 <= cos_fwd <= -0.40 and blen >= min_barb:
+                    barb_count += 1
+                elif blen <= return_tol:
+                    continue  # near-tip return between two barbs, or a tiny hook
+                else:
+                    valid = False
+                    break  # long & non-folding ⇒ shaft, not part of the head
+            if valid and 1 <= barb_count <= 2:
+                return tip_idx, barb_count
+        return None
+
+    def _recognize_arrow(
+        self,
+        points: list[Point],
+        diagonal: float,
+        avg_pressure: float,
+        t0: float,
+        t1: float,
+    ) -> tuple[str, list[Point]] | None:
+        """Detect a single-stroke arrow from an open path.
+
+        RDP-simplify, then peel an arrowhead off the END of the stroke (1–2 barbs
+        folding back from the shaft's local end direction).  If the START carries
+        a head too and the shaft between them is straight ⇒ ``"double_arrow"``.
+        Otherwise a straight shaft ⇒ ``"arrow"`` and a bent one ⇒
+        ``"curved_arrow"`` (smoothed shaft control points; head synthesised at the
+        last point).  Returns ``None`` when it isn't arrow-shaped so ambiguous
+        strokes fall through to curve recognition.
+        """
+        if len(points) < 3:
+            return None
+        epsilon = max(2.0, diagonal * 0.045)
+        verts = PenTool._rdp_simplify(points, epsilon)
+        n = len(verts)
+        if n < 3:
+            return None
+        min_shaft = max(26.0, diagonal * 0.22)
+
+        def make_points(coords: list[tuple[float, float]]) -> list[Point]:
+            m = len(coords)
+            denom = max(1, m - 1)
+            return [
+                Point(x, y, avg_pressure, t0 + (t1 - t0) * (i / denom))
+                for i, (x, y) in enumerate(coords)
+            ]
+
+        end = self._peel_arrowhead(verts, min_shaft)
+        if end is None:
+            return None
+        end_tip = end[0]
+
+        # A head at the START as well ⇒ candidate double arrow (peel the reversed
+        # list, then map the tip index back into the original orientation).
+        start = self._peel_arrowhead(list(reversed(verts)), min_shaft)
+        start_tip = (n - 1 - start[0]) if start is not None else 0
+        if start is not None and start_tip >= end_tip:
+            start = None
+            start_tip = 0
+
+        tail = verts[start_tip]
+        tip = verts[end_tip]
+        shaft_verts = verts[start_tip : end_tip + 1]
+        if len(shaft_verts) < 2:
+            return None
+        chord = math.hypot(tip.x - tail.x, tip.y - tail.y)
+        max_dev = (
+            max(self._distance_to_line(v, tail, tip) for v in shaft_verts)
+            if chord > 1e-6
+            else 0.0
+        )
+        straight = max_dev <= max(3.5, self._polyline_length(shaft_verts) * 0.06)
+
+        if start is not None and straight:
+            return ("double_arrow", make_points([(tail.x, tail.y), (tip.x, tip.y)]))
+        if straight:
+            return ("arrow", make_points([(tail.x, tail.y), (tip.x, tip.y)]))
+
+        # Curved single arrow: head at the end, shaft is the (curved) run from the
+        # drawn start to the tip.  A spurious start-head on a curved shaft is
+        # ignored — double curved arrows aren't something people draw in one go.
+        shaft_verts = verts[: end_tip + 1]
+        turn = self._total_abs_turn(shaft_verts, closed=False) / (2.0 * math.pi)
+        if turn > 1.1:
+            return None
+        tip_dense = min(
+            range(len(points)),
+            key=lambda i: math.hypot(points[i].x - tip.x, points[i].y - tip.y),
+        )
+        shaft_dense = points[: tip_dense + 1]
+        if len(shaft_dense) < 3:
+            return None
+        sxs = [p.x for p in shaft_dense]
+        sys = [p.y for p in shaft_dense]
+        shaft_diag = math.hypot(max(sxs) - min(sxs), max(sys) - min(sys))
+        control = self._smooth_curve_control_points(shaft_dense, shaft_diag)
+        if len(control) < 2:
+            return None
+        control[-1] = (tip.x, tip.y)  # crisp head anchor for the synthesised barbs
+        return ("curved_arrow", make_points(control))
+
+    def _recognize_axes(
+        self,
+        points: list[Point],
+        diagonal: float,
+        avg_pressure: float,
+        t0: float,
+        t1: float,
+    ) -> tuple[str, list[Point]] | None:
+        """Detect a single-stroke L-corner and snap it to coordinate axes.
+
+        An L drawn in one stroke reduces to three RDP vertices — two arms meeting
+        at a ~right angle.  Arms are snapped to the nearest screen axis when they
+        are roughly axis-aligned (the usual case for a coordinate frame), else
+        orthogonalised at the drawn orientation, and each gets an arrowhead at its
+        far tip.  Returned points are ``[armA_tip, origin, armB_tip]``.
+        """
+        epsilon = max(2.5, diagonal * 0.05)
+        verts = PenTool._rdp_simplify(points, epsilon)
+        if len(verts) != 3:
+            return None
+        a, corner, b = verts[0], verts[1], verts[2]
+
+        ax, ay = a.x - corner.x, a.y - corner.y
+        bx, by = b.x - corner.x, b.y - corner.y
+        la = math.hypot(ax, ay)
+        lb = math.hypot(bx, by)
+        if min(la, lb) < max(26.0, diagonal * 0.28):
+            return None
+        if max(la, lb) > 4.0 * min(la, lb):
+            return None  # one tiny arm → an arrow/line, not an L
+
+        cos_corner = (ax * bx + ay * by) / (la * lb)
+        # ~65°–115° corner (cos ≈ ±0.42); tighter than that and it's not an L.
+        if abs(cos_corner) > 0.42:
+            return None
+
+        def snap_to_axis(vx: float, vy: float) -> tuple[float, float] | None:
+            angle = math.atan2(vy, vx)
+            snapped = round(angle / (math.pi / 2.0)) * (math.pi / 2.0)
+            delta = abs(math.atan2(math.sin(angle - snapped), math.cos(angle - snapped)))
+            if delta <= math.radians(24.0):
+                return (math.cos(snapped), math.sin(snapped))
+            return None
+
+        snap_a = snap_to_axis(ax, ay)
+        snap_b = snap_to_axis(bx, by)
+        if (
+            snap_a is not None
+            and snap_b is not None
+            and abs(snap_a[0] * snap_b[0] + snap_a[1] * snap_b[1]) < 0.1
+        ):
+            dir_a = snap_a
+            dir_b = snap_b
+        else:
+            # Keep arm A as drawn; orthogonalise arm B toward the side it was drawn.
+            dir_a = (ax / la, ay / la)
+            perp = (-dir_a[1], dir_a[0])
+            if perp[0] * bx + perp[1] * by < 0.0:
+                perp = (-perp[0], -perp[1])
+            dir_b = perp
+
+        arm_a = (corner.x + dir_a[0] * la, corner.y + dir_a[1] * la)
+        arm_b = (corner.x + dir_b[0] * lb, corner.y + dir_b[1] * lb)
+        return (
+            "axes",
+            [
+                Point(arm_a[0], arm_a[1], avg_pressure, t0),
+                Point(corner.x, corner.y, avg_pressure, (t0 + t1) / 2.0),
+                Point(arm_b[0], arm_b[1], avg_pressure, t1),
+            ],
+        )
 
 
 class HighlighterTool(PenTool):

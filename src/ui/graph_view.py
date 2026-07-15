@@ -503,7 +503,11 @@ class GraphWindow(QWidget):
         self.hierarchy_edges.clear()
         self.scene._reheat()
 
-        for section in notebook.sections:
+        # Skip storage-only sections (e.g. daily notes) — kept out of the sidebar
+        # and likewise out of the graph.
+        sections = [s for s in notebook.sections if not getattr(s, "hidden", False)]
+
+        for section in sections:
             node = GraphNode(section.uid, section.title, "section")
             node.update_theme(self._dark)
             node.setPos(random.uniform(-200, 200), random.uniform(-200, 200))
@@ -513,7 +517,7 @@ class GraphWindow(QWidget):
 
         page_title_map: Dict[str, str] = {}
 
-        for section in notebook.sections:
+        for section in sections:
             section_node = self.node_map[section.uid]
             for page in section.pages:
                 node = GraphNode(page.uid, page.title, "page")
@@ -534,7 +538,7 @@ class GraphWindow(QWidget):
         tag_pattern = re.compile(r"#(\w+)")
         tag_nodes: Dict[str, GraphNode] = {}
 
-        for section in notebook.sections:
+        for section in sections:
             for page in section.pages:
                 source_node = self.node_map.get(page.uid)
                 if not source_node:

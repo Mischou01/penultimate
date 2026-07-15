@@ -40,6 +40,8 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("zoom_reset", "Reset zoom", "View & Zoom", "Ctrl+0"),
     ShortcutDef("graph_view", "Open graph view", "View & Zoom", "Ctrl+G"),
     ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+P"),
+    ShortcutDef("toggle_fullscreen", "Toggle fullscreen", "View & Zoom", "F11"),
+    ShortcutDef("find", "Find in notebook", "Navigation", "Ctrl+F"),
     ShortcutDef("next_page", "Next page", "Navigation", "Ctrl+Tab"),
     ShortcutDef("prev_page", "Previous page", "Navigation", "Shift+Tab"),
     ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),

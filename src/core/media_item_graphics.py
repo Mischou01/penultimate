@@ -3,35 +3,34 @@
 from __future__ import annotations
 
 import time
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QSize, Qt
+from PyQt6 import sip
+from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QInputDialog, QMenu
 from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from ..model.media_item import MediaItem
+from . import pdf_render
 
 if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
 
 
-_PYPDFIUM2_UNSET = object()
-_PYPDFIUM2 = _PYPDFIUM2_UNSET
-
-
-def _get_pypdfium2():
-    global _PYPDFIUM2
-    if _PYPDFIUM2 is _PYPDFIUM2_UNSET:
-        try:
-            import pypdfium2
-        except Exception:  # pragma: no cover
-            _PYPDFIUM2 = None
-        else:
-            _PYPDFIUM2 = pypdfium2
-    return _PYPDFIUM2
+# PDF pages are rasterised to about this headroom above their on-screen pixel
+# size, so zooming up to ~2x stays crisp without a re-render. (The paint LOD
+# excludes devicePixelRatio; the headroom also absorbs fractional scaling.)
+_RENDER_QUALITY = 2.0
+_UPGRADE_RATIO = 1.25  # re-render when the target outgrows the request by 25%
+_DOWNGRADE_RATIO = 2.5  # re-render smaller once >2.5x oversized (reclaims RAM)
+_MIN_TARGET_PX_W = 240.0
+_MAX_TARGET_PX_W = 2800.0
+_EXPORT_TARGET_PX_W = 2200.0
+_RERENDER_DEBOUNCE_MS = 220
 
 
 class MediaGraphicsItem(QGraphicsPixmapItem):
@@ -42,8 +41,26 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         initial_rotation = media_item.rotation
         self.media_item = media_item
         self._sync_in_progress = False
-        self._base_pixmap = self._load_base_pixmap()
         self._last_selection_text = ""
+        self._text_overlay = None
+
+        # PDF pages render lazily off the GUI thread: the first paint (i.e.
+        # first time the card is actually visible) queues a render sized to
+        # the card, and the result is swapped in when ready.
+        self._render_gen = 0
+        self._requested_px_width = 0.0
+        self._rendered_px_width = 0.0
+        self._deferred_px_width = 0.0
+        self._render_failed = False
+        self._rerender_timer = QTimer()
+        self._rerender_timer.setSingleShot(True)
+        self._rerender_timer.setInterval(_RERENDER_DEBOUNCE_MS)
+        self._rerender_timer.timeout.connect(self._on_rerender_timeout)
+
+        if media_item.kind == "pdf":
+            self._base_pixmap = QPixmap()
+        else:
+            self._base_pixmap = self._load_base_pixmap()
 
         self.setShapeMode(QGraphicsPixmapItem.ShapeMode.BoundingRectShape)
         self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -51,14 +68,14 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
         self.setAcceptHoverEvents(True)
+        # Panning then blits the cached device-size raster instead of
+        # smooth-scaling the full base pixmap on every frame.
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
-        self._refresh_scaled_pixmap()
         self.setPos(initial_x, initial_y)
         self.setRotation(initial_rotation)
 
         self._show_badge = True
-        from PyQt6.QtCore import QTimer
-
         QTimer.singleShot(30000, self._hide_badge)
 
     def _hide_badge(self) -> None:
@@ -73,10 +90,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         return scene_obj  # type: ignore[return-value]
 
     def _load_base_pixmap(self) -> QPixmap:
-        if self.media_item.kind == "pdf":
-            pix = self._load_pdf_preview()
-        else:
-            pix = self._load_image_preview()
+        pix = self._load_image_preview()
         if pix is not None and not pix.isNull():
             return pix
         return self._placeholder_pixmap()
@@ -105,28 +119,15 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 continue
         return None
 
-    def _load_pdf_document(self):
-        pypdfium2 = _get_pypdfium2()
-        if pypdfium2 is None:
-            print("FAILED: pypdfium2 is None")
-            return None
-
-        source_bytes = self._resolve_source_bytes()
-        if source_bytes is not None:
-            try:
-                return pypdfium2.PdfDocument(source_bytes)
-            except Exception as e:
-                print(f"FAILED: pypdfium2.PdfDocument(source_bytes): {e}")
-
-        source = self.media_item.source_path or self.media_item.asset_path
-        if source:
-            try:
-                return pypdfium2.PdfDocument(source)
-            except Exception as e:
-                print(f"FAILED: pypdfium2.PdfDocument({source}): {e}")
-
-        print("FAILED: No source bytes or source path found for PDF")
-        return None
+    def _pdf_cache_key(self) -> str:
+        m = self.media_item
+        return (
+            getattr(m, "asset_sha256", None)
+            or m.pdf_source_uid
+            or m.asset_path
+            or m.source_path
+            or m.uid
+        )
 
     def _load_image_preview(self) -> QPixmap | None:
         data = self._resolve_source_bytes()
@@ -143,46 +144,126 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 return pix
         return None
 
-    def _load_pdf_preview(self) -> QPixmap | None:
-        doc = self._load_pdf_document()
-        if doc is None:
-            return None
+    # ── Async PDF rendering ─────────────────────────────────────────
 
-        try:
-            page_count = len(doc)
-            if page_count <= 0:
-                return None
+    def _consider_pdf_render(
+        self,
+        painter: QPainter,
+        option: QStyleOptionGraphicsItem | None,
+        widget: QWidget | None,
+        rect: QRectF,
+    ) -> None:
+        """Called from paint: request/upgrade the raster to fit what's shown."""
+        if self._render_failed:
+            return
+        scene_obj = self._scene_typed()
+        if getattr(scene_obj, "_suppress_interactive_foreground", False):
+            return  # export/preview scene: sync path only, no queued work
+        lod = 1.0
+        if option is not None:
+            lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        target = rect.width() * lod * _RENDER_QUALITY
+        target = min(max(target, _MIN_TARGET_PX_W), _MAX_TARGET_PX_W)
+        if self._requested_px_width <= 0.0:
+            self._request_pdf_render(target)
+        elif (
+            target > self._requested_px_width * _UPGRADE_RATIO
+            or target * _DOWNGRADE_RATIO < self._requested_px_width
+        ):
+            # Restarted every paint while the zoom is still moving, so the
+            # re-render fires once the view settles.
+            self._deferred_px_width = target
+            self._rerender_timer.start()
 
-            page_index = min(max(self.media_item.page_index, 0), page_count - 1)
-            self.media_item.pdf_page_count = max(1, page_count)
+    def _on_rerender_timeout(self) -> None:
+        if self._deferred_px_width > 0.0 and not sip.isdeleted(self):
+            self._request_pdf_render(self._deferred_px_width)
 
-            page = doc[page_index]
+    def _request_pdf_render(self, target_px_width: float) -> None:
+        self._render_gen += 1
+        gen = self._render_gen
+        self._requested_px_width = target_px_width
+        self._deferred_px_width = 0.0
 
-            import pypdfium2.raw as pypdfium2_raw
+        ref = weakref.ref(self)
 
-            bitmap = page.render(
-                scale=4.0, force_bitmap_format=pypdfium2_raw.FPDFBitmap_BGRA
-            )
+        def stale() -> bool:
+            item = ref()
+            return item is None or item._render_gen != gen
 
-            # Extract raw BGRA bytes (little-endian ARGB32)
-            width = bitmap.width
-            height = bitmap.height
-            stride = bitmap.stride
-            data = bytes(bitmap.buffer)
+        def deliver(result: pdf_render.RenderResult) -> None:
+            item = ref()
+            if item is None or sip.isdeleted(item):
+                return
+            item._apply_pdf_render(gen, result)
 
-            qimage = QImage(
-                data, width, height, stride, QImage.Format.Format_ARGB32
-            ).copy()
+        pdf_render.request_render(
+            self._pdf_cache_key(),
+            self._resolve_source_bytes(),
+            self.media_item.source_path,
+            self.media_item.page_index,
+            target_px_width,
+            extract_text=self._text_overlay is None,
+            stale=stale,
+            deliver=deliver,
+        )
 
-            if qimage.isNull():
-                return None
-            return QPixmap.fromImage(qimage)
-        except Exception as e:
-            print("PDF rendering failed:", e)
-            return None
-        finally:
-            if hasattr(doc, "close"):
-                doc.close()
+    def _apply_pdf_render(self, gen: int, result: pdf_render.RenderResult) -> None:
+        if gen != self._render_gen:
+            return  # superseded by a newer request
+        if result.error or result.image is None:
+            if self._base_pixmap.isNull():
+                self._render_failed = True
+                self.update()
+            return
+        self._render_failed = False
+        self._base_pixmap = QPixmap.fromImage(result.image)
+        self._rendered_px_width = float(self._base_pixmap.width())
+        if result.page_count > 0:
+            self.media_item.pdf_page_count = max(1, result.page_count)
+        if result.text_data is not None and self._text_overlay is None:
+            from .pdf_text_overlay import PdfTextOverlayItem
+
+            overlay = PdfTextOverlayItem(self, result.text_data, parent=self)
+            overlay.setPos(0, 0)
+            self._text_overlay = overlay
+        self.update()
+
+    def _drop_text_overlay(self) -> None:
+        if self._text_overlay is None:
+            return
+        if self.scene() is not None:
+            self.scene().removeItem(self._text_overlay)
+        else:
+            self._text_overlay.setParentItem(None)
+        self._text_overlay = None
+
+    def ensure_export_render(self) -> None:
+        """Blocking high-quality render so exports never embed placeholders.
+
+        Also disables the device cache: scene.render must hand the PDF writer
+        the full-resolution pixmap, not the screen-resolution cached raster.
+        """
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        if self.media_item.kind != "pdf":
+            return
+        if (
+            not self._base_pixmap.isNull()
+            and self._rendered_px_width >= _EXPORT_TARGET_PX_W
+        ):
+            return
+        result = pdf_render.render_page_sync(
+            self._pdf_cache_key(),
+            self._resolve_source_bytes(),
+            self.media_item.source_path,
+            self.media_item.page_index,
+            _EXPORT_TARGET_PX_W,
+        )
+        if result.image is not None and not result.error:
+            self._base_pixmap = QPixmap.fromImage(result.image)
+            self._rendered_px_width = float(self._base_pixmap.width())
+            if result.page_count > 0:
+                self.media_item.pdf_page_count = max(1, result.page_count)
 
     def _placeholder_pixmap(self) -> QPixmap:
         width = max(160, int(round(self.media_item.width)))
@@ -200,7 +281,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         painter.drawLine(width - 10, 10, 10, height - 10)
 
         painter.setPen(QPen(QColor("#475569"), 1.0))
-        label = "Missing PDF" if self.media_item.kind == "pdf" else "Missing Image"
+        if self.media_item.kind == "pdf":
+            label = "Missing PDF" if self._render_failed else "Loading PDF…"
+        else:
+            label = "Missing Image"
         painter.drawText(
             QRectF(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, label
         )
@@ -208,52 +292,22 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         return pix
 
     def _refresh_scaled_pixmap(self) -> None:
+        # The text overlay maps PDF points to the current rect on every paint,
+        # so a resize needs no overlay rebuild — just a geometry refresh.
         self.prepareGeometryChange()
-
-        # Update or create PDF text overlay
-        if self.media_item.kind == "pdf":
-            self._update_text_overlay()
-        elif hasattr(self, "_text_overlay"):
-            self.scene().removeItem(self._text_overlay)
-            del self._text_overlay
         self.update()
 
-    def _update_text_overlay(self) -> None:
-        doc = self._load_pdf_document()
-        if doc is None:
-            return
-
-        try:
-            page_count = len(doc)
-            if page_count <= 0:
-                return
-
-            page_index = min(max(self.media_item.page_index, 0), page_count - 1)
-            page = doc[page_index]
-
-            # Remove old overlay if it exists
-            if hasattr(self, "_text_overlay") and self._text_overlay:
-                if self.scene():
-                    self.scene().removeItem(self._text_overlay)
-                else:
-                    self._text_overlay.setParentItem(None)
-                self._text_overlay = None
-
-            from .pdf_text_overlay import PdfTextOverlayItem
-
-            self._text_overlay = PdfTextOverlayItem(self, page, parent=self)
-
-            # Make sure it's sized correctly (boundingRect is based on media_item_graphics)
-            self._text_overlay.setPos(0, 0)
-
-        except Exception:
-            pass
-        finally:
-            if hasattr(doc, "close"):
-                doc.close()
-
     def reload_content(self) -> None:
-        self._base_pixmap = self._load_base_pixmap()
+        if self.media_item.kind == "pdf":
+            # Page (or source) changed: the old raster and text boxes are for
+            # the previous page. Keep the stale pixmap up while the swap
+            # renders — it beats flashing a placeholder.
+            self._drop_text_overlay()
+            target = max(self._requested_px_width, _MIN_TARGET_PX_W)
+            self._render_failed = False
+            self._request_pdf_render(target)
+        else:
+            self._base_pixmap = self._load_base_pixmap()
         self._refresh_scaled_pixmap()
         self.sync_to_model()
 
@@ -281,26 +335,14 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
     def select_all_pdf_text(self) -> str:
         if self.media_item.kind != "pdf":
             return ""
-        doc = self._load_pdf_document()
-        if doc is None:
-            return ""
-        try:
-            page_count = len(doc)
-            if page_count <= 0:
-                return ""
-            page_index = min(max(self.media_item.page_index, 0), page_count - 1)
-            page = doc[page_index]
-            textpage = page.get_textpage()
-            text = textpage.get_text_bounded()
-            if text:
-                text = text.strip()
-            self._last_selection_text = text or ""
-            return self._last_selection_text
-        except Exception:
-            return ""
-        finally:
-            if hasattr(doc, "close"):
-                doc.close()
+        text = pdf_render.page_text_sync(
+            self._pdf_cache_key(),
+            self._resolve_source_bytes(),
+            self.media_item.source_path,
+            self.media_item.page_index,
+        )
+        self._last_selection_text = text
+        return text
 
     def set_pdf_page(self, page_number_one_based: int) -> bool:
         if self.media_item.kind != "pdf":
@@ -350,6 +392,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
 
         rect = self.boundingRect()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if self.media_item.kind == "pdf":
+            self._consider_pdf_render(painter, option, widget, rect)
         if not self._base_pixmap.isNull():
             painter.drawPixmap(rect.toRect(), self._base_pixmap)
         else:

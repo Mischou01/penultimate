@@ -211,6 +211,31 @@ def _stroke_paths(
     return _build_stroke(start, spans, node_pr, base_width)
 
 
+def _path_length(pts: list[QPointF]) -> float:
+    return sum(
+        math.hypot(pts[i + 1].x() - pts[i].x(), pts[i + 1].y() - pts[i].y())
+        for i in range(len(pts) - 1)
+    )
+
+
+# Recognised shapes are rendered from a fixed geometry rather than the raw input
+# points (see _rebuild). "arrow"/"double_arrow" store the two shaft endpoints and
+# synthesise the head; "curve"/"curved_arrow" store spline control points (head
+# synthesised at the last point for "curved_arrow"); "axes" stores
+# [armA_tip, origin, armB_tip].
+_SHAPE_KINDS = {
+    "line",
+    "rectangle",
+    "ellipse",
+    "triangle",
+    "arrow",
+    "double_arrow",
+    "curve",
+    "curved_arrow",
+    "axes",
+}
+
+
 class StrokeItem(QGraphicsItem):
     """Renders a model Stroke as a variable-width filled path.
 
@@ -286,25 +311,60 @@ class StrokeItem(QGraphicsItem):
         self._is_dot = False
         base_w = self.stroke.base_width
 
-        if self.stroke.shape in {"line", "rectangle", "ellipse", "triangle"}:
+        if self.stroke.shape in _SHAPE_KINDS:
             self._tail_path = None
+            avg_pressure = sum(p.pressure for p in pts) / len(pts) if pts else 1.0
+            shape_width = max(base_w * avg_pressure, 0.4)
+
+            if self.stroke.shape in {"curve", "curved_arrow"}:
+                # Beautified freehand curve: a clean centripetal spline through
+                # the recognised control points, rendered like a normal stroke.
+                centers = [QPointF(p.x, p.y) for p in pts]
+                self._path, self._center_path = _stroke_paths(
+                    centers, [avg_pressure] * len(pts), base_w, smooth=True
+                )
+                if self.stroke.shape == "curved_arrow" and len(centers) >= 2:
+                    # Synthesise the head at the tip using a stable end tangent
+                    # (walk back along the spline so brief end wobble can't skew it).
+                    ux, uy = self._end_tangent(centers, max(shape_width * 3.0, 14.0))
+                    head = QPainterPath()
+                    self._append_arrowhead(
+                        head, centers[-1], ux, uy, shape_width,
+                        _path_length(centers),
+                    )
+                    stroker = QPainterPathStroker()
+                    stroker.setWidth(shape_width)
+                    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                    self._path = self._path.united(stroker.createStroke(head))
+                self._rect = self._path.boundingRect().adjusted(-2, -2, 2, 2)
+                return
+
             center_path = QPainterPath()
             if self.stroke.shape == "line":
-                p0 = QPointF(pts[0].x, pts[0].y)
-                p1 = QPointF(pts[-1].x, pts[-1].y)
-                center_path.moveTo(p0)
-                center_path.lineTo(p1)
-            elif self.stroke.shape in {"triangle", "rectangle", "ellipse"}:
-                p0 = QPointF(pts[0].x, pts[0].y)
-                center_path.moveTo(p0)
+                center_path.moveTo(QPointF(pts[0].x, pts[0].y))
+                center_path.lineTo(QPointF(pts[-1].x, pts[-1].y))
+            elif self.stroke.shape in {"arrow", "double_arrow"}:
+                center_path = self._build_arrow_path(
+                    QPointF(pts[0].x, pts[0].y),
+                    QPointF(pts[-1].x, pts[-1].y),
+                    shape_width,
+                    double=self.stroke.shape == "double_arrow",
+                )
+            elif self.stroke.shape == "axes" and len(pts) >= 3:
+                center_path = self._build_axes_path(
+                    QPointF(pts[0].x, pts[0].y),   # arm A tip
+                    QPointF(pts[1].x, pts[1].y),   # origin
+                    QPointF(pts[2].x, pts[2].y),   # arm B tip
+                    shape_width,
+                )
+            else:  # triangle, rectangle, ellipse
+                center_path.moveTo(QPointF(pts[0].x, pts[0].y))
                 for point in pts[1:]:
                     center_path.lineTo(QPointF(point.x, point.y))
                 center_path.closeSubpath()
 
             self._center_path = center_path
-
-            avg_pressure = sum(p.pressure for p in pts) / len(pts) if pts else 1.0
-            shape_width = max(base_w * avg_pressure, 0.4)
 
             stroker = QPainterPathStroker()
             stroker.setWidth(shape_width)
@@ -395,6 +455,84 @@ class StrokeItem(QGraphicsItem):
         self._committed_count = 0
         self._rect_expanded_upto = 0
         self._rect = path.boundingRect().adjusted(-1.0, -1.0, 1.0, 1.0)
+
+    @staticmethod
+    def _append_arrowhead(
+        path: QPainterPath,
+        tip: QPointF,
+        ux: float,
+        uy: float,
+        width: float,
+        ref_len: float,
+    ) -> None:
+        """Add an open V arrowhead at *tip*, barbs folding back from the unit
+        direction ``(ux, uy)`` that points into the tip.  Head size scales with
+        *ref_len* (shaft/arm length) so it reads at any length."""
+        if ref_len <= 1e-6:
+            return
+        head_len = min(max(ref_len * 0.24, width * 2.4 + 6.0), ref_len * 0.55, 44.0)
+        angle = math.radians(27.0)
+        cos_a = math.cos(angle)
+        sin_a = math.sin(angle)
+        for sgn in (1.0, -1.0):
+            rx = -ux * cos_a + uy * (sgn * sin_a)
+            ry = -ux * (sgn * sin_a) - uy * cos_a
+            path.moveTo(tip.x() + head_len * rx, tip.y() + head_len * ry)
+            path.lineTo(tip)
+
+    @staticmethod
+    def _build_arrow_path(
+        tail: QPointF, head: QPointF, width: float, *, double: bool
+    ) -> QPainterPath:
+        """Shaft tail→head plus an open V arrowhead at the head (and tail if
+        *double*)."""
+        path = QPainterPath()
+        path.moveTo(tail)
+        path.lineTo(head)
+        shaft_len = math.hypot(head.x() - tail.x(), head.y() - tail.y())
+        if shaft_len <= 1e-6:
+            return path
+        ux = (head.x() - tail.x()) / shaft_len
+        uy = (head.y() - tail.y()) / shaft_len
+        StrokeItem._append_arrowhead(path, head, ux, uy, width, shaft_len)
+        if double:
+            StrokeItem._append_arrowhead(path, tail, -ux, -uy, width, shaft_len)
+        return path
+
+    @staticmethod
+    def _build_axes_path(
+        arm_a: QPointF, origin: QPointF, arm_b: QPointF, width: float
+    ) -> QPainterPath:
+        """Two axis arms sharing *origin*, each with an arrowhead at its tip."""
+        path = QPainterPath()
+        for arm in (arm_a, arm_b):
+            length = math.hypot(arm.x() - origin.x(), arm.y() - origin.y())
+            path.moveTo(origin)
+            path.lineTo(arm)
+            if length > 1e-6:
+                ux = (arm.x() - origin.x()) / length
+                uy = (arm.y() - origin.y()) / length
+                StrokeItem._append_arrowhead(path, arm, ux, uy, width, length)
+        return path
+
+    @staticmethod
+    def _end_tangent(centers: list[QPointF], back_dist: float) -> tuple[float, float]:
+        """Unit direction pointing into the last control point, measured over the
+        final *back_dist* of path so a short noisy end segment can't skew it."""
+        tip = centers[-1]
+        acc = 0.0
+        ref = centers[0]
+        for i in range(len(centers) - 2, -1, -1):
+            ref = centers[i]
+            acc += math.hypot(centers[i + 1].x() - ref.x(), centers[i + 1].y() - ref.y())
+            if acc >= back_dist:
+                break
+        dx = tip.x() - ref.x()
+        dy = tip.y() - ref.y()
+        norm = math.hypot(dx, dy)
+        if norm <= 1e-6:
+            return (1.0, 0.0)
+        return (dx / norm, dy / norm)
 
     # ── Live drawing (preview) ───────────────────────────────────────
 

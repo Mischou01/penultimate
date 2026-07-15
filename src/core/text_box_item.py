@@ -10,7 +10,19 @@ from typing import Any, cast
 
 import uuid
 
-from PyQt6.QtCore import Qt, QRectF, QEvent, QLineF, QPoint, QPointF, QRect, QSettings, QSize, QTimer
+from PyQt6.QtCore import (
+    Qt,
+    QRectF,
+    QEvent,
+    QLineF,
+    QPoint,
+    QPointF,
+    QRect,
+    QSettings,
+    QSize,
+    QTimer,
+    QVariantAnimation,
+)
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -52,8 +64,8 @@ from .math_model import (
 )
 from .glass_popup import GlassPopup, blur_pixmap
 from .math_object import MathObjectInterface, equation_id_of, equation_name
-from .rounded_menu import RoundedMenu, add_rounded_submenu
-from .spell_checker import MultiLanguageSpellChecker
+from .glass_menu import GlassMenu, add_glass_submenu
+from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 
 # Tab stop for the text document, in px. Half of Qt's 80px default.
 _TAB_STOP_PX = 40.0
@@ -148,6 +160,11 @@ class TextBoxItem(QGraphicsTextItem):
         # finalize so an empty box isn't removed before the chosen action runs.
         self._menu_active = False
 
+        # Transient highlight painted over a match when search jumps here.
+        self._search_flash_range: tuple[int, int] | None = None
+        self._search_flash_alpha = 0.0
+        self._search_flash_anim: Any = None
+
         # Interactive equations: register our image handler and rehydrate the
         # stored models *before* setHtml so the <img src="eqn:id"> markers in the
         # saved html render immediately.
@@ -195,11 +212,21 @@ class TextBoxItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        # Qt's raster glyph cache only holds glyphs up to 64 *device* px, so
+        # once view-zoom × DPR pushes text past that (~200% on a 1.5× display),
+        # every repaint re-fills each glyph as a vector path and panning over
+        # text tanks (measured 60ms/frame vs 9ms). Caching the rendered box at
+        # device resolution makes repaints a blit; dropped while editing so the
+        # caret/IME churn doesn't re-render the whole pixmap per blink.
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
     def _get_link_or_tag_at_pos(self, pos: int) -> tuple[str, str] | None:
         if pos < 0:
             return None
         plain_text = self.toPlainText()
+        for start, end, url in iter_url_spans(plain_text):
+            if start <= pos < end:
+                return ("url", normalize_url(url))
         for match in re.finditer(r'\[\[(.*?)\]\]', plain_text):
             if match.start() <= pos < match.end():
                 if not match.group(1).strip():
@@ -265,10 +292,14 @@ class TextBoxItem(QGraphicsTextItem):
 
     def begin_editing(self) -> None:
         self.prepareGeometryChange()
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self._last_tab_keypress_monotonic = 0.0
+        # Deferred: the caller places the caret right after begin_editing, and
+        # the toolbar should reflect the format at that caret, not the old one.
+        QTimer.singleShot(0, self._notify_format_change)
 
     def end_editing(self) -> None:
         if self._math_editor is not None:
@@ -280,6 +311,7 @@ class TextBoxItem(QGraphicsTextItem):
             self.setTextCursor(cursor)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self._last_tab_keypress_monotonic = 0.0
 
     def is_editing(self) -> bool:
@@ -1056,7 +1088,7 @@ class TextBoxItem(QGraphicsTextItem):
             self.insert_math(Row([node]))
 
     def build_equation_menu(self, parent: QMenu) -> QMenu:
-        menu = add_rounded_submenu(parent, "Insert equation")
+        menu = add_glass_submenu(parent, "Insert equation")
         items = [
             ("Fraction   a⁄b", new_fraction),
             ("Square root   √", new_root),
@@ -1074,7 +1106,7 @@ class TextBoxItem(QGraphicsTextItem):
                 lambda _checked=False, o=op: self._insert_equation_node(new_bigop(o))
             )
         menu.addSeparator()
-        accents = add_rounded_submenu(menu, "Accent")
+        accents = add_glass_submenu(menu, "Accent")
         for label, kind in (
             ("Hat   x̂", "hat"),
             ("Bar   x̄", "bar"),
@@ -1086,7 +1118,7 @@ class TextBoxItem(QGraphicsTextItem):
             accents.addAction(label).triggered.connect(
                 lambda _checked=False, k=kind: self._insert_equation_node(new_accent(k))
             )
-        matrices = add_rounded_submenu(menu, "Matrix")
+        matrices = add_glass_submenu(menu, "Matrix")
         for label, r, c, delim in (
             ("2×2  ( )", 2, 2, "pmatrix"),
             ("3×3  ( )", 3, 3, "pmatrix"),
@@ -1103,7 +1135,7 @@ class TextBoxItem(QGraphicsTextItem):
         # Symbol categories sit directly on this menu (no extra "Symbols" hop) so
         # the cascade is one level shallower and less likely to run off-screen.
         for category, commands in PALETTE.items():
-            sub = add_rounded_submenu(menu, category)
+            sub = add_glass_submenu(menu, category)
             for command in commands:
                 glyph = SYMBOL_GLYPHS.get(command, command)
                 sub.addAction(f"{glyph}    {command}").triggered.connect(
@@ -1118,7 +1150,7 @@ class TextBoxItem(QGraphicsTextItem):
         editor = self._math_editor
         if editor is None or not editor.in_matrix:
             return
-        sub = add_rounded_submenu(parent, "Edit matrix")
+        sub = add_glass_submenu(parent, "Edit matrix")
 
         def run(fn):
             return lambda _checked=False: (fn(), self._on_math_changed())
@@ -1138,54 +1170,10 @@ class TextBoxItem(QGraphicsTextItem):
         sub.addAction("− Row").triggered.connect(run(editor.remove_matrix_row))
         sub.addAction("− Column").triggered.connect(run(editor.remove_matrix_column))
 
-    # ── Styled context menus ─────────────────────────────────────────
-    def _menu_stylesheet(self) -> str:
-        if self._dark:
-            bg, border, text = "#262624", "#3e3e38", "#e8e5dc"
-            separator, disabled = "#3e3e38", "#6f6d66"
-        else:
-            bg, border, text = "#fdfcf8", "#dad9d4", "#3d3929"
-            separator, disabled = "#e8e6df", "#b0ada4"
-        accent = MathEditController.ACCENT
-        return f"""
-            QMenu {{
-                background-color: {bg};
-                border: 1px solid {border};
-                border-radius: 10px;
-                padding: 6px;
-                color: {text};
-            }}
-            QMenu::item {{
-                padding: 7px 26px 7px 14px;
-                border-radius: 7px;
-                margin: 1px 4px;
-                background: transparent;
-            }}
-            QMenu::item:selected {{
-                background-color: {accent};
-                color: #fffaf6;
-            }}
-            QMenu::item:disabled {{
-                color: {disabled};
-            }}
-            QMenu::separator {{
-                height: 1px;
-                background: {separator};
-                margin: 5px 10px;
-            }}
-            QMenu::right-arrow {{
-                width: 12px;
-                height: 12px;
-                margin-right: 10px;
-            }}
-        """
-
+    # ── Context menus ────────────────────────────────────────────────
     def _make_menu(self) -> QMenu:
-        """A QMenu styled to match the app (parentless menus skip the
-        window-level stylesheet, hence the explicit theming)."""
-        menu = RoundedMenu()
-        menu.setStyleSheet(self._menu_stylesheet())
-        return menu
+        """A glass menu; it themes itself, so parentless menus are fine."""
+        return GlassMenu()
 
     def _exec_menu(self, menu: QMenu, global_pos) -> None:
         """Show *menu* with focus-out finalize suppressed for its lifetime."""
@@ -1638,14 +1626,28 @@ class TextBoxItem(QGraphicsTextItem):
             return
         cursor = self.textCursor()
         fmt = cursor.charFormat()
+        if cursor.hasSelection():
+            # charFormat() reports the char *before* position(), which for a
+            # backwards selection sits outside it — probe the first selected
+            # char instead so the reported style matches what's highlighted.
+            probe = QTextCursor(cursor)
+            probe.setPosition(cursor.selectionStart() + 1)
+            fmt = probe.charFormat()
         bold = fmt.fontWeight() == 700
         italic = fmt.fontItalic()
         underline = fmt.fontUnderline()
+        if fmt.hasProperty(QTextFormat.Property.ForegroundBrush):
+            color = fmt.foreground().color().name()
+        else:
+            color = self.defaultTextColor().name()
         scene_obj: Any = self.scene()
         if scene_obj is not None:
             notify = getattr(scene_obj, "notify_text_format", None)
             if callable(notify):
                 notify(bold, italic, underline)
+            notify_color = getattr(scene_obj, "notify_text_color", None)
+            if callable(notify_color):
+                notify_color(color)
 
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
@@ -1691,6 +1693,73 @@ class TextBoxItem(QGraphicsTextItem):
         painter.drawRoundedRect(rect, 4.0, 4.0)
         painter.restore()
 
+    # ── Search match highlight ───────────────────────────────────────
+    def search_match_rect(self, start: int, length: int) -> QRectF | None:
+        """Item-space rect for the text run [start, start+length), or None.
+
+        Single-line only (search terms are short); a wrapped match is clamped
+        to the end of its first line.
+        """
+        doc = cast(QTextDocument, self.document())
+        if start < 0 or length <= 0 or start >= doc.characterCount():
+            return None
+        block = doc.findBlock(start)
+        layout = block.layout()
+        if layout is None:
+            return None
+        rel = start - block.position()
+        line = layout.lineForTextPosition(rel)
+        if not line.isValid():
+            return None
+        end_rel = min(rel + length, line.textStart() + line.textLength())
+        block_rect = doc.documentLayout().blockBoundingRect(block)
+        x0 = layout.position().x() + line.cursorToX(rel)[0]
+        x1 = layout.position().x() + line.cursorToX(end_rel)[0]
+        top = block_rect.top() + line.y()
+        return QRectF(x0, top, max(2.0, x1 - x0), line.height())
+
+    def flash_search_match(self, start: int, length: int) -> None:
+        """Briefly highlight a match so the eye can find it after navigation."""
+        if self._search_flash_anim is not None:
+            self._search_flash_anim.stop()
+        # The flash repaints every animation tick; suspend the device cache so
+        # each tick doesn't re-render the whole box pixmap.
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self._search_flash_range = (start, length)
+        anim = QVariantAnimation(self)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setDuration(1600)
+        anim.valueChanged.connect(self._on_flash_value)
+        anim.finished.connect(self._on_flash_done)
+        self._search_flash_anim = anim
+        anim.start()
+        self.update()
+
+    def _on_flash_value(self, value) -> None:
+        self._search_flash_alpha = float(value)
+        self.update()
+
+    def _on_flash_done(self) -> None:
+        self._search_flash_range = None
+        self._search_flash_alpha = 0.0
+        self._search_flash_anim = None
+        if not self.is_editing():
+            self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        self.update()
+
+    def _paint_search_flash(self, painter: QPainter) -> None:
+        if self._search_flash_range is None or self._search_flash_alpha <= 0.0:
+            return
+        rect = self.search_match_rect(*self._search_flash_range)
+        if rect is None:
+            return
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(224, 135, 95, int(150 * self._search_flash_alpha)))
+        painter.drawRoundedRect(rect.adjusted(-1.5, -1.0, 1.5, 1.0), 3.0, 3.0)
+        painter.restore()
+
     def paint(
         self, painter: QPainter | None, option, widget: QWidget | None = None
     ) -> None:
@@ -1703,6 +1772,8 @@ class TextBoxItem(QGraphicsTextItem):
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
         super().paint(painter, option, widget)
+
+        self._paint_search_flash(painter)
 
         if self.is_editing() or self.isSelected():
             self._paint_active_indicator(painter)
@@ -1948,7 +2019,7 @@ class TextBoxItem(QGraphicsTextItem):
         scene_obj: Any = self.scene()
         table = clicked_cursor.currentTable()
         if table is not None and scene_obj is not None:
-            table_menu = add_rounded_submenu(menu, "Table")
+            table_menu = add_glass_submenu(menu, "Table")
 
             add_row_action = table_menu.addAction("+ Row below")
             add_row_action.triggered.connect(

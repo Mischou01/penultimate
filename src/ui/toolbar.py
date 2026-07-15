@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 
-from PyQt6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QSignalBlocker, pyqtSignal, QTimer
+from PyQt6 import sip
+from PyQt6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -16,32 +17,36 @@ from PyQt6.QtGui import (
     QPixmap,
 )
 from PyQt6.QtWidgets import (
-    QListView,
     QButtonGroup,
     QColorDialog,
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QLabel,
-    QPushButton,
-    QSlider,
     QToolButton,
     QToolTip,
-    QMenu,
     QStyle,
     QStyleOptionComboBox,
     QStyleOptionToolButton,
     QWidget,
 )
 
-from ..core.rounded_menu import RoundedMenu
+from ..core.island import paint_island
+from ..core.glass_menu import SHADOW_PAD, GlassMenu, popup_below
+from ..core.glass_slider import GlassSlider
+from ..core.sliding_pill import SlidingPill
 from ..core.tools import ToolType
 from ..model.page import BackgroundStyle, RulerStyle
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
     pix = QPixmap(size, size)
-    pix.fill(QColor(color))
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setBrush(QColor(color))
+    painter.setPen(QPen(QColor(0, 0, 0, 45), 1))
+    painter.drawRoundedRect(QRectF(0.5, 0.5, size - 1.0, size - 1.0), 4.0, 4.0)
+    painter.end()
     return QIcon(pix)
 
 
@@ -109,69 +114,59 @@ def _tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
     return QIcon(pix)
 
 
-def _configure_toolbar_combo_popup_view(view: QListView) -> None:
-    """Remove native frame layers so popup styling is owned by QSS."""
-    view.setFrameShape(QFrame.Shape.NoFrame)
-    view.setLineWidth(0)
-    view.setMidLineWidth(0)
-    view.setContentsMargins(0, 0, 0, 0)
-    view.setViewportMargins(0, 0, 0, 0)
+def _fullscreen_icon(active: bool, size: int = 22, *, dark: bool = False) -> QIcon:
+    """Corner-bracket glyph: arms hug the corners to enter, point outward to exit."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    color = QColor("#b7b5a9") if dark else QColor("#83827d")
+    painter.setPen(
+        QPen(
+            color,
+            1.8,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+    )
+    arm = 5.0
 
+    def bracket(vx: float, vy: float, sx: float, sy: float) -> None:
+        painter.drawLine(QPointF(vx, vy), QPointF(vx + sx * arm, vy))
+        painter.drawLine(QPointF(vx, vy), QPointF(vx, vy + sy * arm))
 
-def _configure_toolbar_combo_popup_container(combo: QComboBox) -> None:
-    view = combo.view()
-    if not isinstance(view, QListView):
-        return
+    if active:
+        c, g = size / 2.0, 2.5
+        bracket(c - g, c - g, -1, -1)
+        bracket(c + g, c - g, +1, -1)
+        bracket(c - g, c + g, -1, +1)
+        bracket(c + g, c + g, +1, +1)
+    else:
+        m = 4.0
+        bracket(m, m, +1, +1)
+        bracket(size - m, m, -1, +1)
+        bracket(m, size - m, +1, -1)
+        bracket(size - m, size - m, -1, -1)
 
-    popup_container = view.window()
-    if not isinstance(popup_container, QWidget):
-        return
-
-    class_name = popup_container.metaObject().className()
-    is_combo_private_container = class_name == "QComboBoxPrivateContainer"
-    has_popup_flag = bool(popup_container.windowFlags() & Qt.WindowType.Popup)
-    if not is_combo_private_container and not has_popup_flag:
-        return
-
-    if isinstance(popup_container, QFrame):
-        popup_container.setFrameShape(QFrame.Shape.NoFrame)
-        popup_container.setLineWidth(0)
-        popup_container.setMidLineWidth(0)
-    popup_container.setContentsMargins(0, 0, 0, 0)
-    # Window flags and WA_TranslucentBackground must be set BEFORE the native
-    # window is created (i.e. in _pre_configure_popup_container, pre-show).
-    # Calling setWindowFlags on an already-shown popup triggers X11 window
-    # recreation which resets WA_TranslucentBackground — so we intentionally do
-    # NOT touch flags or attributes here.
+    painter.end()
+    return QIcon(pix)
 
 
 class _ChevronComboBox(QComboBox):
-    """Combo box with a reliable, theme-controlled chevron."""
+    """Combo box with a theme-controlled chevron and a glass dropdown.
+
+    The native ``QComboBoxPrivateContainer`` popup overlays the box itself
+    (and grows upward when the current item is far down the list), which reads
+    as a floating patch rather than a dropdown. We never show it: the popup is
+    a :class:`GlassMenu` opened below the box, so combos share the exact look
+    and behavior of every other toolbar dropdown.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._chevron_color = QColor("#83827d")
-        # Qt creates QComboBoxPrivateContainer at construction time; schedule
-        # WA_TranslucentBackground setup for the next event-loop tick so the
-        # native window has not yet been created and the attribute takes effect.
-        from PyQt6.QtCore import QTimer
-        QTimer.singleShot(0, self._pre_configure_popup_container)
-
-    def _pre_configure_popup_container(self) -> None:
-        for child in self.children():
-            cls = getattr(child, "metaObject", lambda: None)()
-            if cls is not None and cls.className() == "QComboBoxPrivateContainer":
-                child.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-                child.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-                child.setWindowFlags(
-                    child.windowFlags()
-                    | Qt.WindowType.NoDropShadowWindowHint
-                    | Qt.WindowType.FramelessWindowHint
-                )
-                child.setStyleSheet(
-                    "background: transparent; border: none; padding: 0px; margin: 0px;"
-                )
-                break
+        self._menu: GlassMenu | None = None
 
     def set_chevron_color(self, color: str) -> None:
         new_color = QColor(color)
@@ -181,18 +176,27 @@ class _ChevronComboBox(QComboBox):
         self.update()
 
     def showPopup(self) -> None:
-        view = self.view()
-        if isinstance(view, QListView):
-            _configure_toolbar_combo_popup_view(view)
-        # Pre-configure container if it already exists (second+ open).
-        # This must run before super().showPopup() so flags are in place when
-        # Qt shows the native window for the first time this session.
-        self._pre_configure_popup_container()
-        super().showPopup()
-        view = self.view()
-        if isinstance(view, QListView):
-            _configure_toolbar_combo_popup_view(view)
-        _configure_toolbar_combo_popup_container(self)
+        # The click that dismisses an open menu also reaches the combo; without
+        # this guard it would immediately pop the menu back open.
+        if self._menu is not None and not sip.isdeleted(self._menu):
+            return
+        menu = GlassMenu(self)
+        for i in range(self.count()):
+            action = menu.addAction(self.itemText(i))
+            action.setCheckable(True)
+            action.setChecked(i == self.currentIndex())
+            action.triggered.connect(
+                lambda checked, index=i: self.setCurrentIndex(index)
+            )
+        menu.setMinimumWidth(self.width() + 2 * SHADOW_PAD)
+        menu.aboutToHide.connect(menu.deleteLater)
+        self._menu = menu
+        popup_below(menu, self)
+
+    def hidePopup(self) -> None:
+        if self._menu is not None and not sip.isdeleted(self._menu):
+            self._menu.close()
+        super().hidePopup()
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -250,19 +254,25 @@ class _MenuChevronToolButton(QToolButton):
         ):
             return
 
-        option = QStyleOptionToolButton()
-        self.initStyleOption(option)
-        menu_rect = self.style().subControlRect(
-            QStyle.ComplexControl.CC_ToolButton,
-            option,
-            QStyle.SubControl.SC_ToolButtonMenu,
-            self,
-        )
+        # Swatch buttons (color pickers): pin the chevron to the far right
+        # so it doesn't overlap the coloured square.
+        if self.property("swatchButton"):
+            cx = self.width() - 10
+            cy = self.height() // 2
+        else:
+            option = QStyleOptionToolButton()
+            self.initStyleOption(option)
+            menu_rect = self.style().subControlRect(
+                QStyle.ComplexControl.CC_ToolButton,
+                option,
+                QStyle.SubControl.SC_ToolButtonMenu,
+                self,
+            )
+            if not menu_rect.isValid() or menu_rect.width() <= 0:
+                menu_rect = self.rect().adjusted(self.width() - 16, 0, 0, 0)
+            center = menu_rect.center()
+            cx, cy = center.x(), center.y()
 
-        if not menu_rect.isValid() or menu_rect.width() <= 0:
-            menu_rect = self.rect().adjusted(self.width() - 16, 0, 0, 0)
-
-        center = menu_rect.center()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         pen = QPen(
@@ -273,9 +283,9 @@ class _MenuChevronToolButton(QToolButton):
             Qt.PenJoinStyle.RoundJoin,
         )
         painter.setPen(pen)
-        size = 3
-        painter.drawLine(center.x() - size, center.y() - 1, center.x(), center.y() + 2)
-        painter.drawLine(center.x(), center.y() + 2, center.x() + size, center.y() - 1)
+        size = 4 if self.property("swatchButton") else 3
+        painter.drawLine(cx - size, cy - 1, cx, cy + 2)
+        painter.drawLine(cx, cy + 2, cx + size, cy - 1)
         painter.end()
 
 
@@ -327,7 +337,7 @@ class ToolBar(QWidget):
     redo_requested = pyqtSignal()
 
     text_style_changed = pyqtSignal(bool, bool, bool)
-    text_color_requested = pyqtSignal()
+    text_color_changed = pyqtSignal(str)
     text_size_changed = pyqtSignal(int)
 
     ruler_style_changed = pyqtSignal(RulerStyle)
@@ -336,21 +346,23 @@ class ToolBar(QWidget):
     image_insert_requested = pyqtSignal()
     pdf_insert_requested = pyqtSignal()
     settings_requested = pyqtSignal()
+    fullscreen_toggle_requested = pyqtSignal()
 
-    PRESET_COLORS = [
-        "#000000",
-        "#ffffff",
-        "#ff0000",
-        "#0066ff",
-        "#00aa44",
-        "#ff8800",
-        "#9933cc",
-        "#ffdd00",
+    COLOR_CHOICES = [
+        ("Black", "#000000"),
+        ("White", "#ffffff"),
+        ("Red", "#ff0000"),
+        ("Blue", "#0066ff"),
+        ("Green", "#00aa44"),
+        ("Orange", "#ff8800"),
+        ("Purple", "#9933cc"),
+        ("Yellow", "#ffdd00"),
     ]
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_color = "#000000"
+        self._current_text_color = "#000000"
         self._current_width = 2.5
         self._active_tool = ToolType.PEN
         self._icons_dark = False
@@ -364,27 +376,27 @@ class ToolBar(QWidget):
         self._text_size_actions: dict[int, QAction] = {}
         self._spell_check_enabled = False
         self._spell_language = "en"
-        self._combo_popup_theme = {
-            "background": "#fdfcf8",
-            "border": "#dad9d4",
-            "text": "#3d3929",
-            "hover": "#f1ede2",
-            "selected": "#f5ddd0",
-        }
+        self._fullscreen_active = False
         self.scene = None  # Set by the canvas when connecting
         self._current_ruler_style = RulerStyle.FLAT
+        self._island_tint = QColor(250, 249, 245)
+        self._island_dark = False
         self._build_ui()
+
+    # The bar floats: it paints its own rounded island, and these margins are
+    # the room the shadow falls into. The sides stay at 10px because the bar's
+    # minimum width is already wider than the default window — widening it
+    # further would start a Wayland resize-fight (see toolbar width notes).
+    ISLAND_INSET = (4, 4, 4, 10)  # left, top, right, bottom
 
     def _build_ui(self) -> None:
         self.setObjectName("topToolbar")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(10, 10, 10, 16)
         layout.setSpacing(8)
 
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
-        self._color_group = QButtonGroup(self)
-        self._color_group.setExclusive(True)
 
         tool_defs = [
             (ToolType.PEN, "Pen", "Ctrl+Shift+1"),
@@ -432,38 +444,38 @@ class ToolBar(QWidget):
             if ttype == ToolType.PEN:
                 btn.setChecked(True)
 
+        # The active tool is drawn by a pill that slides across the tool group.
+        self._tool_pill = SlidingPill(
+            tools_group.parentWidget(), self._active_tool_rect, radius=15.0
+        )
+
         self._tool_group.buttonClicked.connect(self._on_tool_clicked)
 
         colors_group = self._create_group(layout)
+        self._color_group_widget = colors_group.parent()
 
-        for color in self.PRESET_COLORS:
-            btn = QToolButton()
-            btn.setFixedSize(30, 30)
-            btn.setIcon(_color_icon(color))
-            btn.setIconSize(QSize(20, 20))
-            btn.setToolTip(color)
-            btn.setCheckable(True)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setProperty("chipColor", True)
-            btn.setProperty("colorValue", color)
-            btn.clicked.connect(lambda checked, c=color: self._set_color(c))
-            self._color_group.addButton(btn)
-            colors_group.addWidget(btn)
-            if color == self._current_color:
-                btn.setChecked(True)
-
-        self._custom_color_btn = QPushButton("…")
-        self._custom_color_btn.setFixedSize(30, 30)
-        self._custom_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._custom_color_btn.clicked.connect(self._pick_custom_color)
-        colors_group.addWidget(self._custom_color_btn)
+        # A single swatch button reflecting the current colour; the presets and
+        # custom picker live in its popup so the toolbar stays uncluttered.
+        self._color_btn = _MenuChevronToolButton()
+        self._color_btn.setObjectName("colorSwatchBtn")
+        self._color_btn.setFixedSize(72, 34)
+        self._color_btn.setIconSize(QSize(22, 22))
+        self._color_btn.setToolTip("Stroke colour")
+        self._color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._color_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._color_btn.setProperty("hasDropMenu", "true")
+        self._color_btn.setProperty("swatchButton", True)
+        self._menu_tool_buttons.append(self._color_btn)
+        self._build_color_menu()
+        colors_group.addWidget(self._color_btn)
+        self._update_color_swatch()
 
         stroke_group = self._create_group(layout)
         # Store reference to stroke group container widget
         self._stroke_group_widget = stroke_group.parent()
 
         stroke_group.addWidget(QLabel("Width"))
-        self._width_slider = QSlider(Qt.Orientation.Horizontal)
+        self._width_slider = GlassSlider(Qt.Orientation.Horizontal)
         self._width_slider.setRange(1, 30)
         self._width_slider.setValue(int(self._current_width * 2))
         self._width_slider.setFixedWidth(110)
@@ -501,12 +513,19 @@ class ToolBar(QWidget):
         self._underline_btn.clicked.connect(self._emit_text_style)
         text_group.addWidget(self._underline_btn)
 
-        self._text_color_btn = QToolButton()
-        self._text_color_btn.setText("A")
+        self._text_color_btn = _MenuChevronToolButton()
+        self._text_color_btn.setObjectName("textColorBtn")
+        self._text_color_btn.setFixedSize(72, 34)
+        self._text_color_btn.setIconSize(QSize(22, 22))
         self._text_color_btn.setToolTip("Text color")
         self._text_color_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._text_color_btn.clicked.connect(self.text_color_requested.emit)
+        self._text_color_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._text_color_btn.setProperty("hasDropMenu", "true")
+        self._text_color_btn.setProperty("swatchButton", True)
+        self._menu_tool_buttons.append(self._text_color_btn)
+        self._build_text_color_menu()
         text_group.addWidget(self._text_color_btn)
+        self._update_text_color_swatch()
 
         # Spell-check controls (separator + toggle + language dropdown)
         spell_group = self._create_group(layout)
@@ -524,12 +543,6 @@ class ToolBar(QWidget):
 
         self._spell_language_combo = _ChevronComboBox()
         self._spell_language_combo.setObjectName("spellLanguageCombo")
-        spell_view = QListView()
-        self._spell_language_combo.setView(spell_view)
-        _configure_toolbar_combo_popup_view(spell_view)
-        spell_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._apply_combo_popup_theme_to_view(spell_view)
-
         self._spell_language_combo.addItem("EN", "en")
         self._spell_language_combo.addItem("DE", "de")
         self._spell_language_combo.addItem("FR", "fr")
@@ -549,15 +562,8 @@ class ToolBar(QWidget):
 
         self._background_combo = _ChevronComboBox()
         self._background_combo.setObjectName("backgroundCombo")
-        bg_view = QListView()
-        self._background_combo.setView(bg_view)
-        _configure_toolbar_combo_popup_view(bg_view)
-        bg_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._apply_combo_popup_theme_to_view(bg_view)
-
         self._background_combo.addItem("Dot Grid", BackgroundStyle.DOT_GRID)
-        self._background_combo.addItem("Squares", BackgroundStyle.GRID)
-        self._background_combo.addItem("Grid", BackgroundStyle.SQUARES)
+        self._background_combo.addItem("Grid", BackgroundStyle.GRID)
         self._background_combo.addItem("Lines", BackgroundStyle.LINED)
         self._background_combo.addItem("Cornell", BackgroundStyle.CORNELL)
         self._background_combo.addItem("Music Lines", BackgroundStyle.MUSIC_LINES)
@@ -605,14 +611,14 @@ class ToolBar(QWidget):
         )
         self._ruler_style_btn.setCheckable(True)
         self._ruler_style_btn.setProperty("hasDropMenu", "true")
-        self._ruler_style_btn.setProperty("isToolButton", True)
-        self._ruler_style_btn.setProperty("toolActive", False)
+        # Not an isToolButton: it sits outside the tool group, so no pill slides
+        # under it and it has to draw its own checked background.
         self._ruler_style_btn.clicked.connect(self._on_ruler_btn_clicked)
         self._menu_tool_buttons.append(self._ruler_style_btn)
         page_group.addWidget(self._ruler_style_btn)
 
         self._ruler_style_actions: dict[RulerStyle, QAction] = {}
-        ruler_menu = RoundedMenu(self._ruler_style_btn)
+        ruler_menu = GlassMenu(self._ruler_style_btn)
         ruler_group = QActionGroup(ruler_menu)
         ruler_group.setExclusive(True)
 
@@ -647,6 +653,16 @@ class ToolBar(QWidget):
         self._save_indicator = _SaveStatusIndicator()
         layout.addWidget(self._save_indicator)
 
+        self._fullscreen_btn = QToolButton()
+        self._fullscreen_btn.setObjectName("fullscreenBtn")
+        self._fullscreen_btn.setIcon(_fullscreen_icon(False, dark=self._icons_dark))
+        self._fullscreen_btn.setIconSize(QSize(20, 20))
+        self._fullscreen_btn.setToolTip("Fullscreen (F11)")
+        self._fullscreen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._fullscreen_btn.setFixedSize(34, 36)
+        self._fullscreen_btn.clicked.connect(self.fullscreen_toggle_requested.emit)
+        layout.addWidget(self._fullscreen_btn)
+
         self._settings_btn = QToolButton()
         self._settings_btn.setText("☰")
         self._settings_btn.setToolTip("Settings")
@@ -657,73 +673,8 @@ class ToolBar(QWidget):
         layout.addWidget(self._settings_btn)
         self.sync_active_tool(self._active_tool)
 
-    def _apply_combo_popup_theme_to_view(self, view: QListView) -> None:
-        background = self._combo_popup_theme["background"]
-        border = self._combo_popup_theme["border"]
-        text = self._combo_popup_theme["text"]
-        hover = self._combo_popup_theme["hover"]
-        selected = self._combo_popup_theme["selected"]
-        view.setProperty("toolbarPopupBackground", background)
-
-        view.setStyleSheet(
-            f"""
-            QListView {{
-                border: 1px solid {border};
-                border-radius: 10px;
-                background: {background};
-                color: {text};
-                selection-background-color: {selected};
-                selection-color: {text};
-                padding: 6px;
-                outline: none;
-            }}
-            QListView::viewport {{
-                background: {background};
-                border: none;
-            }}
-            QListView::item {{
-                padding: 6px 10px;
-                margin: 1px 0px;
-                border-radius: 7px;
-                color: {text};
-                background: transparent;
-            }}
-            QListView::item:hover {{
-                background: {hover};
-                color: {text};
-            }}
-            QListView::item:selected {{
-                background: {selected};
-                color: {text};
-            }}
-            """
-        )
-
-    def set_combo_popup_theme(
-        self,
-        *,
-        background: str,
-        border: str,
-        text: str,
-        hover: str,
-        selected: str,
-    ) -> None:
-        self._combo_popup_theme = {
-            "background": background,
-            "border": border,
-            "text": text,
-            "hover": hover,
-            "selected": selected,
-        }
-
-        for combo in (self._spell_language_combo, self._background_combo):
-            view = combo.view()
-            if isinstance(view, QListView):
-                self._apply_combo_popup_theme_to_view(view)
-
     def _on_ruler_btn_clicked(self, checked: bool) -> None:
         style = self._current_ruler_style if checked else RulerStyle.OFF
-        self._set_tool_button_active(self._ruler_style_btn, checked)
         self.ruler_style_changed.emit(style)
 
     def _on_ruler_style_menu_triggered(self, style: RulerStyle) -> None:
@@ -735,7 +686,6 @@ class ToolBar(QWidget):
 
         self._current_ruler_style = style
         self._ruler_style_btn.setChecked(True)
-        self._set_tool_button_active(self._ruler_style_btn, True)
         self._sync_ruler_style_menu_checked(style)
         self.ruler_style_changed.emit(style)
 
@@ -748,7 +698,6 @@ class ToolBar(QWidget):
         self._ruler_style_btn.setChecked(is_on)
         self._ruler_style_btn.blockSignals(False)
 
-        self._set_tool_button_active(self._ruler_style_btn, is_on)
         self._sync_ruler_style_menu_checked(self._current_ruler_style)
 
     def _sync_ruler_style_menu_checked(self, current_style: RulerStyle) -> None:
@@ -805,6 +754,32 @@ class ToolBar(QWidget):
         btn.releaseMouse()
         btn.setDown(False)
 
+    def island_rect(self) -> QRectF:
+        left, top, right, bottom = self.ISLAND_INSET
+        return QRectF(self.rect()).adjusted(
+            left + 0.5, top + 0.5, -right - 0.5, -bottom - 0.5
+        )
+
+    def set_island_theme(self, tint: QColor, dark: bool) -> None:
+        self._island_tint = QColor(tint)
+        self._island_dark = dark
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        paint_island(p, self.island_rect(), self._island_tint, self._island_dark)
+        p.end()
+
+    def _active_tool_rect(self):
+        button = self._tool_buttons.get(self._active_tool)
+        return button.geometry() if button is not None else None
+
+    def set_pill_colors(self, fill: QColor, edge: QColor) -> None:
+        self._tool_pill.set_colors(fill, edge)
+
+    def set_slider_theme(self, track: QColor, fill: QColor, dark: bool) -> None:
+        self._width_slider.set_theme(track, fill, dark)
+
     def sync_active_tool(self, tool: ToolType) -> None:
         self._active_tool = tool
         for tool_type, button in self._tool_buttons.items():
@@ -815,6 +790,9 @@ class ToolBar(QWidget):
                 del blocker
             self._set_tool_button_active(button, is_active)
 
+        pill = getattr(self, "_tool_pill", None)  # may fire mid-build
+        if pill is not None:
+            pill.sync()
         self._update_text_control_visibility()
 
     def _set_tool_button_active(self, button: QToolButton, is_active: bool) -> None:
@@ -843,9 +821,8 @@ class ToolBar(QWidget):
             self._spell_group_widget.setVisible(text_mode)
 
         # Hide color and width controls when in text mode
-        for button in self._color_group.buttons():
-            button.setVisible(not text_mode)
-        self._custom_color_btn.setVisible(not text_mode)
+        if hasattr(self, "_color_group_widget"):
+            self._color_group_widget.setVisible(not text_mode)
         for widget in [self._width_slider, self._width_label]:
             parent = widget.parent()
             if parent and hasattr(parent, "layout"):
@@ -878,36 +855,109 @@ class ToolBar(QWidget):
             button.setIcon(_tool_icon(tool_type, dark=dark))
         if hasattr(self, "_ruler_style_btn"):
             self._ruler_style_btn.setIcon(_tool_icon(ToolType.RULER, dark=dark))
+        if hasattr(self, "_fullscreen_btn"):
+            self._fullscreen_btn.setIcon(
+                _fullscreen_icon(self._fullscreen_active, dark=dark)
+            )
+
+    def set_fullscreen_state(self, active: bool) -> None:
+        self._fullscreen_active = active
+        self._fullscreen_btn.setIcon(_fullscreen_icon(active, dark=self._icons_dark))
+        self._fullscreen_btn.setToolTip(
+            "Exit fullscreen (F11)" if active else "Fullscreen (F11)"
+        )
+
+    def _build_color_menu(self) -> None:
+        menu = GlassMenu(self._color_btn)
+        self._color_actions: dict[str, QAction] = {}
+        for name, color in self.COLOR_CHOICES:
+            action = QAction(_color_icon(color, 18), name, menu)
+            action.setCheckable(True)
+            action.triggered.connect(lambda checked, c=color: self._set_color(c))
+            menu.addAction(action)
+            self._color_actions[color] = action
+        menu.addSeparator()
+        custom = QAction("Custom…", menu)
+        custom.triggered.connect(self._pick_custom_color)
+        menu.addAction(custom)
+        self._color_btn.setMenu(menu)
+        self._sync_color_menu_checked()
+
+    def _sync_color_menu_checked(self) -> None:
+        current = QColor(self._current_color).name()
+        for color, action in self._color_actions.items():
+            blocker = QSignalBlocker(action)
+            action.setChecked(QColor(color).name() == current)
+            del blocker
+
+    def _update_color_swatch(self) -> None:
+        self._color_btn.setIcon(_color_icon(self._current_color, 22))
+        self._sync_color_menu_checked()
 
     def _set_color(self, color: str) -> None:
         self._current_color = color
-        for button in self._color_group.buttons():
-            if button.property("colorValue") == color:
-                blocker = QSignalBlocker(button)
-                button.setChecked(True)
-                del blocker
-                break
+        self._update_color_swatch()
         self.color_changed.emit(color)
 
     def set_current_color(self, color: str) -> None:
         self._current_color = color
-        matched = False
-        for button in self._color_group.buttons():
-            is_match = button.property("colorValue") == color
-            blocker = QSignalBlocker(button)
-            button.setChecked(is_match)
-            del blocker
-            matched = matched or is_match
-        if not matched:
-            for button in self._color_group.buttons():
-                blocker = QSignalBlocker(button)
-                button.setChecked(False)
-                del blocker
+        self._update_color_swatch()
 
     def _pick_custom_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._current_color), self)
         if color.isValid():
             self._set_color(color.name())
+
+    # ── Text colour (independent from stroke colour) ────────────────
+
+    def _build_text_color_menu(self) -> None:
+        menu = GlassMenu(self._text_color_btn)
+        self._text_color_actions: dict[str, QAction] = {}
+        for name, color in self.COLOR_CHOICES:
+            action = QAction(_color_icon(color, 18), name, menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda checked, c=color: self._set_text_color(c)
+            )
+            menu.addAction(action)
+            self._text_color_actions[color] = action
+        menu.addSeparator()
+        custom = QAction("Custom…", menu)
+        custom.triggered.connect(self._pick_custom_text_color)
+        menu.addAction(custom)
+        self._text_color_btn.setMenu(menu)
+        self._sync_text_color_menu_checked()
+
+    def _sync_text_color_menu_checked(self) -> None:
+        current = QColor(self._current_text_color).name()
+        for color, action in self._text_color_actions.items():
+            blocker = QSignalBlocker(action)
+            action.setChecked(QColor(color).name() == current)
+            del blocker
+
+    def _update_text_color_swatch(self) -> None:
+        self._text_color_btn.setIcon(_color_icon(self._current_text_color, 22))
+        self._sync_text_color_menu_checked()
+
+    def _set_text_color(self, color: str) -> None:
+        self._current_text_color = color
+        self._update_text_color_swatch()
+        self.text_color_changed.emit(color)
+
+    def _pick_custom_text_color(self) -> None:
+        color = QColorDialog.getColor(QColor(self._current_text_color), self)
+        if color.isValid():
+            self._set_text_color(color.name())
+
+    def set_current_text_color(self, color: str) -> None:
+        if color == self._current_text_color:
+            return
+        self._current_text_color = color
+        self._update_text_color_swatch()
+
+    @property
+    def current_text_color(self) -> str:
+        return self._current_text_color
 
     def _on_width_changed(self, value: int) -> None:
         self._current_width = value / 2.0
@@ -915,7 +965,7 @@ class ToolBar(QWidget):
         self.width_changed.emit(self._current_width)
 
     def _attach_pen_style_menu(self, button: QToolButton) -> None:
-        menu = RoundedMenu(button)
+        menu = GlassMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
@@ -945,7 +995,7 @@ class ToolBar(QWidget):
         self._sync_pen_menu_checked()
 
     def _attach_select_style_menu(self, button: QToolButton) -> None:
-        menu = RoundedMenu(button)
+        menu = GlassMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
@@ -975,7 +1025,7 @@ class ToolBar(QWidget):
         self._sync_select_menu_checked()
 
     def _attach_text_size_menu(self, button: QToolButton) -> None:
-        menu = RoundedMenu(button)
+        menu = GlassMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
 
