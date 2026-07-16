@@ -57,6 +57,8 @@ _COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
     "pmatrix": lambda: new_matrix(2, 2, "pmatrix"),
     "bmatrix": lambda: new_matrix(2, 2, "bmatrix"),
     "vmatrix": lambda: new_matrix(2, 2, "vmatrix"),
+    # Piecewise: two value/condition rows behind a single left brace.
+    "cases": lambda: new_matrix(2, 2, "cases"),
 }
 
 # Names that can still grow into a valid command (for green vs red feedback).
@@ -81,6 +83,7 @@ _CONSTRUCT_PREVIEWS: dict[str, str] = {
     "pmatrix": "(▦)",
     "bmatrix": "[▦]",
     "vmatrix": "|▦|",
+    "cases": "{▦",
 }
 
 

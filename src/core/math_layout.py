@@ -531,6 +531,8 @@ def _draw_delim(
     painter: QPainter, ch: str, x0: float, x1: float, top: float, bot: float, left: bool
 ) -> None:
     """Draw one matrix delimiter (paren/bracket/brace/bar) into the x/y band."""
+    if not ch:  # "" would satisfy the `in` checks below (empty substring)
+        return
     if ch == "|":
         midx = (x0 + x1) / 2.0
         painter.drawLine(QPointF(midx, top), QPointF(midx, bot))
@@ -549,7 +551,7 @@ def _draw_delim(
             path.lineTo(x0, bot)
         painter.drawPath(path)
         return
-    if ch in "(){}":
+    if ch in "()":
         h = bot - top
         path = QPainterPath()
         if left:
@@ -558,6 +560,24 @@ def _draw_delim(
         else:
             path.moveTo(x0, top)
             path.cubicTo(x1, top + h * 0.18, x1, bot - h * 0.18, x0, bot)
+        painter.drawPath(path)
+        return
+    if ch in "{}":
+        # Real curly brace: hooks at the ends, vertical spine, middle cusp.
+        h = bot - top
+        mid = (top + bot) / 2.0
+        spine = (x0 + x1) / 2.0
+        tip = x0 if left else x1
+        ear = x1 if left else x0
+        bend = h * 0.12
+        path = QPainterPath()
+        path.moveTo(ear, top)
+        path.cubicTo(spine, top, spine, top + bend * 0.4, spine, top + bend)
+        path.lineTo(spine, mid - bend)
+        path.cubicTo(spine, mid - bend * 0.35, tip, mid - bend * 0.45, tip, mid)
+        path.cubicTo(tip, mid + bend * 0.45, spine, mid + bend * 0.35, spine, mid + bend)
+        path.lineTo(spine, bot - bend)
+        path.cubicTo(spine, bot - bend * 0.4, spine, bot, ear, bot)
         painter.drawPath(path)
 
 
@@ -574,7 +594,9 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
             boxes.append(_layout_node(Row(), base, base_em, style))
         grid.append(boxes)
 
-    col_gap = m.em * 0.6
+    # cases: left-aligned cells and a wide value/condition gap (amsmath-like).
+    is_cases = node.delim == "cases"
+    col_gap = m.em * (1.1 if is_cases else 0.6)
     row_gap = m.em * 0.35
     col_w = [0.0] * n_cols
     row_asc = [0.0] * n_rows
@@ -592,10 +614,12 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
     axis = m.axis
 
     open_d, close_d = MATRIX_DELIMS.get(node.delim, ("", ""))
-    has_delims = open_d != ""
-    side_pad = m.em * 0.4 if has_delims else m.em * 0.08
+    delim_pad = m.em * 0.4
+    bare_pad = m.em * 0.08
+    left_pad = delim_pad if open_d else bare_pad
+    right_pad = delim_pad if close_d else bare_pad
 
-    width = content_w + 2 * side_pad
+    width = content_w + left_pad + right_pad
     ascent = axis + content_h / 2.0
     descent = content_h / 2.0 - axis
 
@@ -603,16 +627,16 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
     y = -ascent
     for ri in range(n_rows):
         y += row_asc[ri]
-        cx = side_pad
+        cx = left_pad
         for ci in range(n_cols):
             box = grid[ri][ci]
-            dx = cx + (col_w[ci] - box.width) / 2.0
+            dx = cx if is_cases else cx + (col_w[ci] - box.width) / 2.0
             placements.append((box, dx, y))
             cx += col_w[ci] + col_gap
         y += row_desc[ri] + row_gap
 
     def draw_delims(painter: QPainter, x: float, yb: float) -> None:
-        if not has_delims:
+        if not (open_d or close_d):
             return
         painter.save()
         pen = painter.pen()
@@ -625,13 +649,13 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
         top = yb - ascent
         bot = yb + descent
         _draw_delim(
-            painter, open_d, x + side_pad * 0.25, x + side_pad * 0.85, top, bot, True
+            painter, open_d, x + left_pad * 0.25, x + left_pad * 0.85, top, bot, True
         )
         _draw_delim(
             painter,
             close_d,
-            x + width - side_pad * 0.85,
-            x + width - side_pad * 0.25,
+            x + width - right_pad * 0.85,
+            x + width - right_pad * 0.25,
             top,
             bot,
             False,

@@ -18,7 +18,8 @@ type-to-build, and ``to_dict`` / ``from_dict`` for the save file.
 
 Scope: Fraction, Root (incl. nth-root), Script (sup/sub), BigOp
 (sum/int/prod with limits), Accent (hat/bar/vec/dot/tilde/overline), Matrix
-(p/b/v-matrix), plus the Greek + symbol palette. Cases/piecewise are deferred.
+(p/b/v-matrix and the cases/piecewise environment), plus the Greek + symbol
+palette.
 """
 
 from __future__ import annotations
@@ -425,12 +426,14 @@ class Accent(MathNode):
 
 
 # matrix environment name -> (open delimiter, close delimiter).
+# "cases" is the piecewise environment: a lone left brace, left-aligned cells.
 MATRIX_DELIMS: dict[str, tuple[str, str]] = {
     "matrix": ("", ""),
     "pmatrix": ("(", ")"),
     "bmatrix": ("[", "]"),
     "vmatrix": ("|", "|"),
     "Bmatrix": ("{", "}"),
+    "cases": ("{", ""),
 }
 
 
