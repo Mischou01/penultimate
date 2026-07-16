@@ -511,6 +511,7 @@ class MainWindow(QMainWindow):
         reg("tool_eraser", lambda: self._switch_tool(ToolType.ERASER))
         reg("tool_select", lambda: self._switch_tool(ToolType.SELECT))
         reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
+        reg("tool_laser", lambda: self._switch_tool(ToolType.LASER))
 
     def _open_shortcuts_dialog(self) -> None:
         self._dismiss_settings_popup()
@@ -1378,6 +1379,10 @@ class MainWindow(QMainWindow):
             )
         elif tt == ToolType.TEXT:
             self._view.set_tool(TextTool(self._scene))
+        elif tt == ToolType.LASER:
+            from ..core.laser_pointer import LaserPointerTool
+
+            self._view.set_tool(LaserPointerTool(self._scene))
 
     def _on_theme_mode_changed(self, mode: str) -> None:
         if mode not in {"light", "dark", "auto"}:

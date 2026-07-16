@@ -1125,6 +1125,7 @@ class TextBoxItem(QGraphicsTextItem):
             ("2×2  [ ]", 2, 2, "bmatrix"),
             ("Column vector  ( )", 2, 1, "pmatrix"),
             ("Determinant  | |", 2, 2, "vmatrix"),
+            ("Piecewise  {", 2, 2, "cases"),
         ):
             matrices.addAction(label).triggered.connect(
                 lambda _checked=False, r=r, c=c, d=delim: self._insert_equation_node(

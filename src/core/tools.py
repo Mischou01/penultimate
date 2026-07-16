@@ -48,6 +48,7 @@ class ToolType(Enum):
     SELECT = auto()
     TEXT = auto()
     RULER = auto()
+    LASER = auto()
 
 
 # ─── Base class ──────────────────────────────────────────────────────
