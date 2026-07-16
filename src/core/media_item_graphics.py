@@ -11,6 +11,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QInputDialog, QMenu
 from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
@@ -119,6 +120,43 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 continue
         return None
 
+    # ── SVG helpers ──────────────────────────────────────────────
+
+    @staticmethod
+    def _is_svg_data(data: bytes) -> bool:
+        head = data[:64].lstrip()
+        return head.startswith(b"<?xml") or head.startswith(b"<svg")
+
+    def _is_svg(self) -> bool:
+        path = self.media_item.source_path or self.media_item.asset_path or ""
+        if path.lower().endswith(".svg"):
+            return True
+        data = self.media_item.asset_bytes
+        if data:
+            return self._is_svg_data(data)
+        return False
+
+    @staticmethod
+    def _render_svg_to_pixmap(data: bytes, *, target_width: float = 0.0) -> QPixmap:
+        renderer = QSvgRenderer(data)
+        if not renderer.isValid():
+            return QPixmap()
+        svg_size = renderer.defaultSize()
+        if not svg_size.isValid() or svg_size.width() <= 0 or svg_size.height() <= 0:
+            return QPixmap()
+        if target_width > 0.0:
+            scale = target_width / svg_size.width()
+        else:
+            scale = _RENDER_QUALITY
+        w = int(svg_size.width() * scale)
+        h = int(svg_size.height() * scale)
+        img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        painter = QPainter(img)
+        renderer.render(painter)
+        painter.end()
+        return QPixmap.fromImage(img)
+
     def _pdf_cache_key(self) -> str:
         m = self.media_item
         return (
@@ -132,6 +170,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
     def _load_image_preview(self) -> QPixmap | None:
         data = self._resolve_source_bytes()
         if data:
+            if self._is_svg_data(data):
+                pix = self._render_svg_to_pixmap(data)
+                if not pix.isNull():
+                    return pix
             img = QImage.fromData(data)
             if not img.isNull():
                 return QPixmap.fromImage(img)
@@ -245,25 +287,30 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         the full-resolution pixmap, not the screen-resolution cached raster.
         """
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
-        if self.media_item.kind != "pdf":
-            return
-        if (
-            not self._base_pixmap.isNull()
-            and self._rendered_px_width >= _EXPORT_TARGET_PX_W
-        ):
-            return
-        result = pdf_render.render_page_sync(
-            self._pdf_cache_key(),
-            self._resolve_source_bytes(),
-            self.media_item.source_path,
-            self.media_item.page_index,
-            _EXPORT_TARGET_PX_W,
-        )
-        if result.image is not None and not result.error:
-            self._base_pixmap = QPixmap.fromImage(result.image)
-            self._rendered_px_width = float(self._base_pixmap.width())
-            if result.page_count > 0:
-                self.media_item.pdf_page_count = max(1, result.page_count)
+        if self.media_item.kind == "pdf":
+            if (
+                not self._base_pixmap.isNull()
+                and self._rendered_px_width >= _EXPORT_TARGET_PX_W
+            ):
+                return
+            result = pdf_render.render_page_sync(
+                self._pdf_cache_key(),
+                self._resolve_source_bytes(),
+                self.media_item.source_path,
+                self.media_item.page_index,
+                _EXPORT_TARGET_PX_W,
+            )
+            if result.image is not None and not result.error:
+                self._base_pixmap = QPixmap.fromImage(result.image)
+                self._rendered_px_width = float(self._base_pixmap.width())
+                if result.page_count > 0:
+                    self.media_item.pdf_page_count = max(1, result.page_count)
+        elif self._is_svg():
+            data = self._resolve_source_bytes()
+            if data:
+                pix = self._render_svg_to_pixmap(data, target_width=_EXPORT_TARGET_PX_W)
+                if not pix.isNull():
+                    self._base_pixmap = pix
 
     def _placeholder_pixmap(self) -> QPixmap:
         width = max(160, int(round(self.media_item.width)))

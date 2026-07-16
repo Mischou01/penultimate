@@ -1450,7 +1450,7 @@ class MainWindow(QMainWindow):
             self,
             "Insert Image",
             "",
-            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg)",
         )
         if not path:
             return
@@ -1678,6 +1678,18 @@ class MainWindow(QMainWindow):
         self, kind: str, path: str, *, page_index: int = 0
     ) -> tuple[float, float]:
         if kind == "image":
+            if path.lower().endswith(".svg"):
+                from PyQt6.QtSvg import QSvgRenderer
+
+                renderer = QSvgRenderer(path)
+                if renderer.isValid():
+                    svg_size = renderer.defaultSize()
+                    if svg_size.isValid() and svg_size.width() > 0 and svg_size.height() > 0:
+                        width = float(svg_size.width())
+                        height = float(svg_size.height())
+                        scale = min(520.0 / width, 380.0 / height, 1.0)
+                        return max(64.0, width * scale), max(64.0, height * scale)
+                return (320.0, 220.0)
             reader = QImageReader(path)
             size = reader.size()
             if size.isValid() and size.width() > 0 and size.height() > 0:
