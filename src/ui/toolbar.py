@@ -109,6 +109,22 @@ def _tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
         for i in range(5):
             x = 6 + i * 3
             painter.drawLine(x, 8, x, 11)
+    elif kind == ToolType.LASER:
+        # Glowing dot with a comet tail; laser-red in both themes.
+        laser = QColor("#e8503a")
+        halo = QColor(232, 80, 58, 70)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(16.0, 8.0), 6.0, 6.0)
+        painter.setBrush(laser)
+        painter.drawEllipse(QPointF(16.0, 8.0), 3.0, 3.0)
+        tail = QPen(laser, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(tail)
+        path = QPainterPath()
+        path.moveTo(13.0, 11.0)
+        path.cubicTo(9.0, 15.0, 9.0, 15.0, 5.0, 17.0)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
 
     painter.end()
     return QIcon(pix)
@@ -404,6 +420,7 @@ class ToolBar(QWidget):
             (ToolType.ERASER, "Eraser", "Ctrl+Shift+3"),
             (ToolType.SELECT, "Select", "Ctrl+Shift+4"),
             (ToolType.TEXT, "Text", "Ctrl+Shift+5"),
+            (ToolType.LASER, "Laser pointer", "Ctrl+Shift+6"),
         ]
         tools_group = self._create_group(layout)
 
