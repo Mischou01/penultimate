@@ -64,6 +64,7 @@ from ..io.file_io import (
     move_page_file,
     delete_page_file,
     delete_section_dir,
+    section_dir_name,
 )
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
@@ -1088,13 +1089,13 @@ class MainWindow(QMainWindow):
                 if not page.is_loaded and self.current_workspace_path:
                     page.load_content(self.current_workspace_path)
                 if self._migrate_daily_page(page, today_iso) and self.current_workspace_path:
-                    save_page(self.current_workspace_path, section.uid, page)
+                    save_page(self.current_workspace_path, section.title, page, section.uid)
                 return page
         page = Page(title=today_iso, background=BackgroundStyle.DOT_GRID)
         page.text_boxes.append(self._daily_template_textbox(today_iso))
         self._notebook.add_page(page, section_uid=section.uid)
         if self.current_workspace_path:
-            save_page(self.current_workspace_path, section.uid, page)
+            save_page(self.current_workspace_path, section.title, page, section.uid)
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
             )
@@ -1837,7 +1838,7 @@ class MainWindow(QMainWindow):
             section_uid=section_uid,
         )
         if self.current_workspace_path:
-            save_page(self.current_workspace_path, section_uid, page)
+            save_page(self.current_workspace_path, section.title, page, section.uid)
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, page.uid)
 
@@ -1861,13 +1862,13 @@ class MainWindow(QMainWindow):
             # For fixed layouts, append a new canvas sheet to the current page.
             page.sheet_count += 1
             if self.current_workspace_path:
-                section_uid = None
-                for section in self._notebook.sections:
-                    if any(candidate.uid == page.uid for candidate in section.pages):
-                        section_uid = section.uid
+                section = None
+                for s in self._notebook.sections:
+                    if any(candidate.uid == page.uid for candidate in s.pages):
+                        section = s
                         break
-                if section_uid is not None:
-                    save_page(self.current_workspace_path, section_uid, page)
+                if section is not None:
+                    save_page(self.current_workspace_path, section.title, page, section.uid)
 
             # Re-set the current page to recalculate scene bounds
             self._scene.recalculate_scene_rect()
@@ -1895,7 +1896,7 @@ class MainWindow(QMainWindow):
             section_uid=section_uid,
         )
         if self.current_workspace_path:
-            save_page(self.current_workspace_path, section_uid, new_page)
+            save_page(self.current_workspace_path, section.title, new_page, section.uid)
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, new_page.uid)
 
@@ -1909,12 +1910,12 @@ class MainWindow(QMainWindow):
         page.sheet_count = sheet_count - 1
         self._notebook.touch()
         if self.current_workspace_path:
-            section_uid = next(
-                (s.uid for s in self._notebook.sections if any(p.uid == page.uid for p in s.pages)),
+            section = next(
+                (s for s in self._notebook.sections if any(p.uid == page.uid for p in s.pages)),
                 None,
             )
-            if section_uid:
-                save_page(self.current_workspace_path, section_uid, page)
+            if section is not None:
+                save_page(self.current_workspace_path, section.title, page, section.uid)
         self._scene.recalculate_scene_rect()
         self._scene.update()
 
@@ -2005,7 +2006,9 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_workspace_path:
-            delete_page_file(self.current_workspace_path, section_uid, page_uid)
+            delete_page_file(
+                self.current_workspace_path, section.title, page_uid, section.uid
+            )
 
         self._reselect_after_delete(
             keep_page_uid=keep_page_uid,
@@ -2066,7 +2069,7 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_workspace_path:
-            delete_section_dir(self.current_workspace_path, section_uid)
+            delete_section_dir(self.current_workspace_path, section.title, section.uid)
 
         self._reselect_after_delete(
             keep_page_uid=keep_page_uid,
@@ -2084,7 +2087,11 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_workspace_path:
-            save_page(self.current_workspace_path, section_uid, duplicate)
+            section = self._notebook.find_section(section_uid)
+            if section is not None:
+                save_page(
+                    self.current_workspace_path, section.title, duplicate, section.uid
+                )
 
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, duplicate.uid)
@@ -2103,22 +2110,34 @@ class MainWindow(QMainWindow):
             return
 
         if old_location is not None and self.current_workspace_path:
-            move_page_file(
-                self.current_workspace_path,
-                page_uid,
-                old_location[0],
-                target_section_uid,
-            )
+            old_section = self._notebook.find_section(old_location[0])
+            target_section = self._notebook.find_section(target_section_uid)
+            if old_section is not None and target_section is not None:
+                move_page_file(
+                    self.current_workspace_path,
+                    page_uid,
+                    old_section.title,
+                    target_section.title,
+                    old_section.uid,
+                    target_section.uid,
+                )
 
         moved_page = self._notebook.find_page(*moved_location)
         if moved_page is not None and self.current_workspace_path:
-            moved_page.file_path = str(
-                (
-                    Path(self.current_workspace_path)
-                    / target_section_uid
-                    / f"{page_uid}.page"
-                ).resolve()
-            )
+            target_section = self._notebook.find_section(target_section_uid)
+            if target_section is not None:
+                dir_name = section_dir_name(
+                    self.current_workspace_path,
+                    target_section.title,
+                    target_section.uid,
+                )
+                moved_page.file_path = str(
+                    (
+                        Path(self.current_workspace_path)
+                        / dir_name
+                        / f"{page_uid}.page"
+                    ).resolve()
+                )
 
         self._sidebar.refresh()
         if current_page_uid == page_uid:
@@ -2162,11 +2181,19 @@ class MainWindow(QMainWindow):
                 self._scene.set_page_header_title(new_title, emit_signal=False)
         if self.current_workspace_path:
             if page:
-                rename_page(self.current_workspace_path, section_uid, page)
+                section = self._notebook.find_section(section_uid)
+                if section is not None:
+                    rename_page(
+                        self.current_workspace_path, section.title, page, section.uid
+                    )
 
     def _on_section_renamed(self, section_uid: str, new_title: str) -> None:
         if self.current_workspace_path:
-            rename_section(self.current_workspace_path, section_uid, new_title)
+            section = self._notebook.find_section(section_uid)
+            if section is not None:
+                rename_section(
+                    self.current_workspace_path, section.title, new_title, section.uid
+                )
 
     def _on_delete_empty_sections_requested(self) -> None:
         empty_sections = [
@@ -2200,8 +2227,10 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_workspace_path:
-            for suid in removed_uids:
-                delete_section_dir(self.current_workspace_path, suid)
+            for empty_section in empty_sections:
+                delete_section_dir(
+                    self.current_workspace_path, empty_section.title, empty_section.uid
+                )
 
         self._sidebar.refresh()
         if current_page_uid is not None:
@@ -2221,17 +2250,17 @@ class MainWindow(QMainWindow):
         page.title = title
         self._notebook.touch()
 
-        section_uid: str | None = None
-        for section in self._notebook.sections:
-            if any(candidate.uid == page.uid for candidate in section.pages):
-                section_uid = section.uid
+        section = None
+        for s in self._notebook.sections:
+            if any(candidate.uid == page.uid for candidate in s.pages):
+                section = s
                 break
-        if section_uid is None:
+        if section is None:
             return
 
-        self._sidebar.update_page_title(section_uid, page.uid, title)
+        self._sidebar.update_page_title(section.uid, page.uid, title)
         if self.current_workspace_path:
-            rename_page(self.current_workspace_path, section_uid, page)
+            rename_page(self.current_workspace_path, section.title, page, section.uid)
 
     # ── File operations ──────────────────────────────────────────────
 
@@ -2553,14 +2582,14 @@ class MainWindow(QMainWindow):
             page = self._scene.current_page
             if page is not None:
                 # Find the section for the current page
-                section_uid = None
-                for section in self._notebook.sections:
-                    if any(p.uid == page.uid for p in section.pages):
-                        section_uid = section.uid
+                section = None
+                for s in self._notebook.sections:
+                    if any(p.uid == page.uid for p in s.pages):
+                        section = s
                         break
 
-                if section_uid:
-                    save_page(self.current_workspace_path, section_uid, page)
+                if section is not None:
+                    save_page(self.current_workspace_path, section.title, page, section.uid)
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
             )

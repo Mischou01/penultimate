@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -15,6 +17,88 @@ from ..model.section import Section
 
 NOTE_EXTENSION = ".note"
 MANIFEST_NAME = "notebook.json"
+
+
+def _sanitize_dir_name(title: str) -> str:
+    """Sanitize a section title for safe use as a directory name."""
+    name = unicodedata.normalize("NFKD", title)
+    name = re.sub(r"[\0-\x1f\x7f<>:\"/\\|?*]", "", name)
+    name = name.strip(". ")
+    if not name:
+        name = "Untitled"
+    return name
+
+
+def _read_section_uid(section_dir: Path) -> str | None:
+    """Return the uid recorded in ``section_dir/section.json``, or None."""
+    section_json = section_dir / "section.json"
+    if not section_json.is_file():
+        return None
+    try:
+        with open(section_json, "r", encoding="utf-8") as f:
+            return json.load(f).get("uid")
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def section_dir_name(
+    workspace_path: Path | str, title: str, section_uid: str | None = None
+) -> str:
+    """Return the on-disk directory name for a section (stable per uid)."""
+    return _resolve_section_dir_name(Path(workspace_path), title, section_uid)
+
+
+def _resolve_section_dir_name(
+    workspace_path: Path, title: str, section_uid: str | None = None
+) -> str:
+    """Return the *stable* on-disk directory name for a section.
+
+    A section is identified by its ``uid``, not its title: if a directory already
+    holds this section (its ``section.json`` carries the same uid), that directory
+    is reused regardless of the current title. Otherwise the sanitised title is
+    claimed, disambiguated with ``-2``, ``-3`` … only against directories owned by
+    a *different* section. Keeping this mapping stable across saves is what stops
+    every save from spawning a fresh ``Title-N`` directory.
+    """
+    base = _sanitize_dir_name(title)
+    if section_uid is not None and workspace_path.is_dir():
+        for child in workspace_path.iterdir():
+            if not child.is_dir() or child.name == "assets":
+                continue
+            if _read_section_uid(child) == section_uid:
+                return child.name
+
+    candidate = base
+    counter = 1
+    while True:
+        candidate_path = workspace_path / candidate
+        if not candidate_path.exists():
+            return candidate
+        owner = _read_section_uid(candidate_path)
+        if owner is None or section_uid is None or owner == section_uid:
+            return candidate
+        counter += 1
+        candidate = f"{base}-{counter}"
+
+
+def _unique_dir_name(
+    workspace_path: Path, title: str, *, exclude_name: str | None = None
+) -> str:
+    """Return a filesystem-unique (unused) directory name for *title*.
+
+    Only used when allocating a genuinely new directory (e.g. renaming a section
+    to a fresh name); append ``-2``, ``-3`` … until a free name is found, treating
+    *exclude_name* (the section's own current directory) as free.
+    """
+    base = _sanitize_dir_name(title)
+    candidate = base
+    counter = 1
+    while True:
+        candidate_path = workspace_path / candidate
+        if not candidate_path.exists() or candidate == exclude_name:
+            return candidate
+        counter += 1
+        candidate = f"{base}-{counter}"
 
 
 def _infer_asset_extension(media: object) -> str:
@@ -91,13 +175,19 @@ def _atomic_write_json(
         raise
 
 
-def save_page(workspace_path: Path | str, section_uid: str, page: Page) -> None:
+def save_page(
+    workspace_path: Path | str,
+    section_title: str,
+    page: Page,
+    section_uid: str | None = None,
+) -> None:
     """Save a single page and its assets to the workspace."""
     if not getattr(page, "is_loaded", True):
         return
 
     workspace_path = Path(workspace_path)
-    section_dir = workspace_path / section_uid
+    dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
+    section_dir = workspace_path / dir_name
     section_dir.mkdir(parents=True, exist_ok=True)
 
     assets_dir = workspace_path / "assets"
@@ -111,11 +201,15 @@ def save_page(workspace_path: Path | str, section_uid: str, page: Page) -> None:
 
 
 def rename_section(
-    workspace_path: Path | str, section_uid: str, new_title: str
+    workspace_path: Path | str,
+    section_title: str,
+    new_title: str,
+    section_uid: str | None = None,
 ) -> None:
-    """Update section title in its section.json without modifying its content."""
+    """Update section title in its section.json and rename the directory on disk."""
     workspace_path = Path(workspace_path)
-    section_dir = workspace_path / section_uid
+    old_dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
+    section_dir = workspace_path / old_dir_name
     if not section_dir.exists():
         return
     section_json = section_dir / "section.json"
@@ -125,14 +219,26 @@ def rename_section(
         sec_dict["title"] = new_title
         _atomic_write_json(section_json, sec_dict, indent=2)
 
+    new_dir_name = _unique_dir_name(workspace_path, new_title, exclude_name=old_dir_name)
+    if new_dir_name != old_dir_name:
+        new_dir = workspace_path / new_dir_name
+        import shutil
+        shutil.move(str(section_dir), str(new_dir))
 
-def rename_page(workspace_path: Path | str, section_uid: str, page: Page) -> None:
+
+def rename_page(
+    workspace_path: Path | str,
+    section_title: str,
+    page: Page,
+    section_uid: str | None = None,
+) -> None:
     """Update page title in its .page file. Re-saves the whole page if loaded."""
     if getattr(page, "is_loaded", True):
-        save_page(workspace_path, section_uid, page)
+        save_page(workspace_path, section_title, page, section_uid)
     else:
         workspace_path = Path(workspace_path)
-        page_file = workspace_path / section_uid / f"{page.uid}.page"
+        dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
+        page_file = workspace_path / dir_name / f"{page.uid}.page"
         if page_file.is_file():
             with open(page_file, "r", encoding="utf-8") as f:
                 page_dict = json.load(f)
@@ -158,7 +264,10 @@ def save_workspace_metadata_checkpoint(
     _atomic_write_json(workspace_path / "workspace.json", workspace_dict, indent=2)
 
     for section in notebook.sections:
-        section_dir = workspace_path / section.uid
+        dir_name = _resolve_section_dir_name(
+            workspace_path, section.title, section.uid
+        )
+        section_dir = workspace_path / dir_name
         section_dir.mkdir(parents=True, exist_ok=True)
         section_dict = {
             "uid": section.uid,
@@ -174,15 +283,23 @@ def save_workspace_metadata_checkpoint(
 def move_page_file(
     workspace_path: Path | str,
     page_uid: str,
-    old_section_uid: str,
-    new_section_uid: str,
+    old_section_title: str,
+    new_section_title: str,
+    old_section_uid: str | None = None,
+    new_section_uid: str | None = None,
 ) -> None:
     """Move a page's .page file from one section directory to another."""
     import shutil
 
     workspace_path = Path(workspace_path)
-    old_file = workspace_path / old_section_uid / f"{page_uid}.page"
-    new_dir = workspace_path / new_section_uid
+    old_dir_name = _resolve_section_dir_name(
+        workspace_path, old_section_title, old_section_uid
+    )
+    new_dir_name = _resolve_section_dir_name(
+        workspace_path, new_section_title, new_section_uid
+    )
+    old_file = workspace_path / old_dir_name / f"{page_uid}.page"
+    new_dir = workspace_path / new_dir_name
     new_dir.mkdir(parents=True, exist_ok=True)
     new_file = new_dir / f"{page_uid}.page"
     if old_file.is_file():
@@ -190,21 +307,28 @@ def move_page_file(
 
 
 def delete_page_file(
-    workspace_path: Path | str, section_uid: str, page_uid: str
+    workspace_path: Path | str,
+    section_title: str,
+    page_uid: str,
+    section_uid: str | None = None,
 ) -> None:
     """Delete a page's .page file."""
     workspace_path = Path(workspace_path)
-    page_file = workspace_path / section_uid / f"{page_uid}.page"
+    dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
+    page_file = workspace_path / dir_name / f"{page_uid}.page"
     if page_file.is_file():
         page_file.unlink()
 
 
-def delete_section_dir(workspace_path: Path | str, section_uid: str) -> None:
+def delete_section_dir(
+    workspace_path: Path | str, section_title: str, section_uid: str | None = None
+) -> None:
     """Delete a section directory and all its contents."""
     import shutil
 
     workspace_path = Path(workspace_path)
-    section_dir = workspace_path / section_uid
+    dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
+    section_dir = workspace_path / dir_name
     if section_dir.is_dir():
         shutil.rmtree(str(section_dir))
 
@@ -219,7 +343,7 @@ def save_workspace(workspace_path: Path | str, notebook: Notebook) -> None:
     # Save page bodies
     for section in notebook.sections:
         for page in section.pages:
-            save_page(workspace_path, section.uid, page)
+            save_page(workspace_path, section.title, page, section.uid)
 
 
 def load_workspace(workspace_path: Path | str) -> Notebook:
@@ -243,41 +367,117 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
     notebook.sections = []
     section_order = nb_dict.get("section_order", [])
 
-    section_records: list[tuple[str, Path, dict]] = []
+    def _strip_suffix(name: str) -> str:
+        return re.sub(r"-\d+$", "", name)
+
+    # ── Best-effort: give legacy 12-hex directories their title-based name ──
+    for child in list(workspace_path.iterdir()):
+        if not child.is_dir() or child.name == "assets":
+            continue
+        if not re.fullmatch(r"[0-9a-f]{12}", child.name):
+            continue
+        try:
+            with open(child / "section.json", "r", encoding="utf-8") as f:
+                title = json.load(f).get("title", "")
+        except (OSError, json.JSONDecodeError):
+            continue
+        target = _sanitize_dir_name(title)
+        if target and not (workspace_path / target).exists():
+            try:
+                child.rename(workspace_path / target)
+            except OSError:
+                pass
+
+    # ── Collect section metadata, grouped by uid (collapsing duplicate dirs) ──
+    # Each group is one section; `pages` maps a page uid to the freshest copy
+    # found across *any* directory belonging to the section.
+    groups: dict[str, dict] = {}
+    group_order: list[str] = []
+    page_owner: dict[str, str] = {}  # page uid -> group key (from page_order)
+
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
         if not child.is_dir() or child.name == "assets":
             continue
         section_json = child / "section.json"
         if not section_json.is_file():
             continue
-        with open(section_json, "r", encoding="utf-8") as f:
-            sec_dict = json.load(f)
-        section_uid = sec_dict.get("uid", child.name)
-        section_records.append((section_uid, child, sec_dict))
-
-    section_buckets: dict[str, list[tuple[str, Path, dict]]] = {}
-    for record in section_records:
-        section_buckets.setdefault(record[0], []).append(record)
-
-    ordered_sections: list[tuple[str, Path, dict]] = []
-    seen_section_dirs: set[Path] = set()
-    for section_uid in section_order:
-        bucket = section_buckets.get(section_uid)
-        if not bucket:
+        try:
+            with open(section_json, "r", encoding="utf-8") as f:
+                sec_dict = json.load(f)
+        except (OSError, json.JSONDecodeError):
             continue
-        record = bucket.pop(0)
-        ordered_sections.append(record)
-        seen_section_dirs.add(record[1])
+        uid = sec_dict.get("uid") or child.name
+        canonical = child.name == _sanitize_dir_name(sec_dict.get("title", ""))
+        group = groups.get(uid)
+        if group is None:
+            groups[uid] = {"sec": sec_dict, "dir": child, "pages": {}}
+            group_order.append(uid)
+        elif canonical:
+            # Prefer the canonically-named directory's metadata.
+            group["sec"] = sec_dict
+            group["dir"] = child
+        for page_uid in sec_dict.get("page_order", []):
+            page_owner.setdefault(page_uid, uid)
 
-    for record in section_records:
-        if record[1] in seen_section_dirs:
+    title_to_group = {
+        _sanitize_dir_name(g["sec"].get("title", "")): key
+        for key, g in groups.items()
+    }
+
+    def _recovered_group(base: str) -> str:
+        key = f"__recovered__:{base}"
+        if key not in groups:
+            groups[key] = {
+                "sec": {"uid": key, "title": base or "Recovered"},
+                "dir": None,
+                "pages": {},
+            }
+            group_order.append(key)
+        return key
+
+    # ── Assign every .page file to its section: by page uid first (reliable),
+    #    then by directory name, keeping the newest copy of each page ──
+    for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
+        if not child.is_dir() or child.name == "assets":
             continue
-        ordered_sections.append(record)
-        seen_section_dirs.add(record[1])
+        for page_file in child.glob("*.page"):
+            try:
+                with open(page_file, "r", encoding="utf-8") as f:
+                    page_dict = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                continue
+            page_uid = page_dict.get("uid", "")
+            key = page_owner.get(page_uid)
+            if key is None:
+                key = title_to_group.get(_sanitize_dir_name(_strip_suffix(child.name)))
+            if key is None:
+                key = _recovered_group(_strip_suffix(child.name))
+            try:
+                mtime = page_file.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            store = groups[key]["pages"]
+            prev = store.get(page_uid)
+            if prev is None or mtime >= prev[0]:
+                store[page_uid] = (mtime, page_file, page_dict)
 
-    for _, section_dir, sec_dict in ordered_sections:
+    # ── Emit one section per group, ordered by the notebook's section_order ──
+    ordered_keys: list[str] = []
+    emitted: set[str] = set()
+    for uid in section_order:
+        if uid in groups and uid not in emitted:
+            ordered_keys.append(uid)
+            emitted.add(uid)
+    for key in group_order:
+        if key not in emitted:
+            ordered_keys.append(key)
+            emitted.add(key)
+
+    for key in ordered_keys:
+        group = groups[key]
+        sec_dict = group["sec"]
         section = Section(
-            uid=sec_dict.get("uid", section_dir.name),
+            uid=sec_dict.get("uid", key),
             title=sec_dict.get("title", "Untitled Section"),
             created_at=sec_dict.get("created_at", 0.0),
             modified_at=sec_dict.get("modified_at", 0.0),
@@ -285,35 +485,20 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
         )
         section.pages = []
 
-        page_records: list[tuple[str, Path, dict]] = []
-        for page_file in sorted(
-            section_dir.glob("*.page"), key=lambda entry: entry.name
-        ):
-            with open(page_file, "r", encoding="utf-8") as f:
-                page_dict = json.load(f)
-            page_records.append((page_dict.get("uid", ""), page_file, page_dict))
-
-        page_buckets: dict[str, list[tuple[str, Path, dict]]] = {}
-        for record in page_records:
-            page_buckets.setdefault(record[0], []).append(record)
-
-        ordered_pages: list[tuple[str, Path, dict]] = []
-        seen_page_files: set[Path] = set()
+        pages = group["pages"]
+        ordered_puids: list[str] = []
+        seen: set[str] = set()
         for page_uid in sec_dict.get("page_order", []):
-            bucket = page_buckets.get(page_uid)
-            if not bucket:
-                continue
-            record = bucket.pop(0)
-            ordered_pages.append(record)
-            seen_page_files.add(record[1])
+            if page_uid in pages and page_uid not in seen:
+                ordered_puids.append(page_uid)
+                seen.add(page_uid)
+        for page_uid in sorted(pages, key=lambda p: pages[p][1].name):
+            if page_uid not in seen:
+                ordered_puids.append(page_uid)
+                seen.add(page_uid)
 
-        for record in page_records:
-            if record[1] in seen_page_files:
-                continue
-            ordered_pages.append(record)
-            seen_page_files.add(record[1])
-
-        for _, page_file, page_dict in ordered_pages:
+        for page_uid in ordered_puids:
+            _, page_file, page_dict = pages[page_uid]
             page = Page(
                 uid=page_dict.get("uid", ""),
                 title=page_dict.get("title", "Untitled"),
