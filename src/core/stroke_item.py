@@ -235,6 +235,10 @@ _SHAPE_KINDS = {
     "axes",
 }
 
+# paint() runs per item per cache re-fill; pre-invert the flag so the hot path
+# skips a Python enum negation each call.
+_STATE_NOT_SELECTED = ~QStyle.StateFlag.State_Selected
+
 
 class StrokeItem(QGraphicsItem):
     """Renders a model Stroke as a variable-width filled path.
@@ -280,9 +284,11 @@ class StrokeItem(QGraphicsItem):
         self._committed_px_rect: QRectF = QRectF()  # item coords the pixmap covers
         self._committed_px_scale: float = 2.0       # device px per item unit
         self._committed_px_overflow: bool = False
+        self._needs_simplify: bool = False
         self._color = QColor(stroke.color)
         if stroke.tool == "highlighter":
             self._color.setAlpha(90)
+        self._brush = QBrush(self._color)
         self._line_style = (
             stroke.line_style
             if stroke.line_style in {"solid", "dashed", "dotted"}
@@ -296,6 +302,7 @@ class StrokeItem(QGraphicsItem):
 
     def _rebuild(self, *, preview: bool = False) -> None:
         """Rebuild the QPainterPath from the stroke's point list."""
+        self._needs_simplify = False
         pts = self.stroke.points
         if len(pts) == 0:
             self._is_dot = False
@@ -338,6 +345,7 @@ class StrokeItem(QGraphicsItem):
                     stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
                     self._path = self._path.united(stroker.createStroke(head))
                 self._rect = self._path.boundingRect().adjusted(-2, -2, 2, 2)
+                self._needs_simplify = True
                 return
 
             center_path = QPainterPath()
@@ -442,6 +450,7 @@ class StrokeItem(QGraphicsItem):
             qpts, raw_pr, base_w, smooth=not preview
         )
         self._rect = self._path.boundingRect().adjusted(-2, -2, 2, 2)
+        self._needs_simplify = not preview and self._line_style == "solid"
 
     def _render_dot(self, p: Any) -> None:
         """A single-point stroke renders as a filled dot (a pen tap)."""
@@ -684,6 +693,42 @@ class StrokeItem(QGraphicsItem):
         self.prepareGeometryChange()
         self._rebuild(preview=preview)
         self.update()
+        if self._needs_simplify:
+            self._request_scene_simplify()
+
+    # ── Deferred path simplification ─────────────────────────────────
+
+    def _request_scene_simplify(self) -> None:
+        schedule = getattr(self.scene(), "schedule_stroke_simplification", None)
+        if schedule is not None:
+            schedule()
+
+    def ensure_simplified(self) -> bool:
+        """Resolve the chunk-union fill into a plain outline, once per rebuild.
+
+        _build_stroke unions dozens of overlapping stroked chunks, and the
+        raster engine pays for every subpath edge again on each re-render
+        (every zoom step re-fills all device caches).  simplified() collapses
+        the union to identical pixels at ~2.5x cheaper fills, but costs
+        ~0.4 ms per stroke — so it runs from the scene's debounced idle batch,
+        never inline in a rebuild.  Returns True if work was done.
+        """
+        if not self._needs_simplify or self._preview_active or self._path is None:
+            return False
+        self._needs_simplify = False
+        self._path = self._path.simplified()
+        return True
+
+    def itemChange(self, change, value):
+        if (
+            change == QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged
+            and value is not None
+            and self._needs_simplify
+        ):
+            schedule = getattr(value, "schedule_stroke_simplification", None)
+            if schedule is not None:
+                schedule()
+        return super().itemChange(change, value)
 
     # ── QGraphicsItem interface ──────────────────────────────────────
 
@@ -716,16 +761,16 @@ class StrokeItem(QGraphicsItem):
             return
         # Suppress Qt's default selection indicator
         if option is not None:
-            option.state &= ~QStyle.StateFlag.State_Selected
+            option.state &= _STATE_NOT_SELECTED
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._is_dot and self._path is not None:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(self._color))
+            painter.setBrush(self._brush)
             painter.drawPath(self._path)
             return
         if self._line_style == "solid":
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(self._color))
+            painter.setBrush(self._brush)
             if self._tail_path is not None:
                 # Live drawing: committed prefix + live tail.
                 if self._path is None:
@@ -800,6 +845,7 @@ class StrokeItem(QGraphicsItem):
         self._color = QColor(color)
         if self.stroke.tool == "highlighter":
             self._color.setAlpha(90)
+        self._brush = QBrush(self._color)
         self.update()
 
     # Strokes drawn with the default pen colour (pure black/white) follow the
@@ -813,4 +859,5 @@ class StrokeItem(QGraphicsItem):
         self._color = base
         if self.stroke.tool == "highlighter":
             self._color.setAlpha(90)
+        self._brush = QBrush(self._color)
         self.update()
