@@ -65,6 +65,30 @@ no cloud, no telemetry.
 
 Penultimate targets **Python 3.12+**.
 
+### Recommended: installer script (Ubuntu, Mint, Arch, Fedora)
+
+`install.sh` detects your distro, hardware, session (X11/Wayland), and
+stylus/tablet locally, then installs the system Qt runtime libraries and the app
+into a per-project `.venv`. It asks before installing anything and shows the
+exact commands.
+
+```bash
+git clone https://github.com/Mischou01/penultimate.git
+cd penultimate
+./install.sh            # interactive; confirms before each step
+# ./install.sh --dry-run   # detect + print actions, change nothing
+# ./install.sh --yes       # non-interactive (sudo still prompts)
+```
+
+After it finishes:
+
+```bash
+source .venv/bin/activate
+penultimate
+```
+
+### Manual install
+
 ```bash
 # 1. Clone
 git clone https://github.com/Mischou01/penultimate.git

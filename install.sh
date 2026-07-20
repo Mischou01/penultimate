@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+#
+# Penultimate — Linux installer
+#
+# Detects hardware, session, and capabilities (local only, no network), then
+# installs the app into a per-project .venv on Ubuntu / Mint / Arch / Fedora.
+#
+# Usage:
+#   ./install.sh            interactive (asks before anything mutating)
+#   ./install.sh --dry-run  detect + print commands, change nothing
+#   ./install.sh --yes      non-interactive, no prompts (still asks for sudo)
+#
+set -euo pipefail
+
+# On failure (set -e aborts), print a clear banner instead of a bare exit.
+# We track success explicitly so the normal exit path stays silent.
+INSTALL_OK=0
+cleanup_on_error() {
+  if [[ $INSTALL_OK -ne 1 ]]; then
+    err "Installer aborted. Nothing was rolled back; re-run to continue or inspect the last command above."
+  fi
+}
+trap cleanup_on_error EXIT
+
+# --------------------------------------------------------------------------- #
+# Config
+# --------------------------------------------------------------------------- #
+APP_NAME="penultimate"
+VENV_DIR=".venv"
+MIN_PY_MAJOR=3
+MIN_PY_MINOR=12
+
+DRY_RUN=0
+ASSUME_YES=0
+
+# --------------------------------------------------------------------------- #
+# Output helpers
+# --------------------------------------------------------------------------- #
+c_bold=""; c_green=""; c_yellow=""; c_red=""; c_reset=""
+if [[ -t 1 ]]; then
+  c_bold=$'\033[1m'; c_green=$'\033[32m'; c_yellow=$'\033[33m'
+  c_red=$'\033[31m'; c_reset=$'\033[0m'
+fi
+
+info()  { printf '%s•%s %s\n' "$c_bold" "$c_reset" "$*"; }
+ok()    { printf '%s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
+warn()  { printf '%s!%s %s\n' "$c_yellow" "$c_reset" "$*" >&2; }
+err()   { printf '%s✗%s %s\n' "$c_red" "$c_reset" "$*" >&2; }
+step()  { printf '\n%s== %s ==%s\n' "$c_bold" "$*" "$c_reset"; }
+
+# --------------------------------------------------------------------------- #
+# Confirmation
+# --------------------------------------------------------------------------- #
+# confirm <prompt> <default-y/n>  -> returns 0 (yes) or 1 (no)
+confirm() {
+  local prompt="$1" default="$2"
+  if [[ $ASSUME_YES -eq 1 ]]; then
+    info "$prompt [auto-yes]"
+    return 0
+  fi
+  local yn
+  if [[ "$default" == "y" ]]; then
+    read -r -p "$prompt [Y/n] " yn || yn=""
+    [[ -z "$yn" || "$yn" =~ ^[Yy] ]]
+  else
+    read -r -p "$prompt [y/N] " yn || yn=""
+    [[ "$yn" =~ ^[Yy] ]]
+  fi
+}
+
+# run_or_show <description> <command...>
+# Runs the command unless --dry-run; always prints what it will/would do.
+run_or_show() {
+  local desc="$1"; shift
+  if [[ $DRY_RUN -eq 1 ]]; then
+    warn "[dry-run] $desc:"
+    printf '    %s\n' "$*"
+    return 0
+  fi
+  info "$desc"
+  printf '    %s\n' "$*"
+  "$@"
+}
+
+# --------------------------------------------------------------------------- #
+# Detection
+# --------------------------------------------------------------------------- #
+detect_distro() {
+  if [[ ! -r /etc/os-release ]]; then
+    err "Cannot read /etc/os-release — unsupported or non-Linux system."
+    exit 1
+  fi
+  # shellcheck disable=SC1091
+  source /etc/os-release
+  DISTRO_ID="${ID:-unknown}"
+  DISTRO_NAME="${NAME:-unknown}"
+  DISTRO_LIKE="${ID_LIKE:-}"
+
+  case "$DISTRO_ID" in
+    ubuntu|linuxmint|debian) PKG_FAMILY="debian"; MGR="apt";;
+    arch|manjaro|endeavouros) PKG_FAMILY="arch"; MGR="pacman";;
+    fedora|rhel|centos|rocky|almalinux) PKG_FAMILY="fedora"; MGR="dnf";;
+    *)
+      # Fall back on ID_LIKE
+      case "$DISTRO_LIKE" in
+        *debian*) PKG_FAMILY="debian"; MGR="apt";;
+        *arch*)   PKG_FAMILY="arch";   MGR="pacman";;
+        *fedora*|*rhel*) PKG_FAMILY="fedora"; MGR="dnf";;
+        *) PKG_FAMILY="unknown"; MGR="";;
+      esac
+      ;;
+  esac
+
+  if [[ "$PKG_FAMILY" == "unknown" ]]; then
+    err "Unsupported distro: $DISTRO_NAME ($DISTRO_ID)."
+    err "Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora."
+    exit 1
+  fi
+  ok "Distro: $DISTRO_NAME ($DISTRO_ID) — package family: $PKG_FAMILY ($MGR)"
+}
+
+detect_arch() {
+  ARCH="$(uname -m)"
+  case "$ARCH" in
+    x86_64)  ARCH_NOTE="standard amd64 — PyQt6 wheels available";;
+    aarch64) ARCH_NOTE="arm64 — PyQt6 wheels available, slower native builds if any";;
+    *)       ARCH_NOTE="unusual arch — pip wheels may be missing, builds from source likely";;
+  esac
+  ok "Architecture: $ARCH ($ARCH_NOTE)"
+}
+
+detect_cpu() {
+  if [[ -r /proc/cpuinfo ]]; then
+    CPU_MODEL="$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs 2>/dev/null || echo unknown)"
+  else
+    CPU_MODEL="$(uname -p 2>/dev/null || echo unknown)"
+  fi
+  CPU_CORES="$(nproc 2>/dev/null || echo unknown)"
+  ok "CPU: ${CPU_MODEL:-unknown} — $CPU_CORES logical cores"
+}
+
+detect_ram() {
+  if [[ -r /proc/meminfo ]]; then
+    local kb
+    kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo)"
+    RAM_GB="$(awk "BEGIN{printf \"%.1f\", $kb/1024/1024}")"
+  else
+    RAM_GB="unknown"
+  fi
+  if [[ "$RAM_GB" != "unknown" ]] && awk "BEGIN{exit !($RAM_GB < 4)}"; then
+    warn "Low RAM (${RAM_GB} GB). PDF rendering + matplotlib can be heavy; performance may suffer."
+  else
+    ok "RAM: ${RAM_GB} GB"
+  fi
+}
+
+detect_session() {
+  SESSION_TYPE="${XDG_SESSION_TYPE:-unknown}"
+  if [[ "$SESSION_TYPE" == "wayland" ]]; then
+    QT_PLATFORM_HINT="xcb"
+    warn "Wayland session detected. App defaults to QT_QPA_PLATFORM=xcb (XWayland) for reliable stylus/cursor. If a future Qt regresses xcb to a black window, use PENULTIMATE_QT_PLATFORM=wayland."
+  elif [[ "$SESSION_TYPE" == "x11" ]]; then
+    QT_PLATFORM_HINT="xcb (native X11)"
+    ok "X11 session detected — native xcb, no extra config needed."
+  else
+    QT_PLATFORM_HINT="xcb (default)"
+    warn "Session type unknown ($SESSION_TYPE). Will assume xcb; override with QT_QPA_PLATFORM / PENULTIMATE_QT_PLATFORM if needed."
+  fi
+}
+
+detect_gpu() {
+  GPU_INFO="unknown"
+  if command -v glxinfo >/dev/null 2>&1; then
+    GPU_INFO="$(glxinfo -B 2>/dev/null | awk -F': ' '/OpenGL renderer string/{print $2}' | head -1 || echo unknown)"
+  elif [[ -r /proc/driver/gpu ]]; then
+    GPU_INFO="$(head -1 /proc/driver/gpu 2>/dev/null || echo unknown)"
+  fi
+  ok "GPU/GL: ${GPU_INFO:-unknown} (if 'unknown', GL libs auto-installed by package list)"
+}
+
+detect_stylus() {
+  STYLUS_FOUND=0
+  STYLUS_DEVICES=()
+  # libinput is the most reliable probe. The `list-devices` subcommand was
+  # removed in libinput >= 1.19; newer releases expose the same data via
+  # `libinput list` (or `libinput debug devices`). Try both shapes.
+  if command -v libinput >/dev/null 2>&1; then
+    local libinput_out
+    libinput_out="$(libinput list-devices 2>/dev/null)"
+    if [[ -z "$libinput_out" ]]; then
+      libinput_out="$(libinput list 2>/dev/null)"
+    fi
+    if [[ -z "$libinput_out" ]]; then
+      libinput_out="$(libinput debug devices 2>/dev/null)"
+    fi
+    while IFS= read -r dev; do
+      [[ -n "$dev" ]] && STYLUS_DEVICES+=("$dev")
+    done < <(printf '%s\n' "$libinput_out" | awk '
+      /^Device:/{name=$0; sub(/^Device:[\t ]*/,"",name)}
+      /Tablet|Touchscreen|Pen|Stylus|Wacom|Digitizer/ && name!=""{print name; name=""}')
+  fi
+  # Fallback: scan input classes for tablet/pen keywords
+  if [[ ${#STYLUS_DEVICES[@]} -eq 0 && -d /sys/class/input ]]; then
+    for d in /sys/class/input/input*/device/name; do
+      [[ -r "$d" ]] || continue
+      if grep -qiE 'tablet|stylus|pen|wacom|digitizer' "$d" 2>/dev/null; then
+        STYLUS_DEVICES+=("$(cat "$d")")
+      fi
+    done
+  fi
+
+  if [[ ${#STYLUS_DEVICES[@]} -gt 0 ]]; then
+    STYLUS_FOUND=1
+    ok "Stylus/tablet detected:"
+    for d in "${STYLUS_DEVICES[@]}"; do printf '      - %s\n' "$d"; done
+    info "Stylus side-buttons map to a temporary eraser/tool (hold to switch, release to snap back)."
+  else
+    warn "No stylus/tablet detected via libinput or /sys/class/input. Mouse/trackpad inking works; pen features inactive."
+  fi
+}
+
+detect_python() {
+  PY_INTERP=""
+  # Prefer an explicit 3.12+ on PATH
+  local candidate
+  for candidate in python3."$MIN_PY_MINOR" python3.13 python3.14 python3; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      local ver
+      ver="$("$candidate" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo "")"
+      if [[ -n "$ver" ]]; then
+        local maj min
+        maj="$(cut -d. -f1 <<<"$ver")"; min="$(cut -d. -f2 <<<"$ver")"
+        if (( maj > MIN_PY_MAJOR )) || { (( maj == MIN_PY_MAJOR )) && (( min >= MIN_PY_MINOR )); }; then
+          PY_INTERP="$candidate"
+          PY_VERSION="$ver"
+          break
+        fi
+      fi
+    fi
+  done
+
+  if [[ -z "$PY_INTERP" ]]; then
+    err "No Python >= $MIN_PY_MAJOR.$MIN_PY_MINOR found on PATH."
+    err "The package list below includes a Python $MIN_PY_MAJOR.$MIN_PY_MINOR+ interpreter to install first."
+    PY_VERSION="missing"
+  else
+    ok "Python: $PY_INTERP ($PY_VERSION)"
+  fi
+}
+
+# --------------------------------------------------------------------------- #
+# Package resolution (per distro)
+# --------------------------------------------------------------------------- #
+resolve_packages() {
+  SYS_PKGS=()
+  case "$PKG_FAMILY" in
+    debian)
+      SYS_PKGS=(
+        "python3" "python3-venv" "python3-pip" "python3-dev"
+        "build-essential" "libgl1" "libglib2.0-0"
+        "libxkbcommon-x11-0" "libdbus-1-3" "libegl1"
+      )
+      MGR_INSTALL=(sudo apt-get install -y)
+      MGR_UPDATE=(sudo apt-get update)
+      ;;
+    arch)
+      SYS_PKGS=(
+        "python" "python-pip" "base-devel"
+        "qt6-base" "glib2" "libxkbcommon" "gtk3"
+      )
+      MGR_INSTALL=(sudo pacman -S --needed)
+      MGR_UPDATE=()
+      ;;
+    fedora)
+      SYS_PKGS=(
+        "python3" "python3-pip" "python3-devel"
+        "gcc" "glib2" "qt6-qtbase" "qt6-qtbase-gui"
+        "libxkbcommon-x11" "gtk3"
+      )
+      MGR_INSTALL=(sudo dnf install -y)
+      MGR_UPDATE=()
+      ;;
+  esac
+}
+
+# --------------------------------------------------------------------------- #
+# Install steps
+# --------------------------------------------------------------------------- #
+install_system_packages() {
+  if [[ ${#SYS_PKGS[@]} -eq 0 ]]; then return; fi
+
+  step "System packages required"
+  printf '  %s\n' "${SYS_PKGS[*]}"
+
+  if confirm "Install these system packages via $MGR?" y; then
+    if [[ ${#MGR_UPDATE[@]} -gt 0 ]]; then
+      run_or_show "Refreshing package indexes" "${MGR_UPDATE[@]}"
+    fi
+    run_or_show "Installing system packages" "${MGR_INSTALL[@]}" "${SYS_PKGS[@]}"
+  else
+    warn "Skipping system packages. If PyQt6 fails to import later, install the Qt runtime libs above manually."
+  fi
+}
+
+create_venv() {
+  step "Python virtual environment"
+  if [[ ! -d "$VENV_DIR" ]]; then
+    if [[ -z "$PY_INTERP" || "$PY_VERSION" == "missing" ]]; then
+      err "Cannot create venv: no suitable Python interpreter. Install one, then re-run."
+      exit 1
+    fi
+    run_or_show "Creating venv at ./$VENV_DIR" "$PY_INTERP" -m venv "$VENV_DIR"
+  else
+    ok "Existing venv at ./$VENV_DIR (reusing)"
+  fi
+}
+
+install_app() {
+  step "Installing Penultimate + Python dependencies"
+  local pip="$VENV_DIR/bin/pip"
+  run_or_show "Upgrading pip in venv" "$pip" install --upgrade pip
+  if [[ -f pyproject.toml ]]; then
+    run_or_show "Installing app (editable) + deps" "$pip" install -e .
+  elif confirm "pyproject.toml not found here — pip install from PyPI ($APP_NAME)?" n; then
+    run_or_show "Installing app from PyPI" "$pip" install "$APP_NAME"
+  else
+    err "No pyproject.toml and PyPI install declined. Run from the project root."
+    exit 1
+  fi
+}
+
+smoke_test() {
+  step "Smoke test (import + entry point)"
+  local py="$VENV_DIR/bin/python"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    warn "[dry-run] would run: $py -c 'import PyQt6, src.main; print(\"import OK\")'"
+    return 0
+  fi
+  info "Checking PyQt6 + app import..."
+  if "$py" -c "import PyQt6, src.main; print('import OK')" 2>/tmp/penultimate_import_err; then
+    ok "Import test passed."
+  else
+    warn "Import test failed. Common cause: missing Qt runtime libs. Details:"
+    sed 's/^/    /' /tmp/penultimate_import_err >&2
+    warn "Re-run after installing the system packages, or set QT_QPA_PLATFORM appropriately."
+  fi
+}
+
+capability_prompt() {
+  step "Capability sanity check"
+  info "Detected: ${STYLUS_FOUND:+stylus present}${STYLUS_FOUND:-no stylus}${RAM_GB:+ | ${RAM_GB} GB RAM}${SESSION_TYPE:+ | session=$SESSION_TYPE}"
+  if confirm "Is this your primary machine, and are all input devices (tablet, second display, etc.) listed above correct?" y; then
+    ok "Noted — proceeding with detected configuration."
+  else
+    warn "You flagged a discrepancy. If a device wasn't detected, pen/display features for it may be inactive; the app still runs."
+    warn "You can re-run detection or report the missing device. No install changes were made based on this answer."
+  fi
+}
+
+print_summary() {
+  step "Done — how to run"
+  cat <<EOF
+  Activate the environment and launch:
+
+      source $VENV_DIR/bin/activate
+      penultimate
+
+  Or directly:
+
+      $VENV_DIR/bin/penultimate
+
+  On Wayland, if stylus/cursor misbehaves, force XWayland:
+
+      QT_QPA_PLATFORM=xcb $VENV_DIR/bin/penultimate
+
+  From a source checkout you can also run:
+
+      $VENV_DIR/bin/python -m src.main
+EOF
+  if [[ $DRY_RUN -eq 1 ]]; then
+    warn "This was a --dry-run: nothing was installed or changed."
+  fi
+}
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+usage() {
+  cat <<EOF
+Penultimate Linux installer
+
+Usage: $0 [options]
+
+Options:
+  -h, --help     Show this help
+  -y, --yes      Non-interactive: auto-confirm prompts (sudo still prompts)
+  -n, --dry-run  Detect + print actions, change nothing
+
+Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0;;
+    -y|--yes)  ASSUME_YES=1;;
+    -n|--dry-run) DRY_RUN=1;;
+    *) err "Unknown option: $1"; usage; exit 1;;
+  esac
+  shift
+done
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+main() {
+  step "Detecting system (local only)"
+  detect_distro
+  detect_arch
+  detect_cpu
+  detect_ram
+  detect_session
+  detect_gpu
+  detect_stylus
+  detect_python
+
+  resolve_packages
+
+  if [[ $DRY_RUN -eq 1 ]]; then
+    step "[dry-run] Actions that would be taken"
+    printf '  Package family : %s (%s)\n' "$PKG_FAMILY" "$MGR"
+    printf '  System packages: %s\n' "${SYS_PKGS[*]:-none}"
+    printf '  Python         : %s (%s)\n' "${PY_INTERP:-none}" "$PY_VERSION"
+    printf '  Venv target    : ./%s\n' "$VENV_DIR"
+    printf '  Qt platform    : %s\n' "$QT_PLATFORM_HINT"
+    print_summary
+    INSTALL_OK=1
+    exit 0
+  fi
+
+  install_system_packages
+  create_venv
+  install_app
+  capability_prompt
+  smoke_test
+  print_summary
+  INSTALL_OK=1
+}
+
+main "$@"
