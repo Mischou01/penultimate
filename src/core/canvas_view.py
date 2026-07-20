@@ -25,7 +25,18 @@ def _cdebug(msg: str) -> None:
     if _CURSOR_DEBUG:
         print(f"[cursor] {msg}", flush=True)
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QCursor,
     QInputDevice,
@@ -34,14 +45,19 @@ from PyQt6.QtGui import (
     QMouseEvent,
     QNativeGestureEvent,
     QPainter,
+    QPixmap,
     QPointingDevice,
+    QRegion,
     QTabletEvent,
     QTouchEvent,
+    QTransform,
     QWheelEvent,
 )
-from PyQt6.QtWidgets import QGraphicsView, QScrollBar, QToolTip
+from PyQt6.QtWidgets import QGraphicsView, QScrollBar, QToolTip, QWidget
 
+from . import paint_stats
 from .canvas_scene import CanvasScene
+from .pan_coalescer import PanCoalescer
 from .smooth_scroll import attach_smooth_scrolling
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
@@ -58,6 +74,11 @@ class CanvasView(QGraphicsView):
     # str channel ("eraser" | "middle" | "right") while a stylus side button /
     # eraser end is held, None when released. Carries object to allow None.
     stylus_hold_changed = pyqtSignal(object)
+    # A fly_to has put the view where it was asked to. Fires for every landing,
+    # including the ones that needed no animation, but never for a flight that
+    # was interrupted — an overlay reading the canvas behind it wants to know
+    # the view has settled, and an interrupted flight is followed by another.
+    flight_finished = pyqtSignal()
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -73,6 +94,12 @@ class CanvasView(QGraphicsView):
         # artifacts (chunks of neighbouring strokes replaced by background).
         self.setViewportUpdateMode(
             QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
+        )
+        # Without this Qt inflates every update rect by 2 device px to be safe
+        # around antialiased edges; item bounding rects here already carry
+        # their own AA padding (StrokeItem pads ±2 scene units).
+        self.setOptimizationFlag(
+            QGraphicsView.OptimizationFlag.DontAdjustForAntialiasing, True
         )
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         # Resize anchor stays on the view *centre*, not under the mouse. On
@@ -92,7 +119,18 @@ class CanvasView(QGraphicsView):
         self._last_pan_pos = QPointF()
         self._pan_residual = QPointF()
         self._zoom_factor = 1.0
+        self._max_zoom = self._MAX_ZOOM
         self._space_held = False
+
+        # Eased flights to a scene rect (presentation). State lives in _flight
+        # so the animation is connected once rather than re-wired per flight.
+        self._flight: tuple[float, QPointF, float, QPointF] | None = None
+        self._fly_anim = QVariantAnimation(self)
+        self._fly_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._fly_anim.valueChanged.connect(self._on_fly_tick)
+        # finished() only fires when an animation runs to its end, so a flight
+        # cancelled part-way stays silent — which is what callers want.
+        self._fly_anim.finished.connect(self.flight_finished)
         self._dragging_ruler_center = False
         self._dragging_ruler_rotation = False
         self._ruler_drag_offset = QPointF()
@@ -110,6 +148,26 @@ class CanvasView(QGraphicsView):
         self._smooth_scroller = attach_smooth_scrolling(
             self, px_per_notch=90.0, smoothing=0.22
         )
+
+        # Pan deltas arrive per input event (120-240 Hz stylus/touch), but each
+        # scrollbar write costs a backing-store blit + strip repaint; coalesce
+        # them to one write per display frame. PENULTIMATE_PAN_COALESCE=0
+        # restores the per-event path.
+        self._pan_coalescer = PanCoalescer(
+            self,
+            self._apply_pan,
+            enabled=os.environ.get("PENULTIMATE_PAN_COALESCE") != "0",
+        )
+
+        # Zoom bursts: freeze one true frame at burst start, blit it rescaled
+        # per step, and render for real only once the gesture has settled.
+        # Transforms stay live — only painting is intercepted (see paintEvent).
+        self._zoom_preview: QPixmap | None = None
+        self._zoom_preview_transform: QTransform | None = None
+        self._zoom_settle = QTimer(self)
+        self._zoom_settle.setSingleShot(True)
+        self._zoom_settle.setInterval(self._ZOOM_PREVIEW_SETTLE_MS)
+        self._zoom_settle.timeout.connect(self._end_zoom_preview)
 
         self._ignore_touch_while_pen_active = True
         self._touch_active = False
@@ -154,7 +212,14 @@ class CanvasView(QGraphicsView):
     _TOUCH_PAN_DEADZONE_PX = 2.5
     # Upper zoom bound.  Past ~400% the live-drawing repaint area grows fast for
     # little benefit, so it's capped here (clamps both ctrl+scroll and pinch).
+    # Presenting raises it via set_max_zoom: nobody draws while a small frame is
+    # filling the screen, so the repaint cost that motivates the cap isn't paid.
     _MAX_ZOOM = 4.0
+    PRESENTATION_MAX_ZOOM = 8.0
+    # How long after the last wheel notch / pinch step the preview blit keeps
+    # standing in for real rendering. Long enough to bridge a burst, short
+    # enough that content sharpens as soon as the fingers pause.
+    _ZOOM_PREVIEW_SETTLE_MS = 130
     # Predefined zoom levels — evenly spaced perceptually (~1.2–1.35× per step).
     # Ctrl+scroll snaps to these; pinch/gesture still interpolates continuously.
     _ZOOM_STOPS = [
@@ -381,10 +446,22 @@ class CanvasView(QGraphicsView):
         dy = a.y() - b.y()
         return (dx * dx + dy * dy) ** 0.5
 
-    def _pan_by_view_delta(self, delta: QPointF) -> None:
+    def _pan_by_view_delta(self, delta: QPointF, *, immediate: bool = False) -> None:
         # A direct scroll must override any eased wheel scroll still settling,
         # or the SmoothScroller timer fights this and snaps the view back.
         self._smooth_scroller.cancel()
+        if paint_stats.ENABLED:
+            paint_stats.count("pan_events")
+        # `immediate` is for callers that need the transform updated before
+        # their next line runs (zoom anchor correction); queued deltas flush
+        # first so panning never lands out of order.
+        if immediate or not self._pan_coalescer.enabled:
+            self._pan_coalescer.flush_now()
+            self._apply_pan(delta)
+        else:
+            self._pan_coalescer.add(delta)
+
+    def _apply_pan(self, delta: QPointF) -> None:
         # Scrollbars are integer-valued; accumulate the truncated sub-pixel part
         # so slow drags (<1px per event) still move instead of registering zero.
         self._pan_residual += delta
@@ -393,6 +470,8 @@ class CanvasView(QGraphicsView):
         if dx == 0 and dy == 0:
             return
         self._pan_residual -= QPointF(dx, dy)
+        if paint_stats.ENABLED:
+            paint_stats.count("pan_flushes")
         h_scroll = cast(QScrollBar, self.horizontalScrollBar())
         v_scroll = cast(QScrollBar, self.verticalScrollBar())
         h_scroll.setValue(h_scroll.value() - dx)
@@ -445,6 +524,9 @@ class CanvasView(QGraphicsView):
         )
 
     def _reset_touch_state(self) -> None:
+        # The gesture is over: the final sub-frame pan delta lands now instead
+        # of one trailing timer tick later.
+        self._pan_coalescer.flush_now()
         self._touch_active = False
         self._touch_last_point_count = 0
         self._touch_last_center_view_pos = None
@@ -563,14 +645,87 @@ class CanvasView(QGraphicsView):
     def zoom_level(self) -> float:
         return self._zoom_factor
 
+    def set_max_zoom(self, factor: float | None) -> None:
+        """Raise the zoom ceiling; ``None`` restores the drawing default."""
+        self._max_zoom = self._MAX_ZOOM if factor is None else max(1.0, float(factor))
+        if self._zoom_factor > self._max_zoom:
+            self.zoom_to(self._max_zoom)
+
     def zoom_to(self, factor: float) -> None:
-        factor = max(0.1, min(factor, self._MAX_ZOOM))
+        factor = max(0.1, min(factor, self._max_zoom))
         scale = factor / self._zoom_factor
         self.scale(scale, scale)
         self._zoom_factor = factor
         self.zoom_changed.emit(self._zoom_factor)
 
+    # ── Flight (presentation) ────────────────────────────────────────
+
+    def fly_to(
+        self, rect: QRectF, duration_ms: int = 620, animate: bool = True
+    ) -> None:
+        """Ease the view until *rect* fills the viewport.
+
+        Zoom is interpolated geometrically — linear interpolation of a scale
+        factor reads as a lurch at one end and a crawl at the other.
+        """
+        if rect.isEmpty():
+            return
+        self._smooth_scroller.cancel()  # or the eased scroller fights the flight
+        self._end_zoom_preview()  # a flight must render live, not blit
+        self._fly_anim.stop()
+
+        target_zoom, target_center = self._flight_target(rect)
+        if not animate:
+            self._apply_flight(target_zoom, target_center)
+            self.flight_finished.emit()
+            return
+
+        start_zoom = self._zoom_factor
+        start_center = self.mapToScene(self.viewport().rect().center())
+        if (
+            abs(math.log(target_zoom / start_zoom)) < 1e-3
+            and (target_center - start_center).manhattanLength() < 1.0
+        ):
+            self.flight_finished.emit()  # already there is still arriving
+            return
+
+        self._flight = (start_zoom, start_center, target_zoom, target_center)
+        self._fly_anim.setDuration(duration_ms)
+        self._fly_anim.setStartValue(0.0)
+        self._fly_anim.setEndValue(1.0)
+        self._fly_anim.start()
+
+    def cancel_flight(self) -> None:
+        self._fly_anim.stop()
+
+    def _on_fly_tick(self, value) -> None:
+        if self._flight is None:
+            return
+        start_zoom, start_center, target_zoom, target_center = self._flight
+        t = float(value)
+        self._apply_flight(
+            start_zoom * ((target_zoom / start_zoom) ** t),
+            start_center + (target_center - start_center) * t,
+        )
+
+    def _flight_target(self, rect: QRectF) -> tuple[float, QPointF]:
+        viewport = self.viewport().rect()
+        fit = min(
+            viewport.width() / rect.width(), viewport.height() / rect.height()
+        )
+        return max(0.1, min(fit, self._max_zoom)), rect.center()
+
+    def _apply_flight(self, zoom: float, center: QPointF) -> None:
+        # NoAnchor: AnchorUnderMouse would re-anchor each step to wherever the
+        # pointer happens to sit and pull the flight off course.
+        previous = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.zoom_to(zoom)
+        self.centerOn(center)
+        self.setTransformationAnchor(previous)
+
     def _zoom_by_stops(self, zoom_in: bool) -> None:
+        self._begin_zoom_preview()
         stops = self._ZOOM_STOPS
         current = self._zoom_factor
         if zoom_in:
@@ -591,6 +746,23 @@ class CanvasView(QGraphicsView):
         if bounds is None or bounds.isEmpty():
             return
         self.zoom_to(1.0)
+        self.centerOn(bounds.center())
+
+    def fit_to_page(self, margin_px: float = 24.0) -> None:
+        """Zoom so the whole sheet is visible, then centre it.
+
+        Used when switching to a fixed-size layout: at 1.0 an A4 sheet is
+        taller than most viewports, so centring alone leaves it cropped.
+        """
+        bounds = self._scene.page_bounds_rect()
+        if bounds is None or bounds.isEmpty():
+            return
+        viewport = self.viewport().rect()
+        avail_w = max(1.0, viewport.width() - 2.0 * margin_px)
+        avail_h = max(1.0, viewport.height() - 2.0 * margin_px)
+        # bounds is in scene units and the sheet is axis-aligned, so the fit
+        # factor is just the tighter of the two ratios.
+        self.zoom_to(min(avail_w / bounds.width(), avail_h / bounds.height()))
         self.centerOn(bounds.center())
 
     def _scene_pos(self, posf: QPointF) -> QPointF:
@@ -648,8 +820,27 @@ class CanvasView(QGraphicsView):
         _cdebug(f"stylus hold channel -> {channel}")
         self.stylus_hold_changed.emit(channel)
 
+    def _overlay_under(self, view_pos: QPoint) -> QWidget | None:
+        """The floating panel the pen is over, if any.
+
+        Overlays (the presentation island, the minimap, find …) are children of
+        the viewport, so an unhandled tablet event on one of them propagates
+        *up* to this view — which would then accept it as canvas input, draw
+        under the panel, and leave Qt with no unhandled event to synthesise the
+        mouse press the panel's buttons are actually listening for. Hence: if a
+        widget is sitting over that point, the pen never reached the canvas.
+        """
+        viewport = self.viewport()
+        if viewport is None:
+            return None
+        return viewport.childAt(viewport.mapFrom(self, view_pos))
+
     def tabletEvent(self, a0: QTabletEvent | None) -> None:
         if a0 is None:
+            return
+        if self._overlay_under(a0.position().toPoint()) is not None:
+            self._set_pen_ring(a0.position(), False)  # the pen is not on paper
+            a0.ignore()  # leave it unhandled: Qt turns it into a mouse event
             return
         # A pen tap on a toolbar button leaves its tooltip floating: the stylus
         # never delivers the leave event that would dismiss it. While the pen is
@@ -676,6 +867,7 @@ class CanvasView(QGraphicsView):
             a0.accept()
             return
         if etype == QEvent.Type.TabletPress:
+            self._end_zoom_preview()  # ink must never land on a frozen frame
             self._apply_tool_cursor(view_pos)
             self._set_pen_ring(a0.position(), False)  # hidden while drawing
             self._mark_tablet_activity(stroke_active=True)
@@ -687,6 +879,7 @@ class CanvasView(QGraphicsView):
             # sends no press/release events — only a pressure edge.
             if self._phantom_left_hold and self._is_drawing != (pressure > 0.0):
                 if pressure > 0.0:
+                    self._end_zoom_preview()
                     self._set_pen_ring(a0.position(), False)
                     self._mark_tablet_activity(stroke_active=True)
                     self._is_drawing = True
@@ -727,6 +920,7 @@ class CanvasView(QGraphicsView):
             f"mousePress: button={event.button()!r} "
             f"synthesized={self._is_mouse_synthesized(event)}"
         )
+        self._end_zoom_preview()  # ink must never land on a frozen frame
         # Hide any active completers on any click
         self._scene.hide_completers()
         
@@ -980,6 +1174,7 @@ class CanvasView(QGraphicsView):
             return
         if self._is_panning:
             self._is_panning = False
+            self._pan_coalescer.flush_now()
             self._apply_tool_cursor()
             self._scene.set_ruler_handle_state(active=False)
             self._scene.set_ruler_rotation_handle_state(active=False)
@@ -1014,6 +1209,69 @@ class CanvasView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     # ── Zoom (scroll wheel) ──────────────────────────────────────────
+
+    def _begin_zoom_preview(self) -> None:
+        """Arm (or extend) the cheap-blit window around an interactive zoom.
+
+        Must run *before* the transform changes: grab() captures one last true
+        frame, and every paint until the settle fires is a rescale of those
+        pixels.
+        """
+        if self._zoom_preview is None:
+            self._zoom_preview = self.viewport().grab()
+            self._zoom_preview_transform = QTransform(self.viewportTransform())
+        self._zoom_settle.start()
+
+    def _end_zoom_preview(self) -> None:
+        """Interrupt any blit stand-in — the next paint must render live."""
+        if self._zoom_preview is None:
+            return
+        self._zoom_settle.stop()
+        self._zoom_preview = None
+        self._zoom_preview_transform = None
+        self.viewport().update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        t0 = time.perf_counter() if paint_stats.ENABLED else 0.0
+        if self._paint_zoom_preview():
+            branch = "paint.blit"
+        else:
+            super().paintEvent(event)
+            branch = "paint.live"
+        if paint_stats.ENABLED:
+            r = event.rect()
+            paint_stats.record(branch, (time.perf_counter() - t0) * 1000.0)
+            paint_stats.count("exposed_px", r.width() * r.height())
+
+    def _paint_zoom_preview(self) -> bool:
+        pm = self._zoom_preview
+        captured = self._zoom_preview_transform
+        if pm is None or captured is None:
+            return False
+        inverted, ok = captured.inverted()
+        if not ok:
+            return False
+        # Map capture-time viewport coords to now: v = VT_now(VT_then⁻¹(v₀)).
+        blit_transform = inverted * self.viewportTransform()
+        p = QPainter(self.viewport())
+        # Fill only what the rescaled frame won't cover; shrunk 1px so the fill
+        # tucks under the frame's edge instead of leaving a stale ring.
+        size = pm.deviceIndependentSize()
+        covered = (
+            blit_transform.mapRect(QRectF(0.0, 0.0, size.width(), size.height()))
+            .toAlignedRect()
+            .adjusted(1, 1, -1, -1)
+        )
+        uncovered = QRegion(self.viewport().rect()).subtracted(QRegion(covered))
+        if not uncovered.isEmpty():
+            p.setClipRegion(uncovered)
+            p.fillRect(self.viewport().rect(), self._scene.surround_color())
+            p.setClipping(False)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setTransform(blit_transform)
+        p.drawPixmap(0, 0, pm)
+        p.end()
+        return True
 
     def wheelEvent(self, event: QWheelEvent | None) -> None:
         if event is None:
@@ -1193,13 +1451,18 @@ class CanvasView(QGraphicsView):
         step = self._clamp_zoom_step(factor)
         if step is None:
             return
+        self._begin_zoom_preview()
         anchor_scene_pos = None
         if anchor_view_pos is not None:
             anchor_scene_pos = self.mapToScene(anchor_view_pos.toPoint())
         self.zoom_to(self._zoom_factor * step)
         if anchor_scene_pos is not None and anchor_view_pos is not None:
             current_anchor_view = QPointF(self.mapFromScene(anchor_scene_pos))
-            self._pan_by_view_delta(anchor_view_pos - current_anchor_view)
+            # Deferring this pan would paint one frame zoomed about the wrong
+            # point; it must land with the transform change it corrects for.
+            self._pan_by_view_delta(
+                anchor_view_pos - current_anchor_view, immediate=True
+            )
 
     def _clamp_zoom_step(self, factor: float) -> float | None:
         if factor <= 0:

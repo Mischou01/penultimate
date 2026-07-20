@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from enum import Enum, auto
 from typing import Any, TYPE_CHECKING, TypeAlias
 
@@ -33,12 +34,21 @@ from .text_box_item import TextBoxItem
 from .page_header_item import PageHeaderItem
 from ..model.stroke import Point, Stroke
 from .stroke_item import StrokeItem
+from .undo import MEDIA, STROKE, TEXT, AddItems, ChangeItems, Entry, Patch, RemoveItems
 
 if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
 
 
 KeyboardModifiers: TypeAlias = Qt.KeyboardModifier
+
+
+def _count_label(count: int) -> str:
+    return "item" if count == 1 else f"{count} items"
+
+
+def _describe_entries(entries: list[Entry], verb: str) -> str:
+    return f"{verb} {_count_label(len(entries))}"
 
 
 class ToolType(Enum):
@@ -49,6 +59,7 @@ class ToolType(Enum):
     TEXT = auto()
     RULER = auto()
     LASER = auto()
+    FRAME = auto()  # presentation frame editing; not offered in the toolbar
 
 
 # ─── Base class ──────────────────────────────────────────────────────
@@ -942,7 +953,13 @@ class PenTool(CanvasTool):
                 item.update_path()
 
             page.strokes.append(self._current_stroke)
-            self.scene.push_undo("stroke", item)
+            self.scene.register_item(STROKE, item)
+            self.scene.push_command(
+                AddItems(
+                    [Entry(STROKE, self._current_stroke, len(page.strokes) - 1)],
+                    text="Draw stroke",
+                )
+            )
         else:
             self.scene.removeItem(item)
 
@@ -1678,6 +1695,12 @@ class EraserTool(CanvasTool):
         super().__init__(scene)
         self.radius = radius
         self._last_pos: QPointF | None = None
+        # Everything one swipe rubs out, so it takes one Ctrl+Z to get back.
+        self._erased: list[Entry] = []
+        # Where each stroke sat before the swipe started. Read at press, because
+        # an index taken mid-swipe is relative to a list the earlier erasures
+        # have already shortened — undo would put the ink back in the wrong z-order.
+        self._slots: dict[int, int] = {}
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         from PyQt6.QtGui import QPixmap, QCursor
@@ -1702,6 +1725,13 @@ class EraserTool(CanvasTool):
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
         self._last_pos = QPointF(pos)
+        self._erased = []
+        page = self.scene.current_page
+        self._slots = (
+            {id(stroke): i for i, stroke in enumerate(page.strokes)}
+            if page is not None
+            else {}
+        )
         self._erase_at(pos, pos)
 
     def on_move(
@@ -1715,6 +1745,16 @@ class EraserTool(CanvasTool):
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
         self._last_pos = None
+        self.commit_erasure()
+
+    def commit_erasure(self) -> None:
+        """Bank the swipe as one history step."""
+        if not self._erased:
+            return
+        self.scene.push_command(
+            RemoveItems(self._erased, text=_describe_entries(self._erased, "Erase"))
+        )
+        self._erased = []
 
     def _erase_at(self, start: QPointF, end: QPointF) -> None:
         """Remove any StrokeItem intersecting the swept eraser capsule.
@@ -1751,24 +1791,11 @@ class EraserTool(CanvasTool):
             if isinstance(item, StrokeItem):
                 local_path = item.mapFromScene(eraser_path)
                 if item.shape().intersects(local_path):
-                    payload: StrokeItem | tuple[StrokeItem, int] = item
-                    if item.stroke in page.strokes:
-                        index = page.strokes.index(item.stroke)
-                        page.strokes.pop(index)
-                        payload = (item, index)
-                    # Force a repaint of the vacated region: removeItem alone
-                    # can leave the stroke's cached pixels in the viewport, which
-                    # then resurface when panning blits them back into view.
-                    # Mirror the _remove_text_item workaround in CanvasScene
-                    # (region update + explicit viewport refresh).
-                    dirty = item.sceneBoundingRect().adjusted(-2.0, -2.0, 2.0, 2.0)
-                    self.scene.removeItem(item)
-                    self.scene.update(dirty)
-                    for view in self.scene.views():
-                        viewport = view.viewport()
-                        if viewport is not None:
-                            viewport.update()
-                    self.scene.push_undo("erase", payload)
+                    slot = self._slots.get(id(item.stroke))
+                    if slot is None:
+                        continue
+                    self.scene.remove_model(page, STROKE, item.stroke)
+                    self._erased.append(Entry(STROKE, item.stroke, slot))
 
 
 # ─── Lasso Select Tool ──────────────────────────────────────────────
@@ -2197,6 +2224,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._start_data: list[
             tuple[StrokeItem | TextBoxItem | MediaGraphicsItem, dict[str, Any]]
         ] = []
+        # Model geometry as it stood when the drag began, for undo.
+        self._before: list[tuple[str, Any, dict[str, Any]]] = []
         self._pivot = QPointF()
         self._base_angle = 0.0
         self._current_angle = 0.0
@@ -2478,6 +2507,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._overlay_start_pos = self.pos()
         self._overlay_start_rotation = self.rotation()
 
+        self._before = self._capture_geometry()
         self._start_data = [
             (item, self._snapshot_points(item)) for item in self._targets
         ]
@@ -2589,12 +2619,77 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._apply_transform(scale_x=sx, scale_y=sy)
 
     def end_interaction(self) -> None:
+        was = self._mode
         self._interacting = False
-        self._clamp_targets_to_scene_bounds()
+        self._clamp_targets_to_scene_bounds()  # also syncs text/media to model
+        self._push_transform_command(was)
         self._mode = None
         self._start_data = []
         self._draw_angle_guide = None
         self._rebuild_geometry()
+
+    # ── Undo for drags ───────────────────────────────────────────────
+
+    _MODE_VERBS = {"move": "Move", "rotate": "Rotate"}
+
+    @staticmethod
+    def _geometry_state(item: Any) -> tuple[str, Any, dict[str, Any]] | None:
+        """The model fields a drag can disturb, as plain values.
+
+        Points are copied rather than referenced: they are mutable and the drag
+        edits them in place, so a live reference would record the *result* as
+        the "before" and undo to nothing.
+        """
+        if isinstance(item, StrokeItem):
+            return (
+                STROKE,
+                item.stroke,
+                {"points": [replace(p) for p in item.stroke.points]},
+            )
+        if isinstance(item, TextBoxItem):
+            model = item.text_box
+        elif isinstance(item, MediaGraphicsItem):
+            model = item.media_item
+        else:
+            return None
+        kind = TEXT if isinstance(item, TextBoxItem) else MEDIA
+        return (
+            kind,
+            model,
+            {
+                "x": model.x,
+                "y": model.y,
+                "width": model.width,
+                "height": model.height,
+                "rotation": model.rotation,
+            },
+        )
+
+    def _capture_geometry(self) -> list[tuple[str, Any, dict[str, Any]]]:
+        states = [self._geometry_state(item) for item in self._targets]
+        return [state for state in states if state is not None]
+
+    def _push_transform_command(self, mode: str | None) -> None:
+        """Bank a finished drag as one history step, if it changed anything."""
+        scene_obj: Any = self.scene()
+        page = getattr(scene_obj, "current_page", None)
+        if page is None or mode is None or mode == "delete" or not self._before:
+            self._before = []
+            return
+        patches = [
+            Patch(kind, model, before, after)
+            for (kind, model, before), (_, _, after) in zip(
+                self._before, self._capture_geometry()
+            )
+            if before != after
+        ]
+        self._before = []
+        if not patches:
+            return  # a click that grabbed a handle but never moved it
+        verb = self._MODE_VERBS.get(mode, "Resize")
+        scene_obj.push_command(
+            ChangeItems(patches, text=f"{verb} {_count_label(len(patches))}")
+        )
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
         if event is None:

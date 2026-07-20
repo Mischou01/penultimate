@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Self
 
+from .frame import Frame
 from .media_item import MediaItem
 from .stroke import Stroke
 from .text_box import TextBox
@@ -73,6 +74,10 @@ class Page:
     strokes: list[Stroke] = field(default_factory=list)
     text_boxes: list[TextBox] = field(default_factory=list)
     media_items: list[MediaItem] = field(default_factory=list)
+    # Presentation deck: list order is the order frames are presented.
+    frames: list[Frame] = field(default_factory=list)
+    # Total minutes budgeted for the deck; 0.0 means untimed (no pacing bar).
+    presentation_minutes: float = 0.0
     tags: list[str] = field(default_factory=list)
     sheet_count: int = 1
     file_path: str | None = None
@@ -108,6 +113,8 @@ class Page:
         self.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         self.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]
         self.media_items = [MediaItem.from_dict(md) for md in d.get("media_items", [])]
+        self.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
+        self.presentation_minutes = self._parse_minutes(d.get("presentation_minutes"))
 
         wp = Path(str(workspace_path))
         for media in self.media_items:
@@ -166,6 +173,8 @@ class Page:
             "strokes": [s.to_dict() for s in self.strokes],
             "text_boxes": [tb.to_dict() for tb in self.text_boxes],
             "media_items": [media.to_dict() for media in self.media_items],
+            "frames": [f.to_dict() for f in self.frames],
+            "presentation_minutes": self.presentation_minutes,
         }
 
     @classmethod
@@ -190,6 +199,8 @@ class Page:
         p.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         p.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]
         p.media_items = [MediaItem.from_dict(md) for md in d.get("media_items", [])]
+        p.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
+        p.presentation_minutes = cls._parse_minutes(d.get("presentation_minutes"))
         return p
 
     @staticmethod
@@ -226,3 +237,10 @@ class Page:
             return float(value)
         except (TypeError, ValueError):
             return fallback
+
+    @staticmethod
+    def _parse_minutes(value: object) -> float:
+        try:
+            return max(0.0, float(value))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.0

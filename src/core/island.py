@@ -10,8 +10,10 @@ indistinguishable at these radii.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen
+import math
+
+from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 
 from .glass_popup import paint_glass
 
@@ -20,10 +22,15 @@ RADIUS = 18.0
 
 _SPREAD = 7  # how far the shadow reaches, in px
 _PEAK_ALPHA = 34
+# The shadow is static per size, but repainted on every pill-animation frame —
+# stroking its 7 antialiased rings dominated those frames, so render once and
+# blit. Few distinct sizes are ever live (toolbar, sidebar, a menu or two).
+_cache: dict[tuple, QPixmap] = {}
+_CACHE_MAX = 12
+_PAD = _SPREAD + 2
 
 
-def paint_shadow(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
-    """Soft drop shadow around *rect*, faded quadratically outward."""
+def _stroke_rings(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
     p.setBrush(Qt.BrushStyle.NoBrush)
     peak = _PEAK_ALPHA * (1.6 if dark else 1.0)
     for i in range(_SPREAD, 0, -1):
@@ -31,6 +38,36 @@ def paint_shadow(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
         p.setPen(QPen(QColor(0, 0, 0, round(alpha)), 1.0))
         ring = rect.adjusted(-i, -i + 1.5, i, i + 1.5)
         p.drawRoundedRect(ring, radius + i, radius + i)
+
+
+def paint_shadow(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
+    """Soft drop shadow around *rect*, faded quadratically outward."""
+    device = p.device()
+    dpr = device.devicePixelRatioF() if device is not None else 1.0
+    key = (
+        round(rect.width() * 4),
+        round(rect.height() * 4),
+        round(radius * 2),
+        dark,
+        round(dpr * 100),
+    )
+    pm = _cache.get(key)
+    if pm is None:
+        w = math.ceil(rect.width()) + 2 * _PAD
+        h = math.ceil(rect.height()) + 2 * _PAD
+        pm = QPixmap(round(w * dpr), round(h * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _stroke_rings(
+            painter, QRectF(_PAD, _PAD, rect.width(), rect.height()), radius, dark
+        )
+        painter.end()
+        if len(_cache) >= _CACHE_MAX:
+            _cache.clear()
+        _cache[key] = pm
+    p.drawPixmap(QPointF(rect.x() - _PAD, rect.y() - _PAD), pm)
 
 
 def paint_island(

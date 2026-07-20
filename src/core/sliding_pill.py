@@ -18,13 +18,15 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
+    QTimer,
     QVariantAnimation,
 )
-from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPen
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
+from PyQt6.QtWidgets import QListWidget, QWidget
 
 _DURATION_MS = 280
 _HOVER_MS = 170
+_WATCHDOG_MS = 150
 
 
 def hover_colors(dark: bool) -> tuple[QColor, QColor]:
@@ -65,36 +67,81 @@ def spring_curve() -> QEasingCurve:
     return curve
 
 
+def pill_dirty_rect(old: QRectF | None, new: QRectF | None) -> QRect:
+    """The region a pill move touches: both endpoints, padded for the
+    antialiased 1px edge. Repainting just this band instead of the whole
+    widget is what keeps the animations off the CPU graph."""
+    r = QRectF()
+    if old is not None:
+        r = r.united(old)
+    if new is not None:
+        r = r.united(new)
+    return r.toAlignedRect().adjusted(-3, -3, 3, 3)
+
+
 class HoverPill:
     """The menus' hover lozenge, for item views: appears in place on entry,
     springs between rows, vanishes on leave.
 
     Views own the painting (they draw it under their rows via
     :func:`paint_pill`); this just animates the rect. Read :attr:`rect` from
-    ``paintEvent``, feed it targets via :meth:`move_to`.
+    ``paintEvent``, feed it targets via :meth:`move_to`. *on_change* receives
+    the dirty rect of each step (``QWidget.update`` fits the signature).
     """
 
-    def __init__(self, owner: QWidget, on_change: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        owner: QWidget,
+        on_change: Callable[[QRect], None],
+        hovered: Callable[[], bool] | None = None,
+    ) -> None:
         self.rect: QRectF | None = None
         self._target: QRectF | None = None
+        self._owner = owner
         self._on_change = on_change
+        self._hovered = hovered if hovered is not None else self._cursor_inside
         self._anim = QVariantAnimation(owner)
         self._anim.setDuration(_HOVER_MS)
         self._anim.setEasingCurve(spring_curve())
         self._anim.valueChanged.connect(self._on_frame)
+        # A Leave that never lands strands the lozenge wherever it was — most
+        # visibly mid-flight, since a fast exit is exactly when one is in the
+        # air. Rather than trust the event stream, ask where the pointer
+        # actually is while a pill is up.
+        self._watchdog = QTimer(owner)
+        self._watchdog.setInterval(_WATCHDOG_MS)
+        self._watchdog.timeout.connect(self._check_pointer)
+
+    def _cursor_inside(self) -> bool:
+        return self._owner.rect().contains(self._owner.mapFromGlobal(QCursor.pos()))
+
+    def _check_pointer(self) -> None:
+        if self.rect is None:
+            self._watchdog.stop()
+            return
+        # A hidden owner cannot be under the pointer, and a pill left on it
+        # would be waiting to paint itself the moment it is shown again.
+        if not self._owner.isVisible() or not self._hovered():
+            self.move_to(None)
 
     def _on_frame(self, value) -> None:
+        old = self.rect
         self.rect = QRectF(value)
-        self._on_change()
+        self._on_change(pill_dirty_rect(old, self.rect))
 
     def move_to(self, rect: QRectF | None) -> None:
         if rect == self._target:
             return
         self._target = rect
         self._anim.stop()
+        if rect is None:
+            self._watchdog.stop()
+        elif not self._watchdog.isActive():
+            self._watchdog.start()
         if rect is None or self.rect is None:
-            self.rect = rect  # appear/vanish in place, spring only between rows
-            self._on_change()
+            old = self.rect  # appear/vanish in place, spring only between rows
+            self.rect = rect
+            self._on_change(pill_dirty_rect(old, rect))
             return
         self._anim.setStartValue(QRectF(self.rect))
         self._anim.setEndValue(QRectF(rect))
@@ -103,8 +150,132 @@ class HoverPill:
     def clear(self) -> None:
         """Forget the pill without repainting (e.g. before a list rebuild)."""
         self._anim.stop()
+        self._watchdog.stop()
         self.rect = None
         self._target = None
+
+
+class PillListWidget(QListWidget):
+    """A list whose selection is a glass lozenge that slides between rows.
+
+    Qt paints an item view's row background twice, so a rounded ``::item``
+    background comes out as two lozenges stuck together — unfixable in QSS.
+    Painting the selection ourselves, *under* the rows, sidesteps that and buys
+    the sliding pill the rest of the app uses. Subclasses draw only their
+    content and leave ``::item`` transparent.
+    """
+
+    _DURATION_MS = 260
+
+    def __init__(self, parent: QWidget | None = None, radius: float = 10.0) -> None:
+        super().__init__(parent)
+        self._radius = radius
+        self.setUniformItemSizes(True)
+        self.setMouseTracking(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._fill = QColor(120, 110, 95, 150)
+        self._edge = QColor(255, 255, 255, 60)
+        self._hover_fill, self._hover_edge = hover_colors(True)
+        self._pill: QRectF | None = None
+        self._hover = HoverPill(self, lambda r: self.viewport().update(r))
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(self._DURATION_MS)
+        self._anim.setEasingCurve(spring_curve())
+        self._anim.valueChanged.connect(self._on_anim_tick)
+        self.currentRowChanged.connect(lambda _row: self.sync_pill())
+        self.verticalScrollBar().valueChanged.connect(
+            lambda _v: self.sync_pill(animate=False)
+        )
+
+    def set_pill_colors(
+        self, fill: QColor, edge: QColor, hover: QColor, hover_edge: QColor
+    ) -> None:
+        self._fill = QColor(fill)
+        self._edge = QColor(edge)
+        self._hover_fill = QColor(hover)
+        self._hover_edge = QColor(hover_edge)
+        self.viewport().update()
+
+    def _row_rect(self, row_rect: QRect) -> QRectF | None:
+        if not row_rect.isValid() or row_rect.height() <= 0:
+            return None
+        return QRectF(
+            2.0,
+            row_rect.y() + 2.0,
+            self.viewport().width() - 4.0,
+            row_rect.height() - 4.0,
+        )
+
+    def _selected_row_rect(self) -> QRectF | None:
+        item = self.currentItem()
+        if item is None:
+            return None
+        return self._row_rect(self.visualItemRect(item))
+
+    def _on_anim_tick(self, value) -> None:
+        old = self._pill
+        self._pill = value
+        self.viewport().update(pill_dirty_rect(old, value))
+
+    def sync_pill(self, animate: bool = True) -> None:
+        rect = self._selected_row_rect()
+        self._anim.stop()
+        if rect is None:
+            self._pill = None
+            self.viewport().update()
+            return
+        if animate and self._pill is not None:
+            self._anim.setStartValue(self._pill)
+            self._anim.setEndValue(rect)
+            self._anim.start()
+        else:
+            self._pill = rect
+            self.viewport().update()
+
+    def drop_pill(self) -> None:
+        """Forget where the pill was, so the next contents don't slide in from
+        a row that no longer exists."""
+        self._anim.stop()
+        self._pill = None
+        self._hover.clear()
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().mouseMoveEvent(e)
+        item = self.itemAt(e.pos())
+        rect = self._row_rect(self.visualItemRect(item)) if item is not None else None
+        self._hover.move_to(rect)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().leaveEvent(a0)
+        self._hover.move_to(None)
+
+    def resizeEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(e)
+        self.sync_pill(animate=False)
+
+    def paintEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._hover.rect is not None and self._hover.rect != self._pill:
+            paint_pill(
+                p,
+                self._hover.rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                self._radius,
+                self._hover_fill,
+                self._hover_edge,
+            )
+        if self._pill is not None:
+            paint_pill(
+                p,
+                self._pill.adjusted(0.5, 0.5, -0.5, -0.5),
+                self._radius,
+                self._fill,
+                self._edge,
+            )
+        p.end()
+        super().paintEvent(e)
 
 
 class SlidingPill(QWidget):

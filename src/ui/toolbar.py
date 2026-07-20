@@ -50,7 +50,40 @@ def _color_icon(color: str, size: int = 20) -> QIcon:
     return QIcon(pix)
 
 
-def _tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
+def release_pen_hover(btn: QToolButton) -> None:
+    """Hand the stylus back to the canvas after a pen tap on *btn*.
+
+    A pen tap on a tool button doesn't deliver the mouse-leave a trackpad
+    would, so the button keeps the implicit pointer grab it took on press: its
+    tooltip stays floating and stylus-hover events over the canvas are routed
+    here instead of to the view, so the canvas never gets the tabletEvent that
+    would show the new tool cursor — until the next pen press forces a fresh
+    grab. Drop the grab and hover state so the canvas reclaims the stylus at
+    once. Any tool button the stylus can reach needs this, docked or floating.
+    """
+    QToolTip.hideText()
+    btn.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    # Send a synthetic Leave event to cancel Qt's internal tooltip wake-up
+    # timer. Without this the timer can fire ~700 ms after hover-enter and
+    # show the tooltip after the click even though hideText() was already
+    # called — a Leave event is the standard way Qt cancels that timer.
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication as _QApp
+    _QApp.sendEvent(btn, QEvent(QEvent.Type.Leave))
+    if os.environ.get("CURSOR_DEBUG"):
+        grabber = QWidget.mouseGrabber()
+        print(
+            f"[cursor] release_pen_hover: grabber="
+            f"{type(grabber).__name__ if grabber else None} is_btn={grabber is btn}",
+            flush=True,
+        )
+    # releaseMouse() is a no-op unless btn actually holds the grab, so this
+    # is safe even when the grab landed elsewhere.
+    btn.releaseMouse()
+    btn.setDown(False)
+
+
+def tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
@@ -431,7 +464,7 @@ class ToolBar(QWidget):
                 else QToolButton
             )
             btn = button_cls()
-            btn.setIcon(_tool_icon(ttype, dark=self._icons_dark))
+            btn.setIcon(tool_icon(ttype, dark=self._icons_dark))
             btn.setIconSize(QSize(22, 22))
             btn.setToolTip(f"{tooltip} tool ({shortcut})")
             btn.setCheckable(True)
@@ -603,22 +636,22 @@ class ToolBar(QWidget):
         self._insert_pdf_btn.clicked.connect(self.pdf_insert_requested.emit)
         page_group.addWidget(self._insert_pdf_btn)
 
-        undo_btn = QToolButton()
-        undo_btn.setText("↶")
-        undo_btn.setToolTip("Undo (Ctrl+Z)")
-        undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        undo_btn.clicked.connect(self.undo_requested.emit)
-        page_group.addWidget(undo_btn)
+        self._undo_btn = QToolButton()
+        self._undo_btn.setText("↶")
+        self._undo_btn.setToolTip("Undo (Ctrl+Z)")
+        self._undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._undo_btn.clicked.connect(self.undo_requested.emit)
+        page_group.addWidget(self._undo_btn)
 
-        redo_btn = QToolButton()
-        redo_btn.setText("↷")
-        redo_btn.setToolTip("Redo (Ctrl+Shift+Z)")
-        redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        redo_btn.clicked.connect(self.redo_requested.emit)
-        page_group.addWidget(redo_btn)
+        self._redo_btn = QToolButton()
+        self._redo_btn.setText("↷")
+        self._redo_btn.setToolTip("Redo (Ctrl+Shift+Z)")
+        self._redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._redo_btn.clicked.connect(self.redo_requested.emit)
+        page_group.addWidget(self._redo_btn)
 
         self._ruler_style_btn = _MenuChevronToolButton()
-        self._ruler_style_btn.setIcon(_tool_icon(ToolType.RULER, dark=self._icons_dark))
+        self._ruler_style_btn.setIcon(tool_icon(ToolType.RULER, dark=self._icons_dark))
         self._ruler_style_btn.setIconSize(QSize(22, 22))
         self._ruler_style_btn.setFixedSize(46, 38)
         self._ruler_style_btn.setToolTip("Ruler Style")
@@ -743,33 +776,7 @@ class ToolBar(QWidget):
             self.tool_changed.emit(ttype)
 
     def _release_pen_hover(self, btn: QToolButton) -> None:
-        # A pen tap on a toolbar button doesn't deliver the mouse-leave a
-        # trackpad would, so the button keeps the implicit pointer grab it
-        # took on press: its tooltip stays floating and stylus-hover events
-        # over the canvas are routed here instead of to the view, so the
-        # canvas never gets the tabletEvent that would show the new tool
-        # cursor — until the next pen press forces a fresh grab. Drop the
-        # grab and hover state so the canvas reclaims the stylus at once.
-        QToolTip.hideText()
-        btn.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
-        # Send a synthetic Leave event to cancel Qt's internal tooltip wake-up
-        # timer. Without this the timer can fire ~700 ms after hover-enter and
-        # show the tooltip after the click even though hideText() was already
-        # called — a Leave event is the standard way Qt cancels that timer.
-        from PyQt6.QtCore import QEvent
-        from PyQt6.QtWidgets import QApplication as _QApp
-        _QApp.sendEvent(btn, QEvent(QEvent.Type.Leave))
-        if os.environ.get("CURSOR_DEBUG"):
-            grabber = QWidget.mouseGrabber()
-            print(
-                f"[cursor] release_pen_hover: grabber="
-                f"{type(grabber).__name__ if grabber else None} is_btn={grabber is btn}",
-                flush=True,
-            )
-        # releaseMouse() is a no-op unless btn actually holds the grab, so this
-        # is safe even when the grab landed elsewhere.
-        btn.releaseMouse()
-        btn.setDown(False)
+        release_pen_hover(btn)
 
     def island_rect(self) -> QRectF:
         left, top, right, bottom = self.ISLAND_INSET
@@ -796,6 +803,11 @@ class ToolBar(QWidget):
 
     def set_slider_theme(self, track: QColor, fill: QColor, dark: bool) -> None:
         self._width_slider.set_theme(track, fill, dark)
+
+    def set_history_state(self, can_undo: bool, can_redo: bool) -> None:
+        """Grey out whichever arrow has nothing left to do."""
+        self._undo_btn.setEnabled(can_undo)
+        self._redo_btn.setEnabled(can_redo)
 
     def sync_active_tool(self, tool: ToolType) -> None:
         self._active_tool = tool
@@ -869,9 +881,9 @@ class ToolBar(QWidget):
             return
         self._icons_dark = dark
         for tool_type, button in self._tool_buttons.items():
-            button.setIcon(_tool_icon(tool_type, dark=dark))
+            button.setIcon(tool_icon(tool_type, dark=dark))
         if hasattr(self, "_ruler_style_btn"):
-            self._ruler_style_btn.setIcon(_tool_icon(ToolType.RULER, dark=dark))
+            self._ruler_style_btn.setIcon(tool_icon(ToolType.RULER, dark=dark))
         if hasattr(self, "_fullscreen_btn"):
             self._fullscreen_btn.setIcon(
                 _fullscreen_icon(self._fullscreen_active, dark=dark)

@@ -23,6 +23,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, QWidget
 
+from . import paint_stats
+
 if TYPE_CHECKING:
     from ..model.stroke import Stroke
 
@@ -545,20 +547,22 @@ class StrokeItem(QGraphicsItem):
 
     # ── Live drawing (preview) ───────────────────────────────────────
 
-    # The announced bounding rect is frozen for the whole stroke so
+    # The announced bounding rect is frozen while drawing so
     # prepareGeometryChange (which dirties the entire item and trashes the
-    # cache) fires once, not per frame.  For infinite pages with no fixed
-    # rect, freeze a large box around the start; grow only if a single stroke
-    # somehow exceeds it.
-    _PREVIEW_HALF_SPAN = 4000.0
-    _BOUNDS_GROW_MARGIN = 2000.0
+    # cache) fires once per growth step rather than per frame.  The margin is
+    # the whole tradeoff: Qt IGNORES the rect passed to update() and dirties
+    # the item's full boundingRect, so an oversized frozen box repaints the
+    # viewport on every pen sample.  Keep it just big enough that growth is
+    # occasional (~one step per 128 units of travel).
+    _BOUNDS_GROW_MARGIN = 128.0
 
     def begin_preview(self, bounds: QRectF | None = None) -> None:
         """Enter live-drawing mode: drop the device cache (it would be
         reallocated every frame as the stroke grows) and freeze the bounds.
 
-        *bounds* (scene coords) caps the stroke — pass the page rect on fixed
-        pages.  ``None`` (infinite pages) freezes a large box around the start.
+        The box starts tight around the first point and steps out via
+        ``_grow_fixed_bounds``.  *bounds* (scene coords) only caps it — pass
+        the page rect on fixed pages, ``None`` on infinite ones.
         """
         self.prepareGeometryChange()
         self._preview_active = True
@@ -568,13 +572,15 @@ class StrokeItem(QGraphicsItem):
         self._committed_px_rect = QRectF()
         self._committed_px_overflow = False
         self._committed_px_scale = self._committed_scale_from_view()
+        m = self._BOUNDS_GROW_MARGIN
+        start = self._rect if not self._rect.isNull() else QRectF(0.0, 0.0, 1.0, 1.0)
+        box = start.adjusted(-m, -m, m, m)
         if bounds is not None:
+            # *bounds* caps the box (no point dirtying past the page edge) but
+            # must never clip below the ink itself.
             pad = self.stroke.base_width + 4.0
-            self._fixed_bounds = bounds.adjusted(-pad, -pad, pad, pad)
-        else:
-            c = self._rect.center() if not self._rect.isNull() else QPointF(0.0, 0.0)
-            s = self._PREVIEW_HALF_SPAN
-            self._fixed_bounds = QRectF(c.x() - s, c.y() - s, 2.0 * s, 2.0 * s)
+            box = box.intersected(bounds.adjusted(-pad, -pad, pad, pad)).united(start)
+        self._fixed_bounds = box
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
 
     def end_preview(self) -> None:
@@ -759,6 +765,8 @@ class StrokeItem(QGraphicsItem):
     ) -> None:
         if painter is None or (self._path is None and self._tail_path is None):
             return
+        if paint_stats.ENABLED:
+            paint_stats.count("stroke_paints")
         # Suppress Qt's default selection indicator
         if option is not None:
             option.state &= _STATE_NOT_SELECTED

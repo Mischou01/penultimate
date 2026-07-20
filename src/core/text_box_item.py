@@ -66,6 +66,7 @@ from .glass_popup import GlassPopup, blur_pixmap
 from .math_object import MathObjectInterface, equation_id_of, equation_name
 from .glass_menu import GlassMenu, add_glass_submenu
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
+from . import paint_stats
 
 # Tab stop for the text document, in px. Half of Qt's 80px default.
 _TAB_STOP_PX = 40.0
@@ -291,6 +292,11 @@ class TextBoxItem(QGraphicsTextItem):
         doc.setDefaultFont(font)
 
     def begin_editing(self) -> None:
+        scene_obj: Any = self.scene()
+        if scene_obj is not None:
+            note = getattr(scene_obj, "note_text_edit_start", None)
+            if callable(note):
+                note(self)
         self.prepareGeometryChange()
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
@@ -1766,6 +1772,8 @@ class TextBoxItem(QGraphicsTextItem):
     ) -> None:
         if painter is None:
             return
+        if paint_stats.ENABLED:
+            paint_stats.count("text_paints")
         # Suppress Qt's default selection/focus indicators so we only draw our own
         if option is not None:
             from PyQt6.QtWidgets import QStyle

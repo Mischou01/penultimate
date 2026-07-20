@@ -28,12 +28,12 @@ from PyQt6.QtCore import (
     Qt,
     QVariantAnimation,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap, QTransform
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 
 from .glass_popup import blur_pixmap, mean_color, paint_glass, tinted
 from .island import paint_shadow
-from .sliding_pill import hover_colors, paint_pill, spring_curve
+from .sliding_pill import HoverPill, hover_colors, paint_pill
 
 RADIUS = 14.0
 # The shadow reaches ~7px out and is nudged 1.5px down, so the band has to be
@@ -42,7 +42,6 @@ RADIUS = 14.0
 SHADOW_PAD = 11
 PILL_RADIUS = 8.0
 _BLUR = 22.0
-_HOVER_MS = 170
 _REVEAL_MS = 150
 
 _dark = False
@@ -196,11 +195,9 @@ class GlassMenu(QMenu):
         self._backdrop: QPixmap | None = None
         self._backdrop_mean: QColor | None = None
         self._hover_action = None
-        self._hover_rect: QRectF | None = None
-        self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(_HOVER_MS)
-        self._hover_anim.setEasingCurve(spring_curve())
-        self._hover_anim.valueChanged.connect(self._on_hover_frame)
+        # The pill hands update() the union of its old and new rects each step,
+        # so a flight repaints only the band it crosses — never the whole glass.
+        self._hover = HoverPill(self, self.update, self._still_hovered)
         _live.add(self)
         self.restyle_glass()
 
@@ -264,7 +261,7 @@ class GlassMenu(QMenu):
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self.refresh_backdrop()  # geometry is already final by now
         self._hover_action = None
-        self._hover_rect = None
+        self._hover.clear()
         effect = RevealEffect(self)
         self.setGraphicsEffect(effect)
         reveal = QVariantAnimation(self)
@@ -281,9 +278,15 @@ class GlassMenu(QMenu):
     def _pill_rect(self, action) -> QRectF:
         return QRectF(self.actionGeometry(action)).adjusted(3.5, 1.5, -3.5, -1.5)
 
-    def _on_hover_frame(self, value) -> None:
-        self._hover_rect = QRectF(value)
-        self.update()
+    def _still_hovered(self) -> bool:
+        """Is the lozenge still earned? A submenu counts: its parent row stays
+        lit while the pointer is off in the child."""
+        action = self._hover_action
+        if action is not None:
+            sub = action.menu()
+            if sub is not None and sub.isVisible():
+                return True
+        return self.rect().contains(self.mapFromGlobal(QCursor.pos()))
 
     def _sync_hover_pill(self) -> None:
         """Retarget the hover lozenge; QMenu repaints on every active change."""
@@ -293,17 +296,7 @@ class GlassMenu(QMenu):
         if action is self._hover_action:
             return
         self._hover_action = action
-        self._hover_anim.stop()
-        if action is None:
-            self._hover_rect = None
-            return
-        target = self._pill_rect(action)
-        if self._hover_rect is None:
-            self._hover_rect = target  # appear in place, spring only between rows
-            return
-        self._hover_anim.setStartValue(self._hover_rect)
-        self._hover_anim.setEndValue(target)
-        self._hover_anim.start()
+        self._hover.move_to(self._pill_rect(action) if action is not None else None)
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self._sync_hover_pill()
@@ -329,10 +322,10 @@ class GlassMenu(QMenu):
                     pills["checked"],
                     pills["checked_edge"],
                 )
-        if self._hover_rect is not None:
+        if self._hover.rect is not None:
             paint_pill(
                 painter,
-                self._hover_rect,
+                self._hover.rect,
                 PILL_RADIUS,
                 pills["hover"],
                 pills["hover_edge"],

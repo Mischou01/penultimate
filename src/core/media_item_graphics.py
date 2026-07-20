@@ -446,10 +446,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         else:
             painter.drawPixmap(rect.toRect(), self._placeholder_pixmap())
 
+        # Keyed off its own flag, not _suppress_interactive_foreground: the
+        # render buffer suppresses the foreground but must keep the badge, or
+        # it would blink out during every pan.
         scene_obj = self._scene_typed()
-        suppress_badge = bool(
-            getattr(scene_obj, "_suppress_interactive_foreground", False)
-        )
+        suppress_badge = bool(getattr(scene_obj, "_suppress_media_badges", False))
         if self.media_item.kind == "pdf" and self._show_badge and not suppress_badge:
             badge = QRectF(8.0, 8.0, 84.0, 24.0)
             painter.setPen(Qt.PenStyle.NoPen)

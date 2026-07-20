@@ -12,6 +12,7 @@ import math
 import re
 import time
 import uuid
+from contextlib import contextmanager
 from typing import Any
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, pyqtSignal
@@ -33,7 +34,10 @@ from PyQt6.QtGui import (
     QPolygonF,
     QPainterPath,
 )
+from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QGraphicsScene
+
+from . import paint_stats
 
 from ..model.media_item import MediaItem
 from ..model.page import (
@@ -52,6 +56,28 @@ from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
 from .stroke_item import StrokeItem
 from .text_box_item import TextBoxItem
+from .undo import (
+    MEDIA,
+    STROKE,
+    TEXT,
+    AddItems,
+    ChangeItems,
+    Command,
+    Entry,
+    Patch,
+    RemoveItems,
+    UndoStack,
+)
+
+
+_KIND_NAMES = {STROKE: "stroke", TEXT: "text box", MEDIA: "image"}
+
+
+def _describe(entries: list[Entry], verb: str) -> str:
+    """A label for the history, e.g. "Delete 3 items"."""
+    if len(entries) == 1:
+        return f"{verb} {_KIND_NAMES.get(entries[0].kind, 'item')}"
+    return f"{verb} {len(entries)} items"
 
 
 _GRID_SPACING = 25.0  # px between grid lines / dots
@@ -115,6 +141,10 @@ class CanvasScene(QGraphicsScene):
     text_color_state_changed = pyqtSignal(str)  # caret/selection ink for toolbar
     navigation_requested = pyqtSignal(str, str)  # "page"|"tag", target_name
     content_changed = pyqtSignal()  # text edited/formatted — for save-status
+    undo_availability_changed = pyqtSignal()  # undo/redo buttons enable state
+    # The scene now holds a different page (or none). Anything keeping its own
+    # items in the scene must rebuild: load_page clear()s them out from under it.
+    page_loaded = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -130,6 +160,7 @@ class CanvasScene(QGraphicsScene):
         self._theme_is_dark = False
         self._theme_colors = dict(_SCENE_THEME_LIGHT)
         self._suppress_interactive_foreground = False
+        self._suppress_media_badges = False
         self._clipboard_items: list[dict[str, Any]] = []
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
@@ -140,9 +171,15 @@ class CanvasScene(QGraphicsScene):
         # Point size applied to newly created text boxes (chosen in the toolbar).
         self._default_text_point_size: float | None = None
 
-        # Undo / Redo stacks  (simple item-level for now)
-        self._undo_stack: list[tuple[str, Any]] = []
-        self._redo_stack: list[tuple[str, Any]] = []
+        # One history per page, kept across page switches and keyed by uid.
+        # Commands address model objects, not items, so a stack outliving the
+        # items its page was showing is fine — see core/undo.py.
+        self._undo_stacks: dict[str, UndoStack] = {}
+        self._undo: UndoStack | None = None
+        # uid → live graphics item, so a command can find what shows its model.
+        self._items_by_uid: dict[str, Any] = {}
+        # (text_box, html, was_blank) as an editing session opened.
+        self._text_edit_before: tuple[TextBox, str, bool] | None = None
 
         # Deferred stroke-path simplification (see StrokeItem.ensure_simplified):
         # debounced so page loads and drags never pay the cost inline, then
@@ -185,8 +222,7 @@ class CanvasScene(QGraphicsScene):
         self._ruler_handle_active = False
         self._ruler_rotation_handle_hovered = False
         self._ruler_rotation_handle_active = False
-        self._undo_stack.clear()
-        self._redo_stack.clear()
+        self._use_undo_stack_for(page)
 
         sz = page.size_px
         if sz is not None:
@@ -202,35 +238,14 @@ class CanvasScene(QGraphicsScene):
         else:
             self.setSceneRect(self._initial_non_fixed_scene_rect(page))
 
-        # 1. Load media items first so they can be parents
-        media_items_by_uid = {}
+        # Media first, so strokes and text boxes can find their parents.
+        self._items_by_uid = {}
         for media_item in page.media_items:
-            item = MediaGraphicsItem(media_item)
-            self.addItem(item)
-            self.clamp_media_item_to_page_bounds(item)
-            item.sync_to_model()
-            media_items_by_uid[media_item.uid] = item
-
-        # 2. Load strokes
+            self._build_item(MEDIA, media_item)
         for stroke in page.strokes:
-            item = StrokeItem(stroke)
-            item.set_theme_mode(self._theme_is_dark)
-            if getattr(stroke, "parent_uid", None) in media_items_by_uid:
-                item.setParentItem(media_items_by_uid[stroke.parent_uid])
-            else:
-                self.addItem(item)
-
-        # 3. Load text boxes
+            self._build_item(STROKE, stroke)
         for text_box in page.text_boxes:
-            item = TextBoxItem(text_box)
-            item.apply_theme_text_color(self._theme_colors["text_default"])
-            self._apply_spell_config_to_text_item(item)
-            if getattr(text_box, "parent_uid", None) in media_items_by_uid:
-                item.setParentItem(media_items_by_uid[text_box.parent_uid])
-            else:
-                self.addItem(item)
-            item.set_theme_mode(self._theme_is_dark)
-            self._register_text_item(item)
+            self._build_item(TEXT, text_box)
 
         header_item = PageHeaderItem(page.title)
         header_item.apply_theme_text_color(self._theme_colors["text_default"])
@@ -246,6 +261,7 @@ class CanvasScene(QGraphicsScene):
         self._position_page_header_item()
 
         self.ensure_scene_rect_covers_non_fixed_content()
+        self.page_loaded.emit()
 
     @staticmethod
     def _template_scene_x_bounds(
@@ -655,8 +671,9 @@ class CanvasScene(QGraphicsScene):
         self._ruler_rotation_handle_hovered = False
         self._ruler_rotation_handle_active = False
         self._page_header_item = None
-        self._undo_stack.clear()
-        self._redo_stack.clear()
+        self._items_by_uid = {}
+        self._use_undo_stack_for(None)
+        self.page_loaded.emit()
 
     def add_text_box(self, pos: QPointF) -> None:
         page = self.current_page
@@ -698,6 +715,7 @@ class CanvasScene(QGraphicsScene):
         item.set_theme_mode(self._theme_is_dark)
         self._apply_spell_config_to_text_item(item)
         self._register_text_item(item)
+        self.register_item(TEXT, item)
         if best_media is None:
             self.clamp_text_item_to_page_bounds(item)
         item.sync_to_model()
@@ -712,14 +730,18 @@ class CanvasScene(QGraphicsScene):
         page = self.current_page
         if page is None:
             return
-        page.media_items.append(media_item)
-        item = MediaGraphicsItem(media_item)
-        self.addItem(item)
-        self.clamp_media_item_to_page_bounds(item)
-        item.sync_to_model()
+        index = len(page.media_items)
+        self.insert_model(page, MEDIA, media_item, index)
+        item = self.item_for(MEDIA, media_item)
+        if item is None:
+            return
         self.clearSelection()
         item.setSelected(True)
-        self.media_changed.emit()
+        self.push_command(
+            AddItems(
+                [Entry(MEDIA, media_item, index)], text=f"Insert {media_item.kind}"
+            )
+        )
 
     def notify_media_changed(self) -> None:
         self.media_changed.emit()
@@ -1032,6 +1054,50 @@ class CanvasScene(QGraphicsScene):
         page.text_boxes[:] = retained
         return removed
 
+    def note_text_edit_start(self, item: TextBoxItem) -> None:
+        """Remember a text box's contents as an editing session opens.
+
+        Qt's own Ctrl+Z handles keystrokes while the caret is in the box, so
+        the history only wants the session as a whole: one step per visit, not
+        one per letter.
+        """
+        item.sync_to_model()
+        # Blankness comes from Qt's plain-text view, not the html: an "empty"
+        # QTextDocument still serialises a <style> block, whose CSS survives
+        # tag-stripping and reads as content.
+        self._text_edit_before = (
+            item.text_box,
+            item.text_box.html,
+            self._is_text_item_empty(item),
+        )
+
+    def _push_text_edit_command(self, item: TextBoxItem) -> None:
+        page = self.current_page
+        before = self._text_edit_before
+        self._text_edit_before = None
+        if page is None or before is None or before[0] is not item.text_box:
+            return
+        text_box, html_before, was_blank = before
+        if text_box.html == html_before:
+            return
+        # A box that was blank when the session opened only exists because of
+        # what was typed into it, so the honest inverse is to take it away —
+        # not to leave an empty box behind.
+        if was_blank:
+            for index, existing in enumerate(page.text_boxes):
+                if existing is text_box:
+                    self.push_command(
+                        AddItems([Entry(TEXT, text_box, index)], text="Add text box")
+                    )
+                    return
+            return
+        self.push_command(
+            ChangeItems(
+                [Patch(TEXT, text_box, {"html": html_before}, {"html": text_box.html})],
+                text="Edit text",
+            )
+        )
+
     def finalize_text_item(
         self, item: TextBoxItem, clear_selection: bool = False
     ) -> None:
@@ -1043,6 +1109,7 @@ class CanvasScene(QGraphicsScene):
             return
 
         item.sync_to_model()
+        self._push_text_edit_command(item)
         item.end_editing()
         item.clearFocus()
         # No caret anymore — snap the toolbar swatch back to the default ink.
@@ -2004,21 +2071,218 @@ class CanvasScene(QGraphicsScene):
         return out
 
     # ── Undo / Redo ──────────────────────────────────────────────────
+    #
+    # The scene is the bridge between a command and what you see: commands
+    # move model objects in and out of the page's lists and patch their
+    # fields, and the three ``*_model`` methods below make the view agree.
+    # When the command's page isn't the one on screen there is no view to
+    # correct — the model edit alone is the whole job, and the items get
+    # built to match when that page is next opened.
 
-    @staticmethod
-    def _unpack_erase_payload(payload: Any) -> tuple[StrokeItem | None, int | None]:
-        if isinstance(payload, StrokeItem):
-            return payload, None
-        if isinstance(payload, tuple) and len(payload) == 2:
-            item, index = payload
-            if isinstance(item, StrokeItem) and isinstance(index, int):
-                return item, index
-        return None, None
+    _MODEL_ATTR = {STROKE: "stroke", TEXT: "text_box", MEDIA: "media_item"}
+    _PAGE_LIST = {STROKE: "strokes", TEXT: "text_boxes", MEDIA: "media_items"}
 
-    def push_undo(self, action: str, item: Any) -> None:
-        self._undo_stack.append((action, item))
-        self._redo_stack.clear()
-        self.stroke_added.emit()
+    def model_list(self, page: Page, kind: str) -> list[Any]:
+        return getattr(page, self._PAGE_LIST[kind])
+
+    def _entry_for_item(self, page: Page, item: Any) -> Entry | None:
+        """An item's model object and the slot it holds in its page list."""
+        if isinstance(item, StrokeItem):
+            kind, obj = STROKE, item.stroke
+        elif isinstance(item, TextBoxItem):
+            item.sync_to_model()
+            kind, obj = TEXT, item.text_box
+        elif isinstance(item, MediaGraphicsItem):
+            item.sync_to_model()
+            kind, obj = MEDIA, item.media_item
+        else:
+            return None
+        for index, existing in enumerate(self.model_list(page, kind)):
+            if existing is obj:
+                return Entry(kind, obj, index)
+        return None
+
+    def _reindex_items(self) -> None:
+        self._items_by_uid = {}
+        for item in self.items():
+            for attr in self._MODEL_ATTR.values():
+                model = getattr(item, attr, None)
+                if model is not None:
+                    self._items_by_uid[model.uid] = item
+                    break
+
+    def item_for(self, kind: str, obj: Any) -> Any:
+        """The live graphics item showing *obj*, or None."""
+        item = self._items_by_uid.get(obj.uid)
+        if item is not None and not sip.isdeleted(item) and item.scene() is self:
+            return item
+        # Items built outside _build_item (a tool's live stroke, say) are only
+        # noticed here; one rescan re-seats the whole map.
+        self._reindex_items()
+        item = self._items_by_uid.get(obj.uid)
+        if item is not None and not sip.isdeleted(item) and item.scene() is self:
+            return item
+        return None
+
+    def _build_item(self, kind: str, obj: Any) -> Any:
+        """Construct the graphics item for a model object and show it.
+
+        The single place items are made from models: page loads and redone
+        additions both come through here, so a rebuilt item is indistinguishable
+        from a freshly loaded one.
+        """
+        item: Any
+        if kind == MEDIA:
+            item = MediaGraphicsItem(obj)
+            self.addItem(item)
+            self.clamp_media_item_to_page_bounds(item)
+            item.sync_to_model()
+        elif kind == STROKE:
+            item = StrokeItem(obj)
+            item.set_theme_mode(self._theme_is_dark)
+            self._parent_or_add(item, obj)
+        elif kind == TEXT:
+            item = TextBoxItem(obj)
+            item.apply_theme_text_color(self._theme_colors["text_default"])
+            self._apply_spell_config_to_text_item(item)
+            self._parent_or_add(item, obj)
+            item.set_theme_mode(self._theme_is_dark)
+            self._register_text_item(item)
+        else:
+            return None
+        self._items_by_uid[obj.uid] = item
+        return item
+
+    def _parent_or_add(self, item: Any, obj: Any) -> None:
+        """Re-home an item under the media item it was drawn onto, if any."""
+        parent_uid = getattr(obj, "parent_uid", None)
+        parent = self._items_by_uid.get(parent_uid) if parent_uid else None
+        if isinstance(parent, MediaGraphicsItem):
+            item.setParentItem(parent)
+        else:
+            self.addItem(item)
+
+    def register_item(self, kind: str, item: Any) -> None:
+        """Adopt an item a tool built itself, so commands can find it later."""
+        model = getattr(item, self._MODEL_ATTR[kind], None)
+        if model is not None:
+            self._items_by_uid[model.uid] = item
+
+    def insert_model(self, page: Page, kind: str, obj: Any, index: int) -> None:
+        models = self.model_list(page, kind)
+        if not any(existing is obj for existing in models):
+            models.insert(max(0, min(index, len(models))), obj)
+        if page is not self.current_page:
+            return
+        if self.item_for(kind, obj) is None:
+            self._build_item(kind, obj)
+        if kind == MEDIA:
+            self.media_changed.emit()
+
+    def remove_model(self, page: Page, kind: str, obj: Any) -> None:
+        models = self.model_list(page, kind)
+        for index, existing in enumerate(models):
+            if existing is obj:
+                del models[index]
+                break
+        if page is not self.current_page:
+            return
+        item = self.item_for(kind, obj)
+        if item is None:
+            return
+        # removeItem alone can leave the item's cached pixels in the viewport,
+        # which blit back into view on the next pan. Read the bounds before it
+        # goes, then force the vacated region to repaint.
+        dirty = item.sceneBoundingRect()
+        self._items_by_uid.pop(obj.uid, None)
+        self.removeItem(item)
+        self._repaint_vacated(dirty)
+        if kind == MEDIA:
+            self.media_changed.emit()
+
+    def refresh_model(self, page: Page, kind: str, obj: Any) -> None:
+        """Push a model object's fields back onto the item showing it."""
+        if page is not self.current_page:
+            return
+        item = self.item_for(kind, obj)
+        if item is None:
+            return
+        if kind == STROKE:
+            item.set_color(obj.color)
+            item.update_path()
+        elif kind == TEXT:
+            if item.toHtml() != obj.html:
+                item.setHtml(obj.html)
+            item.setPos(obj.x, obj.y)
+            item.setRotation(obj.rotation)
+            item.setTextWidth(obj.width)
+        elif kind == MEDIA:
+            item.setPos(obj.x, obj.y)
+            item.setRotation(obj.rotation)
+            item.set_display_size(obj.width, obj.height)
+
+    # ── History ──────────────────────────────────────────────────────
+
+    def _use_undo_stack_for(self, page: Page | None) -> None:
+        if page is None:
+            self._undo = None
+        else:
+            stack = self._undo_stacks.get(page.uid)
+            if stack is None:
+                stack = UndoStack(page)
+                stack.changed.connect(self.stroke_added)
+                stack.availability_changed.connect(self.undo_availability_changed)
+                self._undo_stacks[page.uid] = stack
+            stack.page = page  # a reloaded page is a new object with the old uid
+            self._undo = stack
+        self.undo_availability_changed.emit()
+
+    def push_command(self, command: Command) -> None:
+        """Record an edit that has already been applied to the scene."""
+        if self._undo is not None:
+            self._undo.push(command)
+
+    def can_undo(self) -> bool:
+        return self._undo is not None and self._undo.can_undo()
+
+    def can_redo(self) -> bool:
+        return self._undo is not None and self._undo.can_redo()
+
+    def undo(self) -> None:
+        if self._undo is not None and self._undo.undo(self):
+            self._after_history_step()
+
+    def redo(self) -> None:
+        if self._undo is not None and self._undo.redo(self):
+            self._after_history_step()
+
+    def _after_history_step(self) -> None:
+        self._dismiss_selection_overlay()
+        self._position_page_header_item()
+
+    def _dismiss_selection_overlay(self) -> None:
+        """A history step can pull items out from under the selection handles,
+        so drop the frame rather than leave it drawn around nothing. The select
+        tool rebuilds it on the next interaction."""
+        self.clearSelection()
+        for item in self.items():
+            if hasattr(item, "set_targets"):
+                item.set_targets([])
+                item.hide()
+
+    def undo_depth(self) -> int:
+        """A mark a caller can hand back to :meth:`undo_erasures` later."""
+        return self._undo.depth() if self._undo is not None else 0
+
+    def undo_erasures(self, since: int, only: set[str]) -> None:
+        """Put back strokes erased since the *since* mark whose uid is in *only*.
+
+        The presentation's exit sweep. Filtered by uid because ink the presenter
+        both drew *and* rubbed out during a talk is meant to stay gone — only
+        what the page already held is theirs to get back.
+        """
+        if self._undo is not None:
+            self._undo.undo_removals(self, since, only)
 
     def delete_selected_items(
         self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem] | None = None
@@ -2026,16 +2290,6 @@ class CanvasScene(QGraphicsScene):
         page = self.current_page
         if page is None:
             return
-
-        stroke_indices = {
-            id(stroke): index for index, stroke in enumerate(page.strokes)
-        }
-        text_indices = {
-            id(text_box): index for index, text_box in enumerate(page.text_boxes)
-        }
-        media_indices = {
-            id(media_item): index for index, media_item in enumerate(page.media_items)
-        }
 
         selected: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
         if targets is None:
@@ -2054,37 +2308,25 @@ class CanvasScene(QGraphicsScene):
                 seen_ids.add(iid)
                 selected.append(item)
 
-        if not selected:
+        entries = [self._entry_for_item(page, item) for item in selected]
+        entries = [entry for entry in entries if entry is not None]
+        if not entries:
             return
 
-        payload: list[dict[str, Any]] = []
-        for item in selected:
-            if isinstance(item, StrokeItem):
-                index = stroke_indices.get(id(item.stroke))
-                if item.stroke in page.strokes:
-                    page.strokes.remove(item.stroke)
-                self.removeItem(item)
-                payload.append({"kind": "stroke", "item": item, "index": index})
-            elif isinstance(item, TextBoxItem):
-                item.sync_to_model()
-                index = text_indices.get(id(item.text_box))
-                if item.text_box in page.text_boxes:
-                    page.text_boxes.remove(item.text_box)
-                self.removeItem(item)
-                payload.append({"kind": "text", "item": item, "index": index})
-            elif isinstance(item, MediaGraphicsItem):
-                item.sync_to_model()
-                index = media_indices.get(id(item.media_item))
-                if item.media_item in page.media_items:
-                    page.media_items.remove(item.media_item)
-                self.removeItem(item)
-                payload.append({"kind": "media", "item": item, "index": index})
-                self.media_changed.emit()
-
-        if not payload:
-            return
+        command = RemoveItems(entries, text=_describe(entries, "Delete"))
+        command.redo(self, page)
         self.clearSelection()
-        self.push_undo("delete_selection", payload)
+        self.push_command(command)
+
+    def _repaint_vacated(self, dirty: QRectF) -> None:
+        """Force a repaint of a region items were just removed from."""
+        if dirty.isNull():
+            return
+        self.update(dirty.adjusted(-2.0, -2.0, 2.0, 2.0))
+        for view in self.views():
+            viewport = view.viewport()
+            if viewport is not None:
+                viewport.update()
 
     def copy_selected_items(self) -> None:
         self.sync_text_items_to_model()
@@ -2138,7 +2380,7 @@ class CanvasScene(QGraphicsScene):
             return
 
         offset = QPointF(24.0, 24.0)
-        pasted: list[dict[str, Any]] = []
+        pasted: list[Entry] = []
         self.clearSelection()
 
         for entry in clipboard_payload:
@@ -2149,6 +2391,7 @@ class CanvasScene(QGraphicsScene):
             if not isinstance(data, dict):
                 continue
 
+            model: Any
             if kind == "stroke":
                 stroke_data = dict(data)
                 stroke_data["uid"] = uuid.uuid4().hex[:12]
@@ -2168,274 +2411,67 @@ class CanvasScene(QGraphicsScene):
                     )
                 stroke_data["points"] = copied_points
                 stroke_data["parent_uid"] = None
-                stroke_model = Stroke.from_dict(stroke_data)
-                item = StrokeItem(stroke_model)
-                item.set_theme_mode(self._theme_is_dark)
-                page.strokes.append(stroke_model)
-                self.addItem(item)
-                item.setSelected(True)
-                pasted.append({"kind": "stroke", "item": item})
+                model, model_kind = Stroke.from_dict(stroke_data), STROKE
             elif kind == "text":
                 text_data = dict(data)
                 text_data["uid"] = uuid.uuid4().hex[:12]
                 text_data["x"] = float(text_data.get("x", 0.0)) + offset.x()
                 text_data["y"] = float(text_data.get("y", 0.0)) + offset.y()
                 text_data["parent_uid"] = None
-                text_box = TextBox.from_dict(text_data)
-                item = TextBoxItem(text_box)
-                item.apply_theme_text_color(self._theme_colors["text_default"])
-                item.set_theme_mode(self._theme_is_dark)
-                self._apply_spell_config_to_text_item(item)
-                self._register_text_item(item)
-                page.text_boxes.append(text_box)
-                self.addItem(item)
-                self.clamp_text_item_to_page_bounds(item)
-                item.sync_to_model()
-                item.setSelected(True)
-                pasted.append({"kind": "text", "item": item})
+                model, model_kind = TextBox.from_dict(text_data), TEXT
             elif kind == "media":
                 media_data = dict(data)
                 asset_bytes = media_data.pop("asset_bytes", None)
                 media_data["uid"] = uuid.uuid4().hex[:12]
                 media_data["x"] = float(media_data.get("x", 0.0)) + offset.x()
                 media_data["y"] = float(media_data.get("y", 0.0)) + offset.y()
-                media_item = MediaItem.from_dict(media_data)
+                model = MediaItem.from_dict(media_data)
                 if isinstance(asset_bytes, bytes):
-                    media_item.asset_bytes = asset_bytes
-                item = MediaGraphicsItem(media_item)
-                page.media_items.append(media_item)
-                self.addItem(item)
-                self.clamp_media_item_to_page_bounds(item)
+                    model.asset_bytes = asset_bytes
+                model_kind = MEDIA
+            else:
+                continue
+
+            index = len(self.model_list(page, model_kind))
+            self.insert_model(page, model_kind, model, index)
+            pasted.append(Entry(model_kind, model, index))
+            item = self.item_for(model_kind, model)
+            if item is None:
+                continue
+            if model_kind == TEXT:
+                self.clamp_text_item_to_page_bounds(item)
                 item.sync_to_model()
-                item.setSelected(True)
-                pasted.append({"kind": "media", "item": item})
-                self.media_changed.emit()
+            item.setSelected(True)
 
         if pasted:
-            self.push_undo("paste_selection", pasted)
-
-    def undo(self) -> None:
-        if not self._undo_stack:
-            return
-        action, item = self._undo_stack.pop()
-        if action == "stroke":
-            if not isinstance(item, StrokeItem):
-                return
-            self.removeItem(item)
-            page = self.current_page
-            if page and item.stroke in page.strokes:
-                page.strokes.remove(item.stroke)
-            self._redo_stack.append((action, item))
-        elif action == "erase":
-            stroke_item, index = self._unpack_erase_payload(item)
-            if stroke_item is None:
-                return
-            self.addItem(stroke_item)
-            page = self.current_page
-            if page is not None and stroke_item.stroke not in page.strokes:
-                if index is not None and 0 <= index <= len(page.strokes):
-                    page.strokes.insert(index, stroke_item.stroke)
-                else:
-                    page.strokes.append(stroke_item.stroke)
-            self._redo_stack.append((action, item))
-        elif action == "delete_selection":
-            if not isinstance(item, list):
-                return
-            page = self.current_page
-            if page is None:
-                return
-
-            def _entry_index(entry: dict[str, Any]) -> int:
-                value = entry.get("index")
-                return value if isinstance(value, int) else 10**9
-
-            stroke_entries = [
-                entry
-                for entry in item
-                if isinstance(entry, dict) and entry.get("kind") == "stroke"
-            ]
-            text_entries = [
-                entry
-                for entry in item
-                if isinstance(entry, dict) and entry.get("kind") == "text"
-            ]
-            media_entries = [
-                entry
-                for entry in item
-                if isinstance(entry, dict) and entry.get("kind") == "media"
-            ]
-
-            for entry in sorted(stroke_entries, key=_entry_index):
-                stroke_item = entry.get("item")
-                index = entry.get("index")
-                if not isinstance(stroke_item, StrokeItem):
-                    continue
-                self.addItem(stroke_item)
-                if stroke_item.stroke not in page.strokes:
-                    if isinstance(index, int) and 0 <= index <= len(page.strokes):
-                        page.strokes.insert(index, stroke_item.stroke)
-                    else:
-                        page.strokes.append(stroke_item.stroke)
-
-            for entry in sorted(text_entries, key=_entry_index):
-                text_item = entry.get("item")
-                index = entry.get("index")
-                if not isinstance(text_item, TextBoxItem):
-                    continue
-                self.addItem(text_item)
-                if text_item.text_box not in page.text_boxes:
-                    if isinstance(index, int) and 0 <= index <= len(page.text_boxes):
-                        page.text_boxes.insert(index, text_item.text_box)
-                    else:
-                        page.text_boxes.append(text_item.text_box)
-
-            for entry in sorted(media_entries, key=_entry_index):
-                media_item = entry.get("item")
-                index = entry.get("index")
-                if not isinstance(media_item, MediaGraphicsItem):
-                    continue
-                self.addItem(media_item)
-                if media_item.media_item not in page.media_items:
-                    if isinstance(index, int) and 0 <= index <= len(page.media_items):
-                        page.media_items.insert(index, media_item.media_item)
-                    else:
-                        page.media_items.append(media_item.media_item)
-
-            self._redo_stack.append((action, item))
-        elif action == "paste_selection":
-            if not isinstance(item, list):
-                return
-            page = self.current_page
-            if page is None:
-                return
-
-            for entry in item:
-                if not isinstance(entry, dict):
-                    continue
-                kind = entry.get("kind")
-                target = entry.get("item")
-                if kind == "stroke" and isinstance(target, StrokeItem):
-                    self.removeItem(target)
-                    if target.stroke in page.strokes:
-                        page.strokes.remove(target.stroke)
-                elif kind == "text" and isinstance(target, TextBoxItem):
-                    self.removeItem(target)
-                    if target.text_box in page.text_boxes:
-                        page.text_boxes.remove(target.text_box)
-                elif kind == "media" and isinstance(target, MediaGraphicsItem):
-                    self.removeItem(target)
-                    if target.media_item in page.media_items:
-                        page.media_items.remove(target.media_item)
-                    self.media_changed.emit()
-
-            self._redo_stack.append((action, item))
-        elif action == "recolor_selection":
-            if not isinstance(item, list):
-                return
-            for entry in item:
-                if not isinstance(entry, dict):
-                    continue
-                target = entry.get("item")
-                old_color = entry.get("old_color")
-                if isinstance(target, StrokeItem) and old_color is not None:
-                    target.set_color(old_color)
-            self._redo_stack.append((action, item))
-
-    def redo(self) -> None:
-        if not self._redo_stack:
-            return
-        action, item = self._redo_stack.pop()
-        if action == "stroke":
-            if not isinstance(item, StrokeItem):
-                return
-            self.addItem(item)
-            if self.current_page:
-                self.current_page.strokes.append(item.stroke)
-            self._undo_stack.append((action, item))
-        elif action == "erase":
-            stroke_item, _ = self._unpack_erase_payload(item)
-            if stroke_item is None:
-                return
-            self.removeItem(stroke_item)
-            page = self.current_page
-            if page and stroke_item.stroke in page.strokes:
-                page.strokes.remove(stroke_item.stroke)
-            self._undo_stack.append((action, item))
-        elif action == "delete_selection":
-            if not isinstance(item, list):
-                return
-            page = self.current_page
-            if page is None:
-                return
-
-            for entry in item:
-                if not isinstance(entry, dict):
-                    continue
-                kind = entry.get("kind")
-                target = entry.get("item")
-                if kind == "stroke" and isinstance(target, StrokeItem):
-                    self.removeItem(target)
-                    if target.stroke in page.strokes:
-                        page.strokes.remove(target.stroke)
-                elif kind == "text" and isinstance(target, TextBoxItem):
-                    self.removeItem(target)
-                    if target.text_box in page.text_boxes:
-                        page.text_boxes.remove(target.text_box)
-                elif kind == "media" and isinstance(target, MediaGraphicsItem):
-                    self.removeItem(target)
-                    if target.media_item in page.media_items:
-                        page.media_items.remove(target.media_item)
-                    self.media_changed.emit()
-
-            self._undo_stack.append((action, item))
-        elif action == "paste_selection":
-            if not isinstance(item, list):
-                return
-            page = self.current_page
-            if page is None:
-                return
-
-            self.clearSelection()
-            for entry in item:
-                if not isinstance(entry, dict):
-                    continue
-                kind = entry.get("kind")
-                target = entry.get("item")
-                if kind == "stroke" and isinstance(target, StrokeItem):
-                    self.addItem(target)
-                    if target.stroke not in page.strokes:
-                        page.strokes.append(target.stroke)
-                    target.setSelected(True)
-                elif kind == "text" and isinstance(target, TextBoxItem):
-                    self.addItem(target)
-                    if target.text_box not in page.text_boxes:
-                        page.text_boxes.append(target.text_box)
-                    target.setSelected(True)
-                elif kind == "media" and isinstance(target, MediaGraphicsItem):
-                    self.addItem(target)
-                    if target.media_item not in page.media_items:
-                        page.media_items.append(target.media_item)
-                    target.setSelected(True)
-                    self.media_changed.emit()
-
-            self._undo_stack.append((action, item))
-        elif action == "recolor_selection":
-            if not isinstance(item, list):
-                return
-            for entry in item:
-                if not isinstance(entry, dict):
-                    continue
-                target = entry.get("item")
-                new_color = entry.get("new_color")
-                if isinstance(target, StrokeItem) and new_color is not None:
-                    target.set_color(new_color)
-            self._undo_stack.append((action, item))
-
-        self._position_page_header_item()
+            self.push_command(AddItems(pasted, text=_describe(pasted, "Paste")))
 
     # ── Background drawing ───────────────────────────────────────────
 
+    def surround_color(self) -> QColor:
+        """The colour past the page content — what the view fills freshly
+        exposed edges with during its zoom-preview blit."""
+        page = self.current_page
+        if page is None:
+            return QColor(self._theme_colors["empty"])
+        if page.size_px is not None:
+            return QColor(self._theme_colors["fixed_workspace"])
+        if page.layout_template_size_px is not None and page.layout in {
+            PageLayout.A4_INFINITE,
+            PageLayout.A5_INFINITE,
+        }:
+            return QColor(self._theme_colors["template_surround"])
+        return QColor(self._theme_colors["page_fill"])
+
     def drawBackground(self, painter: QPainter | None, rect: QRectF) -> None:
+        if not paint_stats.ENABLED:
+            self._draw_background_impl(painter, rect)
+            return
+        t0 = time.perf_counter()
+        self._draw_background_impl(painter, rect)
+        paint_stats.record("bg", (time.perf_counter() - t0) * 1000.0)
+
+    def _draw_background_impl(self, painter: QPainter | None, rect: QRectF) -> None:
         """Called by the view to paint the area behind items."""
         if painter is None:
             return
@@ -2544,7 +2580,27 @@ class CanvasScene(QGraphicsScene):
         if clip_applied:
             painter.restore()
 
+    @contextmanager
+    def suppress_foreground(self):
+        """Hide the interactive foreground (add-page button, ruler) for
+        offscreen renders — the render buffer draws it live on top of its
+        blits, and exports don't want it at all."""
+        prev = self._suppress_interactive_foreground
+        self._suppress_interactive_foreground = True
+        try:
+            yield
+        finally:
+            self._suppress_interactive_foreground = prev
+
     def drawForeground(self, painter: QPainter | None, rect: QRectF) -> None:
+        if not paint_stats.ENABLED:
+            self._draw_foreground_impl(painter, rect)
+            return
+        t0 = time.perf_counter()
+        self._draw_foreground_impl(painter, rect)
+        paint_stats.record("fg", (time.perf_counter() - t0) * 1000.0)
+
+    def _draw_foreground_impl(self, painter: QPainter | None, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
         if painter is None:
             return
@@ -2552,11 +2608,17 @@ class CanvasScene(QGraphicsScene):
             return
         page = self.current_page
 
+        button_rect = self.add_page_button_rect()
+        draw_button = button_rect is not None and rect.intersects(button_rect)
+        ruler_on = page is not None and page.ruler_style != RulerStyle.OFF
+        if not draw_button and not ruler_on:
+            # The common pan/zoom frame: nothing to draw, don't touch the painter.
+            return
+
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        button_rect = self.add_page_button_rect()
-        if button_rect is not None:
+        if draw_button and button_rect is not None:
             painter.setPen(QPen(QColor(180, 180, 180), 1.5))
             painter.setBrush(QColor(255, 255, 255, 200))
             painter.drawEllipse(button_rect)
@@ -2565,7 +2627,7 @@ class CanvasScene(QGraphicsScene):
             painter.drawLine(QLineF(c.x() - 6, c.y(), c.x() + 6, c.y()))
             painter.drawLine(QLineF(c.x(), c.y() - 6, c.x(), c.y() + 6))
 
-        if page is None or page.ruler_style == RulerStyle.OFF:
+        if not ruler_on:
             painter.restore()
             return
 

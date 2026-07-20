@@ -104,7 +104,7 @@ class _PillTreeWidget(QTreeWidget):
         self._edge = QColor(255, 255, 255, 60)
         self._hover_fill, self._hover_edge = hover_colors(False)
         self._pill: QRectF | None = None
-        self._hover = HoverPill(self, lambda: self.viewport().update())
+        self._hover = HoverPill(self, lambda r: self.viewport().update(r))
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self._DURATION_MS)
         self._anim.setEasingCurve(spring_curve())
@@ -210,7 +210,7 @@ class _HoverListWidget(QListWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._hover_fill, self._hover_edge = hover_colors(False)
-        self._hover = HoverPill(self, lambda: self.viewport().update())
+        self._hover = HoverPill(self, lambda r: self.viewport().update(r))
         self.verticalScrollBar().valueChanged.connect(
             lambda _: self._hover.move_to(None)
         )

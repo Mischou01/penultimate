@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFileDialog,
+    QFrame,
     QGraphicsView,
     QHBoxLayout,
     QInputDialog,
@@ -78,6 +79,12 @@ from ..model.page import (
 )
 from ..model.section import Section
 from ..model.text_box import TextBox
+from ..core.presentation import PresentationController
+from ..ui.presentation_minimap import PresentationMinimap
+from ..ui.presentation_pacing import PacingBar
+from ..ui.presentation_panel import PresentationPanel
+from ..ui.presentation_save_panel import PresentationSavePanel
+from ..ui.presentation_toolbar import PresentationToolbar
 from ..ui.search_panel import NotebookSearchPanel
 from ..ui.sidebar import Sidebar
 from ..ui.toolbar import ToolBar
@@ -277,6 +284,29 @@ class MainWindow(QMainWindow):
         for bar in (self._view.horizontalScrollBar(), self._view.verticalScrollBar()):
             bar.valueChanged.connect(self._on_canvas_scrolled)
 
+        # ── Presentation (Ctrl+Shift+P / F5) ─────────────────────────
+        self._presentation = PresentationController(self._view, self._scene, self)
+        self._presentation_panel: PresentationPanel | None = None
+        self._presentation.frames_changed.connect(self._on_frames_changed)
+        self._presentation.selection_changed.connect(self._on_frame_selected)
+        self._presentation.started.connect(self._on_presentation_started)
+        self._presentation.stopped.connect(self._on_presentation_stopped)
+        self._scene.page_loaded.connect(self._on_page_loaded)
+        self._pre_presentation_fullscreen = False
+        # The presentation picks its own tool, independent of the docked
+        # toolbar's: you present with the laser and reach for the pen, then
+        # come back out to whatever you were drawing with before.
+        self._presentation_tool_type = ToolType.LASER
+        self._text_point_size = 16  # mirrors the toolbar's text-size menu
+        self._presentation_toolbar: PresentationToolbar | None = None
+        self._presentation_minimap: PresentationMinimap | None = None
+        self._save_panel: PresentationSavePanel | None = None
+        self._pacing_bar: PacingBar | None = None
+        self._presentation.index_changed.connect(self._on_presentation_index)
+        self._view.flight_finished.connect(self._on_flight_finished)
+        self._presentation.minimap_toggled.connect(self._toggle_minimap)
+        self._presentation.annotations_made.connect(self._on_annotations_made)
+
         # ── Signal wiring ────────────────────────────────────────────
         self._toolbar.tool_changed.connect(self._on_tool_changed)
         self._toolbar.color_changed.connect(self._on_color_changed)
@@ -286,6 +316,7 @@ class MainWindow(QMainWindow):
         self._toolbar.ruler_style_changed.connect(self._on_ruler_style_changed)
         self._toolbar.undo_requested.connect(self._scene.undo)
         self._toolbar.redo_requested.connect(self._scene.redo)
+        self._scene.undo_availability_changed.connect(self._sync_history_buttons)
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
@@ -512,6 +543,9 @@ class MainWindow(QMainWindow):
         reg("tool_select", lambda: self._switch_tool(ToolType.SELECT))
         reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
         reg("tool_laser", lambda: self._switch_tool(ToolType.LASER))
+        reg("presentation_panel", self._toggle_presentation_panel)
+        reg("present_start", lambda: self._start_presentation(from_here=False))
+        reg("present_here", lambda: self._start_presentation(from_here=True))
 
     def _open_shortcuts_dialog(self) -> None:
         self._dismiss_settings_popup()
@@ -551,10 +585,40 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _on_canvas_scrolled(self) -> None:
+        self._position_overlays()
+
+    def _position_overlays(self) -> None:
+        """Re-pin every viewport-child overlay.
+
+        Overlays are children of the viewport, and scrolling it physically
+        drags them along (resizes too, via AnchorViewCenter) — so both a scroll
+        and a viewport resize have to run this. It is one list on purpose: the
+        scroll and resize paths used to carry their own copies, which is three
+        places to forget an overlay instead of one.
+        """
         if self._search_panel.isVisible():
             self._position_search_panel()
         if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
             self._position_shortcuts_panel()
+        if (
+            self._presentation_panel is not None
+            and self._presentation_panel.isVisible()
+        ):
+            self._position_presentation_panel()
+        if self._pacing_bar is not None and self._pacing_bar.isVisible():
+            self._position_pacing_bar()
+        if (
+            self._presentation_toolbar is not None
+            and self._presentation_toolbar.isVisible()
+        ):
+            self._position_presentation_toolbar()
+        if (
+            self._presentation_minimap is not None
+            and self._presentation_minimap.isVisible()
+        ):
+            self._position_presentation_minimap()
+        if self._save_panel is not None and self._save_panel.isVisible():
+            self._position_save_panel()
 
     def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
         """Wrap an embedded tool in a page with a slim 'back to notes' header."""
@@ -824,10 +888,22 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _open_overlays(self) -> list:
-        """The floating glass overlays (find, shortcuts) currently open."""
+        """The floating glass overlays currently open to an outside click.
+
+        Deliberately excludes the presentation panel (clicking the canvas is
+        how you draw a frame) and the in-run toolbar (clicking the canvas is
+        how you annotate). The minimap and the save prompt belong here: for
+        both, dismissing is the safe reading of a click elsewhere, and the
+        press must be swallowed so it doesn't land on the page as a stroke.
+        """
         return [
             panel
-            for panel in (self._search_panel, self._shortcuts_panel)
+            for panel in (
+                self._search_panel,
+                self._shortcuts_panel,
+                self._presentation_minimap,
+                self._save_panel,
+            )
             if panel is not None and panel.is_open()
         ]
 
@@ -839,10 +915,7 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
         if obj is self._view.viewport() and etype == QtEvent.Type.Resize:
-            if self._search_panel.isVisible():
-                self._position_search_panel()
-            if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
-                self._position_shortcuts_panel()
+            self._position_overlays()
         # App-wide while an overlay is open: a press outside all of them
         # dismisses them. Swallow that press so it doesn't also land on the
         # canvas as a stroke.
@@ -859,6 +932,366 @@ class MainWindow(QMainWindow):
                         panel.close_animated()
                     return True
         return super().eventFilter(obj, event)
+
+    # ── Presentation ─────────────────────────────────────────────────
+    def _on_page_loaded(self) -> None:
+        """The scene cleared its items — rebuild anything we put there."""
+        self._presentation.reload()
+        self._refresh_presentation_panel()
+
+    def _toggle_presentation_panel(self) -> None:
+        if self._presentation.is_presenting():
+            return
+        if self._presentation_panel is not None and self._presentation_panel.is_open():
+            self._presentation_panel.close_animated()
+            return
+        self._open_presentation_panel()
+
+    def _open_presentation_panel(self) -> None:
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        if self._presentation_panel is None:
+            panel = PresentationPanel(self._view.viewport())
+            panel.hide()
+            panel.closed.connect(self._on_presentation_panel_closed)
+            panel.present_requested.connect(
+                lambda: self._start_presentation(from_here=False)
+            )
+            panel.frame_selected.connect(self._presentation.select_frame)
+            panel.frame_activated.connect(self._on_frame_activated)
+            panel.delete_requested.connect(self._presentation.delete_frame)
+            panel.reorder_requested.connect(self._presentation.move_frame)
+            panel.title_edited.connect(self._presentation.set_frame_title)
+            panel.reveal_toggled.connect(self._presentation.set_frame_reveal)
+            panel.total_minutes_edited.connect(self._on_total_minutes_edited)
+            panel.duration_edited.connect(self._presentation.set_frame_duration)
+            self._presentation_panel = panel
+
+        panel = self._presentation_panel
+        already_open = panel.is_open()
+        panel.set_theme(self._theme_is_dark, self._palette)
+        self._presentation.set_theme(
+            self._theme_is_dark, self._palette["checked_border"]
+        )
+        self._presentation.begin_authoring()
+        self._refresh_presentation_panel()
+        panel.open_animated()
+        self._position_presentation_panel()
+        if not already_open:
+            panel.play_open()
+
+    def _position_presentation_panel(self) -> None:
+        panel = self._presentation_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        # Right edge: the canvas is the working surface here, so the panel stays
+        # out of the middle where frames get drawn.
+        x = max(12, viewport.width() - panel.CARD_W - 14)
+        y = max(12, (viewport.height() - panel.height()) // 2)
+        panel.move_card(x, y)
+        self._refresh_overlay_backdrop(panel)
+
+    def _refresh_presentation_panel(self) -> None:
+        panel = self._presentation_panel
+        if panel is None or not panel.isVisible():
+            return
+        selected = self._presentation.selected_frame()
+        page = self._scene.current_page
+        panel.set_frames(
+            self._presentation.frames(),
+            selected.uid if selected is not None else None,
+            page.presentation_minutes if page is not None else 0.0,
+        )
+        self._position_presentation_panel()
+
+    def _on_total_minutes_edited(self, minutes: float) -> None:
+        page = self._scene.current_page
+        if page is None or page.presentation_minutes == minutes:
+            return
+        page.presentation_minutes = minutes
+        self._mark_dirty()
+        # Every frame's auto share just moved; the editor shows one of them.
+        self._refresh_presentation_panel()
+
+    def _on_frames_changed(self) -> None:
+        self._mark_dirty()
+        self._refresh_presentation_panel()
+
+    def _on_frame_selected(self, frame) -> None:
+        if self._presentation_panel is not None:
+            self._presentation_panel.select_frame(frame)
+
+    def _on_frame_activated(self, uid: str) -> None:
+        frame = next(
+            (f for f in self._presentation.frames() if f.uid == uid), None
+        )
+        if frame is not None:
+            self._presentation.reveal_frame(frame)
+
+    def _on_presentation_panel_closed(self) -> None:
+        self._presentation.end_authoring()
+        self._apply_tool()  # back to whatever the toolbar says
+        self._view.setFocus()
+
+    def _start_presentation(self, *, from_here: bool) -> None:
+        if self._presentation.is_presenting():
+            return
+        if not self._presentation.can_present():
+            self._open_presentation_panel()
+            return
+        if self._presentation_panel is not None and self._presentation_panel.is_open():
+            self._presentation_panel.close_animated()
+        self._show_canvas()
+        if from_here:
+            self._presentation.start_here()
+        else:
+            self._presentation.start(0)
+
+    def _on_presentation_started(self) -> None:
+        # Strip the chrome down to bare canvas: fullscreen hides the sidebar,
+        # and the toolbar's floating dock has no place in a presentation.
+        self._pre_presentation_fullscreen = self._is_fullscreen
+        if not self._is_fullscreen:
+            self._enter_fullscreen()
+        self._toolbar.hide()
+        # Open with the laser: a talk starts by pointing, not by writing, and
+        # the pen is one flick at the bottom edge away.
+        self._presentation_tool_type = ToolType.LASER
+        self._apply_presentation_tool()
+
+        # Autosave doesn't know a talk is running, and would happily write the
+        # annotations to disk before the exit prompt asks whether to keep them.
+        self._autosave_timer.stop()
+
+        toolbar = self._ensure_presentation_toolbar()
+        toolbar.set_active_tool(self._presentation_tool_type)
+        toolbar.set_pen_width(self._pen_width)
+        toolbar.set_text_size(self._text_point_size)
+        toolbar.begin()
+
+        page = self._scene.current_page
+        minutes = page.presentation_minutes if page is not None else 0.0
+        if minutes > 0:
+            bar = self._ensure_pacing_bar()
+            if bar.start(self._presentation.frames(), minutes):
+                self._position_pacing_bar()
+        self._view.setFocus()
+
+    def _on_presentation_stopped(self) -> None:
+        if self._presentation_toolbar is not None:
+            self._presentation_toolbar.end()
+        if self._pacing_bar is not None:
+            self._pacing_bar.stop()
+        if self._presentation_minimap is not None:
+            # hide(), not close_animated(): the run is already over, so there is
+            # nothing to animate away from. Drop the app-wide press filter by
+            # hand, since skipping the close animation skips `closed` too.
+            self._presentation_minimap.hide()
+            self._release_overlay_filter()
+        self._autosave_timer.start(self._autosave_interval_ms)
+
+        self._toolbar.show()
+        if not self._pre_presentation_fullscreen:
+            self._exit_fullscreen()
+        else:
+            self._reposition_dock()
+        # The in-run pen slider writes to the shared _pen_width, so the docked
+        # slider has to be re-read from it or it would show a stale number.
+        self._sync_toolbar_width_for_tool(self._current_tool_type)
+        self._apply_tool()
+        self._view.setFocus()
+
+    def _on_presentation_index(self, index: int) -> None:
+        if self._pacing_bar is not None and self._pacing_bar.is_running():
+            self._pacing_bar.set_index(index)
+        if self._presentation_minimap is not None:
+            self._presentation_minimap.set_current(index)
+
+    def _on_flight_finished(self) -> None:
+        # The deck can be walked with the arrows while the minimap is up, and
+        # its glass is a snapshot of the canvas taken when it opened — so every
+        # arrival leaves it showing the slide we just left. Re-shot here rather
+        # than per frame: this is one render + blur of the card's area, and
+        # sixty of them a second is not a thing to do behind a moving canvas.
+        # (Walking the deck from here is a cut, so "arrival" is the keypress.)
+        if self._presentation_minimap is not None and self._presentation_minimap.is_open():
+            self._refresh_overlay_backdrop(self._presentation_minimap)
+
+    # ── presentation toolbar ─────────────────────────────────────────
+    def _ensure_presentation_toolbar(self) -> PresentationToolbar:
+        if self._presentation_toolbar is None:
+            bar = PresentationToolbar(self._view, self._view.viewport())
+            bar.tool_changed.connect(self._on_presentation_tool_changed)
+            bar.width_changed.connect(self._on_presentation_width_changed)
+            bar.text_size_changed.connect(self._on_presentation_text_size_changed)
+            bar.geometry_changed.connect(self._position_presentation_toolbar)
+            self._presentation_toolbar = bar
+            self._apply_presentation_theme()
+        return self._presentation_toolbar
+
+    def _position_presentation_toolbar(self) -> None:
+        bar = self._presentation_toolbar
+        if bar is None or not bar.isVisible():
+            return
+        viewport = self._view.viewport()
+        card = bar.card_rect()
+        x = max(0, (viewport.width() - card.width()) // 2)
+        y = max(0, viewport.height() - card.height())
+        bar.move_card(x, y)
+
+    def _on_presentation_tool_changed(self, ttype: ToolType) -> None:
+        self._presentation_tool_type = ttype
+        self._apply_presentation_tool()
+
+    def _on_presentation_width_changed(self, width: float) -> None:
+        self._pen_width = width
+        if self._presentation_tool_type == ToolType.PEN:
+            self._apply_presentation_tool()
+
+    def _on_presentation_text_size_changed(self, size: int) -> None:
+        self._on_text_size_changed(int(size))
+
+    # ── pacing bar ───────────────────────────────────────────────────
+    def _ensure_pacing_bar(self) -> PacingBar:
+        if self._pacing_bar is None:
+            self._pacing_bar = PacingBar(self._view.viewport())
+            self._apply_presentation_theme()
+        return self._pacing_bar
+
+    def _position_pacing_bar(self) -> None:
+        bar = self._pacing_bar
+        if bar is None or not bar.isVisible():
+            return
+        viewport = self._view.viewport()
+        bar.setFixedWidth(viewport.width())
+        bar.move(0, 0)
+
+    # ── minimap ──────────────────────────────────────────────────────
+    def _ensure_minimap(self) -> PresentationMinimap:
+        if self._presentation_minimap is None:
+            minimap = PresentationMinimap(
+                self._view, self._scene, self._view.viewport()
+            )
+            minimap.frame_chosen.connect(self._on_minimap_chosen)
+            minimap.closed.connect(self._on_minimap_closed)
+            self._presentation_minimap = minimap
+            self._apply_presentation_theme()
+        return self._presentation_minimap
+
+    def _toggle_minimap(self) -> None:
+        if not self._presentation.is_presenting():
+            return
+        minimap = self._ensure_minimap()
+        # isVisible(), not is_open(): a map still fading out is not "open", but
+        # a second Escape during the fade must not be read as "open it again".
+        if minimap.isVisible():
+            minimap.close_animated()
+            return
+        # Land any replay first: a thumbnail is rendered from the live scene and
+        # cached against a signature that a half-revealed frame doesn't change,
+        # so one shot of it now would misrepresent that slide for the whole run.
+        self._presentation.finish_replay()
+        self._presentation.set_browsing(True)
+        minimap.open_for(
+            self._presentation.frames(), self._presentation.current_index()
+        )
+        self._position_presentation_minimap()
+        self._refresh_overlay_backdrop(minimap)
+        minimap.play_open()
+        # Watch every press in the app so a click anywhere else dismisses us —
+        # and, more to the point, doesn't land on the page as a stroke.
+        QApplication.instance().installEventFilter(self)
+
+    def _position_presentation_minimap(self) -> None:
+        minimap = self._presentation_minimap
+        if minimap is None or not minimap.isVisible():
+            return
+        viewport = self._view.viewport()
+        x = max(0, (viewport.width() - minimap.card_rect().width()) // 2)
+        y = max(0, (viewport.height() - minimap.card_rect().height()) // 2)
+        minimap.move_card(x, y)
+
+    def _on_minimap_closed(self) -> None:
+        self._presentation.set_browsing(False)
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _on_minimap_chosen(self, index: int) -> None:
+        if self._presentation_minimap is not None:
+            self._presentation_minimap.close_animated()
+        # Before the goto, not on the `closed` that lands a fade later: this one
+        # frame the room does see us fly to, so it gets the flight.
+        self._presentation.set_browsing(False)
+        self._presentation.goto(index)
+        self._view.setFocus()
+
+    # ── save-annotations prompt ──────────────────────────────────────
+    def _on_annotations_made(self, by_frame: dict) -> None:
+        # stop() emits this from inside an app-wide key filter and the window
+        # is still tearing down fullscreen; defer so the card opens against the
+        # chrome the user will actually be looking at.
+        QTimer.singleShot(0, lambda: self._open_save_panel(by_frame))
+
+    def _open_save_panel(self, by_frame: dict) -> None:
+        if not by_frame:
+            return
+        if self._save_panel is None:
+            panel = PresentationSavePanel(self._view.viewport())
+            panel.discard_requested.connect(self._on_annotations_discarded)
+            panel.keep_requested.connect(self._on_annotations_kept)
+            panel.closed.connect(self._on_save_panel_closed)
+            self._save_panel = panel
+            self._apply_presentation_theme()
+        self._save_panel.open_for(by_frame, self._presentation.frames())
+        self._position_save_panel()
+        self._refresh_overlay_backdrop(self._save_panel)
+        self._save_panel.play_open()
+        # Dismissing by clicking away means "keep" — the marks are already in
+        # the page. The filter also swallows that press, so answering the
+        # prompt can't leave a stray stroke behind.
+        QApplication.instance().installEventFilter(self)
+
+    def _on_save_panel_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _position_save_panel(self) -> None:
+        panel = self._save_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        x = max(0, (viewport.width() - panel.card_rect().width()) // 2)
+        y = max(12, (viewport.height() - panel.card_rect().height()) // 3)
+        panel.move_card(x, y)
+
+    def _on_annotations_kept(self) -> None:
+        self._mark_dirty()
+        self._view.setFocus()
+
+    def _on_annotations_discarded(self, items: list) -> None:
+        live = [item for item in items if item.scene() is self._scene]
+        if live:
+            self._scene.delete_selected_items(targets=live)
+        self._mark_dirty()
+        self._view.setFocus()
+
+    def _apply_presentation_theme(self) -> None:
+        dark = self._theme_is_dark
+        palette = self._palette
+        accent = palette.get("checked_border") or (
+            "#d97757" if dark else "#c96442"
+        )
+        if self._presentation_toolbar is not None:
+            self._presentation_toolbar.set_theme(dark, palette)
+        if self._presentation_minimap is not None:
+            self._presentation_minimap.set_theme(dark, palette)
+        if self._save_panel is not None:
+            self._save_panel.set_theme(dark, palette)
+        if self._pacing_bar is not None:
+            self._pacing_bar.set_theme(
+                dark, accent, "#9a978d" if dark else "#8a8678"
+            )
 
     def _on_sidebar_toggled(self) -> None:
         is_visible = not self._sidebar.isVisible()
@@ -1221,6 +1654,9 @@ class MainWindow(QMainWindow):
         self._apply_tool()
         self._reposition_dock()
 
+    def _sync_history_buttons(self) -> None:
+        self._toolbar.set_history_state(self._scene.can_undo(), self._scene.can_redo())
+
     def _sync_toolbar_width_for_tool(self, ttype: ToolType) -> None:
         if ttype == ToolType.HIGHLIGHTER:
             self._toolbar.set_current_width(self._highlighter_width)
@@ -1232,21 +1668,24 @@ class MainWindow(QMainWindow):
         self._pen_color_auto = False
 
         from ..core.stroke_item import StrokeItem
+        from ..core.undo import STROKE, ChangeItems, Patch
 
-        selected_items = self._scene.selectedItems()
-        recolor_payload = []
-        for item in selected_items:
-            if isinstance(item, StrokeItem):
-                old_color = item.stroke.color
-                if old_color != color:
-                    recolor_payload.append(
-                        {"item": item, "old_color": old_color, "new_color": color}
+        patches = []
+        for item in self._scene.selectedItems():
+            if isinstance(item, StrokeItem) and item.stroke.color != color:
+                patches.append(
+                    Patch(
+                        STROKE,
+                        item.stroke,
+                        {"color": item.stroke.color},
+                        {"color": color},
                     )
-                    item.set_color(color)
+                )
+                item.set_color(color)
 
-        if recolor_payload:
-            self._scene.push_undo("recolor_selection", recolor_payload)
-            self._scene.stroke_added.emit()
+        if patches:
+            count = "stroke" if len(patches) == 1 else f"{len(patches)} strokes"
+            self._scene.push_command(ChangeItems(patches, text=f"Recolour {count}"))
 
         self._apply_tool()
 
@@ -1341,48 +1780,65 @@ class MainWindow(QMainWindow):
             return
         self._notebook.touch()
 
+    def _make_tool(self, tt: ToolType):
+        """Build a live tool from the window's settings. Tools take their
+        colour and width at construction, so every change means a new one."""
+        if tt == ToolType.PEN:
+            return PenTool(
+                self._scene,
+                self._pen_color,
+                self._pen_width,
+                line_style=self._pen_style,
+                shape_recognition_mode=self._stroke_recognition_mode,
+                stabilization_strength=self._pen_stabilization_strength,
+                pressure_smoothing_strength=self._pressure_smoothing_strength,
+            )
+        if tt == ToolType.HIGHLIGHTER:
+            return HighlighterTool(
+                self._scene,
+                self._pen_color,
+                self._highlighter_width,
+                line_style=self._pen_style,
+                shape_recognition_mode=self._stroke_recognition_mode,
+                stabilization_strength=self._pen_stabilization_strength,
+                pressure_smoothing_strength=self._pressure_smoothing_strength,
+            )
+        if tt == ToolType.ERASER:
+            return EraserTool(self._scene, radius=self._eraser_radius)
+        if tt == ToolType.SELECT:
+            return SelectTool(self._scene, select_style=self._select_style)
+        if tt == ToolType.TEXT:
+            return TextTool(self._scene)
+        if tt == ToolType.LASER:
+            from ..core.laser_pointer import LaserPointerTool
+
+            return LaserPointerTool(self._scene)
+        return None
+
     def _apply_tool(self) -> None:
+        if self._presentation.is_authoring():
+            # Frame editing owns the canvas tool. A colour or width change must
+            # not quietly swap it back to the pen underneath; _current_tool_type
+            # still updates, so the pick lands on the way out.
+            return
+        if self._presentation.is_presenting():
+            # Presenting owns the tool too, but its own toolbar drives a
+            # separate pick — honour that rather than the docked toolbar's.
+            self._apply_presentation_tool()
+            return
         tt = self._current_tool_type
         self._toolbar.sync_active_tool(tt)
         self._view.set_ignore_touch_while_pen_active(
             self._ignore_touch_while_pen_active
         )
-        if tt == ToolType.PEN:
-            self._view.set_tool(
-                PenTool(
-                    self._scene,
-                    self._pen_color,
-                    self._pen_width,
-                    line_style=self._pen_style,
-                    shape_recognition_mode=self._stroke_recognition_mode,
-                    stabilization_strength=self._pen_stabilization_strength,
-                    pressure_smoothing_strength=self._pressure_smoothing_strength,
-                )
-            )
-        elif tt == ToolType.HIGHLIGHTER:
-            self._view.set_tool(
-                HighlighterTool(
-                    self._scene,
-                    self._pen_color,
-                    self._highlighter_width,
-                    line_style=self._pen_style,
-                    shape_recognition_mode=self._stroke_recognition_mode,
-                    stabilization_strength=self._pen_stabilization_strength,
-                    pressure_smoothing_strength=self._pressure_smoothing_strength,
-                )
-            )
-        elif tt == ToolType.ERASER:
-            self._view.set_tool(EraserTool(self._scene, radius=self._eraser_radius))
-        elif tt == ToolType.SELECT:
-            self._view.set_tool(
-                SelectTool(self._scene, select_style=self._select_style)
-            )
-        elif tt == ToolType.TEXT:
-            self._view.set_tool(TextTool(self._scene))
-        elif tt == ToolType.LASER:
-            from ..core.laser_pointer import LaserPointerTool
+        tool = self._make_tool(tt)
+        if tool is not None:
+            self._view.set_tool(tool)
 
-            self._view.set_tool(LaserPointerTool(self._scene))
+    def _apply_presentation_tool(self) -> None:
+        tool = self._make_tool(self._presentation_tool_type)
+        if tool is not None:
+            self._view.set_tool(tool)
 
     def _on_theme_mode_changed(self, mode: str) -> None:
         if mode not in {"light", "dark", "auto"}:
@@ -1398,6 +1854,7 @@ class MainWindow(QMainWindow):
     def _on_text_size_changed(self, size: int) -> None:
         # Resize the current selection (if any) and make the chosen size the
         # default for text typed into newly created boxes.
+        self._text_point_size = int(size)
         self._scene.set_default_text_point_size(size)
         self._scene.apply_text_size(size)
 
@@ -2380,6 +2837,7 @@ class MainWindow(QMainWindow):
         export_scene = CanvasScene()
         export_scene.set_theme_mode(dark=self._theme_is_dark)
         export_scene._suppress_interactive_foreground = True
+        export_scene._suppress_media_badges = True
 
         writer = QPdfWriter(str(output_path))
         writer.setCreator("penultimate")
@@ -2709,6 +3167,11 @@ class MainWindow(QMainWindow):
             if self._shortcuts_panel is not None:
                 self._shortcuts_panel.set_theme(dark, palette)
 
+            if self._presentation_panel is not None:
+                self._presentation_panel.set_theme(dark, palette)
+            self._presentation.set_theme(dark, palette["checked_border"])
+            self._apply_presentation_theme()
+
             if self._pen_color_auto and theme_changed:
                 self._pen_color = self._default_pen_color(dark)
                 self._toolbar.set_current_color(self._pen_color)
@@ -2739,13 +3202,20 @@ class MainWindow(QMainWindow):
             self._toolbar.set_island_theme(island_tint, dark)
             self._sidebar.set_island_theme(island_tint, dark)
 
+            # The canvas view is styled directly, never through QSS. Any
+            # stylesheet rule matching QGraphicsView — even `border: none`
+            # alone — puts the widget under QStyleSheetStyle, which repaints
+            # the full viewport on every scroll instead of blitting the old
+            # pixels and drawing only the newly exposed strip. Measured at
+            # 1152x824: 20.6 ms -> 0.39 ms of CPU per pan frame.
+            # No background brush here on purpose: QGraphicsView only defers to
+            # the scene's drawBackground while its own brush is NoBrush, and
+            # CanvasScene paints every pixel itself (sheets, surround, grid).
+            self._view.setFrameShape(QFrame.Shape.NoFrame)
+
             self.setStyleSheet(
                 f"""
             QMainWindow {{ background: {palette["window"]}; }}
-            QGraphicsView {{
-                background: {palette["window"]};
-                border: none;
-            }}
             #topToolbar {{
                 background: transparent;
                 border: none;

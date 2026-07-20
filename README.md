@@ -46,6 +46,17 @@ no cloud, no telemetry.
   eraser (or other mapped tool) and release to snap back to the previous one.
 - **Liquid-glass interface** — the toolbar, sidebar, menus, sliders, and popups
   are drawn as translucent frosted-glass islands that sit beside the canvas.
+- **Presentation mode** — draw frames on the page (`Ctrl+Shift+P`) and present
+  them in order (`F5`). The view flies between frames, everything outside the
+  current one dims, and a frame can either appear at once or *replay* — redrawn
+  at the speed it was originally written. Annotate mid-talk with a pen, eraser,
+  text or laser from an edge-summoned toolbar, press `m` for a minimap of the
+  whole deck, and budget minutes per frame to get a pacing bar that shows
+  whether you are running ahead or late. When the talk ends you choose whether
+  to keep what you drew.
+- **Full undo/redo history** — the stack survives switching pages and sections,
+  so a step taken on one page can still be undone after visiting another.
+  Rapid edits of the same kind collapse into one step.
 - **Rebindable keyboard shortcuts** and periodic autosave.
 
 ---
@@ -108,6 +119,10 @@ notebook conversion.
 | Move between equation slots | `Tab` / `Shift+Tab`; arrow keys step in/out |
 | Open daily notes | `Ctrl+D` |
 | Search the notebook | `Ctrl+F`, then click a result to jump to it |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Edit presentation frames | `Ctrl+Shift+P`, then drag on empty canvas to add one |
+| Present | `F5` from the start, `Shift+F5` from the selected frame |
+| While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
 | Zoom | `Ctrl` + scroll wheel, or pinch / trackpad gesture |
 | Pan | Middle-mouse drag, or hold `Space` and drag |
 | Settings | Top-right hamburger (theme, autosave, equation popup, plotter, shortcuts) |
@@ -123,12 +138,15 @@ embedded media under `assets/`. The model is a straightforward dataclass tree:
 
 - **Notebook** → `version`, metadata, `sections`
 - **Section** → `uid`, `title`, timestamps, `pages`
-- **Page** → layout, background, strokes, text boxes, media items
+- **Page** → layout, background, strokes, text boxes, media items,
+  presentation `frames`, `presentation_minutes`
 - **Stroke** → style (`color`, `base_width`, `tool`, `line_style`), optional
   recognised `shape`, and sampled `(x, y, pressure, timestamp)` points
 - **TextBox** → position / size / rotation and HTML rich-text content (with any
   embedded equation models)
 - **MediaItem** → `image` or `pdf`, geometry, and the bundled asset path
+- **Frame** → a presentation stop: geometry, `title`, `reveal` mode, presenter
+  `notes`, and a `duration` in minutes (`0` = share the leftover time)
 
 Older notebooks are migrated automatically on load; missing optional fields are
 defaulted safely. Autosaves are written to
@@ -143,13 +161,15 @@ src/
   main.py            App entry point
   cli_convert.py     Command-line notebook converter
   ui/                Main window, toolbar, sidebar, settings popup,
-                     graph plotter, search panel
+                     graph plotter, search panel, presentation panels
+                     (presentation_*.py)
   core/              Canvas scene/view, tools, stroke rendering,
                      equation editor (math_*.py), notebook search,
                      async PDF pipeline, liquid-glass UI (island /
                      glass menus / glass slider / sliding pill),
-                     shortcuts, smooth scroll
-  model/             Notebook / Section / Page / Stroke data models
+                     undo command stack, presentation controller and
+                     frame items, shortcuts, smooth scroll
+  model/             Notebook / Section / Page / Stroke / Frame data models
   io/                .note read/write and autosave helpers
 ```
 
@@ -157,10 +177,11 @@ src/
 
 ## Roadmap
 
-- **Ink & editing** — fuller undo/redo command history; visible autosave /
-  recovery feedback.
+- **Ink & editing** — visible autosave / recovery feedback.
 - **Equations** — cases / piecewise constructs; insertion entry from the
   toolbar.
+- **Presentation** — a presenter view for the notes each frame already stores;
+  exporting a deck to PDF.
 - **Productivity** — richer page metadata and templates; export / interop
   improvements.
 - **Sync** — optional cloud backend and multi-device state (longer term).
