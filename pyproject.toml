@@ -13,6 +13,7 @@ dependencies = [
     "matplotlib>=3.8",
     "numpy>=1.26",
     "sympy>=1.12",
+    "pyspellchecker>=0.7",
 ]
 
 [project.scripts]
