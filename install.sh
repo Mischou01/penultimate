@@ -29,6 +29,7 @@ APP_NAME="penultimate"
 VENV_DIR=".venv"
 MIN_PY_MAJOR=3
 MIN_PY_MINOR=12
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DRY_RUN=0
 ASSUME_YES=0
@@ -346,6 +347,47 @@ smoke_test() {
   fi
 }
 
+create_desktop_entry() {
+  step "Desktop launcher"
+  # Freedesktop Desktop Entry spec — same file works unmodified on GNOME
+  # (Ubuntu/Fedora), Cinnamon (Mint), KDE and XFCE (Arch): all of them watch
+  # ~/.local/share/applications for changes, so no distro-specific handling.
+  local apps_dir="$HOME/.local/share/applications"
+  local desktop_file="$apps_dir/$APP_NAME.desktop"
+  local exec_path="$PROJECT_ROOT/$VENV_DIR/bin/penultimate"
+  local icon_path="$PROJECT_ROOT/icons/icon_4.png"
+
+  if [[ $DRY_RUN -eq 1 ]]; then
+    warn "[dry-run] would offer to write a desktop entry to $desktop_file"
+    printf '    Exec="%s"\n    Icon=%s\n' "$exec_path" "$icon_path"
+    return
+  fi
+
+  if ! confirm "Create a desktop launcher (adds Penultimate to your application menu)?" y; then
+    warn "Skipping desktop launcher."
+    return
+  fi
+
+  mkdir -p "$apps_dir"
+  cat > "$desktop_file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Penultimate
+Comment=Another note-taking app
+Exec="$exec_path"
+Icon=$icon_path
+Terminal=false
+Categories=Utility;
+EOF
+  ok "Desktop entry written: $desktop_file"
+
+  # Cache refresh is a nicety for MIME "Open With" lookups, not required for
+  # the entry to show up in app menus (those pick up new files via inotify).
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+  fi
+}
+
 capability_prompt() {
   step "Capability sanity check"
   info "Detected: ${STYLUS_FOUND:+stylus present}${STYLUS_FOUND:-no stylus}${RAM_GB:+ | ${RAM_GB} GB RAM}${SESSION_TYPE:+ | session=$SESSION_TYPE}"
@@ -433,6 +475,7 @@ main() {
     printf '  Python         : %s (%s)\n' "${PY_INTERP:-none}" "$PY_VERSION"
     printf '  Venv target    : ./%s\n' "$VENV_DIR"
     printf '  Qt platform    : %s\n' "$QT_PLATFORM_HINT"
+    create_desktop_entry
     print_summary
     INSTALL_OK=1
     exit 0
@@ -441,8 +484,9 @@ main() {
   install_system_packages
   create_venv
   install_app
-  capability_prompt
   smoke_test
+  create_desktop_entry
+  capability_prompt
   print_summary
   INSTALL_OK=1
 }
