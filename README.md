@@ -11,19 +11,21 @@ no cloud, no telemetry.
 
 ## Highlights
 
-- **Smooth freehand inking** — pressure-aware pen, highlighter, and eraser with
-  adaptive curve smoothing and shape cleanup (snap a rough stroke to a clean
-  line / rectangle / ellipse on release).
+- **Smooth freehand inking** — pen, highlighter, and eraser with
+  adaptive curve smoothing and shape recognition.
 - **Native interactive equations** — a built-in MathQuill/OneNote-style editor.
   Type `\` anywhere in a text box to start an equation, then build it with
   `\command` autocomplete and a frosted-glass suggestion popup
   (fractions, roots, sub/superscripts, sums/integrals/products, matrices,
   accents/vectors, Greek, blackboard-bold sets, and more). Equations are vector
   drawn, so they stay crisp at any zoom and re-open for editing on double-click.
-- **Graph plotter** — plot functions, polar and parametric curves, and 3D
+- **Graph plotter** — plot functions, polar and parametric curves, and (experimental) 3D
   surfaces from the settings panel, then drop the result onto the page.
 - **Markdown-style autoformatting** in text boxes, plus `[[wiki-links]]` between
   pages, `#tags`, and clickable web links that open in your browser.
+- **Notebook graph** — `Ctrl+G` maps sections, pages, tags and `[[links]]` as a
+  force-directed graph. Hover to isolate a neighbourhood, double-click to open
+  the page.
 - **Full-text search** — `Ctrl+F` searches every page in the notebook and jumps
   straight to a hit, flashing the match in place.
 - **Daily notes** — an optional planning page (Priorities / Schedule / To-do /
@@ -44,8 +46,6 @@ no cloud, no telemetry.
   -mouse pan, and globally eased smooth scrolling.
 - **Stylus side buttons** — hold a pen barrel button to switch to a temporary
   eraser (or other mapped tool) and release to snap back to the previous one.
-- **Liquid-glass interface** — the toolbar, sidebar, menus, sliders, and popups
-  are drawn as translucent frosted-glass islands that sit beside the canvas.
 - **Presentation mode** — draw frames on the page (`Ctrl+Shift+P`) and present
   them in order (`F5`). The view flies between frames, everything outside the
   current one dims, and a frame can either appear at once or *replay* — redrawn

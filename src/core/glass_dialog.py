@@ -1,0 +1,634 @@
+"""Modal prompts drawn from the app's own glass instead of the platform's.
+
+``QMessageBox`` drops a system dialog into the middle of a program that is
+otherwise one continuous material, and on Wayland we get no say over where it
+lands. This is the same card the presentation prompt uses, raised as a child of
+the main window: a dimming scrim over everything, one glass panel on top, and a
+nested event loop so callers still read like ``if confirm(...): ...``.
+
+Three entry points cover every prompt in the app:
+
+* :func:`glass_info` / :func:`glass_warn` — say something, one button back.
+* :func:`glass_confirm` — a yes/no with the destructive branch marked as such.
+* :func:`glass_choose` — pick one of several; a row of buttons for a handful,
+  a scrolling list once there are more than fit comfortably.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QEventLoop,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+)
+from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .glass_popup import blur_pixmap, css_color, mean_color, paint_glass, tinted
+from .island import paint_shadow
+from .sliding_pill import hover_colors, spring_curve
+from .smooth_scroll import attach_smooth_scrolling
+
+__all__ = [
+    "glass_info",
+    "glass_warn",
+    "glass_confirm",
+    "glass_choose",
+    "glass_number",
+]
+
+CARD_W = 400
+RADIUS = 16.0
+_FADE_MS = 150
+_RISE = 10
+# Above this many choices a row of buttons stops being readable.
+_MAX_BUTTON_CHOICES = 3
+
+# Fallbacks used when the host window exposes no live palette.
+_DEFAULTS = {
+    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
+               accent="#d97757"),
+    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
+                accent="#c96442"),
+}
+
+# Input the rest of the app must not see while a prompt is up.
+_BLOCKED = {
+    QEvent.Type.KeyPress,
+    QEvent.Type.KeyRelease,
+    QEvent.Type.ShortcutOverride,
+    QEvent.Type.Shortcut,
+    QEvent.Type.MouseButtonPress,
+    QEvent.Type.MouseButtonRelease,
+    QEvent.Type.MouseButtonDblClick,
+    QEvent.Type.Wheel,
+    QEvent.Type.TabletPress,
+    QEvent.Type.TabletRelease,
+    QEvent.Type.TabletMove,
+}
+
+# Sentinels: the accept button means "whatever the picker currently holds".
+_LIST_PICK = object()
+_SPIN_PICK = object()
+
+
+def _host_and_theme(parent: QWidget | None) -> tuple[QWidget | None, bool, dict]:
+    """The window to cover, and the theme it is currently wearing."""
+    window = parent.window() if parent is not None else None
+    dark = bool(getattr(window, "_theme_is_dark", True))
+    palette = getattr(window, "_palette", None) or {}
+    return window, dark, palette
+
+
+class GlassDialog(QWidget):
+    """A frosted, modal card centred over the window that owns *host*.
+
+    Built and run through the module-level helpers; construct it directly only
+    when a prompt needs something they do not offer.
+    """
+
+    def __init__(
+        self,
+        host: QWidget,
+        *,
+        title: str,
+        message: str = "",
+        detail: str = "",
+        choices: Sequence[tuple[str, Any]] = (),
+        buttons: Sequence[tuple[str, Any, str]] = (),
+        spin: tuple[int, int, int] | None = None,
+        default_index: int = 0,
+        cancel_value: Any = None,
+        tone: str = "normal",
+    ) -> None:
+        super().__init__(host)
+        self.setObjectName("glassDialog")
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self._host = host
+        self._cancel_value = cancel_value
+        self._result = cancel_value
+        self._loop: QEventLoop | None = None
+        self._list: QListWidget | None = None
+        self._spin: QSpinBox | None = None
+        self._default_button: QPushButton | None = None
+        self._default_value: Any = cancel_value
+        self._backdrop: QPixmap | None = None
+        self._backdrop_mean: QColor | None = None
+
+        _, dark, palette = _host_and_theme(host)
+        self._dark = dark
+        self._tone = tone
+        self._scrim = QColor(0, 0, 0, 110 if dark else 60)
+        self._tint = QColor(_DEFAULTS[dark]["bg"])
+
+        self._build(title, message, detail, choices, buttons, spin, default_index)
+        self._apply_theme(dark, palette)
+
+        self._fade_effect = QGraphicsOpacityEffect(self)
+        self._fade_effect.setOpacity(1.0)
+        self._fade_effect.setEnabled(False)
+        self.setGraphicsEffect(self._fade_effect)
+        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        self._fade.setDuration(_FADE_MS)
+        # The card rises, not the whole overlay: shifting the overlay would
+        # drag the scrim off the bottom edge of the window with it.
+        self._slide = QPropertyAnimation(self._card, b"pos", self)
+        self._slide.setDuration(_FADE_MS)
+        self._open_anim = QParallelAnimationGroup(self)
+        self._open_anim.addAnimation(self._fade)
+        self._open_anim.addAnimation(self._slide)
+        self._open_anim.finished.connect(self._on_open_done)
+
+    # ── construction ─────────────────────────────────────────────────
+    def _build(
+        self,
+        title: str,
+        message: str,
+        detail: str,
+        choices: Sequence[tuple[str, Any]],
+        buttons: Sequence[tuple[str, Any, str]],
+        spin: tuple[int, int, int] | None,
+        default_index: int,
+    ) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        card = QWidget(self)
+        card.setObjectName("glassCard")
+        card.setFixedWidth(CARD_W)
+        self._card = card
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addStretch(1)
+        row.addWidget(card)
+        row.addStretch(1)
+        root.addStretch(4)
+        root.addLayout(row)
+        root.addStretch(5)  # a touch above centre: the eye reads it as centred
+
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(22, 20, 22, 18)
+        inner.setSpacing(9)
+
+        heading = QLabel(title, card)
+        heading.setObjectName("dlgTitle")
+        heading.setWordWrap(True)
+        inner.addWidget(heading)
+
+        if message:
+            body = QLabel(message, card)
+            body.setObjectName("dlgMessage")
+            body.setWordWrap(True)
+            inner.addWidget(body)
+
+        if detail:
+            note = QLabel(detail, card)
+            note.setObjectName("dlgDetail")
+            note.setWordWrap(True)
+            inner.addWidget(note)
+
+        listed = len(choices) > _MAX_BUTTON_CHOICES
+        if listed:
+            picker = QListWidget(card)
+            picker.setObjectName("dlgList")
+            picker.setFrameShape(QFrame.Shape.NoFrame)
+            picker.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            picker.viewport().setAutoFillBackground(False)
+            picker.setMaximumHeight(280)
+            attach_smooth_scrolling(picker, px_per_notch=55.0, smoothing=0.25)
+            for label, value in choices:
+                entry = QListWidgetItem(label)
+                entry.setData(Qt.ItemDataRole.UserRole, value)
+                picker.addItem(entry)
+            picker.setCurrentRow(min(max(0, default_index), len(choices) - 1))
+            picker.itemDoubleClicked.connect(lambda _item: self._accept_default())
+            inner.addWidget(picker)
+            self._list = picker
+
+        if spin is not None:
+            value, minimum, maximum = spin
+            box = QSpinBox(card)
+            box.setObjectName("dlgSpin")
+            box.setRange(minimum, maximum)
+            box.setValue(value)
+            box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            inner.addWidget(box)
+            self._spin = box
+
+        actions: list[tuple[str, Any, str]] = list(buttons)
+        if spin is not None:
+            actions = [("Cancel", self._cancel_value, "ghost"),
+                       ("Go", _SPIN_PICK, "primary")]
+        elif listed:
+            actions = [("Cancel", self._cancel_value, "ghost"),
+                       ("Select", _LIST_PICK, "primary")]
+        elif choices:
+            # Given order, left to right — the default one wears the accent.
+            actions = [
+                (label, value, "primary" if index == default_index else "ghost")
+                for index, (label, value) in enumerate(choices)
+            ]
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        bar.addStretch(1)
+        for index, (label, value, style) in enumerate(actions):
+            button = QPushButton(label, card)
+            button.setObjectName(
+                {"primary": "dlgPrimary", "danger": "dlgDanger"}.get(style, "dlgGhost")
+            )
+            button.setFixedHeight(34)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, v=value: self._pick(v))
+            bar.addWidget(button)
+            if style in {"primary", "danger"}:
+                self._default_button = button
+                self._default_value = value
+        if self._default_button is None and actions:
+            self._default_value = actions[-1][1]
+        inner.addLayout(bar)
+
+    # ── running ──────────────────────────────────────────────────────
+    def exec(self) -> Any:
+        """Show the prompt and block until it is answered."""
+        self.setGeometry(self._host.rect())
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+        self._capture_backdrop()
+
+        self.show()
+        self.raise_()
+        target = self._spin or self._list or self._default_button or self
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            # A nested loop must never outlive the app that is quitting under it.
+            app.aboutToQuit.connect(self._on_app_quit)
+        self._play_open()
+
+        loop = QEventLoop()
+        self._loop = loop
+        loop.exec()
+        self._loop = None
+
+        if app is not None:
+            app.removeEventFilter(self)
+            app.aboutToQuit.disconnect(self._on_app_quit)
+        self.hide()
+        self.deleteLater()
+        return self._result
+
+    def _capture_backdrop(self) -> None:
+        """Freeze what sits behind the card so the glass has something to bend.
+
+        Grabbed before ``show()``: a hidden child is not rendered, so the card
+        never ends up blurring itself.
+        """
+        geo = self._card.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
+        self._backdrop = blur_pixmap(self._host.grab(geo), radius=22.0)
+        self._backdrop_mean = mean_color(self._backdrop)
+
+    def _play_open(self) -> None:
+        end = self._card.pos()
+        self._fade_effect.setEnabled(True)
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.setStartValue(end + QPoint(0, _RISE))
+        self._slide.setEndValue(end)
+        self._slide.setEasingCurve(spring_curve())
+        self._open_anim.start()
+
+    def _on_open_done(self) -> None:
+        # Back to painting straight to the screen once the entrance is over.
+        self._fade_effect.setEnabled(False)
+        self._fade_effect.setOpacity(1.0)
+
+    def _on_app_quit(self) -> None:
+        self._pick(self._cancel_value)
+
+    def _pick(self, value: Any) -> None:
+        if value is _LIST_PICK or value is _SPIN_PICK:
+            self._accept_default()
+            return
+        self._result = value
+        if self._loop is not None:
+            self._loop.quit()
+
+    def _accept_default(self) -> None:
+        if self._spin is not None:
+            self._pick(self._spin.value())
+            return
+        if self._list is not None:
+            item = self._list.currentItem()
+            self._pick(
+                item.data(Qt.ItemDataRole.UserRole)
+                if item is not None
+                else self._cancel_value
+            )
+            return
+        self._pick(self._default_value)
+
+    # ── events ───────────────────────────────────────────────────────
+    def eventFilter(self, a0, a1) -> bool:  # noqa: N802 (Qt override)
+        if a1 is None or not isinstance(a0, QWidget):
+            return False
+        if a0 is self or self.isAncestorOf(a0):
+            if a1.type() == QEvent.Type.KeyPress:
+                key = a1.key()
+                if key == Qt.Key.Key_Escape:
+                    self._pick(self._cancel_value)
+                    return True
+                if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                    self._accept_default()
+                    return True
+            return False
+        # Everything else in the app is inert until this is answered. The
+        # canvas is included on purpose: a stray tablet press behind a modal
+        # would otherwise land on the page as a stroke.
+        return a1.type() in _BLOCKED
+
+    def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        if a0 is not None and not self._card.geometry().contains(a0.pos()):
+            self._pick(self._cancel_value)
+            return
+        if a0 is not None:
+            a0.accept()
+
+    # ── theme & paint ────────────────────────────────────────────────
+    def _apply_theme(self, dark: bool, palette: dict) -> None:
+        d = _DEFAULTS[dark]
+
+        def p(key: str, fallback: str) -> str:
+            return palette.get(key) or fallback
+
+        text = p("text", d["text"])
+        muted = p("muted_text", d["muted"])
+        border = p("group_border", d["border"])
+        accent = p("checked_border", d["accent"])
+        danger = "#c0563c" if dark else "#b8452a"
+        hover_fill, hover_edge = hover_colors(dark)
+
+        self._tint = QColor(p("settings_bg", d["bg"]))
+        self._tint.setAlpha(212 if dark else 206)
+        title_color = accent if self._tone == "warning" else text
+
+        self.setStyleSheet(f"""
+            QWidget#glassDialog, QWidget#glassCard {{ background: transparent; }}
+            QLabel {{
+                background: transparent;
+                font-family: 'Segoe UI', 'Inter', sans-serif;
+            }}
+            QLabel#dlgTitle {{
+                color: {title_color}; font-size: 15px; font-weight: 600;
+            }}
+            QLabel#dlgMessage {{ color: {text}; font-size: 13px; }}
+            QLabel#dlgDetail {{ color: {muted}; font-size: 12px; }}
+            QListWidget#dlgList {{
+                background: transparent; border: none; outline: none;
+                color: {text}; font-size: 13px;
+            }}
+            QListWidget#dlgList::item {{
+                padding: 6px 10px; border-radius: 8px;
+                margin: 1px 8px 1px 0px;  /* clear of the scrollbar groove */
+            }}
+            QListWidget#dlgList::item:hover {{
+                background: {css_color(hover_fill)};
+            }}
+            QListWidget#dlgList::item:selected {{
+                background: {accent}; color: #fffaf6;
+            }}
+            QScrollBar:vertical {{
+                border: none; width: 8px; margin: 0px; border-radius: 4px;
+                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
+            }}
+            QScrollBar::handle:vertical {{
+                background: {"rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"};
+                min-height: 20px; border-radius: 4px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+            QSpinBox#dlgSpin {{
+                background: {css_color(hover_fill)};
+                border: 1px solid {css_color(hover_edge)};
+                border-radius: 8px; color: {text};
+                padding: 6px 8px; font-size: 14px;
+                selection-background-color: {accent}; selection-color: #fffaf6;
+            }}
+            QSpinBox#dlgSpin:focus {{ border-color: {accent}; }}
+            QPushButton {{
+                font-size: 13px; padding: 0px 16px; border-radius: 10px;
+            }}
+            QPushButton#dlgPrimary {{
+                background: {accent}; border: none; color: #fffaf6; font-weight: 600;
+            }}
+            QPushButton#dlgDanger {{
+                background: {danger}; border: none; color: #fff6f2; font-weight: 600;
+            }}
+            QPushButton#dlgGhost {{
+                background: transparent; border: 1px solid {border}; color: {muted};
+            }}
+            QPushButton#dlgGhost:hover {{
+                color: {text}; background: {css_color(hover_fill)};
+                border-color: {css_color(hover_edge)};
+            }}
+        """)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), self._scrim)
+        card = QRectF(self._card.geometry()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_shadow(p, card, RADIUS, self._dark)
+        paint_glass(
+            p, card, RADIUS, self._backdrop,
+            tinted(self._tint, self._backdrop_mean), self._dark,
+        )
+        p.end()
+
+
+def _fallback(
+    *,
+    title: str,
+    message: str = "",
+    detail: str = "",
+    buttons: Sequence[tuple[str, Any, str]] = (),
+    cancel_value: Any = None,
+    tone: str = "normal",
+    **_unused,
+) -> Any:
+    """No window to sit inside yet — borrow the platform's dialog.
+
+    Only reachable before the main window reaches the screen (a workspace that
+    fails to load at startup, say). A message nobody can see would be a worse
+    outcome than one that looks like the desktop's.
+    """
+    from PyQt6.QtWidgets import QMessageBox
+
+    box = QMessageBox()
+    box.setWindowTitle(title)
+    box.setText(message or title)
+    if detail:
+        box.setInformativeText(detail)
+    box.setIcon(
+        QMessageBox.Icon.Warning if tone == "warning" else QMessageBox.Icon.Information
+    )
+    mapped = [
+        (
+            box.addButton(
+                label,
+                QMessageBox.ButtonRole.RejectRole
+                if style == "ghost"
+                else QMessageBox.ButtonRole.AcceptRole,
+            ),
+            value,
+        )
+        for label, value, style in buttons
+    ]
+    if not mapped:
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+    box.exec()
+    clicked = box.clickedButton()
+    return next((value for button, value in mapped if button is clicked), cancel_value)
+
+
+def _run(parent: QWidget | None, **kwargs) -> Any:
+    host, _, _ = _host_and_theme(parent)
+    if host is None or not host.isVisible():
+        return _fallback(**kwargs)
+    return GlassDialog(host, **kwargs).exec()
+
+
+def glass_info(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    detail: str = "",
+    button: str = "OK",
+    tone: str = "normal",
+) -> None:
+    """Say something and wait for the one button back."""
+    _run(
+        parent,
+        title=title,
+        message=message,
+        detail=detail,
+        buttons=[(button, None, "primary")],
+        cancel_value=None,
+        tone=tone,
+    )
+
+
+def glass_warn(
+    parent: QWidget | None, title: str, message: str = "", *, detail: str = ""
+) -> None:
+    """:func:`glass_info` for the branch where something went wrong."""
+    glass_info(parent, title, message, detail=detail, tone="warning")
+
+
+def glass_confirm(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    detail: str = "",
+    confirm: str = "Delete",
+    cancel: str = "Cancel",
+    destructive: bool = True,
+) -> bool:
+    """Ask a yes/no. Cancel is what Escape and a click outside both mean."""
+    return bool(
+        _run(
+            parent,
+            title=title,
+            message=message,
+            detail=detail,
+            buttons=[
+                (cancel, False, "ghost"),
+                (confirm, True, "danger" if destructive else "primary"),
+            ],
+            cancel_value=False,
+        )
+    )
+
+
+def glass_choose(
+    parent: QWidget | None,
+    title: str,
+    message: str,
+    choices: Sequence[tuple[str, Any]],
+    *,
+    detail: str = "",
+    default: int = 0,
+    cancel_value: Any = None,
+) -> Any:
+    """Pick one of *choices* (``(label, value)``); ``cancel_value`` if backed out.
+
+    A handful of options become a row of buttons — one press, no aiming. More
+    than that becomes a scrolling list with a Select button.
+    """
+    if not choices:
+        return cancel_value
+    return _run(
+        parent,
+        title=title,
+        message=message,
+        detail=detail,
+        choices=list(choices),
+        default_index=default,
+        cancel_value=cancel_value,
+    )
+
+
+def glass_number(
+    parent: QWidget | None,
+    title: str,
+    message: str,
+    *,
+    value: int,
+    minimum: int,
+    maximum: int,
+    detail: str = "",
+) -> int | None:
+    """Ask for a number in ``[minimum, maximum]``; ``None`` if backed out."""
+    result = _run(
+        parent,
+        title=title,
+        message=message,
+        detail=detail,
+        spin=(value, minimum, maximum),
+        cancel_value=None,
+    )
+    return result if isinstance(result, int) else None

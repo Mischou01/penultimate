@@ -26,10 +26,8 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGraphicsView,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QMainWindow,
-    QMessageBox,
     QDialog,
     QDialogButtonBox,
     QPushButton,
@@ -80,6 +78,8 @@ from ..model.page import (
 from ..model.section import Section
 from ..model.text_box import TextBox
 from ..core.presentation import PresentationController
+from ..ui.empty_state import EmptyStateView
+from ..core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_warn
 from ..ui.presentation_minimap import PresentationMinimap
 from ..ui.presentation_pacing import PacingBar
 from ..ui.presentation_panel import PresentationPanel
@@ -108,6 +108,11 @@ _SESSION_TICK_MS = 60_000
 _DAILY_TEXTBOX_X = -65.0
 _DAILY_TEXTBOX_Y = 90.0
 _QPDF_DOCUMENT_CLASS_UNSET = object()
+
+# The toolbar width slider is shared: stroke tools set a nib width, the eraser
+# sets a radius, so the slider is retargeted per tool.
+_STROKE_WIDTH_RANGE = (0.5, 15.0)
+_ERASER_RADIUS_RANGE = (4.0, 40.0)
 _QPDF_DOCUMENT_CLASS = _QPDF_DOCUMENT_CLASS_UNSET
 
 
@@ -257,6 +262,10 @@ class MainWindow(QMainWindow):
         # tools open inside the app instead of as separate windows.
         self._center_stack = QStackedWidget()
         self._center_stack.addWidget(self._view)
+        # Stands in for the canvas while no page is open, so an empty section
+        # never shows a stale or half-painted canvas.
+        self._empty_state = EmptyStateView()
+        self._center_stack.addWidget(self._empty_state)
         self._plotter_page: QWidget | None = None
         self._graph_view_page: QWidget | None = None
 
@@ -481,11 +490,11 @@ class MainWindow(QMainWindow):
                     self._notebook = load_workspace(workspace_path)
                     return
                 except Exception as e:
-                    QMessageBox.warning(
+                    glass_warn(
                         self, "Error", f"Failed to load workspace:\n{e}"
                     )
             else:
-                QMessageBox.information(
+                glass_info(
                     self,
                     "Workspace Not Found",
                     "The last workspace folder is missing workspace.json. "
@@ -646,7 +655,10 @@ class MainWindow(QMainWindow):
         return page
 
     def _show_canvas(self) -> None:
-        self._center_stack.setCurrentWidget(self._view)
+        page = self._scene.current_page
+        self._center_stack.setCurrentWidget(
+            self._view if page is not None else self._empty_state
+        )
 
     def _dismiss_settings_popup(self) -> None:
         if self._settings_popup is not None:
@@ -705,7 +717,7 @@ class MainWindow(QMainWindow):
         try:
             self._sidebar.select_page(*target)
             if self._scene.current_page is None:
-                QMessageBox.information(self, "Insert Plot", "Could not open the selected page.")
+                glass_info(self, "Insert Plot", "Could not open the selected page.")
                 return
             self._insert_media_file("image", path)
             self._show_canvas()
@@ -724,12 +736,11 @@ class MainWindow(QMainWindow):
                 entries.append((f"{section.title} / {page.title}", section.uid, page.uid))
 
         if not entries:
-            QMessageBox.information(
+            glass_info(
                 self, "Insert Plot", "Create a page first to insert the plot into."
             )
             return None
 
-        labels = [entry[0] for entry in entries]
         current = self._scene.current_page
         default_index = 0
         if current is not None:
@@ -740,20 +751,16 @@ class MainWindow(QMainWindow):
                         default_index = index
                         break
 
-        label, ok = QInputDialog.getItem(
+        return glass_choose(
             self,
             "Insert Plot",
             "Insert into page:",
-            labels,
-            current=default_index,
-            editable=False,
+            [
+                (label, (section_uid, page_uid))
+                for label, section_uid, page_uid in entries
+            ],
+            default=default_index,
         )
-        if not ok:
-            return None
-        for entry in entries:
-            if entry[0] == label:
-                return (entry[1], entry[2])
-        return None
 
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
         """Handle navigation requests from the canvas (links/tags/urls)."""
@@ -938,6 +945,9 @@ class MainWindow(QMainWindow):
         """The scene cleared its items — rebuild anything we put there."""
         self._presentation.reload()
         self._refresh_presentation_panel()
+        # Don't yank the user out of an embedded tool page (plotter, graph).
+        if self._center_stack.currentWidget() in (self._view, self._empty_state):
+            self._show_canvas()
 
     def _toggle_presentation_panel(self) -> None:
         if self._presentation.is_presenting():
@@ -1658,9 +1668,14 @@ class MainWindow(QMainWindow):
         self._toolbar.set_history_state(self._scene.can_undo(), self._scene.can_redo())
 
     def _sync_toolbar_width_for_tool(self, ttype: ToolType) -> None:
+        if ttype == ToolType.ERASER:
+            self._toolbar.set_width_range(*_ERASER_RADIUS_RANGE, label="Size")
+            self._toolbar.set_current_width(self._eraser_radius)
+            return
+        self._toolbar.set_width_range(*_STROKE_WIDTH_RANGE)
         if ttype == ToolType.HIGHLIGHTER:
             self._toolbar.set_current_width(self._highlighter_width)
-        elif ttype in {ToolType.PEN, ToolType.ERASER, ToolType.SELECT, ToolType.TEXT}:
+        elif ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
             self._toolbar.set_current_width(self._pen_width)
 
     def _on_color_changed(self, color: str) -> None:
@@ -1690,6 +1705,9 @@ class MainWindow(QMainWindow):
         self._apply_tool()
 
     def _on_width_changed(self, width: float) -> None:
+        if self._current_tool_type == ToolType.ERASER:
+            self._on_eraser_radius_changed(width)
+            return
         if self._current_tool_type == ToolType.HIGHLIGHTER:
             self._highlighter_width = width
         else:
@@ -1906,7 +1924,7 @@ class MainWindow(QMainWindow):
 
     def _on_insert_image_requested(self) -> None:
         if self._scene.current_page is None:
-            QMessageBox.information(self, "Insert Image", "Select a page first.")
+            glass_info(self, "Insert Image", "Select a page first.")
             return
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -1920,7 +1938,7 @@ class MainWindow(QMainWindow):
 
     def _on_insert_pdf_requested(self) -> None:
         if self._scene.current_page is None:
-            QMessageBox.information(self, "Insert PDF", "Select a page first.")
+            glass_info(self, "Insert PDF", "Select a page first.")
             return
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -1930,20 +1948,9 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        page_mode, ok = QInputDialog.getItem(
-            self,
-            "PDF Insertion",
-            "Insert mode:",
-            ["All pages", "Current page only"],
-            current=0,
-            editable=False,
-        )
-        if not ok:
-            return
-        if page_mode == "All pages":
-            self._insert_pdf_file(path, insert_all_pages=True)
-            return
-        self._insert_pdf_file(path, insert_all_pages=False)
+        # How much to bring in is only worth asking once the page count is
+        # known — and only when there is more than one page to choose between.
+        self._insert_pdf_file(path)
 
     def _insert_media_file(self, kind: str, path: str, *, page_index: int = 0) -> None:
         page = self._scene.current_page
@@ -1954,7 +1961,7 @@ class MainWindow(QMainWindow):
         try:
             data = source.read_bytes()
         except OSError as exc:
-            QMessageBox.warning(self, "Insert Media", f"Failed to read file:\n{exc}")
+            glass_warn(self, "Insert Media", f"Failed to read file:\n{exc}")
             return
 
         width, height = self._default_media_size(kind, path, page_index=page_index)
@@ -1979,7 +1986,8 @@ class MainWindow(QMainWindow):
         self._scene.add_media_item(media_item)
         self._notebook.touch()
 
-    def _insert_pdf_file(self, path: str, *, insert_all_pages: bool) -> None:
+    def _insert_pdf_file(self, path: str, *, insert_all_pages: bool | None = None) -> None:
+        """Bring *path* onto the page. ``None`` asks, but only if it matters."""
         page = self._scene.current_page
         if page is None:
             return
@@ -1988,7 +1996,7 @@ class MainWindow(QMainWindow):
         try:
             data = source.read_bytes()
         except OSError as exc:
-            QMessageBox.warning(self, "Insert PDF", f"Failed to read file:\n{exc}")
+            glass_warn(self, "Insert PDF", f"Failed to read file:\n{exc}")
             return
 
         page_count = 1
@@ -2002,36 +2010,28 @@ class MainWindow(QMainWindow):
                 size_pt = doc.pagePointSize(0)
                 page_size_pt = (float(size_pt.width()), float(size_pt.height()))
 
-        if not insert_all_pages:
-            include_full = False
+        if insert_all_pages is None:
+            insert_all_pages = False
             if page_count > 1:
-                ask_all = QMessageBox(self)
-                ask_all.setWindowTitle("Insert PDF")
-                ask_all.setIcon(QMessageBox.Icon.Question)
-                ask_all.setText(
-                    f"This PDF has {page_count} pages. Insert all pages as linked cards?"
+                answer = glass_choose(
+                    self,
+                    "Insert PDF",
+                    f"This PDF has {page_count} pages. "
+                    "Insert all pages as linked cards?",
+                    [("Only first page", False), ("Insert all pages", True)],
+                    detail=(
+                        "Linked cards can be navigated quickly and deleted "
+                        "individually or as a whole group."
+                    ),
+                    default=1,
                 )
-                ask_all.setInformativeText(
-                    "Linked cards can be navigated quickly and deleted individually or as a whole group."
-                )
-                yes_btn = ask_all.addButton(
-                    "Insert all pages", QMessageBox.ButtonRole.YesRole
-                )
-                no_btn = ask_all.addButton(
-                    "Only first page", QMessageBox.ButtonRole.NoRole
-                )
-                ask_all.setDefaultButton(yes_btn)
-                ask_all.exec()
-                include_full = ask_all.clickedButton() is yes_btn
-                if (
-                    ask_all.clickedButton() is not yes_btn
-                    and ask_all.clickedButton() is not no_btn
-                ):
+                if answer is None:
                     return
+                insert_all_pages = answer
 
-            if not include_full:
-                self._insert_media_file("pdf", path, page_index=0)
-                return
+        if not insert_all_pages:
+            self._insert_media_file("pdf", path, page_index=0)
+            return
 
         viewport_center = self._view.mapToScene(self._view.viewport().rect().center())
         viewport_center = self._scene.clamp_point_to_page_bounds(viewport_center)
@@ -2080,7 +2080,7 @@ class MainWindow(QMainWindow):
 
     def _open_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
         if not text:
-            QMessageBox.information(
+            glass_info(
                 self, "PDF Text", "No selectable text found on this page."
             )
             return
@@ -2269,6 +2269,7 @@ class MainWindow(QMainWindow):
         if self._settings_popup is not None:
             self._settings_popup.set_eraser_radius(radius)
         if self._current_tool_type == ToolType.ERASER:
+            self._toolbar.set_current_width(radius)
             self._apply_tool()
 
     def _on_page_selected(self, section_uid: str, page_uid: str) -> None:
@@ -2444,14 +2445,7 @@ class MainWindow(QMainWindow):
         if section is None or page is None:
             return
 
-        confirm = QMessageBox.question(
-            self,
-            "Delete Page",
-            f'Delete page "{page.title}"?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
+        if not glass_confirm(self, "Delete Page", f'Delete page "{page.title}"?'):
             return
 
         current_page_uid = (
@@ -2497,14 +2491,11 @@ class MainWindow(QMainWindow):
 
         page_count = len(section.pages)
         label = "page" if page_count == 1 else "pages"
-        confirm = QMessageBox.question(
+        if not glass_confirm(
             self,
             "Delete Section",
             f'Delete section "{section.title}" and its {page_count} {label}?',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
+        ):
             return
 
         current_page_uid = (
@@ -2638,7 +2629,7 @@ class MainWindow(QMainWindow):
         if section is None:
             return
         if not section.pages:
-            QMessageBox.information(
+            glass_info(
                 self, "Export Section as PDF", "This section has no pages to export."
             )
             return
@@ -2674,21 +2665,16 @@ class MainWindow(QMainWindow):
             section for section in self._notebook.sections if not section.pages
         ]
         if not empty_sections:
-            QMessageBox.information(
+            glass_info(
                 self, "Delete Empty Sections", "No empty sections found."
             )
             return
 
         count = len(empty_sections)
         label = "section" if count == 1 else "sections"
-        confirm = QMessageBox.question(
-            self,
-            "Delete Empty Sections",
-            f"Delete {count} empty {label}?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
+        if not glass_confirm(
+            self, "Delete Empty Sections", f"Delete {count} empty {label}?"
+        ):
             return
 
         current_page_uid = (
@@ -2784,7 +2770,7 @@ class MainWindow(QMainWindow):
 
         pages = [page for section in self._notebook.sections for page in section.pages]
         if not pages:
-            QMessageBox.information(self, "Export PDF", "There are no pages to export.")
+            glass_info(self, "Export PDF", "There are no pages to export.")
             return
 
         default_name = self._safe_export_filename(self._notebook.title)
@@ -2794,7 +2780,7 @@ class MainWindow(QMainWindow):
         self, pages: list[Page], default_name: str, dialog_title: str
     ) -> None:
         if not pages:
-            QMessageBox.information(self, dialog_title, "There are no pages to export.")
+            glass_info(self, dialog_title, "There are no pages to export.")
             return
 
         default_path = Path(self._notebook_dialog_dir(ensure_notebooks_dir=False))
@@ -2814,10 +2800,10 @@ class MainWindow(QMainWindow):
         try:
             self._write_pages_pdf(output_path, pages)
         except Exception as exc:
-            QMessageBox.warning(self, dialog_title, f"Failed to export PDF:\n{exc}")
+            glass_warn(self, dialog_title, f"Failed to export PDF:\n{exc}")
             return
 
-        QMessageBox.information(self, dialog_title, f"Exported PDF:\n{output_path}")
+        glass_info(self, dialog_title, f"Exported PDF:\n{output_path}")
 
     @staticmethod
     def _safe_export_filename(title: str) -> str:
@@ -2948,20 +2934,20 @@ class MainWindow(QMainWindow):
         workspace_file = selected_dir / "workspace.json"
         if workspace_file.is_file():
             if confirm_existing:
-                reply = QMessageBox.question(
+                if not glass_confirm(
                     self,
                     "Notebook Already Exists",
                     f'"{selected_dir.name}" already contains a notebook. '
                     "Open it instead?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                )
-                if reply != QMessageBox.StandardButton.Yes:
+                    confirm="Open",
+                    destructive=False,
+                ):
                     return False
             try:
                 self._notebook = load_workspace(selected_dir)
                 return True
             except Exception as e:
-                QMessageBox.warning(self, "Error", f"Failed to open workspace:\n{e}")
+                glass_warn(self, "Error", f"Failed to open workspace:\n{e}")
                 return False
 
         if not self._dir_is_empty(selected_dir):
@@ -2971,7 +2957,7 @@ class MainWindow(QMainWindow):
                     "\n\nHint: This folder contains .note files. "
                     "Use Import Legacy Notebook to import them."
                 )
-            QMessageBox.information(
+            glass_info(
                 self,
                 "Invalid Workspace",
                 "That folder is not a valid workspace, and isn't empty. "
@@ -3015,7 +3001,7 @@ class MainWindow(QMainWindow):
             try:
                 self._notebook = import_legacy_note(path)
             except Exception as e:
-                QMessageBox.warning(
+                glass_warn(
                     self, "Error", f"Failed to import legacy note:\n{e}"
                 )
                 return
@@ -3152,6 +3138,7 @@ class MainWindow(QMainWindow):
             set_glass_theme(dark)  # menus/combo popups are their own windows
             self._palette = palette
             self._scene.set_theme_mode(dark=dark)
+            self._empty_state.set_theme(dark, palette)
 
             if self._settings_popup is not None:
                 self._settings_popup.update_theme(palette, dark)

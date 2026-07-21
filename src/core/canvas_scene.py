@@ -261,6 +261,7 @@ class CanvasScene(QGraphicsScene):
         self._position_page_header_item()
 
         self.ensure_scene_rect_covers_non_fixed_content()
+        self._repaint_all_views()
         self.page_loaded.emit()
 
     @staticmethod
@@ -673,7 +674,28 @@ class CanvasScene(QGraphicsScene):
         self._page_header_item = None
         self._items_by_uid = {}
         self._use_undo_stack_for(None)
+        self._repaint_all_views()
         self.page_loaded.emit()
+
+    def _repaint_all_views(self) -> None:
+        """Force a full repaint after swapping pages.
+
+        Views run BoundingRectViewportUpdate, so they only repaint what items
+        marked dirty. A page swap changes the *background* everywhere without
+        touching an item, which leaves bands of the previous page's backdrop
+        on screen wherever the scroll blit carried them.
+        """
+        self.invalidate(QRectF(), QGraphicsScene.SceneLayer.AllLayers)
+        self._flush_view_repaint()
+        # Callers re-centre or re-zoom right after loading; that scrolls the
+        # backing store again, so claim the frame after they're done too.
+        QTimer.singleShot(0, self._flush_view_repaint)
+
+    def _flush_view_repaint(self) -> None:
+        for view in self.views():
+            viewport = view.viewport()
+            if viewport is not None:
+                viewport.update()
 
     def add_text_box(self, pos: QPointF) -> None:
         page = self.current_page
@@ -1095,6 +1117,30 @@ class CanvasScene(QGraphicsScene):
             ChangeItems(
                 [Patch(TEXT, text_box, {"html": html_before}, {"html": text_box.html})],
                 text="Edit text",
+            )
+        )
+
+    def push_text_html_change(
+        self, item: TextBoxItem, html_before: str, *, text: str = "Edit text"
+    ) -> None:
+        """Record an undo step for a text edit made outside an editing session.
+
+        Editing sessions bookend themselves (see :meth:`_push_text_edit_command`);
+        one-shot edits like ticking a checkbox have to push their own.
+        """
+        if self.current_page is None or item.text_box.html == html_before:
+            return
+        self.push_command(
+            ChangeItems(
+                [
+                    Patch(
+                        TEXT,
+                        item.text_box,
+                        {"html": html_before},
+                        {"html": item.text_box.html},
+                    )
+                ],
+                text=text,
             )
         )
 
@@ -1532,12 +1578,14 @@ class CanvasScene(QGraphicsScene):
             item.text_box.modified_at = time.time()
         return changed
 
-    def insert_checklist(self) -> bool:
+    def insert_checklist(self, *, checked: bool = False) -> bool:
         item = self._active_text_item_for_editing()
         if item is None:
             return False
         cursor = item.textCursor()
-        changed = self.prefix_checklist_blocks_at_cursor(cursor)
+        changed = self.prefix_checklist_blocks_at_cursor(
+            cursor, "☑ " if checked else "☐ "
+        )
         if changed:
             item.setTextCursor(cursor)
             item.text_box.modified_at = time.time()

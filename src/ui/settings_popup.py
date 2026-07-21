@@ -372,12 +372,13 @@ class SettingsPopup(QFrame):
         group = QButtonGroup(self)
         group.setExclusive(True)
 
+        # BackgroundStyle.SQUARES is deliberately absent: it paints square dots,
+        # which read as a second dot grid rather than a style of its own.
         backgrounds = [
             ("Dot Grid", BackgroundStyle.DOT_GRID),
-            ("Squares", BackgroundStyle.GRID),
+            ("Grid", BackgroundStyle.GRID),
             ("Lines", BackgroundStyle.LINED),
             ("Cornell", BackgroundStyle.CORNELL),
-            ("Grid", BackgroundStyle.SQUARES),
             ("Music Lines", BackgroundStyle.MUSIC_LINES),
             ("Blank", BackgroundStyle.BLANK),
             ("Custom", BackgroundStyle.CUSTOM),

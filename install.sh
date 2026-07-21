@@ -355,7 +355,7 @@ create_desktop_entry() {
   local apps_dir="$HOME/.local/share/applications"
   local desktop_file="$apps_dir/$APP_NAME.desktop"
   local exec_path="$PROJECT_ROOT/$VENV_DIR/bin/penultimate"
-  local icon_path="$PROJECT_ROOT/icons/icon_4.png"
+  local icon_path="$PROJECT_ROOT/icons/Penultimate-icon-light.png"
 
   if [[ $DRY_RUN -eq 1 ]]; then
     warn "[dry-run] would offer to write a desktop entry to $desktop_file"

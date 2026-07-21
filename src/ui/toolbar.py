@@ -524,7 +524,8 @@ class ToolBar(QWidget):
         # Store reference to stroke group container widget
         self._stroke_group_widget = stroke_group.parent()
 
-        stroke_group.addWidget(QLabel("Width"))
+        self._width_title = QLabel("Width")
+        stroke_group.addWidget(self._width_title)
         self._width_slider = GlassSlider(Qt.Orientation.Horizontal)
         self._width_slider.setRange(1, 30)
         self._width_slider.setValue(int(self._current_width * 2))
@@ -839,11 +840,17 @@ class ToolBar(QWidget):
 
     def _update_text_control_visibility(self) -> None:
         text_mode = self._active_tool == ToolType.TEXT
+        # Select and laser draw nothing, so a stroke width means nothing to them.
+        width_mode = self._active_tool not in {
+            ToolType.TEXT,
+            ToolType.SELECT,
+            ToolType.LASER,
+        }
 
         # Hide entire stroke, text and spell group containers based on mode
         # This prevents empty placeholder boxes from appearing
         if hasattr(self, "_stroke_group_widget"):
-            self._stroke_group_widget.setVisible(not text_mode)
+            self._stroke_group_widget.setVisible(width_mode)
         if hasattr(self, "_text_group_widget"):
             self._text_group_widget.setVisible(text_mode)
         if hasattr(self, "_spell_group_widget"):
@@ -853,18 +860,7 @@ class ToolBar(QWidget):
         if hasattr(self, "_color_group_widget"):
             self._color_group_widget.setVisible(not text_mode)
         for widget in [self._width_slider, self._width_label]:
-            parent = widget.parent()
-            if parent and hasattr(parent, "layout"):
-                # Find the label "Width" in the same group
-                layout = parent.layout()
-                if layout:
-                    for i in range(layout.count()):
-                        item = layout.itemAt(i)
-                        if item and item.widget():
-                            w = item.widget()
-                            if isinstance(w, QLabel) and w.text() == "Width":
-                                w.setVisible(not text_mode)
-            widget.setVisible(not text_mode)
+            widget.setVisible(width_mode)
 
         # Show text controls only in text mode (keep individual visibility logic for responsive behavior)
         self._bold_btn.setVisible(text_mode)
@@ -1223,6 +1219,15 @@ class ToolBar(QWidget):
         set_language = getattr(self.scene, "set_spell_check_language", None)
         if callable(set_language):
             set_language(lang)
+
+    def set_width_range(
+        self, minimum: float, maximum: float, label: str = "Width"
+    ) -> None:
+        """Retarget the width slider — the eraser sizes on a coarser scale."""
+        self._width_title.setText(label)
+        blocker = QSignalBlocker(self._width_slider)
+        self._width_slider.setRange(int(minimum * 2), int(maximum * 2))
+        del blocker
 
     def set_current_width(self, width: float) -> None:
         """Update the width slider and label without emitting width_changed."""

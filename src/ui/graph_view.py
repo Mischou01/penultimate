@@ -1,370 +1,1121 @@
+"""Notebook graph — a force-directed map of sections, pages, tags and links.
+
+Three things drive the design:
+
+* **The scene owns the layout, not the items.** Positions live in numpy arrays
+  and the simulation writes them onto the items once per frame. Driving it the
+  other way round (reading ``scenePos()`` inside an O(n²) loop) is what made
+  the old version crawl and jitter.
+* **Alpha cooling, d3-style.** The sim carries an energy level that decays
+  every tick and is re-heated on interaction, so it *settles* into a shape
+  instead of twitching forever.
+* **One item paints every edge.** Edges are geometry, not widgets — a single
+  layer item strokes them all in three passes, which also makes the
+  focus/dim highlighting a matter of choosing a pen rather than touching
+  hundreds of items.
+"""
+
+from __future__ import annotations
+
 import math
 import random
 import re
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set
 
-from PyQt6.QtCore import Qt, QTimer, QPointF, pyqtSignal, QRectF, QLineF, QEvent
+import numpy as np
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
-    QPen, QBrush, QColor, QPainter, QFont, QPainterPath,
-    QNativeGestureEvent
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QNativeGestureEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QRadialGradient,
+    QTransform,
 )
 from PyQt6.QtWidgets import (
-    QWidget, QGraphicsView, QGraphicsScene, QGraphicsItem,
-    QGraphicsLineItem, QVBoxLayout, QCheckBox, QLabel, QHBoxLayout,
-    QPushButton, QGraphicsSceneMouseEvent
+    QFrame,
+    QGraphicsItem,
+    QGraphicsScene,
+    QGraphicsSceneMouseEvent,
+    QGraphicsView,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
 
-from src.model.notebook import Notebook
+from ..core.island import paint_island
+from ..model.notebook import Notebook
 
-# Physics — tuned for a calm, gentle simulation (DAMPING is the velocity
-# retention factor: lower = more energy lost per frame = settles sooner/softer).
-REPULSION_CONSTANT = 7000
-ATTRACTION_CONSTANT = 0.035
-SPRING_LENGTH = 120
-GRAVITY = 0.05
-DAMPING = 0.30
-MAX_SPEED = 7
+# ── layout physics ───────────────────────────────────────────────────
 TIME_STEP_MS = 16
+REPULSION = 26_000.0
+REPULSION_RANGE2 = 720.0**2  # beyond this, nodes stop pushing each other
+MIN_DIST2 = 110.0  # softening: keeps close pairs from exploding
+CENTER_PULL = 0.013  # keeps orphan nodes from drifting off into the margins
+COLLIDE_PAD = 13.0  # breathing room between discs, in px
+COLLIDE_K = 0.38
+VELOCITY_DECAY = 0.62
+MAX_SPEED = 14.0
+ALPHA_DECAY = 0.021
+ALPHA_MIN = 0.006
+REHEAT_ALPHA = 0.55
+RECENTER_ABOVE = 0.30  # only re-centre the cloud while it's still unfolding
 
-# Zoom
-ZOOM_MIN = 0.08
-ZOOM_MAX = 6.0
-ZOOM_STEP = 1.12
-
-# Node geometry
-_NODE_SIZES: Dict[str, int] = {"section": 50, "page": 40, "tag": 44}
-_CORNER_RATIO = 0.38  # corner radius as fraction of size
-
-# Accent colors — legible on both dark and light backgrounds
-_ACCENTS: Dict[str, QColor] = {
-    "section": QColor("#E0A33A"),
-    "page":    QColor("#4FA3A0"),
-    "tag":     QColor("#B06AB3"),
+# Rest length and stiffness per relation. Hierarchy is short and firm so a
+# section visibly owns its pages; the semantic links are longer and slacker.
+SPRING: Dict[str, tuple[float, float]] = {
+    "hierarchy": (86.0, 0.085),
+    "wikilink": (145.0, 0.055),
+    "tag-link": (130.0, 0.045),
 }
+
+# ── geometry ─────────────────────────────────────────────────────────
+_BASE_RADIUS = {"section": 11.0, "page": 7.0, "tag": 8.0}
+_DEGREE_GAIN = {"section": 2.1, "page": 2.5, "tag": 2.3}
+_MAX_RADIUS = 27.0
+_LABEL_HALF = 58.0  # half-width of the label box, in item units
+_LABEL_MAX_UPSCALE = 1.6
+
+# ── view ─────────────────────────────────────────────────────────────
+ZOOM_MIN = 0.06
+ZOOM_MAX = 4.0
+ZOOM_SMOOTH = 0.30
+LABEL_MIN_SCALE = 0.50  # below this zoom, labels would be unreadable anyway
+DIM_STRENGTH = 0.80  # how far unrelated nodes fade when something is focused
+
+_FONT_FAMILY = "Segoe UI"
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(value, high))
+
+
+# ── theme ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class GraphTheme:
+    dark: bool
+    bg: QColor
+    ink: QColor
+    muted: QColor
+    accent: QColor
+    node: Dict[str, QColor]
+    edge: Dict[str, QColor]
+
+
+def _alpha(color: QColor, alpha: int) -> QColor:
+    out = QColor(color)
+    out.setAlpha(alpha)
+    return out
+
+
+def build_theme(dark: bool, palette: dict) -> GraphTheme:
+    """Map the app palette onto the graph's own warm, blue-free ramp."""
+
+    def p(key: str, fallback: str) -> QColor:
+        return QColor((palette or {}).get(key) or fallback)
+
+    accent = p("checked_border", "#d97757" if dark else "#c96442")
+    ink = p("text", "#e8e5dc" if dark else "#3d3929")
+    muted = p("muted_text", "#b7b5a9" if dark else "#83827d")
+    bg = p("window", "#1f1e1d" if dark else "#ece9df")
+
+    if dark:
+        page = QColor("#bcae95")  # warm sand
+        tag = QColor("#9aa87f")  # soft sage
+    else:
+        page = QColor("#a3927a")
+        tag = QColor("#7f8f63")
+
+    return GraphTheme(
+        dark=dark,
+        bg=bg,
+        ink=ink,
+        muted=muted,
+        accent=accent,
+        node={"section": accent, "page": page, "tag": tag},
+        edge={
+            "hierarchy": _alpha(ink, 46 if dark else 62),
+            "wikilink": _alpha(accent, 120 if dark else 130),
+            "tag-link": _alpha(tag, 105 if dark else 125),
+        },
+    )
+
+
+# ── graph items ──────────────────────────────────────────────────────
 
 
 class GraphNode(QGraphicsItem):
-    """Squircle node with first-letter initial and a name label below."""
+    """A disc with a label underneath, sized by how connected it is.
 
-    def __init__(self, uid: str, text: str, node_type: str):
+    Type is read from shape as much as colour: sections wear a second outer
+    ring, tags are hollow with a pip in the middle, pages are plain discs.
+    """
+
+    def __init__(self, uid: str, title: str, node_type: str, theme: GraphTheme):
         super().__init__()
         self.uid = uid
-        self.text = text
+        self.title = title
         self.node_type = node_type
-
-        self.velocity = QPointF(0, 0)
-        self.force = QPointF(0, 0)
+        self.section_uid: Optional[str] = None  # pages: the section they live in
+        self.first_page_uid: Optional[str] = None  # sections: what to open
+        self.degree = 0
+        self.radius = _BASE_RADIUS.get(node_type, 7.0)
+        self.sim_index = -1
         self.is_dragging = False
+
+        self._theme = theme
         self._hovered = False
-        self._dark = True
+        self._display = title if len(title) <= 22 else title[:21] + "…"
 
-        self._size = _NODE_SIZES.get(node_type, 40)
-        self._corner = self._size * _CORNER_RATIO
-        self._accent = _ACCENTS.get(node_type, QColor("#4FA3A0"))
-        self._label_color = QColor("#c3c0b6")
-
-        self.setFlags(
-            QGraphicsItem.GraphicsItemFlag.ItemIsMovable |
-            QGraphicsItem.GraphicsItemFlag.ItemSendsScenePositionChanges |
-            QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
-        )
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setAcceptHoverEvents(True)
-        self.setToolTip(f"{node_type.capitalize()}: {text}")
+        self.setZValue(1.0)
+        hint = "Double-click to open" if node_type != "tag" else "Double-click to isolate"
+        self.setToolTip(f"{node_type.capitalize()}: {title}\n{hint}")
+
+    # ── geometry ─────────────────────────────────────────────────
+    def set_degree(self, degree: int) -> None:
+        self.prepareGeometryChange()
+        self.degree = degree
+        gain = _DEGREE_GAIN.get(self.node_type, 2.4)
+        base = _BASE_RADIUS.get(self.node_type, 7.0)
+        self.radius = min(_MAX_RADIUS, base + gain * math.sqrt(degree))
 
     def boundingRect(self) -> QRectF:
-        s = self._size
-        return QRectF(-s / 2 - 3, -s / 2 - 3, s + 6, s + 28)
+        r = self.radius
+        half = _LABEL_HALF * _LABEL_MAX_UPSCALE
+        below = r + (6.0 + 16.0) * _LABEL_MAX_UPSCALE
+        return QRectF(-half, -r - 8.0, 2 * half, below + r + 8.0)
 
-    def paint(self, painter: QPainter, option, widget):
-        s = self._size
-        r = self._corner
-        shape_rect = QRectF(-s / 2, -s / 2, s, s)
+    def shape(self) -> QPainterPath:
+        # Hit-testing must follow the disc, not the (very wide) label box —
+        # otherwise nodes steal each other's clicks and the pan-drag.
+        path = QPainterPath()
+        r = self.radius + 2.0
+        path.addEllipse(QPointF(0.0, 0.0), r, r)
+        return path
 
-        # Soft drop shadow
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 40 if self._dark else 20))
-        shadow = QPainterPath()
-        shadow.addRoundedRect(shape_rect.adjusted(2, 3, 2, 3), r, r)
-        painter.drawPath(shadow)
-
-        # Squircle body
-        fill = self._accent.lighter(125) if self._hovered else self._accent
-        border = fill.lighter(145) if self._dark else fill.darker(118)
-        painter.setBrush(QBrush(fill))
-        painter.setPen(QPen(border, 1.5))
-        body = QPainterPath()
-        body.addRoundedRect(shape_rect, r, r)
-        painter.drawPath(body)
-
-        # Initial letter
-        painter.setPen(QColor(255, 255, 255, 220))
-        letter_size = max(self._size // 3, 11)
-        painter.setFont(QFont("Segoe UI", letter_size, QFont.Weight.Bold))
-        initial = self.text[0].upper() if self.text else "?"
-        painter.drawText(shape_rect, Qt.AlignmentFlag.AlignCenter, initial)
-
-        # Name label below the shape
-        display = self.text if len(self.text) <= 14 else self.text[:12] + ".."
-        painter.setPen(self._label_color)
-        painter.setFont(QFont("Segoe UI", 8))
-        label_rect = QRectF(-s / 2 - 10, s / 2 + 3, s + 20, 18)
-        painter.drawText(
-            label_rect,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-            display,
-        )
-
-    def update_theme(self, dark: bool):
-        self._dark = dark
-        self._label_color = QColor("#c3c0b6") if dark else QColor("#5c5a52")
+    def set_theme(self, theme: GraphTheme) -> None:
+        self._theme = theme
         self.update()
 
-    def itemChange(self, change, value):
-        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
-            scene = self.scene()
-            if scene and hasattr(scene, "update_edges"):
-                scene.update_edges(self)
-        return super().itemChange(change, value)
+    # ── painting ─────────────────────────────────────────────────
+    def paint(self, painter: QPainter, option, widget) -> None:
+        scene = self.scene()
+        lit = self._hovered or (
+            isinstance(scene, GraphScene) and scene.is_focus_root(self.uid)
+        )
+        fade = scene.fade_for(self.uid) if isinstance(scene, GraphScene) else 1.0
+        if fade <= 0.02:
+            return
+        painter.save()
+        painter.setOpacity(fade)
 
-    def hoverEnterEvent(self, event):
+        t = self._theme
+        r = self.radius
+        base = t.node.get(self.node_type, t.accent)
+        scale = painter.worldTransform().m11() or 1.0
+
+        if lit:
+            glow = QRadialGradient(QPointF(0.0, 0.0), r * 2.9)
+            glow.setColorAt(0.0, _alpha(base, 90 if t.dark else 70))
+            glow.setColorAt(0.55, _alpha(base, 34 if t.dark else 26))
+            glow.setColorAt(1.0, _alpha(base, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(glow))
+            painter.drawEllipse(QPointF(0.0, 0.0), r * 2.9, r * 2.9)
+
+        body = QRectF(-r, -r, 2 * r, 2 * r)
+        fill = base.lighter(114) if lit else base
+
+        if self.node_type == "tag":
+            painter.setBrush(QBrush(t.bg))
+            painter.setPen(QPen(fill, 2.2))
+            painter.drawEllipse(body)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(fill))
+            painter.drawEllipse(QPointF(0.0, 0.0), r * 0.34, r * 0.34)
+        else:
+            sheen = QLinearGradient(0.0, -r, 0.0, r)
+            sheen.setColorAt(0.0, fill.lighter(122))
+            sheen.setColorAt(1.0, fill.darker(108))
+            painter.setBrush(QBrush(sheen))
+            painter.setPen(
+                QPen(_alpha(fill.lighter(150) if t.dark else fill.darker(122), 150), 1.0)
+            )
+            painter.drawEllipse(body)
+
+        if self.node_type == "section":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(_alpha(fill, 110 if lit else 70), 1.2))
+            painter.drawEllipse(QPointF(0.0, 0.0), r + 3.5, r + 3.5)
+
+        if scale >= LABEL_MIN_SCALE or lit:
+            self._paint_label(painter, scale, lit)
+        painter.restore()
+
+    def _paint_label(self, painter: QPainter, scale: float, lit: bool) -> None:
+        """Labels hold a constant *screen* size, so the graph stays legible at
+        any zoom instead of turning into either ants or billboards."""
+        k = _clamp(1.0 / scale, 0.30, _LABEL_MAX_UPSCALE)
+        painter.save()
+        painter.translate(0.0, self.radius + 5.0)
+        painter.scale(k, k)
+        font = QFont(_FONT_FAMILY)
+        font.setPointSizeF(8.5)
+        if self.node_type == "section":
+            font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(self._theme.ink if lit else self._theme.muted)
+        painter.drawText(
+            QRectF(-_LABEL_HALF, 0.0, 2 * _LABEL_HALF, 16.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            self._display,
+        )
+        painter.restore()
+
+    # ── interaction ──────────────────────────────────────────────
+    def hoverEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self._hovered = True
+        scene = self.scene()
+        if isinstance(scene, GraphScene):
+            scene.hover_node(self)
         self.update()
         super().hoverEnterEvent(event)
 
-    def hoverLeaveEvent(self, event):
+    def hoverLeaveEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self._hovered = False
+        scene = self.scene()
+        if isinstance(scene, GraphScene):
+            scene.hover_node(None)
         self.update()
         super().hoverLeaveEvent(event)
 
-    def mousePressEvent(self, event: QGraphicsSceneMouseEvent):
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self.is_dragging = True
         scene = self.scene()
-        if scene and hasattr(scene, "_reheat"):
-            scene._reheat()
+        if isinstance(scene, GraphScene):
+            scene.begin_drag(self)
+            scene.lock_focus(self.uid)
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent):
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         self.is_dragging = False
-        self.velocity = QPointF(0, 0)
         scene = self.scene()
-        if scene and hasattr(scene, "_reheat"):
-            scene._reheat()
+        if isinstance(scene, GraphScene):
+            scene.end_drag(self)
         super().mouseReleaseEvent(event)
 
-    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent):
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         scene = self.scene()
-        if scene is None:
-            return
-        if self.node_type == "page":
-            section_uid = self.data(0)
-            if section_uid and hasattr(scene, "node_double_clicked"):
-                scene.node_double_clicked.emit(section_uid, self.uid)
-        elif self.node_type == "tag":
-            if hasattr(scene, "tag_double_clicked"):
-                scene.tag_double_clicked.emit(self.text)
+        if isinstance(scene, GraphScene):
+            scene.activate_node(self)
         super().mouseDoubleClickEvent(event)
 
 
-class GraphEdge(QGraphicsLineItem):
-    """Connection between two nodes, theme-aware."""
+@dataclass
+class GraphEdge:
+    src: GraphNode
+    dst: GraphNode
+    kind: str
 
-    def __init__(self, source: GraphNode, target: GraphNode, edge_type: str = "hierarchy"):
+    def active(self) -> bool:
+        return self.src.isVisible() and self.dst.isVisible()
+
+
+class EdgeLayer(QGraphicsItem):
+    """Paints every edge in a handful of strokes instead of one item each."""
+
+    def __init__(self, scene_rect: QRectF):
         super().__init__()
-        self.source = source
-        self.target = target
-        self.edge_type = edge_type
-        self._dark = True
-        self.setZValue(-1)
-        self._apply_pen()
-        self.update_position()
+        self._rect = scene_rect
+        self._theme: Optional[GraphTheme] = None
+        self.edges: List[GraphEdge] = []
+        self.setZValue(-1.0)
 
-    def _apply_pen(self):
-        dark_colors = {
-            "hierarchy": QColor(120, 150, 200, 70),
-            "tag-link":  QColor(168, 85, 247, 90),
-            "wikilink":  QColor(59, 130, 246, 90),
-        }
-        light_colors = {
-            "hierarchy": QColor(80, 100, 140, 110),
-            "tag-link":  QColor(147, 51, 234, 120),
-            "wikilink":  QColor(37, 99, 235, 120),
-        }
-        styles = {
-            "hierarchy": Qt.PenStyle.SolidLine,
-            "tag-link":  Qt.PenStyle.DotLine,
-            "wikilink":  Qt.PenStyle.DashLine,
-        }
-        colors = dark_colors if self._dark else light_colors
-        color = colors.get(self.edge_type, colors["hierarchy"])
-        style = styles.get(self.edge_type, Qt.PenStyle.SolidLine)
-        self.setPen(QPen(color, 1.5, style))
+    def set_theme(self, theme: GraphTheme) -> None:
+        self._theme = theme
+        self.update()
 
-    def update_theme(self, dark: bool):
-        self._dark = dark
-        self._apply_pen()
+    def boundingRect(self) -> QRectF:
+        return self._rect
 
-    def update_position(self):
-        self.setLine(QLineF(self.source.scenePos(), self.target.scenePos()))
+    def paint(self, painter: QPainter, option, widget) -> None:
+        theme = self._theme
+        if theme is None or not self.edges:
+            return
+        scene = self.scene()
+        root = scene.focus_root() if isinstance(scene, GraphScene) else None
+        dim = scene.dim_amount() if isinstance(scene, GraphScene) else 0.0
+        scale = painter.worldTransform().m11() or 1.0
+
+        # Two buckets per relation: the edges that actually touch the focused
+        # node, and everything else faded behind them.
+        near: Dict[str, QPainterPath] = {}
+        far: Dict[str, QPainterPath] = {}
+        for edge in self.edges:
+            if not edge.active():
+                continue
+            segment = self._segment(edge)
+            if segment is None:
+                continue
+            hot = root is None or root in (edge.src.uid, edge.dst.uid)
+            bucket = near if hot else far
+            path = bucket.get(edge.kind)
+            if path is None:
+                path = QPainterPath()
+                bucket[edge.kind] = path
+            path.moveTo(segment[0])
+            path.lineTo(segment[1])
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        width = _clamp(1.4 / max(scale, 0.35), 0.9, 3.2)
+        for kind, path in far.items():
+            painter.setPen(self._pen(theme, kind, width, 1.0 - dim * DIM_STRENGTH))
+            painter.drawPath(path)
+        for kind, path in near.items():
+            boost = 1.0 + 0.6 * dim
+            painter.setPen(self._pen(theme, kind, width * (1.0 + 0.25 * dim), boost))
+            painter.drawPath(path)
+
+    def _pen(self, theme: GraphTheme, kind: str, width: float, gain: float) -> QPen:
+        color = QColor(theme.edge.get(kind, theme.edge["hierarchy"]))
+        color.setAlpha(int(_clamp(color.alpha() * gain, 0, 255)))
+        pen = QPen(color, width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        if kind == "tag-link":
+            pen.setStyle(Qt.PenStyle.DotLine)
+        elif kind == "wikilink":
+            pen.setStyle(Qt.PenStyle.SolidLine)
+        return pen
+
+    @staticmethod
+    def _segment(edge: GraphEdge) -> Optional[tuple[QPointF, QPointF]]:
+        """Trim the line back to each disc's rim so nodes sit *on* their edges
+        rather than being underlined by them."""
+        a, b = edge.src.pos(), edge.dst.pos()
+        dx, dy = b.x() - a.x(), b.y() - a.y()
+        dist = math.hypot(dx, dy)
+        trim_a = edge.src.radius + 1.5
+        trim_b = edge.dst.radius + 1.5
+        if dist <= trim_a + trim_b + 2.0:
+            return None
+        ux, uy = dx / dist, dy / dist
+        return (
+            QPointF(a.x() + ux * trim_a, a.y() + uy * trim_a),
+            QPointF(b.x() - ux * trim_b, b.y() - uy * trim_b),
+        )
+
+
+# ── scene ────────────────────────────────────────────────────────────
 
 
 class GraphScene(QGraphicsScene):
-    node_double_clicked = pyqtSignal(str, str)
-    tag_double_clicked = pyqtSignal(str)
+    node_activated = pyqtSignal(str, str)  # section uid, page uid
+    stepped = pyqtSignal()
+    settled = pyqtSignal()
+
+    EXTENT = 9000.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setSceneRect(-self.EXTENT, -self.EXTENT, 2 * self.EXTENT, 2 * self.EXTENT)
+
         self.nodes: List[GraphNode] = []
-        self.edges: List[GraphEdge] = []
-        self._dark = True
-        self._bg = QColor("#1f1e1d")
-        self._physics_enabled = True
+        self.edges: List[GraphEdge] = []  # the currently *shown* subset
+        self._all_edges: List[GraphEdge] = []
+        self.neighbours: Dict[str, Set[str]] = {}
 
-        self.timer = QTimer()
-        self.timer.timeout.connect(self.step_physics)
-        self.timer.start(TIME_STEP_MS)
+        self._theme = build_theme(True, {})
+        self._edge_layer = EdgeLayer(self.sceneRect())
+        self._edge_layer.set_theme(self._theme)
+        self.addItem(self._edge_layer)
 
-        self.setSceneRect(-2000, -2000, 4000, 4000)
+        self._enabled = True
+        self._alpha = 0.0
+        self._dragging: Set[GraphNode] = set()
 
-    def drawBackground(self, painter: QPainter, rect: QRectF):
-        painter.fillRect(rect, self._bg)
+        self._sim: List[GraphNode] = []
+        self._pos = np.zeros((0, 2))
+        self._vel = np.zeros((0, 2))
+        self._rad = np.zeros(0)
+        self._ei = np.zeros(0, dtype=int)
+        self._ej = np.zeros(0, dtype=int)
+        self._elen = np.zeros(0)
+        self._ek = np.zeros(0)
+        self._bias_i = np.zeros(0)
+        self._bias_j = np.zeros(0)
 
-        base = 255 if self._dark else 0
-        alpha = 10 if self._dark else 18
-        painter.setPen(QPen(QColor(base, base, base, alpha), 1))
+        self._focus_root: Optional[str] = None
+        self._paint_root: Optional[str] = None
+        self._focus: Optional[Set[str]] = None
+        self._locked = False
+        self._dim = 0.0
+        self._dim_anim = QVariantAnimation(self)
+        self._dim_anim.setDuration(160)
+        self._dim_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._dim_anim.valueChanged.connect(self._on_dim_frame)
+        self._dim_anim.finished.connect(self._on_dim_done)
 
-        left = int(rect.left()) - (int(rect.left()) % 100)
-        top = int(rect.top()) - (int(rect.top()) % 100)
-        for x in range(left, int(rect.right()), 100):
-            painter.drawLine(x, int(rect.top()), x, int(rect.bottom()))
-        for y in range(top, int(rect.bottom()), 100):
-            painter.drawLine(int(rect.left()), y, int(rect.right()), y)
+        self._timer = QTimer(self)
+        self._timer.setInterval(TIME_STEP_MS)
+        self._timer.timeout.connect(self.step)
 
-    def update_theme(self, dark: bool, bg: QColor):
-        self._dark = dark
-        self._bg = bg
+    # ── theme ────────────────────────────────────────────────────
+    def theme(self) -> GraphTheme:
+        return self._theme
+
+    def apply_theme(self, theme: GraphTheme) -> None:
+        self._theme = theme
+        self._edge_layer.set_theme(theme)
         for node in self.nodes:
-            node.update_theme(dark)
-        for edge in self.edges:
-            edge.update_theme(dark)
+            node.set_theme(theme)
         self.update()
 
-    def add_node(self, node: GraphNode):
+    # ── background ───────────────────────────────────────────────
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
+        t = self._theme
+        # Flat fill only: a radial bloom here bands into visible rings once the
+        # view zooms out far enough to show the whole gradient at 8 bits.
+        painter.fillRect(rect, t.bg)
+
+        scale = painter.worldTransform().m11() or 1.0
+        spacing = 46.0
+        while spacing * scale < 24.0:
+            spacing *= 2.0
+        fade = _clamp((spacing * scale - 24.0) / 18.0, 0.35, 1.0)
+        painter.setPen(
+            QPen(_alpha(t.ink, int((16 if t.dark else 26) * fade)), 1.6 / scale)
+        )
+
+        left = math.floor(rect.left() / spacing) * spacing
+        top = math.floor(rect.top() / spacing) * spacing
+        points: List[QPointF] = []
+        y = top
+        while y < rect.bottom() and len(points) < 20_000:
+            x = left
+            while x < rect.right() and len(points) < 20_000:
+                points.append(QPointF(x, y))
+                x += spacing
+            y += spacing
+        if points:
+            painter.drawPoints(QPolygonF(points))
+
+    # ── graph contents ───────────────────────────────────────────
+    def clear_graph(self) -> None:
+        for node in self.nodes:
+            self.removeItem(node)
+        self.nodes.clear()
+        self.edges = []
+        self._all_edges = []
+        self.neighbours.clear()
+        self._edge_layer.edges = self.edges
+        self._dragging.clear()
+        self._focus = None
+        self._focus_root = None
+        self._paint_root = None
+        self._locked = False
+        self._dim = 0.0
+        self._alpha = 0.0
+        self._rebuild_sim()
+        self.update()
+
+    def add_node(self, node: GraphNode) -> None:
         self.addItem(node)
         self.nodes.append(node)
+        self.neighbours.setdefault(node.uid, set())
 
-    def add_edge(self, edge: GraphEdge):
-        self.addItem(edge)
-        self.edges.append(edge)
+    def add_edge(self, src: GraphNode, dst: GraphNode, kind: str) -> None:
+        self.edges.append(GraphEdge(src, dst, kind))
+        self.neighbours.setdefault(src.uid, set()).add(dst.uid)
+        self.neighbours.setdefault(dst.uid, set()).add(src.uid)
+        self._edge_layer.edges = self.edges
 
-    def update_edges(self, node: GraphNode):
+    def finalize(self) -> None:
+        """Recompute degrees and hand the layout to the simulation."""
+        degree: Dict[str, int] = {uid: 0 for uid in self.neighbours}
         for edge in self.edges:
-            if edge.source is node or edge.target is node:
-                edge.update_position()
+            degree[edge.src.uid] = degree.get(edge.src.uid, 0) + 1
+            degree[edge.dst.uid] = degree.get(edge.dst.uid, 0) + 1
+        for node in self.nodes:
+            node.set_degree(degree.get(node.uid, 0))
+        self._rebuild_sim()
+        self.reheat(1.0)
 
-    def _reheat(self):
-        if self._physics_enabled and not self.timer.isActive():
-            self.timer.start(TIME_STEP_MS)
+    def content_rect(self) -> QRectF:
+        visible = [n for n in self.nodes if n.isVisible()]
+        if not visible:
+            return QRectF()
+        xs = [n.pos().x() for n in visible]
+        ys = [n.pos().y() for n in visible]
+        pad = 46.0
+        rect = QRectF(
+            min(xs) - pad, min(ys) - pad,
+            max(1.0, max(xs) - min(xs)) + 2 * pad,
+            max(1.0, max(ys) - min(ys)) + 2 * pad,
+        )
+        if rect.width() < 420.0 or rect.height() < 320.0:
+            centre = rect.center()
+            rect = QRectF(0, 0, max(rect.width(), 420.0), max(rect.height(), 320.0))
+            rect.moveCenter(centre)
+        return rect
 
-    def step_physics(self):
-        moving = [n for n in self.nodes if not n.is_dragging]
+    # ── focus / dimming ──────────────────────────────────────────
+    def focus_set(self) -> Optional[Set[str]]:
+        return self._focus
 
-        # Repulsion between all node pairs
-        for node in moving:
-            fx = fy = 0.0
-            pos = node.scenePos()
-            for other in self.nodes:
-                if other is node:
-                    continue
-                delta = pos - other.scenePos()
-                dist = math.sqrt(delta.x() ** 2 + delta.y() ** 2) or 1.0
-                mag = REPULSION_CONSTANT / dist
-                fx += (delta.x() / dist) * mag
-                fy += (delta.y() / dist) * mag
-            # Gravity toward center
-            fx -= pos.x() * GRAVITY
-            fy -= pos.y() * GRAVITY
-            node.force = QPointF(fx, fy)
+    def focus_root(self) -> Optional[str]:
+        return self._paint_root
 
-        # Spring forces along edges
+    def dim_amount(self) -> float:
+        return self._dim
+
+    def is_focus_root(self, uid: str) -> bool:
+        return self._paint_root == uid and self._dim > 0.05
+
+    def fade_for(self, uid: str) -> float:
+        if self._focus is None or self._dim <= 0.0 or uid in self._focus:
+            return 1.0
+        return 1.0 - DIM_STRENGTH * self._dim
+
+    def hover_node(self, node: Optional[GraphNode]) -> None:
+        # While the cloud is still unfolding, nodes slide out from under the
+        # cursor constantly — hover focus would strobe.
+        if self._locked or self._alpha > 0.20:
+            return
+        self._set_focus(node.uid if node is not None else None)
+
+    def lock_focus(self, uid: str) -> None:
+        self._locked = True
+        self._set_focus(uid)
+
+    def clear_focus(self) -> None:
+        self._locked = False
+        self._set_focus(None)
+
+    def _set_focus(self, uid: Optional[str]) -> None:
+        if uid == self._focus_root:
+            return
+        self._focus_root = uid
+        self._dim_anim.stop()
+        self._dim_anim.setStartValue(self._dim)
+        if uid is None:
+            # ``_paint_root`` outlives the intent: the highlight has to stay
+            # coherent all the way through the fade-out.
+            self._dim_anim.setEndValue(0.0)
+        else:
+            self._focus = {uid} | self.neighbours.get(uid, set())
+            self._paint_root = uid
+            self._dim_anim.setEndValue(1.0)
+        self._dim_anim.start()
+
+    def _on_dim_frame(self, value) -> None:
+        self._dim = float(value)
+        self.update()
+
+    def _on_dim_done(self) -> None:
+        if self._focus_root is None:
+            self._focus = None
+            self._paint_root = None
+            self.update()
+
+    def activate_node(self, node: GraphNode) -> None:
+        if node.node_type == "page" and node.section_uid:
+            self.node_activated.emit(node.section_uid, node.uid)
+        elif node.node_type == "section" and node.first_page_uid:
+            # Sections have no canvas of their own — open their first page.
+            self.node_activated.emit(node.uid, node.first_page_uid)
+        else:
+            self.lock_focus(node.uid)
+
+    def is_background(self, item) -> bool:
+        """True for clicks that landed on empty canvas (or the edge layer)."""
+        return item is None or item is self._edge_layer
+
+    def alpha(self) -> float:
+        return self._alpha
+
+    # ── simulation ───────────────────────────────────────────────
+    def set_physics_enabled(self, enabled: bool) -> None:
+        self._enabled = enabled
+        if enabled:
+            # Nodes may have been dragged around while frozen; re-read them or
+            # the first tick teleports everything back.
+            self._rebuild_sim()
+            self.reheat()
+        else:
+            self._timer.stop()
+
+    def physics_enabled(self) -> bool:
+        return self._enabled
+
+    def reheat(self, alpha: float = REHEAT_ALPHA) -> None:
+        if not self._enabled or not self._sim:
+            return
+        self._alpha = max(self._alpha, alpha)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def idle(self) -> None:
+        self._timer.stop()
+
+    def begin_drag(self, node: GraphNode) -> None:
+        self._dragging.add(node)
+        self.reheat(0.4)
+
+    def end_drag(self, node: GraphNode) -> None:
+        self._dragging.discard(node)
+        self.reheat(0.35)
+
+    def _rebuild_sim(self) -> None:
+        """Snapshot the visible sub-graph into flat arrays."""
+        sim = [n for n in self.nodes if n.isVisible()]
+        self._sim = sim
+        count = len(sim)
+        for index, node in enumerate(sim):
+            node.sim_index = index
+        for node in self.nodes:
+            if not node.isVisible():
+                node.sim_index = -1
+
+        self._pos = np.array(
+            [[n.pos().x(), n.pos().y()] for n in sim], dtype=float
+        ).reshape(count, 2)
+        self._vel = np.zeros((count, 2))
+        self._rad = np.array([n.radius for n in sim], dtype=float)
+
+        ei: List[int] = []
+        ej: List[int] = []
+        elen: List[float] = []
+        ek: List[float] = []
+        bias_i: List[float] = []
+        bias_j: List[float] = []
         for edge in self.edges:
-            if not edge.isVisible():
+            if not edge.active():
                 continue
-            s, t = edge.source, edge.target
-            delta = t.scenePos() - s.scenePos()
-            dist = math.sqrt(delta.x() ** 2 + delta.y() ** 2)
-            if dist == 0:
+            i, j = edge.src.sim_index, edge.dst.sim_index
+            if i < 0 or j < 0 or i == j:
                 continue
-            disp = (dist - SPRING_LENGTH) * ATTRACTION_CONSTANT
-            fx = (delta.x() / dist) * disp
-            fy = (delta.y() / dist) * disp
-            if not s.is_dragging:
-                s.force += QPointF(fx, fy)
-            if not t.is_dragging:
-                t.force -= QPointF(fx, fy)
+            length, stiffness = SPRING.get(edge.kind, SPRING["hierarchy"])
+            di = max(1, edge.src.degree)
+            dj = max(1, edge.dst.degree)
+            ei.append(i)
+            ej.append(j)
+            elen.append(length)
+            ek.append(stiffness)
+            # The better-connected end is the heavier one and yields less.
+            bias_i.append(dj / (di + dj))
+            bias_j.append(di / (di + dj))
 
-        # Integrate velocities and positions
-        all_still = True
-        for node in moving:
-            node.velocity = (node.velocity + node.force) * DAMPING
-            speed = math.sqrt(node.velocity.x() ** 2 + node.velocity.y() ** 2)
-            if speed > MAX_SPEED:
-                node.velocity *= MAX_SPEED / speed
-                all_still = False
-            elif speed < 0.05:
-                node.velocity = QPointF(0, 0)
-            else:
-                all_still = False
-            node.setPos(node.scenePos() + node.velocity)
-            self.update_edges(node)
+        self._ei = np.array(ei, dtype=int)
+        self._ej = np.array(ej, dtype=int)
+        self._elen = np.array(elen, dtype=float)
+        self._ek = np.array(ek, dtype=float)
+        self._bias_i = np.array(bias_i, dtype=float)
+        self._bias_j = np.array(bias_j, dtype=float)
 
-        if all_still and self._physics_enabled:
-            self.timer.stop()
+    def step(self) -> None:
+        count = len(self._sim)
+        if count == 0:
+            self._timer.stop()
+            return
+
+        pos, vel, rad = self._pos, self._vel, self._rad
+        pinned = [n.sim_index for n in self._dragging if n.sim_index >= 0]
+        for index in pinned:
+            point = self._sim[index].pos()
+            pos[index, 0] = point.x()
+            pos[index, 1] = point.y()
+        if pinned:
+            # A drag can outlast the cooling schedule; keep the rest responsive
+            # for as long as the user is holding a node.
+            self._alpha = max(self._alpha, 0.30)
+
+        force = np.zeros_like(pos)
+        self._pair_forces(pos, rad, force)
+        self._spring_forces(pos, force)
+        force -= pos * CENTER_PULL
+
+        if pinned:
+            idx = np.array(pinned, dtype=int)
+            force[idx] = 0.0
+            vel[idx] = 0.0
+
+        vel += force * self._alpha
+        vel *= VELOCITY_DECAY
+        speed = np.hypot(vel[:, 0], vel[:, 1])
+        hot = speed > MAX_SPEED
+        if hot.any():
+            vel[hot] *= (MAX_SPEED / speed[hot])[:, None]
+        pos += vel
+
+        if self._alpha > RECENTER_ABOVE and not pinned:
+            pos -= pos.mean(axis=0)
+
+        for index, node in enumerate(self._sim):
+            node.setPos(float(pos[index, 0]), float(pos[index, 1]))
+        self._edge_layer.update()
+
+        self._alpha *= 1.0 - ALPHA_DECAY
+        self.stepped.emit()
+        if self._alpha < ALPHA_MIN and not pinned:
+            self._alpha = 0.0
+            self._vel[:] = 0.0
+            self._timer.stop()
+            self.settled.emit()
+
+    def _pair_forces(self, pos, rad, force) -> None:
+        """Repulsion and collision separation in one blocked pass.
+
+        Blocking keeps the (n, n, 2) intermediates bounded for big notebooks
+        while still letting numpy do the work.
+        """
+        count = len(pos)
+        block = 96
+        for start in range(0, count, block):
+            stop = min(start + block, count)
+            delta = pos[start:stop, None, :] - pos[None, :, :]
+            d2 = delta[:, :, 0] ** 2 + delta[:, :, 1] ** 2
+            np.fill_diagonal(d2[:, start:stop], np.inf)
+            dist = np.sqrt(d2)
+            unit = delta / np.maximum(dist, 1e-6)[:, :, None]
+
+            magnitude = np.where(
+                d2 < REPULSION_RANGE2, REPULSION / np.maximum(d2, MIN_DIST2), 0.0
+            )
+            overlap = (rad[start:stop, None] + rad[None, :] + COLLIDE_PAD) - dist
+            magnitude += np.where(overlap > 0.0, overlap * COLLIDE_K, 0.0)
+            force[start:stop] += np.einsum("ijk,ij->ik", unit, magnitude)
+
+    def _spring_forces(self, pos, force) -> None:
+        if self._ei.size == 0:
+            return
+        delta = pos[self._ej] - pos[self._ei]
+        dist = np.maximum(np.hypot(delta[:, 0], delta[:, 1]), 1e-6)
+        pull = ((dist - self._elen) * self._ek / dist)[:, None] * delta
+        np.add.at(force, self._ei, pull * self._bias_i[:, None])
+        np.add.at(force, self._ej, -pull * self._bias_j[:, None])
+
+    # ── visibility filters ───────────────────────────────────────
+    def set_visibility(self, sections: bool, tags: bool, links: bool) -> None:
+        for node in self.nodes:
+            if node.node_type == "section":
+                node.setVisible(sections)
+            elif node.node_type == "tag":
+                node.setVisible(tags)
+        keep = {"hierarchy"} if sections else set()
+        if tags:
+            keep.add("tag-link")
+        if links:
+            keep.add("wikilink")
+        self.edges = [e for e in self._all_edges if e.kind in keep]
+        self._edge_layer.edges = self.edges
+        self._rebuild_sim()
+        self.reheat(0.45)
+        self.update()
+
+    def snapshot_edges(self) -> None:
+        """Remember the full edge set so filters can be toggled back on."""
+        self._all_edges = list(self.edges)
 
 
-class ZoomableGraphicsView(QGraphicsView):
-    def __init__(self, scene, parent=None):
+# ── view ─────────────────────────────────────────────────────────────
+
+
+class GraphView(QGraphicsView):
+    """Eased, cursor-anchored zoom over a hand-drag pan."""
+
+    user_moved = pyqtSignal()
+
+    def __init__(self, scene: GraphScene, parent=None):
         super().__init__(scene, parent)
-        self._zoom_factor = 1.0
-        self.grabGesture(Qt.GestureType.PinchGesture)
+        self.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+        )
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.Shape.NoFrame)
 
-    def zoom_to(self, factor: float):
-        factor = max(ZOOM_MIN, min(factor, ZOOM_MAX))
-        self.scale(factor / self._zoom_factor, factor / self._zoom_factor)
-        self._zoom_factor = factor
+        self.reserved_bottom = 0  # px of viewport the floating controls cover
+        self._zoom = 1.0
+        self._target = 1.0
+        self._anchor = QPointF()
+        self._ease = QTimer(self)
+        self._ease.setInterval(12)
+        self._ease.timeout.connect(self._ease_step)
 
-    def wheelEvent(self, event):
+    # ── zoom ─────────────────────────────────────────────────────
+    def zoom(self) -> float:
+        return self._zoom
+
+    def zoom_by(self, factor: float, anchor: Optional[QPointF] = None) -> None:
+        self._anchor = anchor if anchor is not None else QPointF(
+            self.viewport().rect().center()
+        )
+        self._target = _clamp(self._target * factor, ZOOM_MIN, ZOOM_MAX)
+        if not self._ease.isActive():
+            self._ease.start()
+
+    def _ease_step(self) -> None:
+        value = self._zoom + (self._target - self._zoom) * ZOOM_SMOOTH
+        if abs(self._target - value) < 1e-4:
+            value = self._target
+            self._ease.stop()
+        self._apply_zoom(value, self._anchor)
+
+    def _apply_zoom(self, zoom: float, anchor: QPointF) -> None:
+        zoom = _clamp(zoom, ZOOM_MIN, ZOOM_MAX)
+        if abs(zoom - self._zoom) < 1e-6:
+            return
+        before = self.mapToScene(anchor.toPoint())
+        self._zoom = zoom
+        self.setTransform(QTransform().scale(zoom, zoom))
+        # Keep the scene point that was under the cursor exactly there.
+        centre_offset = QPointF(self.viewport().rect().center()) - anchor
+        self.centerOn(before + centre_offset / zoom)
+
+    def fit(self) -> None:
+        scene = self.scene()
+        if not isinstance(scene, GraphScene):
+            return
+        rect = scene.content_rect()
+        if rect.isNull() or rect.isEmpty():
+            return
+        margin = max(50.0, 0.07 * max(rect.width(), rect.height()))
+        rect = rect.adjusted(-margin, -margin, margin, margin)
+
+        # Grow the framed rect downward by exactly the strip the controls
+        # cover, so fitting never parks a node behind the island.
+        height = self.viewport().height()
+        reserved = min(self.reserved_bottom, height * 0.3)
+        if reserved > 0 and height > reserved:
+            rect = rect.adjusted(0, 0, 0, rect.height() * reserved / (height - reserved))
+
+        self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        zoom = _clamp(self.transform().m11(), ZOOM_MIN, ZOOM_MAX)
+        self._zoom = self._target = zoom
+        self._ease.stop()
+        self.setTransform(QTransform().scale(zoom, zoom))
+        self.centerOn(rect.center())
+
+    # ── input ────────────────────────────────────────────────────
+    def wheelEvent(self, event) -> None:  # noqa: N802 (Qt override)
         delta = event.angleDelta().y()
-        factor = ZOOM_STEP if delta > 0 else 1 / ZOOM_STEP
-        self.zoom_to(self._zoom_factor * factor)
+        if delta == 0:
+            delta = event.pixelDelta().y() * 2
+        if delta == 0:
+            event.ignore()
+            return
+        self.user_moved.emit()
+        self.zoom_by(1.0015**delta, event.position())
         event.accept()
 
-    def event(self, event: QEvent | None) -> bool:
-        if event is None:
-            return False
-        try:
-            if event.type() == QEvent.Type.Gesture:
-                getter = getattr(event, "gesture", None)
-                gesture = getter(Qt.GestureType.PinchGesture) if callable(getter) else None
-                if gesture is not None:
-                    sf_getter = getattr(gesture, "scaleFactor", None)
-                    if callable(sf_getter):
-                        sf = sf_getter()
-                        if isinstance(sf, int | float):
-                            self._apply_zoom(float(sf))
-                            event.accept()
-                            return True
-        except RecursionError:
-            pass
+    def event(self, event) -> bool:
         if isinstance(event, QNativeGestureEvent):
             if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
-                self._apply_zoom(1.0 + event.value())
+                self.user_moved.emit()
+                self.zoom_by(1.0 + event.value(), event.position())
                 event.accept()
                 return True
         return super().event(event)
 
-    def _apply_zoom(self, factor: float):
-        if factor > 0:
-            self.zoom_to(self._zoom_factor * factor)
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        scene = self.scene()
+        if (
+            isinstance(scene, GraphScene)
+            and event.button() == Qt.MouseButton.LeftButton
+            and scene.is_background(self.itemAt(event.position().toPoint()))
+        ):
+            scene.clear_focus()
+            self.user_moved.emit()
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        scene = self.scene()
+        if isinstance(scene, GraphScene) and scene.is_background(
+            self.itemAt(event.position().toPoint())
+        ):
+            self.fit()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        # Bare keys only — Ctrl+F belongs to notebook search, not to "fit".
+        if event.modifiers() != Qt.KeyboardModifier.NoModifier:
+            super().keyPressEvent(event)
+            return
+        key = event.key()
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.user_moved.emit()
+            self.zoom_by(1.25)
+        elif key == Qt.Key.Key_Minus:
+            self.user_moved.emit()
+            self.zoom_by(1 / 1.25)
+        elif key in (Qt.Key.Key_0, Qt.Key.Key_F):
+            self.fit()
+        elif key == Qt.Key.Key_Escape:
+            scene = self.scene()
+            if isinstance(scene, GraphScene):
+                scene.clear_focus()
+        else:
+            super().keyPressEvent(event)
+
+
+# ── floating controls ────────────────────────────────────────────────
+
+
+class _GraphControls(QWidget):
+    """The glass island of chips that floats over the bottom of the graph."""
+
+    PAD = 12
+    RADIUS = 17.0
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("graphControls")
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self._tint = QColor(38, 38, 36, 214)
+        self._dark = True
+        self._dots: Dict[QPushButton, str] = {}
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(self.PAD + 9, self.PAD + 6, self.PAD + 9, self.PAD + 6)
+        row.setSpacing(4)
+
+        self.btn_sections = self._chip("Sections", checkable=True, dot="section")
+        self.btn_sections.setChecked(True)
+        self.btn_tags = self._chip("Tags", checkable=True, dot="tag")
+        self.btn_tags.setChecked(True)
+        self.btn_links = self._chip("Links", checkable=True, dot="wikilink")
+        self.btn_links.setChecked(True)
+        for button in (self.btn_sections, self.btn_tags, self.btn_links):
+            row.addWidget(button)
+
+        row.addWidget(self._separator())
+
+        self.btn_freeze = self._chip("Freeze", checkable=True)
+        self.btn_freeze.setToolTip("Pause the layout simulation")
+        self.btn_fit = self._chip("Fit")
+        self.btn_fit.setToolTip("Frame the whole graph  (F)")
+        self.btn_refresh = self._chip("Refresh")
+        self.btn_refresh.setToolTip("Rebuild from the notebook")
+        for button in (self.btn_freeze, self.btn_fit, self.btn_refresh):
+            row.addWidget(button)
+
+    def _chip(
+        self, text: str, *, checkable: bool = False, dot: str | None = None
+    ) -> QPushButton:
+        button = QPushButton(text, self)
+        button.setCheckable(checkable)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFlat(True)
+        if dot is not None:
+            button.setIconSize(QSize(9, 9))
+            self._dots[button] = dot
+        return button
+
+    def _separator(self) -> QWidget:
+        line = QFrame(self)
+        line.setObjectName("graphSep")
+        line.setFixedSize(1, 17)
+        return line
+
+    def card_rect(self) -> QRect:
+        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+
+    def set_theme(self, theme: GraphTheme, palette: dict) -> None:
+        self._dark = theme.dark
+        tint = QColor((palette or {}).get("settings_bg") or ("#262624" if theme.dark else "#faf9f5"))
+        tint.setAlpha(214 if theme.dark else 206)
+        self._tint = tint
+
+        text = (palette or {}).get("text") or ("#e8e5dc" if theme.dark else "#3d3929")
+        checked_text = (palette or {}).get("chip_checked_text") or (
+            "#f0b79c" if theme.dark else "#9a4a2c"
+        )
+        hover = (palette or {}).get("tool_hover") or (
+            "rgba(232, 229, 220, 0.10)" if theme.dark else "rgba(61, 57, 41, 0.07)"
+        )
+        checked = _alpha(QColor((palette or {}).get("checked") or ("#3a302b" if theme.dark else "#f5ddd0")), 165)
+        border = _alpha(theme.accent, 150)
+        sep = _alpha(QColor(text), 55)
+
+        self.setStyleSheet(f"""
+            QWidget#graphControls {{ background: transparent; }}
+            QPushButton {{
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 11px;
+                color: {text};
+                padding: 5px 11px;
+                font-family: '{_FONT_FAMILY}', sans-serif;
+                font-size: 12px;
+            }}
+            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:checked {{
+                background: rgba({checked.red()}, {checked.green()}, {checked.blue()}, {checked.alpha()});
+                border-color: rgba({border.red()}, {border.green()}, {border.blue()}, {border.alpha()});
+                color: {checked_text};
+                font-weight: 600;
+            }}
+            QFrame#graphSep {{
+                background: rgba({sep.red()}, {sep.green()}, {sep.blue()}, {sep.alpha()});
+                border: none;
+            }}
+        """)
+
+        for button, key in self._dots.items():
+            color = theme.node.get(key) or theme.edge.get(key) or theme.accent
+            button.setIcon(_dot_icon(QColor(color)))
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_island(painter, card, self._tint, self._dark, self.RADIUS)
+        painter.end()
+
+
+def _dot_icon(color: QColor) -> QIcon:
+    pixmap = QPixmap(18, 18)
+    pixmap.setDevicePixelRatio(2.0)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(_alpha(color, 255)))
+    painter.drawEllipse(QPointF(4.5, 4.5), 4.0, 4.0)
+    painter.end()
+    return QIcon(pixmap)
+
+
+# ── window ───────────────────────────────────────────────────────────
 
 
 class GraphWindow(QWidget):
@@ -372,256 +1123,196 @@ class GraphWindow(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Notebook Graph View")
+        self.setObjectName("graphRoot")
+        self.setWindowTitle("Notebook Graph")
         self.resize(900, 700)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
         self._dark = True
         self._palette: dict = {}
+        self._theme = build_theme(True, {})
+        self._notebook: Optional[Notebook] = None
+        self._auto_fit = True
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        # Header row
-        header = QWidget()
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(0, 0, 0, 0)
+        self.scene = GraphScene(self)
+        self.scene.node_activated.connect(self.request_navigation)
+        self.scene.stepped.connect(self._on_step)
+        self.scene.settled.connect(self._on_settled)
 
-        self.lbl_title = QLabel("Graph View")
-        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 600;")
-        header_layout.addWidget(self.lbl_title)
-        header_layout.addStretch()
+        self.view = GraphView(self.scene, self)
+        self.view.user_moved.connect(self._on_user_moved)
+        layout.addWidget(self.view, 1)
 
-        self.chk_hierarchy = QCheckBox("Hierarchy")
-        self.chk_hierarchy.setChecked(True)
-        self.chk_hierarchy.setToolTip("Show sections and page-to-section connections")
-        self.chk_hierarchy.stateChanged.connect(self.toggle_hierarchy)
-        header_layout.addWidget(self.chk_hierarchy)
-
-        self.chk_physics = QCheckBox("Stable Layout")
-        self.chk_physics.setChecked(True)
-        self.chk_physics.setToolTip("Enable/Disable physics simulation")
-        self.chk_physics.stateChanged.connect(self.toggle_physics)
-        header_layout.addWidget(self.chk_physics)
-
-        self.btn_recenter = QPushButton("Recenter")
-        self.btn_recenter.setFixedWidth(80)
-        self.btn_recenter.clicked.connect(self.recenter_graph)
-        header_layout.addWidget(self.btn_recenter)
-
-        self.btn_refresh = QPushButton("Refresh")
-        self.btn_refresh.setFixedWidth(80)
-        self.btn_refresh.clicked.connect(self.refresh_graph)
-        header_layout.addWidget(self.btn_refresh)
-
-        layout.addWidget(header)
-
-        self.lbl_help = QLabel(
-            "Scroll to zoom  •  Click+drag to pan  •  Drag nodes to rearrange  •  "
-            "Double-click page to open\n"
-            "[[Link]] connects pages  •  #tag creates tag nodes"
+        self._empty = QLabel(
+            "Nothing to map yet.\nAdd a page — then [[links]] and #tags to wire it up.",
+            self,
         )
-        self.lbl_help.setStyleSheet("font-size: 11px; margin-bottom: 4px;")
-        layout.addWidget(self.lbl_help)
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._empty.hide()
 
-        self.view_container = QWidget()
-        container_layout = QVBoxLayout(self.view_container)
-        container_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.scene = GraphScene()
-        self.scene.node_double_clicked.connect(self.request_navigation)
-        self.scene.tag_double_clicked.connect(
-            lambda tag: self.request_navigation.emit("tag", tag)
+        self.controls = _GraphControls(self)
+        self.controls.btn_sections.toggled.connect(self._on_filters_changed)
+        self.controls.btn_tags.toggled.connect(self._on_filters_changed)
+        self.controls.btn_links.toggled.connect(self._on_filters_changed)
+        self.controls.btn_freeze.toggled.connect(
+            lambda frozen: self.scene.set_physics_enabled(not frozen)
         )
+        self.controls.btn_fit.clicked.connect(self.view.fit)
+        self.controls.btn_refresh.clicked.connect(self.refresh_graph)
 
-        self.view = ZoomableGraphicsView(self.scene)
-        self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.view.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
-        self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        container_layout.addWidget(self.view)
-        layout.addWidget(self.view_container, stretch=1)
+        self.set_theme(True, {})
 
-        self.node_map: Dict[str, GraphNode] = {}
-        self.section_nodes: List[GraphNode] = []
-        self.hierarchy_edges: List[GraphEdge] = []
-        self._notebook: Optional[Notebook] = None
-
-        self._apply_stylesheet()
-
-    # ── Theme ──────────────────────────────────────────────────────────
-
-    def set_theme(self, dark: bool, palette: dict):
+    # ── theme ────────────────────────────────────────────────────
+    def set_theme(self, dark: bool, palette: dict) -> None:
         self._dark = dark
-        self._palette = palette
-        bg = QColor(palette.get("window", "#1f1e1d" if dark else "#ece9df"))
-        self.scene.update_theme(dark, bg)
-        self._apply_stylesheet()
-
-    def _apply_stylesheet(self):
-        dark = self._dark
-        p = self._palette
-        window_bg = p.get("window", "#1f1e1d" if dark else "#ece9df")
-        text      = p.get("text",         "#e8e5dc" if dark else "#3d3929")
-        control   = p.get("control",      "#30302e" if dark else "#fdfcf8")
-        border    = p.get("group_border", "#3e3e38" if dark else "#dad9d4")
-        hover     = p.get("hover",        "#383836" if dark else "#eae6db")
-        muted     = p.get("muted_text",   "#b7b5a9" if dark else "#83827d")
-
-        self.setStyleSheet(f"""
-            QWidget {{
-                background-color: {window_bg};
-                color: {text};
-                font-family: 'Segoe UI', sans-serif;
-            }}
-            QCheckBox {{ spacing: 8px; font-size: 13px; }}
-            QCheckBox::indicator {{ width: 16px; height: 16px; }}
-            QPushButton {{
-                background-color: {control};
-                color: {text};
-                border: 1px solid {border};
-                border-radius: 4px;
-                padding: 4px 8px;
-            }}
-            QPushButton:hover {{ background-color: {hover}; }}
-        """)
-        self.lbl_title.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {text};")
-        self.lbl_help.setStyleSheet(f"color: {muted}; font-size: 11px; margin-bottom: 4px;")
-        self.view_container.setStyleSheet(
-            f"background-color: {window_bg}; border: 1px solid {border}; border-radius: 6px;"
+        self._palette = palette or {}
+        self._theme = build_theme(dark, self._palette)
+        self.scene.apply_theme(self._theme)
+        self.controls.set_theme(self._theme, self._palette)
+        # Scoped, not a blanket QWidget rule: an ancestor sheet would leak into
+        # the controls island and flatten its glass.
+        self.setStyleSheet(f"QWidget#graphRoot {{ background: {self._theme.bg.name()}; }}")
+        self._empty.setStyleSheet(
+            f"color: {self._theme.muted.name()}; font-size: 13px; background: transparent;"
         )
 
-    # ── Graph building ─────────────────────────────────────────────────
-
-    def build_graph(self, notebook: Notebook):
+    # ── build ────────────────────────────────────────────────────
+    def build_graph(self, notebook: Notebook) -> None:
         self._notebook = notebook
-        self.scene.clear()
-        self.scene.nodes.clear()
-        self.scene.edges.clear()
-        self.node_map.clear()
-        self.section_nodes.clear()
-        self.hierarchy_edges.clear()
-        self.scene._reheat()
+        self.scene.clear_graph()
 
-        # Skip storage-only sections (e.g. daily notes) — kept out of the sidebar
-        # and likewise out of the graph.
+        # Storage-only sections (daily notes) are hidden from the sidebar, so
+        # they stay out of the map too.
         sections = [s for s in notebook.sections if not getattr(s, "hidden", False)]
+        rng = random.Random(0x9E37)  # deterministic: refresh keeps the same shape
 
-        for section in sections:
-            node = GraphNode(section.uid, section.title, "section")
-            node.update_theme(self._dark)
-            node.setPos(random.uniform(-200, 200), random.uniform(-200, 200))
+        section_nodes: Dict[str, GraphNode] = {}
+        ring = max(180.0, 34.0 * max(1, len(sections)))
+        for index, section in enumerate(sections):
+            angle = 2 * math.pi * index / max(1, len(sections))
+            node = GraphNode(section.uid, section.title, "section", self._theme)
+            # Sections double as their own navigation target: remember the
+            # first page so a double-click can open something.
+            node.first_page_uid = section.pages[0].uid if section.pages else None
+            node.setPos(
+                math.cos(angle) * ring + rng.uniform(-8, 8),
+                math.sin(angle) * ring + rng.uniform(-8, 8),
+            )
             self.scene.add_node(node)
-            self.node_map[section.uid] = node
-            self.section_nodes.append(node)
+            section_nodes[section.uid] = node
 
-        page_title_map: Dict[str, str] = {}
-
+        page_by_title: Dict[str, str] = {}
+        page_nodes: Dict[str, GraphNode] = {}
         for section in sections:
-            section_node = self.node_map[section.uid]
-            for page in section.pages:
-                node = GraphNode(page.uid, page.title, "page")
-                node.update_theme(self._dark)
-                sx, sy = section_node.scenePos().x(), section_node.scenePos().y()
-                node.setPos(sx + random.uniform(-60, 60), sy + random.uniform(-60, 60))
+            anchor = section_nodes[section.uid].pos()
+            total = max(1, len(section.pages))
+            for index, page in enumerate(section.pages):
+                angle = 2 * math.pi * index / total
+                node = GraphNode(page.uid, page.title, "page", self._theme)
+                node.section_uid = section.uid
+                node.setPos(
+                    anchor.x() + math.cos(angle) * 74.0 + rng.uniform(-6, 6),
+                    anchor.y() + math.sin(angle) * 74.0 + rng.uniform(-6, 6),
+                )
                 self.scene.add_node(node)
-                self.node_map[page.uid] = node
-                page_title_map[page.title] = page.uid
-                node.setData(0, section.uid)
-
-                edge = GraphEdge(section_node, node, "hierarchy")
-                edge.update_theme(self._dark)
-                self.scene.add_edge(edge)
-                self.hierarchy_edges.append(edge)
+                self.scene.add_edge(section_nodes[section.uid], node, "hierarchy")
+                page_nodes[page.uid] = node
+                page_by_title.setdefault(page.title.strip(), page.uid)
 
         link_pattern = re.compile(r"\[\[(.*?)\]\]")
         tag_pattern = re.compile(r"#(\w+)")
         tag_nodes: Dict[str, GraphNode] = {}
+        tag_ring = ring * 1.9 + 130.0
 
         for section in sections:
             for page in section.pages:
-                source_node = self.node_map.get(page.uid)
-                if not source_node:
+                source = page_nodes.get(page.uid)
+                if source is None:
                     continue
+                links: Set[str] = set()
+                tags: Set[str] = set(getattr(page, "tags", []) or [])
+                for box in page.text_boxes:
+                    content = re.sub(r"<[^>]+>", "", box.html or "")
+                    links.update(link_pattern.findall(content))
+                    tags.update(tag_pattern.findall(content))
 
-                page_links: set = set()
-                page_tags: set = set(getattr(page, "tags", []))
+                for title in links:
+                    target_uid = page_by_title.get(title.strip())
+                    target = page_nodes.get(target_uid) if target_uid else None
+                    if target is not None and target is not source:
+                        self.scene.add_edge(source, target, "wikilink")
 
-                for tb in page.text_boxes:
-                    content = re.sub(r"<[^>]+>", "", tb.html or "")
-                    page_links.update(link_pattern.findall(content))
-                    page_tags.update(tag_pattern.findall(content))
-
-                for target_title in page_links:
-                    target_uid = page_title_map.get(target_title)
-                    if (
-                        target_uid
-                        and target_uid in self.node_map
-                        and self.node_map[target_uid] is not source_node
-                    ):
-                        edge = GraphEdge(source_node, self.node_map[target_uid], "wikilink")
-                        edge.update_theme(self._dark)
-                        self.scene.add_edge(edge)
-
-                for tag_name in page_tags:
-                    if not tag_name:
+                for name in tags:
+                    if not name:
                         continue
-                    tag_node = tag_nodes.get(tag_name)
-                    if not tag_node:
-                        tag_node = GraphNode(f"tag:{tag_name}", tag_name, "tag")
-                        tag_node.update_theme(self._dark)
-                        tag_node.setPos(random.uniform(-400, 400), random.uniform(-400, 400))
-                        self.scene.add_node(tag_node)
-                        tag_nodes[tag_name] = tag_node
-                    edge = GraphEdge(source_node, tag_node, "tag-link")
-                    edge.update_theme(self._dark)
-                    self.scene.add_edge(edge)
+                    node = tag_nodes.get(name)
+                    if node is None:
+                        angle = 2 * math.pi * len(tag_nodes) / 12.0
+                        node = GraphNode(f"tag:{name}", name, "tag", self._theme)
+                        node.setPos(
+                            math.cos(angle) * tag_ring + rng.uniform(-30, 30),
+                            math.sin(angle) * tag_ring + rng.uniform(-30, 30),
+                        )
+                        self.scene.add_node(node)
+                        tag_nodes[name] = node
+                    self.scene.add_edge(source, node, "tag-link")
 
-        if self.chk_physics.isChecked():
-            self.scene.timer.start(TIME_STEP_MS)
+        self.scene.snapshot_edges()
+        self.scene.finalize()
+        self._on_filters_changed()
 
-    # ── Controls ───────────────────────────────────────────────────────
+        self._empty.setVisible(not self.scene.nodes)
+        self._auto_fit = True
+        QTimer.singleShot(0, self.view.fit)
 
-    def toggle_hierarchy(self, state: int):
-        visible = state != 0
-        for node in self.section_nodes:
-            node.setVisible(visible)
-        for edge in self.hierarchy_edges:
-            edge.setVisible(visible)
-
-    def toggle_physics(self, state: int):
-        self.scene._physics_enabled = state != 0
-        if state == 0:
-            self.scene.timer.stop()
-        else:
-            self.scene._reheat()
-
-    def refresh_graph(self):
-        if self._notebook:
+    def refresh_graph(self) -> None:
+        if self._notebook is not None:
             self.build_graph(self._notebook)
 
-    def recenter_graph(self):
-        if not self.scene.nodes:
-            return
-        avg_x = sum(n.scenePos().x() for n in self.scene.nodes) / len(self.scene.nodes)
-        avg_y = sum(n.scenePos().y() for n in self.scene.nodes) / len(self.scene.nodes)
-        for node in self.scene.nodes:
-            node.setPos(node.scenePos() - QPointF(avg_x, avg_y))
-        self.view.centerOn(QPointF(0, 0))
-        self.view.zoom_to(1.0)
+    # ── reactions ────────────────────────────────────────────────
+    def _on_filters_changed(self, *_args) -> None:
+        self.scene.set_visibility(
+            self.controls.btn_sections.isChecked(),
+            self.controls.btn_tags.isChecked(),
+            self.controls.btn_links.isChecked(),
+        )
 
-    def mouseDoubleClickEvent(self, event):
-        super().mouseDoubleClickEvent(event)
+    def _on_user_moved(self) -> None:
+        self._auto_fit = False
 
-    # ── Lifecycle ──────────────────────────────────────────────────────
+    def _on_step(self) -> None:
+        # Keep the camera framed while the cloud unfolds, then hand it over.
+        if self._auto_fit and self.scene.alpha() > 0.25:
+            self.view.fit()
 
-    def showEvent(self, event):
-        # Resume continuous physics whenever the (cached) window is shown.
-        if self.scene._physics_enabled:
-            self.scene._reheat()
+    def _on_settled(self) -> None:
+        if self._auto_fit:
+            self.view.fit()
+
+    # ── layout ───────────────────────────────────────────────────
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        self._empty.setGeometry(self.rect())
+        hint = self.controls.sizeHint()
+        self.controls.resize(hint)
+        self.controls.move(
+            max(0, (self.width() - hint.width()) // 2),
+            self.height() - hint.height() - 6,
+        )
+        self.controls.raise_()
+        self.view.reserved_bottom = hint.height() - self.controls.PAD
+
+    # ── lifecycle ────────────────────────────────────────────────
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().showEvent(event)
+        self.scene.reheat(0.25)
+        self.view.setFocus()
 
-    def hideEvent(self, event):
-        # Idle the simulation while hidden so it doesn't burn CPU in the background.
-        self.scene.timer.stop()
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.scene.idle()  # don't burn CPU behind the canvas
         super().hideEvent(event)

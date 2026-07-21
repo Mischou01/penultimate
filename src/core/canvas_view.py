@@ -1037,6 +1037,15 @@ class CanvasView(QGraphicsView):
                     event.accept()
                     return
             item = self._scene.itemAt(pos, self.transform())
+            if isinstance(item, TextBoxItem) and isinstance(
+                self._tool, TextTool | SelectTool
+            ):
+                # A checklist box under the cursor toggles instead of being
+                # selected/edited; drawing tools still draw over it.
+                if item._checkbox_block_at(item.mapFromScene(pos)) is not None:
+                    super().mousePressEvent(event)
+                    if event.isAccepted():
+                        return
             if isinstance(item, PageHeaderItem | TextBoxItem | MediaGraphicsItem | PageMetadataItem):
                 # Check if it's a link hit before passing to tool
                 if hasattr(item, "_get_link_or_tag_at_pos") and not getattr(item, "is_editing", lambda: False)():

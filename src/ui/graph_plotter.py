@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -30,6 +29,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ..core.glass_dialog import glass_warn
 
 try:
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
@@ -1750,7 +1751,7 @@ class GraphPlotterWindow(QWidget):
                 fh.write(data)
             self.insert_image_requested.emit(path)
         except Exception as exc:
-            QMessageBox.warning(self, "Insert Plot", f"Failed to export plot:\n{exc}")
+            glass_warn(self, "Insert Plot", f"Failed to export plot:\n{exc}")
 
     def _copy_to_clipboard(self) -> None:
         if not _HAS_MPL:
@@ -1760,7 +1761,7 @@ class GraphPlotterWindow(QWidget):
             img = QImage.fromData(data)
             QApplication.clipboard().setImage(img)
         except Exception as exc:
-            QMessageBox.warning(self, "Copy Plot", f"Failed to copy:\n{exc}")
+            glass_warn(self, "Copy Plot", f"Failed to copy:\n{exc}")
 
     def _export_to_file(self) -> None:
         if not _HAS_MPL:
@@ -1774,7 +1775,7 @@ class GraphPlotterWindow(QWidget):
         try:
             self._fig.savefig(path, dpi=150, bbox_inches="tight")
         except Exception as exc:
-            QMessageBox.warning(self, "Export Plot", f"Failed to export:\n{exc}")
+            glass_warn(self, "Export Plot", f"Failed to export:\n{exc}")
 
     # ── Theming ───────────────────────────────────────────────────────
 

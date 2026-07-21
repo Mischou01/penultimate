@@ -37,6 +37,7 @@ venv/
 # Tooling / editor / AI assistants
 /.claude/
 /.mcp.json
+/CLAUDE.md
 
 # User shell dotfiles that live in the working directory
 /.bashrc

@@ -8,6 +8,7 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     QSettings,
+    QSignalBlocker,
     Qt,
     QVariantAnimation,
     pyqtSignal,
@@ -157,6 +158,21 @@ class _PillTreeWidget(QTreeWidget):
         else:
             self._pill = rect
             self.viewport().update()
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        # Selection is what opens a page, and Qt's default right-press moves the
+        # current row there — so right-clicking a row to rename or delete it
+        # opened it first. Swallowing the press would also lose the context-menu
+        # event Qt synthesises from it, so let the view have the press and put
+        # the selection back before anyone hears about it.
+        if e.button() == Qt.MouseButton.RightButton:
+            current = self.currentItem()
+            blocker = QSignalBlocker(self)
+            super().mousePressEvent(e)
+            self.setCurrentItem(current)
+            del blocker
+            return
+        super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
         super().mouseMoveEvent(e)

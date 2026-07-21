@@ -12,9 +12,10 @@ from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QInputDialog, QMenu
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu
 from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
+from .glass_dialog import glass_number
 from ..model.media_item import MediaItem
 from . import pdf_render
 
@@ -486,16 +487,16 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             if chosen == jump_action and scene_obj is not None:
                 total = max(1, self.media_item.pdf_page_count)
                 current = self.media_item.page_index + 1
-                target, accepted = QInputDialog.getInt(
-                    None,
+                views = self.scene().views() if self.scene() is not None else []
+                target = glass_number(
+                    views[0] if views else None,
                     "Go to PDF Page",
-                    f"Enter page number (1-{total}):",
+                    f"Page number (1–{total}):",
                     value=current,
-                    min=1,
-                    max=total,
-                    step=1,
+                    minimum=1,
+                    maximum=total,
                 )
-                if accepted:
+                if target is not None:
                     select_page = getattr(scene_obj, "select_pdf_group_page_item", None)
                     if callable(select_page) and select_page(self.media_item, target):
                         return

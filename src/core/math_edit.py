@@ -232,6 +232,9 @@ class MathEditController:
         self._cmd_buffer = ""
         self._cmd_anchor_row: Row | None = None
         self._cmd_anchor_index = 0
+        # True when the leading `\\` only opened this equation (typed in the
+        # document, not inside one) — a trigger, not content.
+        self._cmd_trigger = False
 
     @property
     def command_active(self) -> bool:
@@ -241,6 +244,12 @@ class MathEditController:
     def command_buffer(self) -> str:
         """The partial ``\\name`` captured so far (letters only, no backslash)."""
         return self._cmd_buffer if self._cmd_active else ""
+
+    @property
+    def command_is_trigger(self) -> bool:
+        """True while capturing a ``\\`` that was typed in the document — i.e.
+        one that opened this equation rather than being content of it."""
+        return self._cmd_active and self._cmd_trigger
 
     def suggestions(self, limit: int = 8) -> list[tuple[str, str]]:
         """``(name, preview)`` completions for the in-progress ``\\command``."""
@@ -294,7 +303,7 @@ class MathEditController:
             self._type_in_command(ch)
             return
         if ch == "\\":
-            self._begin_command()
+            self.begin_command()
         elif ch == "/":
             self._build_fraction()
         elif ch == "^":
@@ -305,10 +314,17 @@ class MathEditController:
             self.insert_atom(ch)
 
     # -- \command autocomplete ------------------------------------------- #
-    def _begin_command(self) -> None:
-        """Start capturing a ``\\name`` command; literal chars stay visible."""
+    def begin_command(self, *, trigger: bool = False) -> None:
+        """Start capturing a ``\\name`` command; literal chars stay visible.
+
+        *trigger* marks a backslash that was typed in the document and only
+        opened this equation. It still shows while capturing — that is the
+        only cue you are in command mode — but it is dropped rather than left
+        behind once the run turns out not to be a command.
+        """
         self._cmd_active = True
         self._cmd_buffer = ""
+        self._cmd_trigger = trigger
         self._cmd_anchor_row = self.cursor_row
         self._cmd_anchor_index = self.cursor_index
         self.insert_atom("\\")
@@ -395,13 +411,11 @@ class MathEditController:
         if node is None or anchor_row is None:
             # Unknown name: keep it literal, but drop the pending tint.
             self._clear_pending()
-            self._cmd_active = False
-            self._cmd_buffer = ""
-            self._cmd_anchor_row = None
+            self._end_capture()
+            self._drop_trigger_backslash(anchor_row, anchor_index)
             return False
-        self._cmd_active = False
-        self._cmd_buffer = ""
-        self._cmd_anchor_row = None
+        self._end_capture()
+        self._cmd_trigger = False
         # Drop the literal run we showed while typing (backslash + letters).
         del anchor_row.children[anchor_index : anchor_index + 1 + len(typed)]
         self.cursor_row = anchor_row
@@ -411,11 +425,38 @@ class MathEditController:
 
     def cancel_command(self) -> None:
         """Abandon command capture, leaving the literal text as typed."""
+        anchor_row = self._cmd_anchor_row
+        anchor_index = self._cmd_anchor_index
         self._clear_pending()
+        self._end_capture()
+        self._drop_trigger_backslash(anchor_row, anchor_index)
+        self._move_caret()
+
+    def _end_capture(self) -> None:
         self._cmd_active = False
         self._cmd_buffer = ""
         self._cmd_anchor_row = None
-        self._move_caret()
+
+    def _drop_trigger_backslash(self, row: Row | None, index: int) -> None:
+        """Remove a trigger ``\\`` that never became a command.
+
+        Typing ``\\`` in the document means "start an equation here"; only
+        inside one does it mean "a command follows". So when the run fizzles —
+        ``\\x^2``, ``\\hello``, a bare ``\\`` — the letters stay and the
+        backslash goes, instead of lingering as text nobody typed on purpose.
+        """
+        if not self._cmd_trigger:
+            return
+        self._cmd_trigger = False
+        if row is None or index >= len(row.children):
+            return
+        atom = row.children[index]
+        if not isinstance(atom, Atom) or atom.text != "\\":
+            return
+        del row.children[index]
+        if self.cursor_row is row and self.cursor_index > index:
+            self.cursor_index -= 1
+        self._changed()
 
     def _pop_preceding(self) -> MathNode | None:
         if self.cursor_index > 0:
@@ -463,6 +504,7 @@ class MathEditController:
                 # Deleting the leading backslash ends command capture.
                 self._cmd_active = False
                 self._cmd_anchor_row = None
+                self._cmd_trigger = False
         if self.cursor_index > 0:
             del self.cursor_row.children[self.cursor_index - 1]
             self.cursor_index -= 1

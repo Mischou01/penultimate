@@ -29,6 +29,7 @@ from PyQt6.QtGui import (
     QKeyEvent,
     QPainter,
     QPen,
+    QTextBlock,
     QTextBlockFormat,
     QTextFormat,
     QTextImageFormat,
@@ -71,6 +72,11 @@ from . import paint_stats
 # Tab stop for the text document, in px. Half of Qt's 80px default.
 _TAB_STOP_PX = 40.0
 
+# Line-leading checklist glyphs and what clicking one turns them into.
+_CHECKBOX_TOGGLE = {"☐": "☑", "☑": "☐"}
+# Extra px around the glyph so the box stays a usable stylus target.
+_CHECKBOX_HIT_PAD = 2.0
+
 
 class TextBoxItem(QGraphicsTextItem):
     # Marks a block formatted as a markdown blockquote so Enter can exit it.
@@ -82,6 +88,8 @@ class TextBoxItem(QGraphicsTextItem):
             return ("bullet", 1)
         if text in {"[]", "[ ]"}:
             return ("checklist", len(text))
+        if text in {"[x]", "[X]"}:
+            return ("checklist_done", len(text))
         if text.endswith(".") and text[:-1].isdigit() and text[:-1]:
             return ("numbered", len(text))
         return None
@@ -363,9 +371,11 @@ class TextBoxItem(QGraphicsTextItem):
         if action == "numbered":
             method = getattr(scene_obj, "insert_numbered_list", None)
             return bool(method()) if callable(method) else False
-        if action == "checklist":
+        if action in {"checklist", "checklist_done"}:
             method = getattr(scene_obj, "insert_checklist", None)
-            return bool(method()) if callable(method) else False
+            if not callable(method):
+                return False
+            return bool(method(checked=action == "checklist_done"))
         if action == "table_2":
             method = getattr(scene_obj, "insert_text_table", None)
             return bool(method(columns=2)) if callable(method) else False
@@ -698,16 +708,22 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _start_inline_equation(self) -> None:
         """Type-`\\` entry point: open an inline equation already in \\command
-        capture, so ``\\frac``/``\\alpha``/``\\bmatrix`` + space build directly."""
+        capture, so ``\\frac``/``\\alpha``/``\\bmatrix`` + space build directly.
+
+        The backslash is flagged as a trigger, so it disappears again if what
+        follows turns out to be plain maths rather than a command."""
         self.insert_math(Row())
         editor = self._math_editor
         if editor is not None:
-            editor.type_char("\\")
+            editor.begin_command(trigger=True)
 
-    def _discard_active_equation(self) -> None:
+    def _discard_active_equation(self, replacement: str = "") -> None:
         """Throw away the equation being edited (no commit) and remove its
-        marker from the text. Used when the user backs out of an auto-started
-        one, so a bare ``\\`` never lingers in the document."""
+        marker from the text, optionally leaving *replacement* in its place.
+
+        Used when the user backs out of an auto-started equation, so a bare
+        ``\\`` never lingers in the document — or, when they meant the
+        backslash literally, so it lands as plain text."""
         editor = self._math_editor
         if editor is None:
             return
@@ -727,6 +743,8 @@ class TextBoxItem(QGraphicsTextItem):
                 QTextCursor.MoveMode.KeepAnchor,
             )
             cursor.removeSelectedText()
+            if replacement:
+                cursor.insertText(replacement)
             self.setTextCursor(cursor)
         self.update()
         self.sync_to_model()
@@ -798,13 +816,19 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _end_math_edit(self) -> None:
         self._hide_math_suggestions()
-        if self._math_editor is not None:
+        editor = self._math_editor
+        if editor is not None:
             # Finalize any half-typed \command so its literal run isn't left
             # tinted green/red after the editor closes.
-            if self._math_editor.command_active:
-                if not self._math_editor.commit_command():
-                    self._math_editor.cancel_command()
-            self._math_editor.detach()
+            if editor.command_active:
+                if not editor.commit_command():
+                    editor.cancel_command()
+            if not editor.root.children:
+                # Nothing was ever written into it — a bare `\` that opened an
+                # equation and went nowhere. Take the empty box with us.
+                self._discard_active_equation()
+                return
+            editor.detach()
             self._math_editor = None
         if self._math_edit_pos is not None:
             self._math_edit_pos = None
@@ -813,11 +837,16 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _exit_math_to_doc(self, after: bool) -> None:
         pos = self._math_edit_pos
+        editor = self._math_editor
+        eqid = editor.equation_id if editor is not None else None
         self._end_math_edit()
         if pos is None:
             return
+        # An equation that was dropped on the way out took its character with
+        # it, so there is no longer anything at `pos` to step over.
+        dropped = eqid is not None and eqid not in self._equations
         doc = cast(QTextDocument, self.document())
-        target = pos + (1 if after else 0)
+        target = pos + (1 if after and not dropped else 0)
         target = max(0, min(target, doc.characterCount() - 1))
         cursor = self.textCursor()
         cursor.setPosition(target)
@@ -841,14 +870,13 @@ class TextBoxItem(QGraphicsTextItem):
         key = event.key()
         mods = event.modifiers()
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-        command = bool(
-            mods
-            & (
-                Qt.KeyboardModifier.ControlModifier
-                | Qt.KeyboardModifier.AltModifier
-                | Qt.KeyboardModifier.MetaModifier
-            )
-        )
+        # AltGr reaches us as Ctrl+Alt on some platforms, and on layouts like
+        # the German one that is how you type `\`, `[`, `]`, `{`, `}` — the
+        # characters an equation needs most. Only a lone Ctrl/Meta means
+        # "shortcut, not typing".
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        command = (ctrl and not alt) or bool(mods & Qt.KeyboardModifier.MetaModifier)
         popup = self._math_suggest_popup
         if popup is not None and popup.isVisible():
             # The suggestion popup grabs navigation/accept keys; everything else
@@ -871,6 +899,16 @@ class TextBoxItem(QGraphicsTextItem):
                 self._hide_math_suggestions()
                 return True
         if editor.command_active:
+            # A trigger `\` with nothing after it was never meant to open an
+            # equation: space turns it back into a literal backslash in the text.
+            if (
+                event.text() == " "
+                and not editor.command_buffer
+                and editor.command_is_trigger
+                and editor.command_is_whole_equation()
+            ):
+                self._discard_active_equation("\\ ")
+                return True
             # While typing a \command, navigation/confirm keys resolve it rather
             # than acting on the equation. Escape abandons it (keeps literal text,
             # unless the \command is the whole of an auto-started equation -> drop
@@ -1512,6 +1550,57 @@ class TextBoxItem(QGraphicsTextItem):
         table_rect = doc_layout.frameBoundingRect(table)
         return QRectF(table_rect.left(), table_rect.top() - 16, 16, 16)
 
+    def _checkbox_block_at(self, pos: QPointF) -> QTextBlock | None:
+        """The checklist block whose leading ☐/☑ glyph sits under *pos*."""
+        doc = cast(QTextDocument, self.document())
+        layout = doc.documentLayout()
+        if layout is None:
+            return None
+        hit = layout.hitTest(pos, Qt.HitTestAccuracy.ExactHit)
+        if hit < 0:
+            return None
+        block = doc.findBlock(hit)
+        if not block.isValid() or block.text()[:1] not in _CHECKBOX_TOGGLE:
+            return None
+        block_layout = block.layout()
+        if block_layout is None:
+            return None
+        line = block_layout.lineForTextPosition(0)
+        if not line.isValid():
+            return None
+        origin = layout.blockBoundingRect(block).topLeft()
+        left, _ = line.cursorToX(0)
+        right, _ = line.cursorToX(1)
+        glyph = QRectF(
+            origin.x() + left,
+            origin.y() + line.y(),
+            right - left,
+            line.height(),
+        ).adjusted(-_CHECKBOX_HIT_PAD, 0.0, _CHECKBOX_HIT_PAD, 0.0)
+        return block if glyph.contains(pos) else None
+
+    def _toggle_checkbox_block(self, block: QTextBlock) -> None:
+        editing = self.is_editing()
+        if not editing:
+            self.sync_to_model()
+        html_before = self.text_box.html
+
+        cursor = QTextCursor(cast(QTextDocument, self.document()))
+        cursor.setPosition(block.position())
+        cursor.setPosition(
+            block.position() + 1, QTextCursor.MoveMode.KeepAnchor
+        )
+        cursor.insertText(_CHECKBOX_TOGGLE[block.text()[0]])
+        self.sync_to_model()
+
+        # An editing session pushes its own undo step when it ends; a tick made
+        # outside one would otherwise be unundoable.
+        if not editing:
+            scene_obj: Any = self.scene()
+            push = getattr(scene_obj, "push_text_html_change", None)
+            if callable(push):
+                push(self, html_before, text="Toggle checkbox")
+
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
         rect = self._get_table_dropdown_rect()
@@ -1521,12 +1610,12 @@ class TextBoxItem(QGraphicsTextItem):
                 self._table_btn_hovered = True
                 self.update(rect)
         else:
-            is_hovering_link = False
-            if not self.is_editing():
+            is_hovering_link = self._checkbox_block_at(event.pos()) is not None
+            if not is_hovering_link and not self.is_editing():
                 hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
                 if self._get_link_or_tag_at_pos(hit_pos) is not None:
                     is_hovering_link = True
-            
+
             if is_hovering_link:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
             else:
@@ -1591,6 +1680,12 @@ class TextBoxItem(QGraphicsTextItem):
                     
                     menu.aboutToHide.connect(self._on_table_menu_hidden)
                     self._exec_menu(menu, event.screenPos())
+                event.accept()
+                return
+
+            block = self._checkbox_block_at(event.pos())
+            if block is not None:
+                self._toggle_checkbox_block(block)
                 event.accept()
                 return
 
