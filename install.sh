@@ -13,10 +13,13 @@
 set -euo pipefail
 
 # On failure (set -e aborts), print a clear banner instead of a bare exit.
-# We track success explicitly so the normal exit path stays silent.
+# The banner is only for *unexplained* failures: a zero exit (--help) or a
+# deliberate `die` has already told the user what happened.
 INSTALL_OK=0
+EXPLAINED=0
 cleanup_on_error() {
-  if [[ $INSTALL_OK -ne 1 ]]; then
+  local rc=$?
+  if [[ $INSTALL_OK -ne 1 && $rc -ne 0 && $EXPLAINED -ne 1 ]]; then
     err "Installer aborted. Nothing was rolled back; re-run to continue or inspect the last command above."
   fi
 }
@@ -48,10 +51,23 @@ ok()    { printf '%s✓%s %s\n' "$c_green" "$c_reset" "$*"; }
 warn()  { printf '%s!%s %s\n' "$c_yellow" "$c_reset" "$*" >&2; }
 err()   { printf '%s✗%s %s\n' "$c_red" "$c_reset" "$*" >&2; }
 step()  { printf '\n%s== %s ==%s\n' "$c_bold" "$*" "$c_reset"; }
+die()   { err "$*"; EXPLAINED=1; exit 1; }
 
 # --------------------------------------------------------------------------- #
 # Confirmation
 # --------------------------------------------------------------------------- #
+# Answers are read from the controlling terminal, never from stdin: when stdin
+# is a pipe or is closed (`curl | bash`, a launcher, CI) `read` fails instantly
+# without even printing its prompt, so every question would silently take its
+# default — including the ones that shell out to sudo. Probe in a subshell so a
+# missing /dev/tty can't kill the script.
+TTY_DEV=""
+if (: </dev/tty) 2>/dev/null; then
+  TTY_DEV="/dev/tty"
+elif [[ -t 0 ]]; then
+  TTY_DEV="/dev/stdin"
+fi
+
 # confirm <prompt> <default-y/n>  -> returns 0 (yes) or 1 (no)
 confirm() {
   local prompt="$1" default="$2"
@@ -59,12 +75,16 @@ confirm() {
     info "$prompt [auto-yes]"
     return 0
   fi
+  if [[ -z "$TTY_DEV" ]]; then
+    err "Need an answer to: $prompt"
+    die "No terminal available to ask — re-run from a terminal, or pass --yes / --dry-run."
+  fi
   local yn
   if [[ "$default" == "y" ]]; then
-    read -r -p "$prompt [Y/n] " yn || yn=""
+    read -r -p "$prompt [Y/n] " yn <"$TTY_DEV" || yn=""
     [[ -z "$yn" || "$yn" =~ ^[Yy] ]]
   else
-    read -r -p "$prompt [y/N] " yn || yn=""
+    read -r -p "$prompt [y/N] " yn <"$TTY_DEV" || yn=""
     [[ "$yn" =~ ^[Yy] ]]
   fi
 }
@@ -88,8 +108,7 @@ run_or_show() {
 # --------------------------------------------------------------------------- #
 detect_distro() {
   if [[ ! -r /etc/os-release ]]; then
-    err "Cannot read /etc/os-release — unsupported or non-Linux system."
-    exit 1
+    die "Cannot read /etc/os-release — unsupported or non-Linux system."
   fi
   # shellcheck disable=SC1091
   source /etc/os-release
@@ -114,8 +133,7 @@ detect_distro() {
 
   if [[ "$PKG_FAMILY" == "unknown" ]]; then
     err "Unsupported distro: $DISTRO_NAME ($DISTRO_ID)."
-    err "Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora."
-    exit 1
+    die "Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora."
   fi
   ok "Distro: $DISTRO_NAME ($DISTRO_ID) — package family: $PKG_FAMILY ($MGR)"
 }
@@ -307,8 +325,7 @@ create_venv() {
   step "Python virtual environment"
   if [[ ! -d "$VENV_DIR" ]]; then
     if [[ -z "$PY_INTERP" || "$PY_VERSION" == "missing" ]]; then
-      err "Cannot create venv: no suitable Python interpreter. Install one, then re-run."
-      exit 1
+      die "Cannot create venv: no suitable Python interpreter. Install one, then re-run."
     fi
     run_or_show "Creating venv at ./$VENV_DIR" "$PY_INTERP" -m venv "$VENV_DIR"
   else
@@ -322,11 +339,10 @@ install_app() {
   run_or_show "Upgrading pip in venv" "$pip" install --upgrade pip
   if [[ -f pyproject.toml ]]; then
     run_or_show "Installing app (editable) + deps" "$pip" install -e .
-  elif confirm "pyproject.toml not found here — pip install from PyPI ($APP_NAME)?" n; then
+  elif confirm "No pyproject.toml in $PROJECT_ROOT — pip install from PyPI ($APP_NAME) instead?" n; then
     run_or_show "Installing app from PyPI" "$pip" install "$APP_NAME"
   else
-    err "No pyproject.toml and PyPI install declined. Run from the project root."
-    exit 1
+    die "No pyproject.toml in $PROJECT_ROOT and PyPI install declined — is this checkout complete?"
   fi
 }
 
@@ -338,11 +354,15 @@ smoke_test() {
     return 0
   fi
   info "Checking PyQt6 + app import..."
-  if "$py" -c "import PyQt6, src.main; print('import OK')" 2>/tmp/penultimate_import_err; then
+  local errlog
+  errlog="$(mktemp -t penultimate_import_err.XXXXXX)"
+  if "$py" -c "import PyQt6, src.main; print('import OK')" 2>"$errlog"; then
     ok "Import test passed."
+    rm -f "$errlog"
   else
     warn "Import test failed. Common cause: missing Qt runtime libs. Details:"
-    sed 's/^/    /' /tmp/penultimate_import_err >&2
+    sed 's/^/    /' "$errlog" >&2
+    rm -f "$errlog"
     warn "Re-run after installing the system packages, or set QT_QPA_PLATFORM appropriately."
   fi
 }
@@ -401,23 +421,24 @@ capability_prompt() {
 
 print_summary() {
   step "Done — how to run"
+  local venv="$PROJECT_ROOT/$VENV_DIR"
   cat <<EOF
   Activate the environment and launch:
 
-      source $VENV_DIR/bin/activate
+      source $venv/bin/activate
       penultimate
 
   Or directly:
 
-      $VENV_DIR/bin/penultimate
+      $venv/bin/penultimate
 
   On Wayland, if stylus/cursor misbehaves, force XWayland:
 
-      QT_QPA_PLATFORM=xcb $VENV_DIR/bin/penultimate
+      QT_QPA_PLATFORM=xcb $venv/bin/penultimate
 
   From a source checkout you can also run:
 
-      $VENV_DIR/bin/python -m src.main
+      cd $PROJECT_ROOT && $venv/bin/python -m src.main
 EOF
   if [[ $DRY_RUN -eq 1 ]]; then
     warn "This was a --dry-run: nothing was installed or changed."
@@ -447,7 +468,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0;;
     -y|--yes)  ASSUME_YES=1;;
     -n|--dry-run) DRY_RUN=1;;
-    *) err "Unknown option: $1"; usage; exit 1;;
+    *) usage >&2; die "Unknown option: $1";;
   esac
   shift
 done
@@ -456,7 +477,14 @@ done
 # Main
 # --------------------------------------------------------------------------- #
 main() {
+  # Everything below (venv, pyproject.toml, the paths in the desktop entry) is
+  # relative to the checkout, not to wherever the user happened to invoke us
+  # from — otherwise `bash ~/path/to/install.sh` builds a venv in $PWD and then
+  # asks to install from PyPI because it can't see the pyproject.toml next door.
+  cd "$PROJECT_ROOT"
+
   step "Detecting system (local only)"
+  ok "Project root: $PROJECT_ROOT"
   detect_distro
   detect_arch
   detect_cpu
@@ -473,7 +501,7 @@ main() {
     printf '  Package family : %s (%s)\n' "$PKG_FAMILY" "$MGR"
     printf '  System packages: %s\n' "${SYS_PKGS[*]:-none}"
     printf '  Python         : %s (%s)\n' "${PY_INTERP:-none}" "$PY_VERSION"
-    printf '  Venv target    : ./%s\n' "$VENV_DIR"
+    printf '  Venv target    : %s/%s\n' "$PROJECT_ROOT" "$VENV_DIR"
     printf '  Qt platform    : %s\n' "$QT_PLATFORM_HINT"
     create_desktop_entry
     print_summary
