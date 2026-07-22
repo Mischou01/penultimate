@@ -5,7 +5,7 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.2.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.4.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -15,7 +15,7 @@ no cloud, no telemetry.
   adaptive curve smoothing and shape recognition.
 - **Native interactive equations** — a built-in MathQuill/OneNote-style editor.
   Type `\` anywhere in a text box to start an equation, then build it with
-  `\command` autocomplete and a frosted-glass suggestion popup
+  `\command` autocomplete and a suggestion popup
   (fractions, roots, sub/superscripts, sums/integrals/products, matrices,
   accents/vectors, Greek, blackboard-bold sets, and more). Equations are vector
   drawn, so they stay crisp at any zoom and re-open for editing on double-click.

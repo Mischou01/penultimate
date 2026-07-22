@@ -7,6 +7,7 @@ from the CanvasView and manipulates the CanvasScene accordingly.
 from __future__ import annotations
 
 import math
+import time
 from abc import ABC, abstractmethod
 from dataclasses import replace
 from enum import Enum, auto
@@ -45,6 +46,34 @@ KeyboardModifiers: TypeAlias = Qt.KeyboardModifier
 
 def _count_label(count: int) -> str:
     return "item" if count == 1 else f"{count} items"
+
+
+def _wrap_180(degrees: float) -> float:
+    """Signed distance form of an angle: (-180, 180]."""
+    return (degrees + 180.0) % 360.0 - 180.0
+
+
+def _remove_overlay_item(
+    scene: Any, item: QGraphicsItem | None, pad: float = 0.0
+) -> None:
+    """Take a transient item out of the scene and scrub the pixels it left.
+
+    ``removeItem`` on its own can leave an item's pixels in the viewport
+    buffer, from where they blit back into view on the next pan.  *pad* covers
+    items whose scene rect understates their footprint on screen.
+    """
+    if item is None:
+        return
+    try:
+        dirty = item.sceneBoundingRect().adjusted(-pad, -pad, pad, pad)
+        remove = getattr(scene, "removeItem", None)
+        if callable(remove):
+            remove(item)
+        repaint = getattr(scene, "repaint_vacated", None)
+        if callable(repaint):
+            repaint(dirty)
+    except RuntimeError:  # the scene already took the C++ side down
+        pass
 
 
 def _describe_entries(entries: list[Entry], verb: str) -> str:
@@ -111,10 +140,177 @@ class CanvasTool(ABC):
 # ─── Pen Tool ────────────────────────────────────────────────────────
 
 
+class HoldChargeItem(QGraphicsItem):
+    """Ring at the pen tip that fills while the hold-to-snap countdown runs.
+
+    Hold-to-snap was invisible: the only way to learn how long "hold" meant was
+    to keep holding and find out. Constant screen size (it ignores the view
+    transform) so the affordance reads the same at every zoom.
+    """
+
+    _RADIUS = 14.0
+    _PEN_WIDTH = 2.6
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setZValue(9_500)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._progress = 0.0
+        self._searching = False
+        self._color = QColor("#000000")
+
+    def boundingRect(self) -> QRectF:
+        r = self._RADIUS + self._PEN_WIDTH + 1.0
+        return QRectF(-r, -r, r * 2.0, r * 2.0)
+
+    def set_state(self, progress: float, searching: bool, color: QColor) -> None:
+        progress = max(0.0, min(float(progress), 1.0))
+        if (
+            abs(progress - self._progress) < 0.02
+            and searching == self._searching
+            and color == self._color
+        ):
+            return
+        self._progress = progress
+        self._searching = searching
+        self._color = QColor(color)
+        self.update()
+
+    def paint(
+        self,
+        painter: QPainter | None,
+        option: QStyleOptionGraphicsItem | None,
+        widget: QWidget | None = None,
+    ) -> None:
+        if painter is None:
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = self._RADIUS
+        rect = QRectF(-r, -r, r * 2.0, r * 2.0)
+        track = QColor(self._color)
+        track.setAlpha(46)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(track, self._PEN_WIDTH))
+        painter.drawEllipse(rect)
+        if self._searching:
+            return
+        arc = QColor(self._color)
+        arc.setAlpha(190)
+        painter.setPen(
+            QPen(
+                arc, self._PEN_WIDTH, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap
+            )
+        )
+        # Qt arcs run counter-clockwise from 3 o'clock in 1/16° units; start at
+        # 12 o'clock and sweep clockwise so it fills like a progress dial.
+        painter.drawArc(rect, 90 * 16, -int(round(self._progress * 360.0)) * 16)
+
+
+class AxisGuideItem(QGraphicsItem):
+    """Canvas-axis tick marks around a shape that has come onto an axis.
+
+    Turning a snapped shape, the thing you are usually aiming for is level or
+    upright — and by eye, "nearly" and "exactly" look alike. This says which
+    one you have: it fades in as the shape approaches an axis and goes solid
+    the moment the turn latches onto it.
+
+    The marks stop short of the shape and reach outwards. Drawn as a cross
+    *through* it, the arms lay over the ink and recoloured it — a level line
+    read as fading away into the guide, which is the opposite of reassuring.
+    """
+
+    _CLEARANCE = 12.0
+    _ARM_MIN = 16.0
+    _ARM_MAX = 54.0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setZValue(9_400)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._inner_x = 0.0
+        self._inner_y = 0.0
+        self._arm = 0.0
+        self._strength = 0.0
+        self._color = QColor(150, 150, 150)
+
+    def boundingRect(self) -> QRectF:
+        x = self._inner_x + self._arm + 2.0
+        y = self._inner_y + self._arm + 2.0
+        return QRectF(-x, -y, x * 2.0, y * 2.0)
+
+    def set_state(
+        self, half_width: float, half_height: float, strength: float, color: QColor
+    ) -> None:
+        strength = max(0.0, min(float(strength), 1.0))
+        inner_x = half_width + self._CLEARANCE
+        inner_y = half_height + self._CLEARANCE
+        arm = max(
+            self._ARM_MIN, min(max(half_width, half_height) * 0.45, self._ARM_MAX)
+        )
+        moved = (
+            abs(inner_x - self._inner_x) >= 0.5
+            or abs(inner_y - self._inner_y) >= 0.5
+            or abs(arm - self._arm) >= 0.5
+        )
+        if not moved and abs(strength - self._strength) < 0.03 and color == self._color:
+            return
+        if moved:
+            self.prepareGeometryChange()
+        self._inner_x = inner_x
+        self._inner_y = inner_y
+        self._arm = arm
+        self._strength = strength
+        self._color = QColor(color)
+        self.update()
+
+    def paint(
+        self,
+        painter: QPainter | None,
+        option: QStyleOptionGraphicsItem | None,
+        widget: QWidget | None = None,
+    ) -> None:
+        if painter is None or self._arm <= 0.0:
+            return
+        ink = QColor(self._color)
+        ink.setAlpha(int(55 + 150 * self._strength))
+        painter.setPen(
+            QPen(
+                ink,
+                1.3 if self._strength < 1.0 else 1.7,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        outer_x = self._inner_x + self._arm
+        outer_y = self._inner_y + self._arm
+        for sign in (-1.0, 1.0):
+            painter.drawLine(
+                QPointF(sign * self._inner_x, 0.0), QPointF(sign * outer_x, 0.0)
+            )
+            painter.drawLine(
+                QPointF(0.0, sign * self._inner_y), QPointF(0.0, sign * outer_y)
+            )
+
+
 class PenTool(CanvasTool):
     tool_type = ToolType.PEN
     _HOLD_RECOGNITION_SECONDS = 0.45
     _HOLD_RECOGNITION_MSEC = 450
+    # A stylus is never truly still.  Re-arming the countdown on every
+    # capture-worthy sample meant hand tremor kept restarting it, so the hold
+    # only ever completed for a mouse; it now survives anything inside this
+    # radius (screen px at 100% zoom) of where the pen came to rest.
+    _HOLD_DWELL_RADIUS_PX = 7.0
+    # Recognition can legitimately fail on the ink drawn so far.  Rather than
+    # going dead until the pen moves again, retry while the hold continues.
+    _HOLD_RETRY_MSEC = 200
+    _CHARGE_TICK_MS = 40
+    # Turning a snapped shape while still holding it snaps the same way the
+    # selection handle does: rest near a quarter turn and it latches there.
+    _ROTATION_SNAP_TOLERANCE_DEG = 3.0
+    _ROTATION_SNAP_RELEASE_DEG = 7.0
+    _ROTATION_SNAP_DWELL_MS = 550.0
     # Cap live preview rebuild+repaint at ~60 fps regardless of tablet rate.
     _PREVIEW_INTERVAL_MS = 16
 
@@ -185,11 +381,26 @@ class PenTool(CanvasTool):
         self._hold_timer = QTimer()
         self._hold_timer.setSingleShot(True)
         self._hold_timer.timeout.connect(self._on_hold_recognition_timeout)
+        self._hold_anchor_pos: QPointF | None = None
+        self._hold_searching = False
+        self._hold_last_adjust_pos: QPointF | None = None
+        self._hold_shape_principal = 0.0
+        self._rotation_candidate: float | None = None
+        self._rotation_candidate_since = 0.0
+        self._rotation_lock: float | None = None
+        self._rotation_progress = 0.0
+        self._charge_item: HoldChargeItem | None = None
+        self._axis_guide: AxisGuideItem | None = None
+        self._charge_timer = QTimer()
+        self._charge_timer.setInterval(self._CHARGE_TICK_MS)
+        self._charge_timer.timeout.connect(self._tick_charge_ring)
 
     def deactivate(self) -> None:
         self._preview_timer.stop()
         self._preview_dirty = False
         self._clear_hold_state()
+        self._discard_charge_ring()
+        self._discard_axis_guide()
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         """Return the tool cursor, rebuilding the pixmap only when it changes.
@@ -237,6 +448,15 @@ class PenTool(CanvasTool):
         self._has_moved_since_recognition = False
         self._is_snapped = False
         self._is_near_original = False
+        self._hold_anchor_pos = None
+        self._hold_searching = False
+        self._hold_last_adjust_pos = None
+        self._hold_shape_principal = 0.0
+        self._rotation_candidate = None
+        self._rotation_lock = None
+        self._rotation_progress = 0.0
+        self._stop_charge_ring()
+        self._hide_axis_guide()
 
     def _arm_hold_timer(self) -> None:
         if (
@@ -244,16 +464,184 @@ class PenTool(CanvasTool):
             and not self._hold_shape_recognized
             and not self._hold_shape_disabled
         ):
+            self._hold_searching = False
             self._hold_timer.start(self._HOLD_RECOGNITION_MSEC)
+            self._charge_timer.start()
         else:
             self._hold_timer.stop()
+            self._stop_charge_ring()
+
+    def _hold_dwell_radius(self) -> float:
+        return max(1.5, self._HOLD_DWELL_RADIUS_PX / max(self._view_scale, 1e-6))
+
+    def _refresh_hold_dwell(self, pos: QPointF) -> None:
+        """Restart the countdown only once the pen leaves the dwell circle.
+
+        The stroke keeps growing while the pen rests — tremor still clears the
+        capture threshold — so "has moved" cannot mean "got a new sample".
+        """
+        anchor = self._hold_anchor_pos
+        radius = self._hold_dwell_radius()
+        if anchor is not None and self._distance(anchor, pos) <= radius:
+            return
+        self._hold_anchor_pos = QPointF(pos)
+        self._arm_hold_timer()
 
     def _stop_hold_timer(self) -> None:
         self._hold_timer.stop()
+        self._stop_charge_ring()
 
     def _disable_hold_shape_for_stroke(self) -> None:
         self._hold_shape_disabled = True
         self._hold_timer.stop()
+        self._stop_charge_ring()
+
+    # ── Hold-to-snap charge ring ─────────────────────────────────────
+
+    def _charge_ring(self) -> HoldChargeItem | None:
+        """The ring, live in the scene.
+
+        Kept out of the scene between holds rather than merely hidden: hidden
+        items still count towards ``itemsBoundingRect``, which is what sizes
+        exports and the scene rect.
+        """
+        add = getattr(self.scene, "addItem", None)
+        if not callable(add):
+            return None
+        item = self._charge_item
+        try:
+            if item is not None and item.scene() is not self.scene:
+                add(item)
+        except RuntimeError:  # scene cleared the item out from under us
+            item = None
+        if item is None:
+            item = HoldChargeItem()
+            add(item)
+            self._charge_item = item
+        return item
+
+    def _tick_charge_ring(self) -> None:
+        if self._hold_shape_recognized:
+            self._tick_rotation_dwell()
+            return
+        if not self._hold_timer.isActive() and not self._hold_searching:
+            self._stop_charge_ring()
+            return
+        anchor = self._hold_anchor_pos
+        if anchor is None:
+            return
+        interval = max(1, self._hold_timer.interval())
+        remaining = max(0, self._hold_timer.remainingTime())
+        progress = 1.0 - (remaining / interval)
+        # Below a third the stroke is still plausibly a normal pause; showing
+        # the ring that early would flicker one up on every stroke.
+        if progress < 0.33 and not self._hold_searching:
+            self._hide_charge_ring()
+            return
+        try:
+            ring = self._charge_ring()
+            if ring is None:
+                return
+            ring.setPos(anchor)
+            ring.set_state(progress, self._hold_searching, QColor(self.color))
+        except RuntimeError:
+            # An exception escaping a Qt slot aborts the process, and the ring
+            # is decoration: drop it and let the hold carry on.
+            self._charge_item = None
+            self._charge_timer.stop()
+
+    def _tick_rotation_dwell(self) -> None:
+        """Countdown for turning a held shape onto a canvas axis.
+
+        Runs on its own clock because a pen resting on an angle is exactly the
+        case where no further input events arrive to drive it.
+        """
+        self._hide_charge_ring()  # the nib ring's job ended at recognition
+        if self._rotation_lock is not None:
+            self._show_axis_guide(1.0)
+            return
+        candidate = self._rotation_candidate
+        anchor = self._hold_last_adjust_pos
+        if candidate is None or anchor is None:
+            self._charge_timer.stop()
+            self._hide_axis_guide()
+            return
+        elapsed = (time.monotonic() - self._rotation_candidate_since) * 1000.0
+        self._rotation_progress = max(
+            0.0, min(elapsed / self._ROTATION_SNAP_DWELL_MS, 1.0)
+        )
+        self._show_axis_guide(self._rotation_progress)
+        if self._rotation_progress >= 1.0:
+            self._update_hold_shape_adjustment(anchor)
+
+    # ── Canvas-axis guide ────────────────────────────────────────────
+
+    def _show_axis_guide(self, strength: float) -> None:
+        center = self._hold_shape_center
+        item = self._current_item
+        if center is None or item is None:
+            return
+        add = getattr(self.scene, "addItem", None)
+        if not callable(add):
+            return
+        try:
+            guide = self._axis_guide
+            if guide is not None and guide.scene() is not self.scene:
+                add(guide)
+            if guide is None:
+                guide = AxisGuideItem()
+                add(guide)
+                self._axis_guide = guide
+            # Sized off the shape, so the marks sit just clear of it whatever
+            # its proportions.
+            rect = item.sceneBoundingRect()
+            guide.setPos(center)
+            guide.set_state(
+                rect.width() * 0.5,
+                rect.height() * 0.5,
+                strength,
+                self.scene.selection_guide_color,
+            )
+        except (RuntimeError, AttributeError):
+            self._axis_guide = None
+
+    def _hide_axis_guide(self) -> None:
+        guide = self._axis_guide
+        if guide is None:
+            return
+        try:
+            if guide.scene() is not None:
+                _remove_overlay_item(self.scene, guide)
+        except RuntimeError:
+            self._axis_guide = None
+
+    def _discard_axis_guide(self) -> None:
+        self._hide_axis_guide()
+        self._axis_guide = None
+
+    def _hide_charge_ring(self) -> None:
+        item = self._charge_item
+        if item is None:
+            return
+        try:
+            if item.scene() is not None:
+                # The ring ignores the view transform, so its scene rect
+                # understates its footprint below 100% zoom.
+                _remove_overlay_item(
+                    self.scene,
+                    item,
+                    pad=HoldChargeItem._RADIUS / max(self._view_scale, 1e-6),
+                )
+        except RuntimeError:
+            self._charge_item = None
+
+    def _stop_charge_ring(self) -> None:
+        self._charge_timer.stop()
+        self._hide_charge_ring()
+
+    def _discard_charge_ring(self) -> None:
+        self._stop_charge_ring()
+        self._charge_item = None
 
     def _effective_min_move_distance(self) -> float:
         return max(0.5, self._min_move_distance / self._view_scale)
@@ -650,6 +1038,78 @@ class PenTool(CanvasTool):
             )
         return transformed
 
+    # Shapes the recogniser leaves pointing the way they were drawn.  The rest
+    # come out axis-aligned, so their own orientation is already 0.
+    _DIRECTIONAL_SHAPES = {"line", "arrow", "double_arrow", "curved_arrow", "curve"}
+
+    @classmethod
+    def _shape_principal_angle(cls, shape: str, points: list[Point]) -> float:
+        """Which way the freshly recognised shape points, in canvas degrees.
+
+        Snapping the *turn* alone would only line up shapes that came out
+        axis-aligned; a line snapped at 37° would go to 127°, not upright.
+        Adding this in makes "on an axis" mean the canvas's axes for
+        everything.
+        """
+        if shape not in cls._DIRECTIONAL_SHAPES or len(points) < 2:
+            return 0.0
+        return math.degrees(
+            math.atan2(points[-1].y - points[0].y, points[-1].x - points[0].x)
+        )
+
+    def _hold_turn_degrees(self, to_vector: QPointF) -> float:
+        ref = self._hold_reference_vector
+        if ref is None:
+            return 0.0
+        return math.degrees(
+            math.atan2(to_vector.y(), to_vector.x()) - math.atan2(ref.y(), ref.x())
+        )
+
+    def _resolve_hold_rotation(self, turn_deg: float) -> float | None:
+        """Latch a held shape onto a canvas axis once the pen rests near one.
+
+        Works in absolute canvas degrees and hands back a *turn*, which is what
+        the caller and :class:`Stroke` both speak.
+        """
+        principal = self._hold_shape_principal
+        absolute = (principal + turn_deg) % 360.0
+        locked = self._rotation_lock
+        if locked is not None:
+            if abs(_wrap_180(absolute - locked)) <= self._ROTATION_SNAP_RELEASE_DEG:
+                return locked - principal
+            self._rotation_lock = None
+
+        target = (round(absolute / 90.0) * 90.0) % 360.0
+        if abs(_wrap_180(absolute - target)) > self._ROTATION_SNAP_TOLERANCE_DEG:
+            self._rotation_candidate = None
+            self._rotation_progress = 0.0
+            return None
+        if self._rotation_candidate != target:
+            self._rotation_candidate = target
+            self._rotation_candidate_since = time.monotonic()
+            self._rotation_progress = 0.0
+            self._charge_timer.start()
+        elif (
+            time.monotonic() - self._rotation_candidate_since
+        ) * 1000.0 >= self._ROTATION_SNAP_DWELL_MS:
+            self._rotation_lock = target
+            self._rotation_candidate = None
+            self._rotation_progress = 1.0
+            return target - principal
+        return None
+
+    def _snap_hold_rotation(self, to_vector: QPointF) -> QPointF:
+        """Quantise the turn a held shape is taking, leaving its scale alone."""
+        ref = self._hold_reference_vector
+        length = math.hypot(to_vector.x(), to_vector.y())
+        if ref is None or length <= 1e-6:
+            return to_vector
+        locked = self._resolve_hold_rotation(self._hold_turn_degrees(to_vector))
+        if locked is None:
+            return to_vector
+        angle = math.atan2(ref.y(), ref.x()) + math.radians(locked)
+        return QPointF(math.cos(angle) * length, math.sin(angle) * length)
+
     def _update_hold_shape_adjustment(self, pos: QPointF) -> bool:
         if (
             self._current_stroke is None
@@ -660,6 +1120,7 @@ class PenTool(CanvasTool):
             or self._hold_reference_vector is None
         ):
             return False
+        self._hold_last_adjust_pos = QPointF(pos)
         to_vector = QPointF(
             pos.x() - self._hold_shape_center.x(),
             pos.y() - self._hold_shape_center.y(),
@@ -684,6 +1145,7 @@ class PenTool(CanvasTool):
                     self._is_near_original = False
                     self._snap_timer.stop()
 
+        to_vector = self._snap_hold_rotation(to_vector)
         transformed = self._transform_shape_points(
             self._hold_shape_points,
             self._hold_shape_center,
@@ -705,8 +1167,37 @@ class PenTool(CanvasTool):
                 )
             transformed = clamped_points
         self._current_stroke.points = transformed
+        # Banked so a later selection-rotate carries on from the angle the
+        # shape was left at instead of calling it zero.
+        self._current_stroke.rotation = round(
+            self._hold_turn_degrees(to_vector) % 360.0, 6
+        )
         self._current_item.update_path()
         return True
+
+    @staticmethod
+    def _trim_dwell_tail(
+        points: list[Point], anchor: QPointF | None, radius: float
+    ) -> list[Point]:
+        """Drop the samples the pen shed while resting on the hold.
+
+        Those samples are tremor, but they are neither few nor small: they pile
+        up at one end of the stroke, and the recogniser weights points by index,
+        so the blob reads as a burst of turning right where a shape's corner or
+        closure is judged.  Trimming back to the first resting sample is what
+        makes hold-to-snap classify the same for a stylus as for a mouse.
+        """
+        if anchor is None or len(points) < 6:
+            return points
+        idx = len(points) - 1
+        # A long enough rest can shed more samples than the shape itself has;
+        # the floor is only there so a genuinely tiny stroke keeps a body.
+        floor = max(6, int(len(points) * 0.25))
+        while idx > floor and math.hypot(
+            points[idx - 1].x - anchor.x(), points[idx - 1].y - anchor.y()
+        ) <= radius:
+            idx -= 1
+        return points if idx >= len(points) - 1 else points[: idx + 1]
 
     def _apply_recognized_shape(self, pos: QPointF) -> bool:
         if (
@@ -719,7 +1210,14 @@ class PenTool(CanvasTool):
             return False
 
         recognized = self._recognized_shape_for_tool(
-            self._recognize_shape(self._current_stroke)
+            self._recognize_shape(
+                self._current_stroke,
+                self._trim_dwell_tail(
+                    self._current_stroke.points,
+                    self._hold_anchor_pos,
+                    self._hold_dwell_radius(),
+                ),
+            )
         )
         if recognized is None:
             return False
@@ -737,6 +1235,7 @@ class PenTool(CanvasTool):
         self._current_stroke.points = self._copy_points(points)
         self._hold_shape_points = self._copy_points(points)
         self._hold_shape_center = center
+        self._hold_shape_principal = self._shape_principal_angle(shape, points)
         self._hold_reference_vector = reference_vector
         self._hold_initial_pos = pos
         self._hold_shape_recognized = True
@@ -767,7 +1266,15 @@ class PenTool(CanvasTool):
             or not self._shape_recognition_active
         ):
             return
-        self._apply_recognized_shape(self._last_input_pos)
+        if self._apply_recognized_shape(self._last_input_pos):
+            self._stop_charge_ring()
+            return
+        # Nothing matched yet.  The hold is still on, and the ink still grows,
+        # so keep looking instead of waiting for the pen to move again.
+        if not self._hold_shape_recognized and not self._hold_shape_disabled:
+            self._hold_searching = True
+            self._hold_timer.start(self._HOLD_RETRY_MSEC)
+            self._charge_timer.start()
 
     def _reset_input_state(self) -> None:
         self._preview_timer.stop()
@@ -838,6 +1345,7 @@ class PenTool(CanvasTool):
         self._current_item.begin_preview(page_bounds)
         self._preview_dirty = False
         self._preview_timer.start()
+        self._hold_anchor_pos = QPointF(pos)
         self._arm_hold_timer()
 
     def on_move(
@@ -862,7 +1370,7 @@ class PenTool(CanvasTool):
             self._last_input_pos = pos
             self._update_hold_shape_adjustment(pos)
             return
-        self._arm_hold_timer()
+        self._refresh_hold_dwell(pos)
         self._ensure_scene_rect_for_point(pos)
         half_width = max(self.width * 0.5, 0.5)
         clipped = self.scene.clip_segment_to_page_bounds(
@@ -965,8 +1473,10 @@ class PenTool(CanvasTool):
 
         self._reset_input_state()
 
-    def _recognize_shape(self, stroke: Stroke) -> tuple[str, list[Point]] | None:
-        raw_points = stroke.points
+    def _recognize_shape(
+        self, stroke: Stroke, points: list[Point] | None = None
+    ) -> tuple[str, list[Point]] | None:
+        raw_points = stroke.points if points is None else points
         if len(raw_points) < 3:
             return None
 
@@ -1847,12 +2357,7 @@ class SelectTool(CanvasTool):
         return self._overlay
 
     def _remove_lasso_visual(self) -> None:
-        if self._lasso_visual is None:
-            return
-        try:
-            self.scene.removeItem(self._lasso_visual)
-        except RuntimeError:
-            pass
+        _remove_overlay_item(self.scene, self._lasso_visual)
         self._lasso_visual = None
 
     def _ensure_overlay(self) -> SelectionOverlayItem:
@@ -1895,7 +2400,13 @@ class SelectTool(CanvasTool):
         overlay = self._overlay_alive()
         if overlay is not None:
             try:
-                self.scene.removeItem(overlay)
+                # A drag holds its result on the items and only writes it back
+                # to the models on release, so an interrupted one (switching
+                # tools with the pen still down) has to be closed out here or
+                # the move is lost on the next save.
+                if self._transforming:
+                    overlay.end_interaction()
+                _remove_overlay_item(self.scene, overlay)
             except RuntimeError:
                 pass
             self._overlay = None
@@ -1985,6 +2496,10 @@ class SelectTool(CanvasTool):
 
         self._clear_selection_visuals()
         self._lasso_points = [pos]
+        # A press without its release — palm rejection, a stylus button, a tool
+        # switch mid-drag — would otherwise orphan the previous lasso in the
+        # scene, where nothing owns it and nothing ever takes it back out.
+        self._remove_lasso_visual()
         self._lasso_visual = QGraphicsPathItem()
         guide = self.scene.selection_outline_color
         self._lasso_visual.setPen(QPen(guide, 1.5, Qt.PenStyle.DashLine))
@@ -2008,7 +2523,7 @@ class SelectTool(CanvasTool):
     ) -> None:
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
-            overlay.update_interaction(pos)
+            overlay.update_interaction(pos, modifiers)
             return
         if not self._lasso_points:
             return
@@ -2209,6 +2724,19 @@ class SelectionOverlayItem(QGraphicsPathItem):
     _DELETE_OFFSET = 8.0
     _ANGLE_LABEL_MARGIN = 72.0
 
+    # ── Rotation snapping ────────────────────────────────────────────
+    #
+    # Free rotation cannot land on a right angle: 90.0° is one value out of a
+    # continuum and the pointer never quite picks it.  Rest the pointer near a
+    # canvas axis instead and the turn latches onto it exactly — the same
+    # hold-to-commit gesture the pen uses to snap a shape.
+    _SNAP_ANGLES = (0.0, 90.0, 180.0, 270.0)
+    _SNAP_TOLERANCE_DEG = 3.0
+    _SNAP_RELEASE_DEG = 7.0
+    _SNAP_DWELL_MS = 550.0
+    _SNAP_TICK_MS = 33
+    _SHIFT_STEP_DEG = 15.0
+
     def __init__(self):
         super().__init__()
         self.setZValue(10_000)
@@ -2235,12 +2763,27 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._scene_pivot = QPointF()
         self._delete_button = QRectF()
         self._start_overlay_scene_transform = QTransform()
+        self._raw_angle = 0.0
+        self._snap_candidate: float | None = None
+        self._snap_candidate_since = 0.0
+        self._snap_locked: float | None = None
+        self._snap_progress = 0.0
+        self._snap_timer = QTimer()
+        self._snap_timer.setInterval(self._SNAP_TICK_MS)
+        self._snap_timer.timeout.connect(self._on_snap_tick)
 
     def boundingRect(self) -> QRectF:
         if self._bounds.isNull():
             return QRectF()
         margin = self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
-        return self._bounds.adjusted(-margin, -margin, margin, margin)
+        rect = self._bounds.adjusted(-margin, -margin, margin, margin)
+        if self._interacting and self._mode == "rotate":
+            reach = self._dial_radius() + self._ANGLE_LABEL_MARGIN
+            center = self.mapFromScene(self._scene_pivot)
+            rect = rect.united(
+                QRectF(center.x() - reach, center.y() - reach, reach * 2.0, reach * 2.0)
+            )
+        return rect
 
     def set_targets(
         self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
@@ -2386,45 +2929,170 @@ class SelectionOverlayItem(QGraphicsPathItem):
             )
 
         if is_rotating:
-            base_rot = getattr(self, "_group_base_angle", 0.0)
-            current_total_deg = base_rot + math.degrees(
-                getattr(self, "_current_angle", 0.0)
+            self._paint_rotation_dial(painter, outline, guide, handle_fill)
+
+    # ── Rotation dial ────────────────────────────────────────────────
+
+    def _dial_radius(self) -> float:
+        bounds = self._start_bounds if self._interacting else self._bounds
+        half_diagonal = 0.5 * math.hypot(bounds.width(), bounds.height())
+        return max(52.0, min(half_diagonal + 20.0, 190.0))
+
+    @staticmethod
+    def _on_dial(radius: float, degrees: float) -> QPointF:
+        radians = math.radians(degrees)
+        return QPointF(radius * math.cos(radians), radius * math.sin(radians))
+
+    def _paint_rotation_dial(
+        self, painter: QPainter, outline: QColor, guide: QColor, label_fill: QColor
+    ) -> None:
+        """A canvas-fixed protractor around the pivot.
+
+        Rotating used to show a bare number floating off one corner, which said
+        how far but never against what.  The dial keeps the canvas axes in
+        view — where the turn started, where it is, and which axis it is about
+        to latch onto — and it counter-rotates with the overlay so those axes
+        stay put while the selection turns under them.
+        """
+        radius = self._dial_radius()
+        total = self.total_angle_deg()
+        start = self._group_base_angle % 360.0
+        accent = QColor(outline)
+        accent.setAlpha(255)
+
+        painter.save()
+        painter.translate(self.mapFromScene(self._scene_pivot))
+        painter.rotate(-self.rotation())
+
+        track = QColor(guide)
+        track.setAlpha(75)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(track, 1.0))
+        painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
+
+        # Swept sector: how far this drag has come, from the start ray.
+        sweep = _wrap_180(total - start)
+        if abs(sweep) > 0.05:
+            fill = QColor(outline)
+            fill.setAlpha(28)
+            arc_r = radius * 0.46
+            arc_rect = QRectF(-arc_r, -arc_r, arc_r * 2.0, arc_r * 2.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            # Qt measures counter-clockwise from 3 o'clock; scene angles run
+            # clockwise (y grows downward), hence the sign flips.
+            painter.drawPie(
+                arc_rect, int(round(-start * 16)), int(round(-sweep * 16))
             )
 
-            current_total_deg = current_total_deg % 360
-            if current_total_deg > 180:
-                current_total_deg -= 360
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for angle in self._SNAP_ANGLES:
+            hot = self._snap_locked is not None and abs(
+                _wrap_180(angle - self._snap_locked)
+            ) < 0.05
+            warm = self._snap_candidate is not None and abs(
+                _wrap_180(angle - self._snap_candidate)
+            ) < 0.05
+            tick = QColor(accent if (hot or warm) else guide)
+            tick.setAlpha(210 if hot else (200 if warm else 145))
+            painter.setPen(QPen(tick, 2.2 if hot else 1.3))
+            if hot:
+                # Latched: run the axis clean through the pivot, so the eye can
+                # check the selection against it rather than against a stub.
+                painter.drawLine(
+                    self._on_dial(-(radius + 9.0), angle),
+                    self._on_dial(radius + 9.0, angle),
+                )
+            else:
+                painter.drawLine(
+                    self._on_dial(radius - 7.0, angle),
+                    self._on_dial(radius + 6.0, angle),
+                )
 
-            angle_str = f"{current_total_deg:.1f}°"
-            text_pos = self._rotation_handle.topRight() + QPointF(10, -5)
-            painter.save()
-            painter.translate(text_pos)
-            painter.rotate(-self.rotation())
-            painter.setPen(QPen(outline))
-            painter.drawText(QPointF(0, 0), angle_str)
-            painter.restore()
-        painter.setBrush(QColor("#ef4444"))
-        painter.drawEllipse(self._delete_button)
-        painter.setPen(
-            QPen(QColor("#ffffff"), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        # Dwell progress: an arc closing in on the axis being held.
+        if self._snap_candidate is not None and self._snap_progress > 0.02:
+            charge = QColor(accent)
+            charge.setAlpha(210)
+            painter.setPen(
+                QPen(charge, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
+            span = 26.0 * self._snap_progress
+            rect = QRectF(-radius, -radius, radius * 2.0, radius * 2.0)
+            painter.drawArc(
+                rect,
+                int(round(-(self._snap_candidate + span) * 16)),
+                int(round(span * 2 * 16)),
+            )
+
+        start_ray = QColor(guide)
+        start_ray.setAlpha(110)
+        painter.setPen(QPen(start_ray, 1.2, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(0.0, 0.0), self._on_dial(radius, start))
+
+        painter.setPen(QPen(accent, 1.6))
+        painter.drawLine(QPointF(0.0, 0.0), self._on_dial(radius, total))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawEllipse(QPointF(0.0, 0.0), 2.6, 2.6)
+
+        self._paint_angle_label(painter, total, radius, accent, label_fill)
+        painter.restore()
+
+    def _paint_angle_label(
+        self,
+        painter: QPainter,
+        total: float,
+        radius: float,
+        accent: QColor,
+        label_fill: QColor,
+    ) -> None:
+        locked = self._snap_locked is not None
+        text = f"{total:.0f}°" if locked else f"{total:.1f}°"
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(text) + 16.0
+        height = metrics.height() + 8.0
+        anchor = self._on_dial(radius + 6.0 + height * 0.5, total)
+        pill = QRectF(
+            anchor.x() - width * 0.5, anchor.y() - height * 0.5, width, height
         )
-        c = self._delete_button.center()
-        r = self._delete_button.width() * 0.22
-        painter.drawLine(QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r))
-        painter.drawLine(QPointF(c.x() - r, c.y() + r), QPointF(c.x() + r, c.y() - r))
+        painter.setPen(Qt.PenStyle.NoPen)
+        if locked:
+            painter.setBrush(accent)
+        else:
+            backdrop = QColor(label_fill)
+            backdrop.setAlpha(232)
+            painter.setBrush(backdrop)
+        painter.drawRoundedRect(pill, height * 0.5, height * 0.5)
+        if not locked:
+            border = QColor(accent)
+            border.setAlpha(90)
+            painter.setPen(QPen(border, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(pill, height * 0.5, height * 0.5)
+        text_color = QColor("#ffffff") if locked else accent
+        painter.setPen(QPen(text_color))
+        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
 
     def _snapshot_points(
-        self, item: StrokeItem | TextBoxItem | MediaGraphicsItem
+        self, item: StrokeItem | TextBoxItem | MediaGraphicsItem, *, points: bool
     ) -> dict[str, Any]:
-        """Snapshot item data in SCENE coordinates."""
+        """Snapshot item data in SCENE coordinates.
+
+        *points* maps every stroke point into the scene, which is O(ink) and
+        only worth paying for the modes that deform the ink; a move needs
+        nothing but the item's position.
+        """
         data: dict[str, Any] = {
             "scene_transform": item.sceneTransform(),
             "scene_pos": item.scenePos(),
+            "pos": item.pos(),
         }
         if isinstance(item, StrokeItem):
-            data["points_scene"] = [
-                item.mapToScene(QPointF(p.x, p.y)) for p in item.stroke.points
-            ]
+            data["rotation"] = float(getattr(item.stroke, "rotation", 0.0))
+            if points:
+                data["points_scene"] = [
+                    item.mapToScene(QPointF(p.x, p.y)) for p in item.stroke.points
+                ]
         elif isinstance(item, TextBoxItem):
             data["width"] = item.text_box.width
             data["height"] = item.text_box.height
@@ -2442,6 +3110,21 @@ class SelectionOverlayItem(QGraphicsPathItem):
         clamp = getattr(scene_obj, "clamp_selection_items_to_page_bounds", None)
         if callable(clamp):
             clamp(list(self._targets))
+
+    def _starting_angle(self) -> float:
+        """The angle the readout counts on from.
+
+        Every item carries the turn already applied to it, so a second rotation
+        continues the first: turn a line upright and it keeps reading 90°
+        instead of dropping back to 0° the moment the handle is grabbed again.
+        A mixed selection has no shared answer, so it starts from the overlay.
+        """
+        rotations = [data.get("rotation") for _, data in self._start_data]
+        if rotations and all(value is not None for value in rotations):
+            first = float(rotations[0])
+            if all(abs(_wrap_180(float(v) - first)) < 0.05 for v in rotations):
+                return first % 360.0
+        return self.rotation() % 360.0
 
     def start_interaction(self, scene_pos: QPointF) -> bool:
         pos = self.mapFromScene(scene_pos)
@@ -2508,15 +3191,15 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._overlay_start_rotation = self.rotation()
 
         self._before = self._capture_geometry()
+        want_points = self._mode != "move"
         self._start_data = [
-            (item, self._snapshot_points(item)) for item in self._targets
+            (item, self._snapshot_points(item, points=want_points))
+            for item in self._targets
         ]
         self._start_scene_pos = scene_pos
-        self._group_base_angle = self.rotation()
-        if len(self._start_data) == 1:
-            _, data = self._start_data[0]
-            if "rotation" in data:
-                self._group_base_angle = float(data["rotation"])
+        self._group_base_angle = self._starting_angle()
+        self._clear_snap_state()
+        self._raw_angle = 0.0
         self._scene_pivot = self.mapToScene(self._pivot)
         self._base_angle = math.atan2(
             scene_pos.y() - self._scene_pivot.y(),
@@ -2526,9 +3209,99 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._interacting = True
         return True
 
-    def update_interaction(self, scene_pos: QPointF) -> None:
+    # ── Rotation snapping ────────────────────────────────────────────
+
+    def total_angle_deg(self) -> float:
+        """Where the selection points now, in canvas degrees [0, 360)."""
+        return (self._group_base_angle + math.degrees(self._current_angle)) % 360.0
+
+    def _delta_for_total(self, total_deg: float) -> float:
+        """Turn (radians) that lands on *total_deg*, taking the short way there."""
+        delta = total_deg - self._group_base_angle
+        raw = math.degrees(self._raw_angle)
+        return math.radians(raw + _wrap_180(delta - raw))
+
+    def _nearest_snap_angle(self, total_deg: float) -> tuple[float, float]:
+        best = min(
+            self._SNAP_ANGLES, key=lambda a: abs(_wrap_180(total_deg - a))
+        )
+        return best, abs(_wrap_180(total_deg - best))
+
+    def _clear_snap_state(self) -> None:
+        self._snap_timer.stop()
+        self._snap_candidate = None
+        self._snap_locked = None
+        self._snap_progress = 0.0
+
+    def _resolve_rotation(self, raw_angle: float, shift: bool = False) -> float:
+        """Map the pointer's raw turn to the one the selection actually takes."""
+        total = (self._group_base_angle + math.degrees(raw_angle)) % 360.0
+
+        if shift:
+            self._snap_timer.stop()
+            self._snap_candidate = None
+            self._snap_locked = None
+            self._snap_progress = 0.0
+            stepped = round(total / self._SHIFT_STEP_DEG) * self._SHIFT_STEP_DEG
+            return self._delta_for_total(stepped)
+
+        locked = self._snap_locked
+        if locked is not None:
+            if abs(_wrap_180(total - locked)) <= self._SNAP_RELEASE_DEG:
+                return self._delta_for_total(locked)
+            self._snap_locked = None
+
+        target, distance = self._nearest_snap_angle(total)
+        if distance > self._SNAP_TOLERANCE_DEG:
+            self._snap_timer.stop()
+            self._snap_candidate = None
+            self._snap_progress = 0.0
+            return raw_angle
+
+        if self._snap_candidate != target:
+            self._snap_candidate = target
+            self._snap_candidate_since = time.monotonic()
+            self._snap_progress = 0.0
+            # The pointer can now sit perfectly still, so the countdown cannot
+            # be driven by pointer events: it needs its own clock.
+            self._snap_timer.start()
+        return raw_angle
+
+    def _on_snap_tick(self) -> None:
+        """Advance the dwell countdown while the pointer rests on an axis."""
+        if not self._interacting or self._mode != "rotate":
+            self._clear_snap_state()
+            return
+        target = self._snap_candidate
+        if target is None:
+            self._snap_timer.stop()
+            return
+        elapsed = (time.monotonic() - self._snap_candidate_since) * 1000.0
+        progress = max(0.0, min(elapsed / self._SNAP_DWELL_MS, 1.0))
+        try:
+            if progress < 1.0:
+                self._snap_progress = progress
+                self.update()
+                return
+            self._snap_timer.stop()
+            self._snap_locked = target
+            self._snap_candidate = None
+            self._snap_progress = 1.0
+            self._current_angle = self._delta_for_total(target)
+            self._apply_transform()
+        except RuntimeError:
+            # The overlay went away mid-countdown; an escaping exception in a
+            # Qt slot takes the whole app down.
+            self._snap_timer.stop()
+
+    def update_interaction(
+        self, scene_pos: QPointF, modifiers: KeyboardModifiers | None = None
+    ) -> None:
         if not self._interacting or self._mode is None:
             return
+        shift = bool(
+            modifiers is not None and modifiers & Qt.KeyboardModifier.ShiftModifier
+        )
 
         # Map current mouse to the original overlay coordinate system for stable interaction
         s2o_start, ok = self._start_overlay_scene_transform.inverted()
@@ -2577,26 +3350,22 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     dx += cx_dx
                     dy += cx_dy
 
+            # A move is a rigid translation, so it is expressed purely as item
+            # positions: no ink is rebuilt and no model is touched while the
+            # drag runs.  Models catch up once, in _bake_move_offsets().
             selected_set = set(self._targets)
             for item, data in self._start_data:
                 parent = item.parentItem()
                 if parent is not None and parent in selected_set:
                     continue
 
-                if isinstance(item, StrokeItem):
-                    points = [
-                        QPointF(p.x() + dx, p.y() + dy) for p in data["points_scene"]
-                    ]
-                    item.replace_points(points)
-                elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):
-                    new_scene_pos = QPointF(
-                        data["scene_pos"].x() + dx, data["scene_pos"].y() + dy
-                    )
-                    if parent is not None:
-                        item.setPos(parent.mapFromScene(new_scene_pos))
-                    else:
-                        item.setPos(new_scene_pos)
-                    item.sync_to_model()
+                new_scene_pos = QPointF(
+                    data["scene_pos"].x() + dx, data["scene_pos"].y() + dy
+                )
+                if parent is not None:
+                    item.setPos(parent.mapFromScene(new_scene_pos))
+                else:
+                    item.setPos(new_scene_pos)
 
             # Move overlay itself
             self.setPos(
@@ -2611,21 +3380,56 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 scene_pos.y() - self._scene_pivot.y(),
                 scene_pos.x() - self._scene_pivot.x(),
             )
-            self._current_angle = angle - self._base_angle
+            self._raw_angle = angle - self._base_angle
+            self._current_angle = self._resolve_rotation(self._raw_angle, shift)
             self._apply_transform()
             return
 
         sx, sy = self._scale_factors(local_pos_at_start)
         self._apply_transform(scale_x=sx, scale_y=sy)
 
+    def _bake_move_offsets(self) -> None:
+        """Fold a finished move back into the stroke models.
+
+        Stroke points are stored in item coordinates, and the rest of the app
+        (clamping, saving, hit-testing) assumes a stroke item sits at the
+        origin — so the offset the drag put on the item is moved onto the
+        points here, once, instead of on every frame.
+        """
+        for item, data in self._start_data:
+            if not isinstance(item, StrokeItem):
+                continue
+            offset = item.pos() - data["pos"]
+            if offset.isNull():
+                continue
+            item.setPos(data["pos"])
+            item.translate_by(offset.x(), offset.y())
+
+    def _bake_rotation(self) -> None:
+        """Record the turn on the models a stroke's points don't carry.
+
+        A rotated stroke has its rotation baked into its points, so its item
+        transform stays identity and nothing on it remembers which way up it
+        is — unless the total is written down.
+        """
+        delta = math.degrees(self._current_angle)
+        for item, data in self._start_data:
+            if isinstance(item, StrokeItem):
+                start = float(data.get("rotation", 0.0))
+                item.stroke.rotation = round((start + delta) % 360.0, 6)
+
     def end_interaction(self) -> None:
         was = self._mode
         self._interacting = False
+        if was == "move":
+            self._bake_move_offsets()
+        elif was == "rotate":
+            self._bake_rotation()
         self._clamp_targets_to_scene_bounds()  # also syncs text/media to model
         self._push_transform_command(was)
         self._mode = None
         self._start_data = []
-        self._draw_angle_guide = None
+        self._clear_snap_state()
         self._rebuild_geometry()
 
     # ── Undo for drags ───────────────────────────────────────────────
@@ -2644,7 +3448,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return (
                 STROKE,
                 item.stroke,
-                {"points": [replace(p) for p in item.stroke.points]},
+                {
+                    "points": [replace(p) for p in item.stroke.points],
+                    "rotation": float(getattr(item.stroke, "rotation", 0.0)),
+                },
             )
         if isinstance(item, TextBoxItem):
             model = item.text_box
@@ -2702,7 +3509,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
         if event is None:
             return
-        self.update_interaction(event.scenePos())
+        self.update_interaction(event.scenePos(), event.modifiers())
         event.accept()
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
@@ -2861,9 +3668,13 @@ class TextTool(CanvasTool):
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
         item = self.scene.itemAt(pos, QTransform())
         if isinstance(item, TextBoxItem):
+            local_pos = item.mapFromScene(pos)
+            # An equation is a live model behind an image glyph, so double
+            # clicking one puts the caret back inside it rather than beside it.
+            if item.reopen_math_at(local_pos):
+                return
             item.begin_editing()
             # Move cursor to the clicked position
-            local_pos = item.mapFromScene(pos)
             cursor = (
                 item.document()
                 .documentLayout()

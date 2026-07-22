@@ -39,7 +39,7 @@ from ..core.glass_popup import mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling
-from ..model.page import BackgroundStyle, PageLayout, RulerStyle
+from ..model.page import PageLayout
 
 
 def _rgba(hex_color: str, alpha: int) -> str:
@@ -70,21 +70,17 @@ class SettingsPopup(QFrame):
     smooth_images_toggled = pyqtSignal(bool)
     full_redraw_toggled = pyqtSignal(bool)
     page_layout_changed = pyqtSignal(PageLayout)
-    background_style_changed = pyqtSignal(BackgroundStyle)
-    custom_background_requested = pyqtSignal()
-    eraser_radius_changed = pyqtSignal(float)
     zoom_out_requested = pyqtSignal()
     zoom_reset_requested = pyqtSignal()
     zoom_in_requested = pyqtSignal()
     theme_mode_changed = pyqtSignal(str)
-    pen_style_changed = pyqtSignal(str)
-    select_style_changed = pyqtSignal(str)
     stroke_recognition_mode_changed = pyqtSignal(str)
     pen_stabilization_changed = pyqtSignal(float)
     pressure_smoothing_changed = pyqtSignal(float)
     ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
     graph_plotter_requested = pyqtSignal()
     shortcuts_requested = pyqtSignal()
+    tour_requested = pyqtSignal(str)  # chapter uid
     math_suggestions_toggled = pyqtSignal(bool)
     daily_pages_toggled = pyqtSignal(bool)
     daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
@@ -113,10 +109,6 @@ class SettingsPopup(QFrame):
         self._autosave_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
         self._layout_buttons: dict[PageLayout, QPushButton] = {}
-        self._background_buttons: dict[BackgroundStyle, QPushButton] = {}
-        self._eraser_buttons: dict[float, QPushButton] = {}
-        self._pen_style_buttons: dict[str, QPushButton] = {}
-        self._select_style_buttons: dict[str, QPushButton] = {}
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
@@ -187,12 +179,11 @@ class SettingsPopup(QFrame):
         self._add_pressure_smoothing_section(content_layout)
         self._add_palm_rejection_section(content_layout)
         self._add_stroke_recognition_section(content_layout)
-        self._add_background_section(content_layout)
-        self._add_eraser_section(content_layout)
         self._add_zoom_section(content_layout)
         self._add_tools_section(content_layout)
         self._add_equations_section(content_layout)
         self._add_keyboard_section(content_layout)
+        self._add_tour_section(content_layout)
 
     def _add_section_title(self, layout: QVBoxLayout, text: str) -> None:
         label = QLabel(text)
@@ -364,86 +355,6 @@ class SettingsPopup(QFrame):
         root.addLayout(grid)
         self._attach_pill(group)
 
-    def _add_background_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Background")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        # BackgroundStyle.SQUARES is deliberately absent: it paints square dots,
-        # which read as a second dot grid rather than a style of its own.
-        backgrounds = [
-            ("Dot Grid", BackgroundStyle.DOT_GRID),
-            ("Grid", BackgroundStyle.GRID),
-            ("Lines", BackgroundStyle.LINED),
-            ("Cornell", BackgroundStyle.CORNELL),
-            ("Music Lines", BackgroundStyle.MUSIC_LINES),
-            ("Blank", BackgroundStyle.BLANK),
-            ("Custom", BackgroundStyle.CUSTOM),
-        ]
-        for idx, (label, style) in enumerate(backgrounds):
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=style: self._on_background_clicked(s)
-            )
-            group.addButton(button)
-            grid.addWidget(button, idx // 3, idx % 3)
-            self._background_buttons[style] = button
-
-        root.addLayout(grid)
-        self._attach_pill(group)
-
-    def _add_pen_style_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Pen Style")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, style in [
-            ("Solid", "solid"),
-            ("Dashed", "dashed"),
-            ("Dotted", "dotted"),
-        ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=style: self.pen_style_changed.emit(s)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._pen_style_buttons[style] = button
-
-        row.addStretch()
-        root.addLayout(row)
-
-    def _add_select_style_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Selection Mode")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, style in [
-            ("Lasso", "lasso"),
-            ("Rect", "rectangle"),
-            ("Ellipse", "ellipse"),
-        ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=style: self.select_style_changed.emit(s)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._select_style_buttons[style] = button
-
-        row.addStretch()
-        root.addLayout(row)
-
     def _add_stroke_recognition_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Stroke Recognition")
         row = QHBoxLayout()
@@ -532,27 +443,6 @@ class SettingsPopup(QFrame):
         row.addStretch()
         root.addLayout(row)
 
-    def _add_eraser_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Eraser Size")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, radius in [("Small", 8.0), ("Medium", 12.0), ("Large", 20.0)]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, r=radius: self.eraser_radius_changed.emit(r)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._eraser_buttons[radius] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
     def _add_zoom_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Quick Zoom")
         row = QHBoxLayout()
@@ -585,6 +475,24 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+
+    def _add_tour_section(self, root: QVBoxLayout) -> None:
+        from .tour_content import ALL_CHAPTERS
+
+        self._add_section_title(root, "Guided Tour")
+        # Wrapped, not one row: five chips side by side set the popup's
+        # sizeHint and dragged every other section out with them.
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        for index, chapter in enumerate(ALL_CHAPTERS):
+            chip = self._chip(chapter.chip_label())
+            chip.setToolTip(chapter.summary)
+            chip.setEnabled(bool(chapter.steps))
+            chip.clicked.connect(
+                lambda _checked=False, uid=chapter.uid: self.tour_requested.emit(uid)
+            )
+            grid.addWidget(chip, index // 3, index % 3)
+        root.addLayout(grid)
 
     def _add_equations_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Equations")
@@ -678,12 +586,6 @@ class SettingsPopup(QFrame):
         )
         painter.end()
 
-    def _on_background_clicked(self, style: BackgroundStyle) -> None:
-        if style == BackgroundStyle.CUSTOM:
-            self.custom_background_requested.emit()
-            return
-        self.background_style_changed.emit(style)
-
     def open_at(self, anchor_pos: QPoint) -> None:
         parent = self.parentWidget()
         max_width = 380 + 2 * self.PAD
@@ -764,37 +666,6 @@ class SettingsPopup(QFrame):
 
     def set_page_layout(self, layout: PageLayout) -> None:
         button = self._layout_buttons.get(layout)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-
-    def set_background_style(self, style: BackgroundStyle) -> None:
-        button = self._background_buttons.get(style)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-
-    def set_eraser_radius(self, radius: float) -> None:
-        values = sorted(
-            self._eraser_buttons.keys(), key=lambda value: abs(value - radius)
-        )
-        if values:
-            button = self._eraser_buttons[values[0]]
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-
-    def set_pen_style(self, style: str) -> None:
-        button = self._pen_style_buttons.get(style)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-
-    def set_select_style(self, style: str) -> None:
-        button = self._select_style_buttons.get(style)
         if button is not None:
             blocker = QSignalBlocker(button)
             button.setChecked(True)

@@ -1,0 +1,83 @@
+"""App-level user preferences, persisted across launches.
+
+Settings-popup choices belong to the user, not to a notebook, so they live in
+QSettings alongside the workspace path and the shortcut overrides rather than
+in workspace.json.
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import QSettings
+
+_ORG = "Penultimate"
+_APP = "NoteTaking"
+
+# key -> (default, type). QSettings stores everything as text on some backends,
+# so the type is what it gets coerced back to on read.
+_SPEC: dict[str, tuple[object, type]] = {
+    # File handling
+    "autosave_interval_ms": (30_000, int),
+    # Appearance
+    "theme_mode": ("auto", str),
+    "antialiasing": (True, bool),
+    "smooth_images": (True, bool),
+    "full_redraw": (False, bool),
+    # Tools
+    "pen_color": ("#000000", str),
+    "pen_color_auto": (True, bool),
+    "pen_width": (2.5, float),
+    "highlighter_width": (14.0, float),
+    "eraser_radius": (12.0, float),
+    "pen_style": ("solid", str),
+    "select_style": ("lasso", str),
+    "stroke_recognition_mode": ("auto", str),
+    "pen_stabilization": (0.35, float),
+    "pressure_smoothing": (0.35, float),
+    "ignore_touch_while_pen_active": (True, bool),
+    "text_point_size": (16, int),
+    "spell_language": ("en", str),
+    # Notes
+    "daily_pages_enabled": (True, bool),
+    "daily_schedule_start": (8, int),
+    "daily_schedule_end": (18, int),
+    "math_suggestions": (True, bool),
+    # Onboarding. The two set-valued keys are comma-joined rather than real
+    # QSettings lists: a one-element list reads back as a bare str (see
+    # Sidebar._load_open_pages), and that trap is not worth re-litigating.
+    "tour_seen": (False, bool),
+    "tour_chapters_done": ("", str),
+    "tips_enabled": (True, bool),
+    "tips_seen": ("", str),
+    "sessions_started": (0, int),
+}
+
+
+def get_pref_set(key: str) -> set[str]:
+    """Read a comma-joined preference as a set of ids."""
+    return {part for part in str(get_pref(key)).split(",") if part}
+
+
+def add_to_pref_set(key: str, value: str) -> None:
+    ids = get_pref_set(key)
+    if value not in ids:
+        set_pref(key, ",".join(sorted(ids | {value})))
+
+
+def clear_pref_set(key: str) -> None:
+    set_pref(key, "")
+
+
+def get_pref(key: str):
+    """Read a preference, falling back to its default if unset or corrupt."""
+    default, kind = _SPEC[key]
+    try:
+        value = QSettings(_ORG, _APP).value(key, default, type=kind)
+    except (TypeError, ValueError):
+        return default
+    return default if value is None else value
+
+
+def set_pref(key: str, value) -> None:
+    if key not in _SPEC:
+        raise KeyError(f"unknown preference: {key}")
+    QSettings(_ORG, _APP).setValue(key, value)

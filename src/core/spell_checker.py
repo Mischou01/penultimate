@@ -3,11 +3,71 @@
 from __future__ import annotations
 
 import re
-from typing import cast
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from spellchecker import SpellChecker
+
+
+# Every dictionary pyspellchecker ships is installed with it — nothing is
+# fetched at runtime, so the language list is whatever is on disk. Codes we
+# have no name for still get offered, under their bare code.
+_LANGUAGE_NAMES = {
+    "ar": "Arabic",
+    "de": "German",
+    "en": "English",
+    "es": "Spanish",
+    "eu": "Basque",
+    "fa": "Persian",
+    "fr": "French",
+    "it": "Italian",
+    "lv": "Latvian",
+    "nl": "Dutch",
+    "pt": "Portuguese",
+    "ru": "Russian",
+}
+
+DEFAULT_LANGUAGE = "en"
+
+
+def _installed_language_codes() -> set[str]:
+    try:
+        from importlib.resources import files
+
+        resources = files("spellchecker") / "resources"
+        codes = {
+            entry.name.split(".", 1)[0]
+            for entry in resources.iterdir()
+            if entry.name.endswith(".json.gz")
+        }
+    except Exception:
+        # Packaging that hides the resource dir (a zipimport, a trimmed build)
+        # shouldn't cost the user every language — fall back to the known set.
+        codes = set(_LANGUAGE_NAMES)
+    return codes or {DEFAULT_LANGUAGE}
+
+
+def available_languages() -> list[tuple[str, str]]:
+    """``(code, display name)`` for each dictionary present, name-sorted."""
+    pairs = [
+        (code, _LANGUAGE_NAMES.get(code, code.upper()))
+        for code in _installed_language_codes()
+    ]
+    return sorted(pairs, key=lambda pair: pair[1])
+
+
+def resolve_language(code: str) -> str:
+    """Clamp a stored language code to one that actually has a dictionary.
+
+    A preference written by an install that shipped more languages than this
+    one must not reach the highlighter, which raises on an unknown code.
+    """
+    installed = _installed_language_codes()
+    if code in installed:
+        return code
+    if DEFAULT_LANGUAGE in installed:
+        return DEFAULT_LANGUAGE
+    return sorted(installed)[0]
 
 
 # Bare-domain (www.) and explicit-scheme web links. Shared by the highlighter
@@ -39,9 +99,10 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
     """Real-time spell checker supporting multiple languages.
 
     Highlights misspelled words with red underlines as the user types.
-    Supports American English, German, and French with language switching.
-    Uses a class-level cache to reuse spell-checker instances across all
-    highlighter instances for better performance.
+    Any dictionary shipped with pyspellchecker can be switched to at runtime;
+    see :func:`available_languages`. Uses a class-level cache to reuse
+    spell-checker instances across all highlighter instances for better
+    performance.
     """
 
     # Class-level cache for spell-checker instances
@@ -105,18 +166,21 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
     _WIKI_LINK_PATTERN = re.compile(r"\[\[(.*?)\]\]")
     _TAG_PATTERN = re.compile(r"#\w+")
 
-    # Supported language codes
-    SUPPORTED_LANGUAGES = {"en", "de", "fr"}
+    # Language codes with a dictionary installed alongside pyspellchecker.
+    SUPPORTED_LANGUAGES = _installed_language_codes()
 
-    def __init__(self, document: QTextDocument | None = None, language: str = "en"):
+    def __init__(
+        self, document: QTextDocument | None = None, language: str = DEFAULT_LANGUAGE
+    ):
         """Initialize the spell checker highlighter.
 
         Args:
             document: The QTextDocument to attach the highlighter to.
-            language: Language code ('en', 'de', or 'fr'). Defaults to 'en'.
+            language: One of :data:`SUPPORTED_LANGUAGES`. Defaults to English.
         """
         super().__init__(document)
         self._enabled = True
+        language = resolve_language(language)
         self._language = language
         self._underline_format = QTextCharFormat()
         self._underline_format.setUnderlineColor(QColor(Qt.GlobalColor.red))
@@ -162,7 +226,7 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         if language not in cls.SUPPORTED_LANGUAGES:
             raise ValueError(
                 f"Unsupported language '{language}'. "
-                f"Supported languages: {cls.SUPPORTED_LANGUAGES}"
+                f"Supported languages: {sorted(cls.SUPPORTED_LANGUAGES)}"
             )
 
         if language not in cls._spell_checkers:
@@ -241,17 +305,11 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         """Switch to a different language for spell checking.
 
         Args:
-            language: Language code ('en', 'de', or 'fr').
+            language: One of :data:`SUPPORTED_LANGUAGES`.
 
         Raises:
             ValueError: If the language is not supported.
         """
-        if language not in self.SUPPORTED_LANGUAGES:
-            raise ValueError(
-                f"Unsupported language '{language}'. "
-                f"Supported languages: {self.SUPPORTED_LANGUAGES}"
-            )
-
         self._ensure_spell_checker(language)
         self._language = language
         self.rehighlight()
@@ -296,9 +354,5 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         return list(candidates)
 
     def get_language(self) -> str:
-        """Get the current language code.
-
-        Returns:
-            Current language code ('en', 'de', or 'fr').
-        """
+        """Get the current language code."""
         return self._language

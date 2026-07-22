@@ -45,8 +45,6 @@ from ..model.page import (
     Page,
     PageLayout,
     RulerStyle,
-    PAGE_SIZES_MM,
-    MM_TO_PX,
 )
 from ..model.stroke import Stroke
 from ..model.text_box import TextBox
@@ -54,6 +52,8 @@ from . import pdf_render
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
+from .preferences import get_pref
+from .spell_checker import resolve_language
 from .stroke_item import StrokeItem
 from .text_box_item import TextBoxItem
 from .undo import (
@@ -150,7 +150,7 @@ class CanvasScene(QGraphicsScene):
         super().__init__(parent)
         self.current_page: Page | None = None
         self._spell_check_enabled = False
-        self._spell_check_language = "en"
+        self._spell_check_language = resolve_language(get_pref("spell_language"))
         self._custom_bg_cache_path: str | None = None
         self._custom_bg_cache: QPixmap | None = None
         self._selection_outline_color = QColor(0, 120, 215, 220)
@@ -490,6 +490,22 @@ class CanvasScene(QGraphicsScene):
         y = bounds.bottom() + 20.0
         return QRectF(x, y, button_size, button_size)
 
+    def _sheet_rect_at_y(self, y: float) -> QRectF | None:
+        """The stacked sheet spanning ``y``, or the nearest one in a gap."""
+        page = self.current_page
+        if page is None:
+            return None
+        nearest: QRectF | None = None
+        nearest_dist = float("inf")
+        for x, top, w, h in page.sheet_rects():
+            if top <= y <= top + h:
+                return QRectF(x, top, w, h)
+            dist = min(abs(y - top), abs(y - (top + h)))
+            if dist < nearest_dist:
+                nearest_dist = dist
+                nearest = QRectF(x, top, w, h)
+        return nearest
+
     def is_inside_page_bounds(self, pos: QPointF, margin: float = 0.0) -> bool:
         page = self.current_page
         if page is not None:
@@ -501,32 +517,19 @@ class CanvasScene(QGraphicsScene):
                     return True
                 width = float(template_size[0])
                 return margin <= pos.x() <= (width - margin)
-        bounds = self.page_bounds_rect()
-        if bounds is None:
+        sheets = page.sheet_rects() if page is not None else []
+        if not sheets:
             return True
-        if margin > 0.0:
-            bounds = bounds.adjusted(margin, margin, -margin, -margin)
-            if bounds.isEmpty():
-                return False
 
-        if not bounds.contains(pos):
-            return False
-
-        if (
-            page is not None
-            and page.size_px is not None
-            and hasattr(page, "sheet_count")
-            and page.sheet_count > 1
-        ):
-            w_mm, h_mm = PAGE_SIZES_MM[page.layout]
-            h_px = h_mm * MM_TO_PX
-            gap_px = 20.0
-            y = pos.y()
-            rem = y % (h_px + gap_px)
-            if rem > h_px:
-                return False
-
-        return True
+        for x, y, w, h in sheets:
+            sheet = QRectF(x, y, w, h)
+            if margin > 0.0:
+                sheet = sheet.adjusted(margin, margin, -margin, -margin)
+                if sheet.isEmpty():
+                    continue
+            if sheet.contains(pos):
+                return True
+        return False
 
     def clip_segment_to_page_bounds(
         self, start: QPointF, end: QPointF, margin: float = 0.0
@@ -610,6 +613,16 @@ class CanvasScene(QGraphicsScene):
         bounds = self.page_bounds_rect()
         if bounds is None:
             return start, end
+
+        # A stack can mix formats, so the widest sheet sets the page bounds.
+        # Ink must stay within the sheet it started on horizontally, or it
+        # spills onto the workspace beside a narrower one.
+        sheet = self._sheet_rect_at_y(start.y())
+        if sheet is not None:
+            bounds = QRectF(
+                sheet.left(), bounds.top(), sheet.width(), bounds.height()
+            )
+
         if margin > 0.0:
             bounds = bounds.adjusted(margin, margin, -margin, -margin)
             if bounds.isEmpty():
@@ -2244,7 +2257,7 @@ class CanvasScene(QGraphicsScene):
         dirty = item.sceneBoundingRect()
         self._items_by_uid.pop(obj.uid, None)
         self.removeItem(item)
-        self._repaint_vacated(dirty)
+        self.repaint_vacated(dirty)
         if kind == MEDIA:
             self.media_changed.emit()
 
@@ -2366,7 +2379,7 @@ class CanvasScene(QGraphicsScene):
         self.clearSelection()
         self.push_command(command)
 
-    def _repaint_vacated(self, dirty: QRectF) -> None:
+    def repaint_vacated(self, dirty: QRectF) -> None:
         """Force a repaint of a region items were just removed from."""
         if dirty.isNull():
             return
@@ -2537,16 +2550,10 @@ class CanvasScene(QGraphicsScene):
             workspace_color = QColor(self._theme_colors["fixed_workspace"])
             painter.fillRect(rect, workspace_color)
 
-            w_mm, h_mm = PAGE_SIZES_MM[page.layout]
-            sheet_w = w_mm * MM_TO_PX
-            sheet_h = h_mm * MM_TO_PX
-            gap_px = 20.0
-
             clip_path = QPainterPath()
 
-            for i in range(page.sheet_count):
-                y_offset = i * (sheet_h + gap_px)
-                sheet_rect = QRectF(0.0, y_offset, sheet_w, sheet_h)
+            for x, y, sheet_w, sheet_h in page.sheet_rects():
+                sheet_rect = QRectF(x, y, sheet_w, sheet_h)
 
                 if rect.intersects(sheet_rect):
                     shadow_rect = sheet_rect.translated(2.0, 3.0)

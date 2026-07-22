@@ -499,9 +499,17 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
 
         for page_uid in ordered_puids:
             _, page_file, page_dict = pages[page_uid]
+            # A lazy stub: content waits for load_content(). Metadata cannot.
+            # load_content() only restores drawing content, so anything not
+            # read here keeps its constructor default and is written back as
+            # that default on the next save — silently wiping the real value.
             page = Page(
                 uid=page_dict.get("uid", ""),
                 title=page_dict.get("title", "Untitled"),
+                created_at=Page._parse_created_at(page_dict.get("created_at")),
+                tags=list(page_dict.get("tags", []) or []),
+                sheet_count=page_dict.get("sheet_count", 1),
+                sheet_layouts=Page._parse_sheet_layouts(page_dict.get("sheet_layouts")),
             )
             page.file_path = str(page_file.resolve())
             page.is_loaded = False

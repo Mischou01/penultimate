@@ -28,6 +28,7 @@ def _cdebug(msg: str) -> None:
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
+    QObject,
     QPoint,
     QPointF,
     QRect,
@@ -53,7 +54,14 @@ from PyQt6.QtGui import (
     QTransform,
     QWheelEvent,
 )
-from PyQt6.QtWidgets import QGraphicsView, QScrollBar, QToolTip, QWidget
+from PyQt6.QtWidgets import (
+    QApplication,
+    QGraphicsView,
+    QScrollBar,
+    QToolTip,
+    QWidget,
+)
+from PyQt6 import sip
 
 from . import paint_stats
 from .canvas_scene import CanvasScene
@@ -65,6 +73,74 @@ from .text_box_item import TextBoxItem
 from .stroke_item import StrokeItem
 from .media_item_graphics import MediaGraphicsItem
 from .tools import CanvasTool, PenTool, TextTool, SelectTool
+
+
+class _PointerTargetWatch(QObject):
+    """Tracks whether the pointer is on the canvas or on some other widget.
+
+    The tool cursor is an *application-wide* override (see
+    CanvasView._set_override_cursor), so it keeps showing over toolbars,
+    sliders and menus unless something takes it back down — and Qt's leave
+    events can't do that job here. A panel stacked over the canvas is a
+    *child* of the viewport, so moving onto it leaves neither view nor
+    viewport, and the stylus fires no enter/leave events at all. Watching the
+    app's own delivery is the one signal both devices share: whoever receives
+    an Enter or a tablet event is who the pointer is over.
+    """
+
+    _WATCHED = frozenset(
+        {
+            QEvent.Type.Enter,
+            QEvent.Type.TabletMove,
+            QEvent.Type.TabletPress,
+            QEvent.Type.TabletRelease,
+        }
+    )
+
+    def __init__(self, view: "CanvasView"):
+        super().__init__(view)
+        self._view: "CanvasView | None" = view
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            # Shutdown pushes hundreds of ChildRemoved/Destroy events through the
+            # application filters while the widget tree is half-torn-down, and a
+            # filter installed on the app outlives the view it points at. Reading
+            # the view from in here then dereferences freed C++ memory — a
+            # segfault, not a catchable Python error. Detach at both points where
+            # the view is still whole: the quit that precedes teardown, and the
+            # view's own destroyed() (emitted before its children, us included,
+            # are deleted).
+            app.aboutToQuit.connect(self._detach)
+        view.destroyed.connect(self._detach)
+
+    def _detach(self) -> None:
+        self._view = None
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        # Interpreter shutdown empties Python objects while Qt keeps delivering
+        # through the filters installed on the app, and an exception escaping a
+        # Qt virtual aborts the process — so nothing may escape here.
+        try:
+            view = self._view
+            if view is None or event.type() not in self._WATCHED:
+                return False
+            if sip.isdeleted(view):
+                self._detach()
+            elif not isinstance(obj, QWidget):
+                # QGraphicsView forwards Enter on to the scene, which owns no
+                # pointer of its own — only widgets say where the pointer is.
+                pass
+            elif obj is view.viewport() or obj is view:
+                view._pointer_over_canvas = True
+            else:
+                view._pointer_left_canvas()
+        except (AttributeError, RuntimeError):
+            self._view = None
+        return False
 
 
 class CanvasView(QGraphicsView):
@@ -197,6 +273,11 @@ class CanvasView(QGraphicsView):
         self._pen_ring_pos: QPointF | None = None
         self._pen_ring_visible = False
 
+        # Gate for the app-wide override cursor: it may only be pushed while the
+        # pointer really is on the canvas.
+        self._pointer_over_canvas = False
+        self._pointer_watch = _PointerTargetWatch(self)
+
         if _CURSOR_DEBUG:
             from PyQt6.QtWidgets import QApplication
 
@@ -292,6 +373,14 @@ class CanvasView(QGraphicsView):
         # cursor shows for the pen regardless. Restored in _clear_override_cursor.
         from PyQt6.QtWidgets import QApplication
 
+        if not self._pointer_over_canvas:
+            # An override painted while the pointer is on a toolbar, slider or
+            # menu covers that widget's own cursor. Callers reach here from tool
+            # and width changes made *from* those controls, carrying the last
+            # canvas position — so where the pointer is has to be the gate, not
+            # where it last was.
+            self._clear_override_cursor()
+            return
         # get_cursor() returns a cached instance and CursorShape values are enum
         # singletons, so identity is stable while the tool/width/colour are
         # unchanged — skip the churn of re-pushing the same cursor every hover.
@@ -320,6 +409,14 @@ class CanvasView(QGraphicsView):
         QApplication.restoreOverrideCursor()
         self._override_active = False
         self._last_override_cursor = None
+
+    def _pointer_left_canvas(self) -> None:
+        """The pointer is over another widget: hand the cursor back to it."""
+        if not (self._pointer_over_canvas or self._override_active):
+            return
+        self._pointer_over_canvas = False
+        self._clear_override_cursor()
+        self._set_pen_ring(None, False)
 
     def _apply_tool_cursor(self, view_pos: QPoint | None = None) -> None:
         if self._is_panning or self._space_held:
@@ -839,7 +936,7 @@ class CanvasView(QGraphicsView):
         if a0 is None:
             return
         if self._overlay_under(a0.position().toPoint()) is not None:
-            self._set_pen_ring(a0.position(), False)  # the pen is not on paper
+            self._pointer_left_canvas()  # the pen is not on paper
             a0.ignore()  # leave it unhandled: Qt turns it into a mouse event
             return
         # A pen tap on a toolbar button leaves its tooltip floating: the stylus
@@ -848,6 +945,7 @@ class CanvasView(QGraphicsView):
         QToolTip.hideText()
         view_pos = a0.position().toPoint()
         self._last_cursor_view_pos = view_pos
+        self._pointer_over_canvas = True
         pos = self._scene_pos(a0.position())
         pressure = a0.pressure()
 
@@ -949,51 +1047,29 @@ class CanvasView(QGraphicsView):
 
             button_rect = self._scene.add_page_button_rect()
             if button_rect is not None and button_rect.contains(pos):
-                from PyQt6.QtWidgets import QMenu
+                from .glass_menu import GlassMenu
 
-                menu = QMenu()
+                menu = GlassMenu(self)
 
-                a4_action = menu.addAction("Add A4 Page")
-                a4_action.triggered.connect(
-                    lambda checked=False: self._scene.add_page_below_requested.emit(
-                        "a4"
+                def add_sheet_action(label: str, layout_value: str) -> None:
+                    action = menu.addAction(label)
+                    action.triggered.connect(
+                        lambda checked=False, value=layout_value: (
+                            self._scene.add_page_below_requested.emit(value)
+                        )
                     )
-                )
 
-                a5_action = menu.addAction("Add A5 Page")
-                a5_action.triggered.connect(
-                    lambda checked=False: self._scene.add_page_below_requested.emit(
-                        "a5"
-                    )
-                )
-
-                legal_action = menu.addAction("Add Legal Page")
-                legal_action.triggered.connect(
-                    lambda checked=False: self._scene.add_page_below_requested.emit(
-                        "legal"
-                    )
-                )
-
-                letter_action = menu.addAction("Add Letter Page")
-                letter_action.triggered.connect(
-                    lambda checked=False: self._scene.add_page_below_requested.emit(
-                        "letter"
-                    )
-                )
-
+                add_sheet_action("Add Sheet (Same Format)", "")
                 menu.addSeparator()
-                dup_action = menu.addAction("Duplicate Current Format")
-                dup_action.triggered.connect(
-                    lambda checked=False: self._scene.add_page_below_requested.emit("")
-                )
+                add_sheet_action("Add A4 Sheet", "a4")
+                add_sheet_action("Add A5 Sheet", "a5")
+                add_sheet_action("Add Letter Sheet", "letter")
+                add_sheet_action("Add Legal Sheet", "legal")
 
                 current_page = self._scene.current_page
                 if current_page is not None:
                     menu.addSeparator()
-                    if (
-                        current_page.size_px is not None
-                        and getattr(current_page, "sheet_count", 1) > 1
-                    ):
+                    if getattr(current_page, "sheet_count", 1) > 1:
                         remove_sheet_action = menu.addAction("Remove Last Sheet")
                         remove_sheet_action.triggered.connect(
                             lambda checked=False: self._scene.remove_last_sheet_requested.emit()
@@ -1117,6 +1193,7 @@ class CanvasView(QGraphicsView):
         if event is None:
             return
         self._last_cursor_view_pos = event.position().toPoint()
+        self._pointer_over_canvas = True
         if self._suppress_mouse_for_tablet_activity(event):
             self._apply_tool_cursor(event.position().toPoint())
             event.accept()
@@ -1354,8 +1431,7 @@ class CanvasView(QGraphicsView):
         if evt_type in interruption_types:
             self._clear_tablet_activity_state()
             self._reset_touch_state()
-            self._clear_override_cursor()
-            self._set_pen_ring(None, False)
+            self._pointer_left_canvas()
 
         touch_types = {
             QEvent.Type.TouchBegin,
@@ -1548,9 +1624,7 @@ class CanvasView(QGraphicsView):
                 moved_any = False
                 for item in selected:
                     if isinstance(item, StrokeItem):
-                        item.replace_points(
-                            [QPointF(p.x + dx, p.y + dy) for p in item.stroke.points]
-                        )
+                        item.translate_by(dx, dy)
                         moved_any = True
                     elif isinstance(item, TextBoxItem):
                         item.setPos(item.pos() + QPointF(dx, dy))
@@ -1588,8 +1662,7 @@ class CanvasView(QGraphicsView):
             super().keyReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._clear_override_cursor()
-        self._set_pen_ring(None, False)
+        self._pointer_left_canvas()
         self._scene.set_ruler_handle_state(hovered=False)
         self._scene.set_ruler_rotation_handle_state(hovered=False)
         self._hovering_ruler_handle = False

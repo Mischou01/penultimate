@@ -831,12 +831,29 @@ class StrokeItem(QGraphicsItem):
             painter.drawPath(center)
 
     def translate_by(self, dx: float, dy: float) -> None:
+        """Shift the stroke by (dx, dy) in item coordinates.
+
+        Every step of path construction — the centripetal fit, the pressure
+        profile, the chunked stroker — is translation-equivariant, so the built
+        paths can simply be shifted.  A rebuild would re-run all of it to land
+        on the identical geometry, which costs tens of ms on a long stroke.
+        """
         if abs(dx) < 1e-6 and abs(dy) < 1e-6:
             return
         for point in self.stroke.points:
             point.x += dx
             point.y += dy
-        self.update_path()
+        offset = QPointF(dx, dy)
+        self.prepareGeometryChange()
+        if self._path is not None:
+            self._path = self._path.translated(offset)
+        if self._center_path is not None:
+            self._center_path = self._center_path.translated(offset)
+        if self._tail_path is not None:
+            self._tail_path = self._tail_path.translated(offset)
+        if not self._rect.isNull():
+            self._rect = self._rect.translated(offset)
+        self.update()
 
     def replace_points(self, points: list[QPointF]) -> None:
         """Replace model points. Input points are in SCENE coordinates."""

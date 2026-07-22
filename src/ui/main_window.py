@@ -41,6 +41,7 @@ from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_popup import blur_pixmap
+from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
@@ -94,10 +95,10 @@ if TYPE_CHECKING:
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
     from ..ui.shortcuts_dialog import ShortcutsPanel
+    from ..ui.tour import TourController
 
 
 _AUTOSAVE_DIR = Path.home() / ".local" / "share" / "penultimate" / "autosave"
-_AUTOSAVE_INTERVAL_MS = 30_000  # 30 seconds
 
 # Open tabs are a "what am I working on right now" list, not history: a gap this
 # long (app closed, or machine asleep) means the next launch starts fresh.
@@ -237,6 +238,7 @@ class MainWindow(QMainWindow):
         self._sidebar = Sidebar()
         self._settings_popup: SettingsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
+        self._tour: TourController | None = None
         self._graph_window: GraphWindow | None = None
         self._graph_plotter: GraphPlotterWindow | None = None
 
@@ -306,7 +308,7 @@ class MainWindow(QMainWindow):
         # toolbar's: you present with the laser and reach for the pen, then
         # come back out to whatever you were drawing with before.
         self._presentation_tool_type = ToolType.LASER
-        self._text_point_size = 16  # mirrors the toolbar's text-size menu
+        self._text_point_size = get_pref("text_point_size")  # mirrors the toolbar menu
         self._presentation_toolbar: PresentationToolbar | None = None
         self._presentation_minimap: PresentationMinimap | None = None
         self._save_panel: PresentationSavePanel | None = None
@@ -396,48 +398,48 @@ class MainWindow(QMainWindow):
         self._register_shortcuts()
 
         # ── Pen state ────────────────────────────────────────────────
-        self._pen_color = "#000000"
-        self._pen_color_auto = True
-        self._pen_width = 2.5
-        self._highlighter_width = 14.0
-        self._pen_style = "solid"
-        self._stroke_recognition_mode = "auto"
-        self._pen_stabilization_strength = 0.35
-        self._pressure_smoothing_strength = 0.35
-        self._ignore_touch_while_pen_active = True
-        self._select_style = "lasso"
-        self._eraser_radius = 12.0
+        # An auto colour is a function of the theme, not a saved choice —
+        # restoring one would resurrect last session's white ink in light mode.
+        self._pen_color_auto = get_pref("pen_color_auto")
+        self._pen_color = (
+            self._default_pen_color(False)
+            if self._pen_color_auto
+            else get_pref("pen_color")
+        )
+        self._pen_width = get_pref("pen_width")
+        self._highlighter_width = get_pref("highlighter_width")
+        self._pen_style = get_pref("pen_style")
+        self._stroke_recognition_mode = get_pref("stroke_recognition_mode")
+        self._pen_stabilization_strength = get_pref("pen_stabilization")
+        self._pressure_smoothing_strength = get_pref("pressure_smoothing")
+        self._ignore_touch_while_pen_active = get_pref(
+            "ignore_touch_while_pen_active"
+        )
+        self._select_style = get_pref("select_style")
+        self._eraser_radius = get_pref("eraser_radius")
         self._current_tool_type = ToolType.PEN
 
         # ── Rendering state ──────────────────────────────────────────
-        self._antialiasing_enabled = True
-        self._smooth_images_enabled = True
-        self._full_redraw_enabled = False
-        self._theme_mode = "auto"
+        self._antialiasing_enabled = get_pref("antialiasing")
+        self._smooth_images_enabled = get_pref("smooth_images")
+        self._full_redraw_enabled = get_pref("full_redraw")
+        self._theme_mode = get_pref("theme_mode")
         self._theme_is_dark = False
         self._palette: dict = {}
         self._applying_style = False
 
         # ── Daily notes ──────────────────────────────────────────────
-        settings = QSettings("Penultimate", "NoteTaking")
-        self._daily_pages_enabled = settings.value(
-            "daily_pages_enabled", True, type=bool
-        )
-        self._daily_schedule_start = int(
-            settings.value("daily_schedule_start", 8) or 8
-        )
-        self._daily_schedule_end = int(
-            settings.value("daily_schedule_end", 18) or 18
-        )
-        self._math_suggestions_enabled = settings.value(
-            "math_suggestions", True, type=bool
-        )
+        self._daily_pages_enabled = get_pref("daily_pages_enabled")
+        self._daily_schedule_start = get_pref("daily_schedule_start")
+        self._daily_schedule_end = get_pref("daily_schedule_end")
+        self._math_suggestions_enabled = get_pref("math_suggestions")
 
         # ── Autosave timer ───────────────────────────────────────────
         self._autosave_timer = QTimer(self)
         self._autosave_timer.timeout.connect(self._autosave)
-        self._autosave_interval_ms = _AUTOSAVE_INTERVAL_MS
-        self._autosave_timer.start(self._autosave_interval_ms)
+        self._autosave_interval_ms = get_pref("autosave_interval_ms")
+        if self._autosave_interval_ms > 0:
+            self._autosave_timer.start(self._autosave_interval_ms)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -455,6 +457,23 @@ class MainWindow(QMainWindow):
 
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
+        self._toolbar.set_text_size(self._text_point_size)
+        self._toolbar.set_current_color(self._pen_color)
+        self._toolbar.set_current_width(self._pen_width)
+        self._scene.set_default_text_point_size(self._text_point_size)
+
+        # Restored render prefs have to be pushed at the view, which builds
+        # itself with its own defaults.
+        self._view.setRenderHint(
+            QPainter.RenderHint.Antialiasing, self._antialiasing_enabled
+        )
+        self._view.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform, self._smooth_images_enabled
+        )
+        self._view.setViewportUpdateMode(self._viewport_update_mode())
+        self._view.set_ignore_touch_while_pen_active(
+            self._ignore_touch_while_pen_active
+        )
 
         self._apply_style()
 
@@ -462,6 +481,11 @@ class MainWindow(QMainWindow):
         # (daily-note creation, etc.) have already been saved to disk.
         self._attach_dirty_callback()
         self._mark_clean()
+
+        set_pref("sessions_started", int(get_pref("sessions_started")) + 1)
+        # Deferred: the tour spotlights widgets, and their geometry is only
+        # real once the window has been shown and laid out.
+        QTimer.singleShot(0, self._maybe_start_tour)
 
     # ── Helpers ──────────────────────────────────────────────────────
 
@@ -555,6 +579,79 @@ class MainWindow(QMainWindow):
         reg("presentation_panel", self._toggle_presentation_panel)
         reg("present_start", lambda: self._start_presentation(from_here=False))
         reg("present_here", lambda: self._start_presentation(from_here=True))
+
+    # ── Guided tour ──────────────────────────────────────────────────
+
+    def _tour_targets(self) -> dict:
+        """Spotlight targets as resolvers, not widgets: the tour asks at the
+        moment it paints, so a hidden panel yields nothing rather than a stale
+        rectangle."""
+
+        def resolvers(source: dict) -> dict:
+            return {key: (lambda w=widget: w) for key, widget in source.items()}
+
+        return {
+            "canvas": lambda: self._view,
+            "window": lambda: self,
+            **resolvers(self._toolbar.tour_targets()),
+            **resolvers(self._sidebar.tour_targets()),
+        }
+
+    def _ensure_tour(self) -> TourController:
+        if self._tour is None:
+            from ..ui.tour import TourController
+
+            self._tour = TourController(self, self._tour_targets())
+            self._tour.set_theme(self._theme_is_dark, self._palette)
+            self._tour.finished.connect(self._view.setFocus)
+        return self._tour
+
+    def _maybe_start_tour(self) -> None:
+        """First launch walks the core chapter; after that it is opt-in."""
+        from ..ui.tour import tour_is_seen
+
+        if not tour_is_seen():
+            self.start_tour_chapter("core")
+            return
+        self._maybe_show_tip()
+
+    def _maybe_show_tip(self) -> None:
+        """Offer at most one nudge, and only at a pause.
+
+        Called on a page switch and at launch rather than while typing: a tip
+        that interrupts a sentence has cost more than it gave.
+        """
+        from ..ui.tour import tour_is_seen
+
+        # _on_page_selected fires during __init__, before the first-run tour is
+        # scheduled — without this a tip could land under the scrim.
+        if not tour_is_seen():
+            return
+        if self._tour is not None and self._tour.is_running():
+            return
+        from ..ui.tour_triggers import next_tip
+
+        tip = next_tip(self._notebook, int(get_pref("sessions_started")))
+        if tip is None:
+            return
+        self._ensure_tour().show_tip(tip.uid, tip.title, tip.body, tip.target)
+
+    def start_tour_chapter(self, uid: str) -> None:
+        from ..ui.tour_content import chapter_by_uid
+
+        chapter = chapter_by_uid(uid)
+        if chapter is None or not chapter.steps:
+            return
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        self._ensure_tour().start(chapter)
+
+    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        if a0 is not None and self._tour is not None and self._tour.is_running():
+            if self._tour.handle_key(a0.key()):
+                a0.accept()
+                return
+        super().keyPressEvent(a0)
 
     def _open_shortcuts_dialog(self) -> None:
         self._dismiss_settings_popup()
@@ -1099,7 +1196,8 @@ class MainWindow(QMainWindow):
             # hand, since skipping the close animation skips `closed` too.
             self._presentation_minimap.hide()
             self._release_overlay_filter()
-        self._autosave_timer.start(self._autosave_interval_ms)
+        if self._autosave_interval_ms > 0:
+            self._autosave_timer.start(self._autosave_interval_ms)
 
         self._toolbar.show()
         if not self._pre_presentation_fullscreen:
@@ -1606,25 +1704,20 @@ class MainWindow(QMainWindow):
 
     def _on_daily_pages_toggled(self, enabled: bool) -> None:
         self._daily_pages_enabled = bool(enabled)
-        QSettings("Penultimate", "NoteTaking").setValue(
-            "daily_pages_enabled", self._daily_pages_enabled
-        )
+        set_pref("daily_pages_enabled", self._daily_pages_enabled)
         if self._settings_popup is not None:
             self._settings_popup.set_daily_pages_enabled(self._daily_pages_enabled)
 
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
-        QSettings("Penultimate", "NoteTaking").setValue(
-            "math_suggestions", self._math_suggestions_enabled
-        )
+        set_pref("math_suggestions", self._math_suggestions_enabled)
 
     def _on_daily_schedule_changed(self, start: int, end: int) -> None:
         self._daily_schedule_start = max(0, min(start, 23))
         self._daily_schedule_end = max(self._daily_schedule_start + 1, min(end, 23))
-        s = QSettings("Penultimate", "NoteTaking")
-        s.setValue("daily_schedule_start", self._daily_schedule_start)
-        s.setValue("daily_schedule_end", self._daily_schedule_end)
+        set_pref("daily_schedule_start", self._daily_schedule_start)
+        set_pref("daily_schedule_end", self._daily_schedule_end)
 
     def closeEvent(self, event) -> None:
         try:
@@ -1681,6 +1774,8 @@ class MainWindow(QMainWindow):
     def _on_color_changed(self, color: str) -> None:
         self._pen_color = color
         self._pen_color_auto = False
+        set_pref("pen_color", color)
+        set_pref("pen_color_auto", False)
 
         from ..core.stroke_item import StrokeItem
         from ..core.undo import STROKE, ChangeItems, Patch
@@ -1710,28 +1805,29 @@ class MainWindow(QMainWindow):
             return
         if self._current_tool_type == ToolType.HIGHLIGHTER:
             self._highlighter_width = width
+            set_pref("highlighter_width", width)
         else:
             self._pen_width = width
+            set_pref("pen_width", width)
         self._apply_tool()
 
     def _on_pen_style_changed(self, style: str) -> None:
         self._pen_style = style
+        set_pref("pen_style", style)
         self._toolbar.set_pen_style(style)
-        if self._settings_popup is not None:
-            self._settings_popup.set_pen_style(style)
         self._apply_tool()
 
     def _on_select_style_changed(self, style: str) -> None:
         self._select_style = style
+        set_pref("select_style", style)
         self._toolbar.set_select_style(style)
-        if self._settings_popup is not None:
-            self._settings_popup.set_select_style(style)
         self._apply_tool()
 
     def _on_stroke_recognition_mode_changed(self, mode: str) -> None:
         if mode not in {"off", "shift", "auto"}:
             return
         self._stroke_recognition_mode = mode
+        set_pref("stroke_recognition_mode", mode)
         if self._settings_popup is not None:
             self._settings_popup.set_stroke_recognition_mode(mode)
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
@@ -1739,6 +1835,7 @@ class MainWindow(QMainWindow):
 
     def _on_pen_stabilization_changed(self, strength: float) -> None:
         self._pen_stabilization_strength = max(0.0, min(float(strength), 0.85))
+        set_pref("pen_stabilization", self._pen_stabilization_strength)
         if self._settings_popup is not None:
             self._settings_popup.set_pen_stabilization(self._pen_stabilization_strength)
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
@@ -1746,6 +1843,7 @@ class MainWindow(QMainWindow):
 
     def _on_pressure_smoothing_changed(self, strength: float) -> None:
         self._pressure_smoothing_strength = max(0.0, min(float(strength), 0.85))
+        set_pref("pressure_smoothing", self._pressure_smoothing_strength)
         if self._settings_popup is not None:
             self._settings_popup.set_pressure_smoothing(
                 self._pressure_smoothing_strength
@@ -1755,6 +1853,9 @@ class MainWindow(QMainWindow):
 
     def _on_ignore_touch_while_pen_active_toggled(self, enabled: bool) -> None:
         self._ignore_touch_while_pen_active = bool(enabled)
+        set_pref(
+            "ignore_touch_while_pen_active", self._ignore_touch_while_pen_active
+        )
         if self._settings_popup is not None:
             self._settings_popup.set_ignore_touch_while_pen_active(
                 self._ignore_touch_while_pen_active
@@ -1862,6 +1963,7 @@ class MainWindow(QMainWindow):
         if mode not in {"light", "dark", "auto"}:
             return
         self._theme_mode = mode
+        set_pref("theme_mode", mode)
         if self._settings_popup is not None:
             self._settings_popup.set_theme_mode(mode)
         self._apply_style()
@@ -1873,6 +1975,7 @@ class MainWindow(QMainWindow):
         # Resize the current selection (if any) and make the chosen size the
         # default for text typed into newly created boxes.
         self._text_point_size = int(size)
+        set_pref("text_point_size", self._text_point_size)
         self._scene.set_default_text_point_size(size)
         self._scene.apply_text_size(size)
 
@@ -2197,11 +2300,6 @@ class MainWindow(QMainWindow):
         popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
         popup.full_redraw_toggled.connect(self._on_full_redraw_toggled)
         popup.page_layout_changed.connect(self._on_page_layout_changed)
-        popup.background_style_changed.connect(self._on_background_style_changed)
-        popup.custom_background_requested.connect(self._on_custom_background_requested)
-        popup.eraser_radius_changed.connect(self._on_eraser_radius_changed)
-        popup.pen_style_changed.connect(self._on_pen_style_changed)
-        popup.select_style_changed.connect(self._on_select_style_changed)
         popup.stroke_recognition_mode_changed.connect(
             self._on_stroke_recognition_mode_changed
         )
@@ -2220,6 +2318,7 @@ class MainWindow(QMainWindow):
         popup.theme_mode_changed.connect(self._on_theme_mode_changed)
         popup.graph_plotter_requested.connect(self._open_graph_plotter)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
+        popup.tour_requested.connect(self.start_tour_chapter)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
         popup.daily_schedule_changed.connect(self._on_daily_schedule_changed)
         popup.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
@@ -2229,6 +2328,7 @@ class MainWindow(QMainWindow):
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
         self._autosave_interval_ms = interval_ms
+        set_pref("autosave_interval_ms", interval_ms)
         if self._settings_popup is not None:
             self._settings_popup.set_autosave_interval(interval_ms)
         if interval_ms <= 0:
@@ -2238,20 +2338,24 @@ class MainWindow(QMainWindow):
 
     def _on_antialiasing_toggled(self, enabled: bool) -> None:
         self._antialiasing_enabled = enabled
+        set_pref("antialiasing", enabled)
         self._view.setRenderHint(QPainter.RenderHint.Antialiasing, enabled)
 
     def _on_smooth_images_toggled(self, enabled: bool) -> None:
         self._smooth_images_enabled = enabled
+        set_pref("smooth_images", enabled)
         self._view.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, enabled)
+
+    def _viewport_update_mode(self) -> QGraphicsView.ViewportUpdateMode:
+        # "Off" is the view's own tuned mode, not Minimal — see CanvasView.
+        if self._full_redraw_enabled:
+            return QGraphicsView.ViewportUpdateMode.FullViewportUpdate
+        return QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
 
     def _on_full_redraw_toggled(self, enabled: bool) -> None:
         self._full_redraw_enabled = enabled
-        mode = (
-            QGraphicsView.ViewportUpdateMode.FullViewportUpdate
-            if enabled
-            else QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate
-        )
-        self._view.setViewportUpdateMode(mode)
+        set_pref("full_redraw", enabled)
+        self._view.setViewportUpdateMode(self._viewport_update_mode())
 
     def _on_page_layout_changed(self, layout: PageLayout) -> None:
         page = self._scene.current_page
@@ -2266,8 +2370,7 @@ class MainWindow(QMainWindow):
 
     def _on_eraser_radius_changed(self, radius: float) -> None:
         self._eraser_radius = radius
-        if self._settings_popup is not None:
-            self._settings_popup.set_eraser_radius(radius)
+        set_pref("eraser_radius", radius)
         if self._current_tool_type == ToolType.ERASER:
             self._toolbar.set_current_width(radius)
             self._apply_tool()
@@ -2286,6 +2389,7 @@ class MainWindow(QMainWindow):
             self._toolbar.set_ruler_style(page.ruler_style)
             self._sync_settings_popup_from_state()
             self._persist_session()
+            self._maybe_show_tip()
 
     def _on_no_page_selected(self) -> None:
         if self._daily_pages_enabled:
@@ -2322,77 +2426,46 @@ class MainWindow(QMainWindow):
         if page is None:
             return
 
-        # An empty layout_value means "duplicate current format". A specific
-        # format only stacks a sheet when it matches the current page; a
-        # different format becomes a new, correctly-sized page of its own.
+        # The button only exists on fixed layouts, and it always stacks another
+        # sheet onto *this* page — never a new page in the section. An empty
+        # layout_value repeats the page's own format; anything else stacks a
+        # sheet at that format's real size.
+        if page.size_px is None:
+            return
+
         requested_layout: PageLayout | None = None
         if layout_value:
             try:
                 requested_layout = PageLayout(layout_value)
             except ValueError:
                 requested_layout = None
-        same_format = requested_layout is None or requested_layout == page.layout
 
-        if page.size_px is not None and same_format:
-            # For fixed layouts, append a new canvas sheet to the current page.
-            page.sheet_count += 1
-            if self.current_workspace_path:
-                section = None
-                for s in self._notebook.sections:
-                    if any(candidate.uid == page.uid for candidate in s.pages):
-                        section = s
-                        break
-                if section is not None:
-                    save_page(self.current_workspace_path, section.title, page, section.uid)
-
-            # Re-set the current page to recalculate scene bounds
-            self._scene.recalculate_scene_rect()
-            self._scene.update()
-            return
-
-        section_uid: str | None = None
-        for section in self._notebook.sections:
-            if any(candidate.uid == page.uid for candidate in section.pages):
-                section_uid = section.uid
-                break
-
-        if section_uid is None:
-            return
-
-        target_layout = requested_layout if requested_layout is not None else page.layout
-
-        section = self._notebook.find_section(section_uid)
-        new_page = self._notebook.add_page(
-            Page(
-                title=f"Page {len(section.pages) + 1}",
-                layout=target_layout,
-                background=page.background,
-            ),
-            section_uid=section_uid,
-        )
-        if self.current_workspace_path:
-            save_page(self.current_workspace_path, section.title, new_page, section.uid)
-        self._sidebar.refresh()
-        self._sidebar.select_page(section_uid, new_page.uid)
+        page.add_sheet(requested_layout)
+        self._notebook.touch()
+        self._save_current_page_metadata(page)
+        self._scene.recalculate_scene_rect()
+        self._scene.update()
 
     def _on_remove_last_sheet_requested(self) -> None:
         page = self._scene.current_page
         if page is None or page.size_px is None:
             return
-        sheet_count = getattr(page, "sheet_count", 1)
-        if sheet_count <= 1:
+        if not page.remove_last_sheet():
             return
-        page.sheet_count = sheet_count - 1
         self._notebook.touch()
-        if self.current_workspace_path:
-            section = next(
-                (s for s in self._notebook.sections if any(p.uid == page.uid for p in s.pages)),
-                None,
-            )
-            if section is not None:
-                save_page(self.current_workspace_path, section.title, page, section.uid)
+        self._save_current_page_metadata(page)
         self._scene.recalculate_scene_rect()
         self._scene.update()
+
+    def _save_current_page_metadata(self, page: Page) -> None:
+        if not self.current_workspace_path:
+            return
+        section = next(
+            (s for s in self._notebook.sections if any(p.uid == page.uid for p in s.pages)),
+            None,
+        )
+        if section is not None:
+            save_page(self.current_workspace_path, section.title, page, section.uid)
 
     def _on_delete_current_page_from_canvas(self) -> None:
         page = self._scene.current_page
@@ -3154,6 +3227,9 @@ class MainWindow(QMainWindow):
             if self._shortcuts_panel is not None:
                 self._shortcuts_panel.set_theme(dark, palette)
 
+            if self._tour is not None:
+                self._tour.set_theme(dark, palette)
+
             if self._presentation_panel is not None:
                 self._presentation_panel.set_theme(dark, palette)
             self._presentation.set_theme(dark, palette["checked_border"])
@@ -3674,6 +3750,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, a0) -> None:
         super().resizeEvent(a0)
         self._reposition_dock()
+        if self._tour is not None:
+            self._tour.relayout()
 
     def changeEvent(self, a0) -> None:
         event_type = None
@@ -3703,9 +3781,6 @@ class MainWindow(QMainWindow):
             smooth_images=self._smooth_images_enabled,
         )
         popup.set_full_redraw(self._full_redraw_enabled)
-        popup.set_eraser_radius(self._eraser_radius)
-        popup.set_pen_style(self._pen_style)
-        popup.set_select_style(self._select_style)
         popup.set_stroke_recognition_mode(self._stroke_recognition_mode)
         popup.set_pen_stabilization(self._pen_stabilization_strength)
         popup.set_pressure_smoothing(self._pressure_smoothing_strength)
@@ -3725,8 +3800,6 @@ class MainWindow(QMainWindow):
         if page is None:
             return
         self._toolbar.set_background_style(page.background)
-        if self._settings_popup is not None:
-            self._settings_popup.set_background_style(page.background)
 
     def _create_default_notebook(self, title: str) -> Notebook:
         notebook = Notebook(title=title)

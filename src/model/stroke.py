@@ -44,6 +44,10 @@ class Stroke:
     tool: str = "pen"
     line_style: str = "solid"
     shape: str | None = None
+    # Total turn applied since the stroke was drawn.  The points are already
+    # rotated — this is what the selection overlay reads back so a second
+    # rotation continues from where the last one left off instead of from 0.
+    rotation: float = 0.0
     parent_uid: str | None = None
     created_at: float = field(default_factory=time.time)
 
@@ -77,6 +81,7 @@ class Stroke:
             "tool": self.tool,
             "line_style": self.line_style,
             "shape": self.shape,
+            "rotation": self.rotation,
             "parent_uid": self.parent_uid,
             "created_at": self.created_at,
             "points": [(p.x, p.y, p.pressure, p.timestamp) for p in self.points],
@@ -91,6 +96,7 @@ class Stroke:
             tool=d.get("tool", "pen"),
             line_style=d.get("line_style", "solid"),
             shape=d.get("shape"),
+            rotation=float(d.get("rotation", 0.0)),
             parent_uid=d.get("parent_uid"),
             created_at=d.get("created_at", 0.0),
         )

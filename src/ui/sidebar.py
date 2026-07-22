@@ -489,6 +489,15 @@ class Sidebar(QWidget):
         self._tree.set_pill_colors(fill, edge, hover, hover_edge)
         self._open_list.set_hover_colors(hover, hover_edge)
 
+    def tour_targets(self) -> dict[str, QWidget]:
+        """Widgets the guided tour can spotlight, by key."""
+        return {
+            "sidebar": self,
+            "sidebar.tabs": self._notebook_tab_btn.parentWidget(),
+            "sidebar.tree": self._tree,
+            "sidebar.open_pages": self._open_list,
+        }
+
     def _set_view_mode(self, mode: str) -> None:
         mode = "pages" if mode == "pages" else "notebook"
         if mode == "pages":

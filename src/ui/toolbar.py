@@ -33,7 +33,9 @@ from PyQt6.QtWidgets import (
 from ..core.island import paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, popup_below
 from ..core.glass_slider import GlassSlider
+from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import SlidingPill
+from ..core.spell_checker import available_languages, resolve_language
 from ..core.tools import ToolType
 from ..model.page import BackgroundStyle, RulerStyle
 
@@ -210,7 +212,13 @@ class _ChevronComboBox(QComboBox):
     as a floating patch rather than a dropdown. We never show it: the popup is
     a :class:`GlassMenu` opened below the box, so combos share the exact look
     and behavior of every other toolbar dropdown.
+
+    An item carrying :data:`MENU_LABEL_ROLE` spells itself out in that dropdown
+    while the box keeps its short text — how a two-letter language code can
+    stay two letters on a toolbar that has no room to grow.
     """
+
+    MENU_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -231,7 +239,10 @@ class _ChevronComboBox(QComboBox):
             return
         menu = GlassMenu(self)
         for i in range(self.count()):
-            action = menu.addAction(self.itemText(i))
+            label = self.itemData(i, self.MENU_LABEL_ROLE)
+            if not isinstance(label, str):
+                label = self.itemText(i)
+            action = menu.addAction(label)
             action.setCheckable(True)
             action.setChecked(i == self.currentIndex())
             action.triggered.connect(
@@ -424,7 +435,7 @@ class ToolBar(QWidget):
         self._text_size = 14
         self._text_size_actions: dict[int, QAction] = {}
         self._spell_check_enabled = False
-        self._spell_language = "en"
+        self._spell_language = resolve_language(get_pref("spell_language"))
         self._fullscreen_active = False
         self.scene = None  # Set by the canvas when connecting
         self._current_ruler_style = RulerStyle.FLAT
@@ -493,6 +504,8 @@ class ToolBar(QWidget):
 
             if ttype == ToolType.PEN:
                 btn.setChecked(True)
+
+        self._tools_group_widget = tools_group.parentWidget()
 
         # The active tool is drawn by a pill that slides across the tool group.
         self._tool_pill = SlidingPill(
@@ -594,10 +607,14 @@ class ToolBar(QWidget):
 
         self._spell_language_combo = _ChevronComboBox()
         self._spell_language_combo.setObjectName("spellLanguageCombo")
-        self._spell_language_combo.addItem("EN", "en")
-        self._spell_language_combo.addItem("DE", "de")
-        self._spell_language_combo.addItem("FR", "fr")
-        self._spell_language_combo.setCurrentIndex(0)  # Default to English
+        for index, (code, name) in enumerate(available_languages()):
+            self._spell_language_combo.addItem(code.upper(), code)
+            self._spell_language_combo.setItemData(
+                index, name, _ChevronComboBox.MENU_LABEL_ROLE
+            )
+        self._spell_language_combo.setCurrentIndex(
+            max(0, self._spell_language_combo.findData(self._spell_language))
+        )
         self._spell_language_combo.setMinimumContentsLength(2)
         self._spell_language_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -1101,6 +1118,41 @@ class ToolBar(QWidget):
         if style_changed:
             self.select_style_changed.emit(style)
 
+    def tour_targets(self) -> dict[str, QWidget]:
+        """Widgets the guided tour can spotlight, by key.
+
+        Handing out a name->widget map keeps the tour from reaching into these
+        attributes itself; a key that disappears just stops spotlighting.
+        """
+        return {
+            "toolbar": self,
+            "toolbar.tools": self._tools_group_widget,
+            "toolbar.color": self._color_group_widget,
+            "toolbar.width": self._stroke_group_widget,
+            "toolbar.text": self._text_group_widget,
+            "toolbar.spell": self._spell_group_widget,
+            "toolbar.insert": self._insert_image_btn,
+            "toolbar.pdf": self._insert_pdf_btn,
+            "toolbar.background": self._background_combo,
+            "toolbar.undo": self._undo_btn,
+            "toolbar.redo": self._redo_btn,
+            "toolbar.ruler": self._ruler_style_btn,
+            "toolbar.history": (self._undo_btn, self._redo_btn),
+            "toolbar.ruler_history": (
+                self._undo_btn,
+                self._redo_btn,
+                self._ruler_style_btn,
+            ),
+            "toolbar.settings": self._settings_btn,
+        }
+
+    def set_text_size(self, size: int) -> None:
+        """Reflect a size chosen elsewhere (restored preference) in the menu."""
+        if size not in self._text_size_actions or size == self._text_size:
+            return
+        self._text_size = size
+        self._sync_text_size_menu_checked()
+
     def _set_text_size_from_menu(self, size: int) -> None:
         if size not in self._text_size_actions:
             return
@@ -1213,6 +1265,7 @@ class ToolBar(QWidget):
             return
 
         self._spell_language = lang
+        set_pref("spell_language", lang)
         if self.scene is None:
             return
 

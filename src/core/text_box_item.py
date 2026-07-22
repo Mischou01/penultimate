@@ -1240,12 +1240,22 @@ class TextBoxItem(QGraphicsTextItem):
                     return True
         return super().sceneEvent(event)
 
+    def reopen_math_at(self, local_pos: QPointF) -> bool:
+        """Re-enter the equation under *local_pos*; False if there is none.
+
+        The canvas hands double-clicks to the active tool rather than to the
+        item, so the tool is what has to offer this way back in.
+        """
+        eqid = self._equation_id_at_point(local_pos)
+        if eqid is None:
+            return False
+        if not self.is_editing():
+            self.begin_editing()
+        self._begin_math_edit(eqid, at_point=local_pos)
+        return True
+
     def mouseDoubleClickEvent(self, event) -> None:
-        eqid = self._equation_id_at_point(event.pos())
-        if eqid is not None:
-            if not self.is_editing():
-                self.begin_editing()
-            self._begin_math_edit(eqid, at_point=event.pos())
+        if self.reopen_math_at(event.pos()):
             event.accept()
             return
         self.begin_editing()

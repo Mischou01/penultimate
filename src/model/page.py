@@ -6,6 +6,7 @@ It holds strokes, text boxes, and media references.
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -57,6 +58,9 @@ PAGE_SIZES_MM: dict[PageLayout, tuple[float, float]] = {
 # We use 96 DPI → 1 mm ≈ 3.78 px  (for scene coordinate mapping)
 MM_TO_PX = 3.7795275591
 
+# Vertical gap between stacked sheets, in scene px.
+SHEET_GAP_PX = 20.0
+
 
 @dataclass
 class Page:
@@ -80,6 +84,14 @@ class Page:
     presentation_minutes: float = 0.0
     tags: list[str] = field(default_factory=list)
     sheet_count: int = 1
+    # Format of each sheet after the first, so one page can stack mixed sizes
+    # (an A5 sheet under an A4). Entries missing from the tail inherit
+    # ``layout``, which is what every page written before this field did.
+    sheet_layouts: list[PageLayout] = field(default_factory=list)
+    # Parity with Section and Notebook, which have carried this from the start.
+    # 0.0 means "predates the field" — pages written before 0.3.0 have no
+    # honest answer, and guessing one would be worse than admitting it.
+    created_at: float = field(default_factory=time.time)
     file_path: str | None = None
     is_loaded: bool = True
 
@@ -130,17 +142,64 @@ class Page:
 
         self.is_loaded = True
 
+    # ── Sheets ───────────────────────────────────────────────────────
+    def sheet_layout_at(self, index: int) -> PageLayout:
+        """Format of the stacked sheet at ``index`` (0 is the page itself)."""
+        if index <= 0:
+            return self.layout
+        overrides = self.sheet_layouts
+        if index - 1 < len(overrides):
+            return overrides[index - 1]
+        return self.layout
+
+    def sheet_rects(self) -> list[tuple[float, float, float, float]]:
+        """(x, y, w, h) of each stacked sheet; empty for non-fixed layouts.
+
+        Every sheet keeps its own true size — an A5 stacked under an A4 really
+        is smaller — and narrower sheets are centred on the widest one.
+        """
+        if self.layout not in PAGE_SIZES_MM:
+            return []
+        rects: list[tuple[float, float, float, float]] = []
+        sizes: list[tuple[float, float]] = []
+        for i in range(max(1, self.sheet_count)):
+            w_mm, h_mm = PAGE_SIZES_MM.get(
+                self.sheet_layout_at(i), PAGE_SIZES_MM[self.layout]
+            )
+            sizes.append((w_mm * MM_TO_PX, h_mm * MM_TO_PX))
+        max_w = max(w for w, _ in sizes)
+        y = 0.0
+        for w, h in sizes:
+            rects.append(((max_w - w) * 0.5, y, w, h))
+            y += h + SHEET_GAP_PX
+        return rects
+
+    def add_sheet(self, layout: PageLayout | None = None) -> None:
+        """Append a stacked sheet; ``None`` repeats the page's own format."""
+        target = layout if layout in PAGE_SIZES_MM else self.layout
+        # Pad first: an override list shorter than the stack would shift.
+        while len(self.sheet_layouts) < self.sheet_count - 1:
+            self.sheet_layouts.append(self.layout)
+        self.sheet_layouts.append(target)
+        self.sheet_count += 1
+
+    def remove_last_sheet(self) -> bool:
+        if self.sheet_count <= 1:
+            return False
+        self.sheet_count -= 1
+        del self.sheet_layouts[self.sheet_count - 1 :]
+        return True
+
     @property
     def size_px(self) -> tuple[float, float] | None:
         """Return (width, height) in pixels, or None for non-fixed layouts."""
-        if self.layout not in PAGE_SIZES_MM:
+        rects = self.sheet_rects()
+        if not rects:
             return None
-        w_mm, h_mm = PAGE_SIZES_MM[self.layout]
-        w_px = w_mm * MM_TO_PX
-        h_px = h_mm * MM_TO_PX
-        gap_px = 20.0
-        total_h = h_px * self.sheet_count + gap_px * (self.sheet_count - 1)
-        return (w_px, total_h)
+        return (
+            max(x + w for x, _, w, _ in rects),
+            max(y + h for _, y, _, h in rects),
+        )
 
     @property
     def layout_template_size_px(self) -> tuple[float, float] | None:
@@ -169,6 +228,8 @@ class Page:
             "ruler_center_x": self.ruler_center_x,
             "ruler_center_y": self.ruler_center_y,
             "sheet_count": self.sheet_count,
+            "sheet_layouts": [layout.value for layout in self.sheet_layouts],
+            "created_at": self.created_at,
             "tags": self.tags,
             "strokes": [s.to_dict() for s in self.strokes],
             "text_boxes": [tb.to_dict() for tb in self.text_boxes],
@@ -194,6 +255,8 @@ class Page:
                 d.get("ruler_center_y", 110.0), 110.0
             ),
             sheet_count=d.get("sheet_count", 1),
+            sheet_layouts=cls._parse_sheet_layouts(d.get("sheet_layouts")),
+            created_at=cls._parse_created_at(d.get("created_at")),
             tags=d.get("tags", []),
         )
         p.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
@@ -217,12 +280,26 @@ class Page:
         except ValueError:
             return PageLayout.INFINITE
 
+    @classmethod
+    def _parse_sheet_layouts(cls, value: object) -> list[PageLayout]:
+        if not isinstance(value, list):
+            return []
+        return [cls._parse_layout(v) for v in value if isinstance(v, str)]
+
     @staticmethod
     def _parse_ruler_style(value: str) -> RulerStyle:
         try:
             return RulerStyle(value)
         except ValueError:
             return RulerStyle.OFF
+
+    @staticmethod
+    def _parse_created_at(value: object) -> float:
+        """Absent or unparseable reads as 0.0 — "unknown", never "just now"."""
+        try:
+            return max(0.0, float(value))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0.0
 
     @staticmethod
     def _parse_ruler_angle(value: object) -> float:
