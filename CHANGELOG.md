@@ -41,6 +41,13 @@ the git history and are summaries rather than complete lists.
   select tool already dropped a caret in the box, but the toolbar kept claiming
   "select" while you typed. It now says what the canvas is actually doing.
 
+### Changed
+- **The accent colours are swatches, not names.** "Clay", "Sage", "Indigo" set
+  an expectation each hue then had to live up to, and took two rows of chips to
+  say it. Settings › Accent Colour now shows the colours themselves in one row —
+  the selected one wears a ring, the last swatch opens the picker and previews
+  whatever custom colour is live. The names are still there as tooltips.
+
 ### Fixed
 - **The axis marks around a snapped shape line up with it.** The four ticks
   that say a held shape has come onto a canvas axis were hung on the shape's

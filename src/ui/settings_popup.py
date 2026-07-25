@@ -19,8 +19,9 @@ from PyQt6.QtCore import (
     QVariantAnimation,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
+    QAbstractButton,
     QButtonGroup,
     QColorDialog,
     QFrame,
@@ -59,6 +60,73 @@ _FALLBACK_DARK = {
     "checked_border": "#d97757",
     "checked_text": "#f0b79c",
 }
+
+
+class _AccentSwatch(QAbstractButton):
+    """An accent pick shown as the colour itself rather than as a name.
+
+    A name sets an expectation the hue then has to live up to; the dot just
+    shows what you get, and the whole colourway fits on one row.
+    """
+
+    SIZE = 30
+    DOT = 21
+
+    def __init__(self, colour: str, tooltip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._colour = colour  # "" — the custom picker, painted as a spectrum
+        self._ring = QColor(255, 255, 255)
+        self.setCheckable(True)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+        self.toggled.connect(lambda _checked: self.update())
+
+    def set_colour(self, colour: str) -> None:
+        self._colour = colour
+        self.update()
+
+    def set_ring_color(self, colour: QColor) -> None:
+        self._ring = QColor(colour)
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(a0)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        dot = QRectF(0.0, 0.0, float(self.DOT), float(self.DOT))
+        dot.moveCenter(QRectF(self.rect()).center())
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._fill(dot))
+        painter.drawEllipse(dot)
+        # A light seed on a light card would otherwise float without an edge.
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 45), 1.0))
+        painter.drawEllipse(dot.adjusted(0.5, 0.5, -0.5, -0.5))
+
+        if self.isChecked() or self.underMouse():
+            ring = QColor(self._ring)
+            ring.setAlpha(255 if self.isChecked() else 90)
+            painter.setPen(QPen(ring, 1.6))
+            painter.drawEllipse(QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2))
+        painter.end()
+
+    def _fill(self, dot: QRectF) -> QBrush:
+        if self._colour:
+            return QBrush(QColor(self._colour))
+        gradient = QLinearGradient(dot.topLeft(), dot.bottomRight())
+        seeds = [seed for _label, seed in PRESETS.values()]
+        for index, seed in enumerate(seeds):
+            gradient.setColorAt(index / (len(seeds) - 1), QColor(seed))
+        return QBrush(gradient)
 
 
 class SettingsPopup(QFrame):
@@ -112,7 +180,7 @@ class SettingsPopup(QFrame):
 
         self._autosave_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
-        self._accent_buttons: dict[str, QPushButton] = {}
+        self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
         self._layout_buttons: dict[PageLayout, QPushButton] = {}
@@ -311,22 +379,20 @@ class SettingsPopup(QFrame):
 
     def _add_accent_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Accent Colour")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(8)
         group = QButtonGroup(self)
         group.setExclusive(True)
 
         entries = list(PRESETS.items()) + [("custom", ("Custom…", ""))]
-        for index, (key, (label, _seed)) in enumerate(entries):
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(lambda _c, k=key: self._on_accent_chip(k))
-            group.addButton(button)
-            grid.addWidget(button, index // 3, index % 3)
-            self._accent_buttons[key] = button
-        root.addLayout(grid)
-        self._attach_pill(group)
+        for key, (label, seed) in entries:
+            swatch = _AccentSwatch(seed, label, self)
+            swatch.clicked.connect(lambda _c, k=key: self._on_accent_chip(k))
+            group.addButton(swatch)
+            row.addWidget(swatch)
+            self._accent_buttons[key] = swatch
+        row.addStretch()
+        root.addLayout(row)  # the ring is this group's state — no sliding pill
 
     def _on_accent_chip(self, key: str) -> None:
         if key != "custom":
@@ -710,6 +776,10 @@ class SettingsPopup(QFrame):
 
     def set_accent(self, value: str) -> None:
         self._accent = value
+        custom = self._accent_buttons.get("custom")
+        if custom is not None:
+            # The picker doubles as a preview of whatever non-preset is live.
+            custom.set_colour("" if value in PRESETS else seed_for(value))
         button = self._accent_buttons.get(
             value if value in PRESETS else "custom"
         )
@@ -828,6 +898,9 @@ class SettingsPopup(QFrame):
         pill_edge = QColor(255, 255, 255, 70 if dark else 130)
         for pill in self._pills:
             pill.set_colors(pill_fill, pill_edge)
+
+        for swatch in self._accent_buttons.values():
+            swatch.set_ring_color(QColor(palette["text"]))
 
         scroll_handle = (
             "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
