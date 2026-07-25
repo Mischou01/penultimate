@@ -12,6 +12,10 @@ from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 class PageHeaderItem(QGraphicsTextItem):
     """Editable, non-selectable page title with underline styling."""
 
+    # Fallback wrap width for layouts with no fixed page width (infinite
+    # canvases). Fixed/template pages override this to their sheet width.
+    DEFAULT_MAX_WIDTH = 760.0
+
     def __init__(self, title: str, parent: QGraphicsItem | None = None):
         super().__init__(parent)
         self._editing = False
@@ -32,18 +36,29 @@ class PageHeaderItem(QGraphicsTextItem):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
         
-        # Fixed width and center alignment to avoid jitter
-        self.setTextWidth(2000.0)
+        # Capped width + center alignment: a long title wraps and grows
+        # downward instead of running off the sides of the page.
+        self.setTextWidth(self.DEFAULT_MAX_WIDTH)
         from PyQt6.QtGui import QTextOption
         opt = self.document().defaultTextOption()
         opt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.document().setDefaultTextOption(opt)
-        
+
         self.document().contentsChanged.connect(self._on_contents_changed)
 
+    def set_max_width(self, width: float) -> None:
+        """Cap the wrap width so the title can't extend past the page sides."""
+        width = max(160.0, float(width))
+        if abs(self.textWidth() - width) > 0.5:
+            self.setTextWidth(width)
+
     def _on_contents_changed(self) -> None:
-        # No longer needed to reposition on every key as we use center alignment
-        pass
+        # Keep the chip row below the title tracking its height as it wraps
+        # onto more lines mid-edit.
+        scene_obj: Any = self.scene()
+        reflow = getattr(scene_obj, "reflow_page_header", None)
+        if callable(reflow):
+            reflow()
 
     def apply_theme_text_color(self, color: str) -> None:
         qcolor = QColor(color)

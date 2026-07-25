@@ -508,6 +508,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
                 title=page_dict.get("title", "Untitled"),
                 created_at=Page._parse_created_at(page_dict.get("created_at")),
                 tags=list(page_dict.get("tags", []) or []),
+                links=Page._parse_links(page_dict.get("links")),
                 sheet_count=page_dict.get("sheet_count", 1),
                 sheet_layouts=Page._parse_sheet_layouts(page_dict.get("sheet_layouts")),
             )

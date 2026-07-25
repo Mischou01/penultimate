@@ -592,10 +592,12 @@ class PenTool(CanvasTool):
                 guide = AxisGuideItem()
                 add(guide)
                 self._axis_guide = guide
-            # Sized off the shape, so the marks sit just clear of it whatever
-            # its proportions.
+            # Sized *and* centred off the shape's box.  The rotation pivot is
+            # the point centroid, which on hand-drawn ink sits wherever the
+            # samples happened to bunch up — hanging the marks on it put them
+            # visibly out of true against the very edges they measure.
             rect = item.sceneBoundingRect()
-            guide.setPos(center)
+            guide.setPos(rect.center())
             guide.set_state(
                 rect.width() * 0.5,
                 rect.height() * 0.5,
@@ -1339,6 +1341,10 @@ class PenTool(CanvasTool):
         self._append_point(pos, pressure)
         self._last_input_pos = pos
         self._current_item = StrokeItem(self._current_stroke)
+        # Match the reload path: default ink follows the active theme at draw
+        # time, so a black stroke in dark mode shows white immediately instead
+        # of flipping only after a reload.
+        self._current_item.set_theme_mode(self.scene.theme_is_dark)
         self.scene.addItem(self._current_item)
         page_bounds_getter = getattr(self.scene, "page_bounds_rect", None)
         page_bounds = page_bounds_getter() if callable(page_bounds_getter) else None
@@ -2456,6 +2462,14 @@ class SelectTool(CanvasTool):
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        # A press that reaches this tool is a request to select something, so
+        # any editing session a double-click opened ends here. (A press *inside*
+        # the editing box never gets this far — the view routes it straight to
+        # the caret — so the box is never both selected and typeable.)
+        active_text = getattr(self.scene, "active_text_item", lambda: None)()
+        if active_text is not None and active_text.is_editing():
+            self.scene.finalize_active_text_item(clear_selection=True)
+
         overlay = self._overlay_alive()
         if (
             overlay is not None
@@ -2507,6 +2521,34 @@ class SelectTool(CanvasTool):
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
         hit = self._best_click_item(pos, self._scene_click_tolerance())
+        if isinstance(hit, TextBoxItem):
+            # Double-clicking a text box drops the caret in so you can type
+            # right away, mirroring the text tool.
+            self._transforming = False
+            self._lasso_points.clear()
+            self._remove_lasso_visual()
+            self._clear_selection_visuals()
+            local_pos = hit.mapFromScene(pos)
+            # An equation is a live model behind an image glyph, so double
+            # clicking one puts the caret back inside it rather than beside it.
+            if not hit.reopen_math_at(local_pos):
+                hit.begin_editing()
+                cursor = (
+                    hit.document()
+                    .documentLayout()
+                    .hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
+                )
+                if cursor >= 0:
+                    text_cursor = hit.textCursor()
+                    text_cursor.setPosition(cursor)
+                    hit.setTextCursor(text_cursor)
+            # There is now a caret in a text box, which is the text tool's
+            # mode — so make that the honest state of the toolbar. Requested
+            # last so the swap (and this tool's deactivate) lands on a session
+            # that is already open; switching *to* the text tool is the one
+            # case set_tool leaves the editor alone.
+            self.scene.tool_change_requested.emit(ToolType.TEXT)
+            return
         if isinstance(hit, MediaGraphicsItem):
             # If we double-clicked on a background item, force start area selection
             self._clear_selection_visuals()
@@ -3418,12 +3460,31 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 start = float(data.get("rotation", 0.0))
                 item.stroke.rotation = round((start + delta) % 360.0, 6)
 
+    def _bake_stroke_geometry(self) -> None:
+        """Flatten a stroke rotate preview into its points — one rebuild each.
+
+        During the drag each stroke rode on its own item transform; here that is
+        reset to the identity baseline the rest of the app assumes and the turn
+        is folded into the points, so exactly one path rebuild happens per stroke
+        instead of one per frame.
+        """
+        total_t = self._build_total_transform()
+        if total_t is None:
+            return
+        for item, data in self._start_data:
+            if not isinstance(item, StrokeItem) or "points_scene" not in data:
+                continue
+            item.setRotation(0.0)
+            item.setPos(data["pos"])
+            item.replace_points([total_t.map(p) for p in data["points_scene"]])
+
     def end_interaction(self) -> None:
         was = self._mode
         self._interacting = False
         if was == "move":
             self._bake_move_offsets()
         elif was == "rotate":
+            self._bake_stroke_geometry()
             self._bake_rotation()
         self._clamp_targets_to_scene_bounds()  # also syncs text/media to model
         self._push_transform_command(was)
@@ -3553,22 +3614,45 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
         return (sx, sy)
 
-    def _apply_transform(self, scale_x: float = 1.0, scale_y: float = 1.0) -> None:
-        # Build transform that maps START scene points to NEW scene points
+    def _build_total_transform(
+        self, scale_x: float = 1.0, scale_y: float = 1.0
+    ) -> QTransform | None:
+        """Scene_At_Start -> Scene_At_Current for the live angle/scale."""
         o2s_start = self._start_overlay_scene_transform
         s2o_start, ok = o2s_start.inverted()
         if not ok:
-            return
-
-        # Interaction happens relative to pivot in original overlay space
+            return None
+        # Interaction happens relative to pivot in original overlay space.
         it = QTransform()
         it.translate(self._local_pivot.x(), self._local_pivot.y())
         it.rotate(math.degrees(self._current_angle))
         it.scale(scale_x, scale_y)
         it.translate(-self._local_pivot.x(), -self._local_pivot.y())
+        return s2o_start * it * o2s_start
 
-        # total_t maps Scene_At_Start -> Scene_At_Current
-        total_t = s2o_start * it * o2s_start
+    def _apply_native_transform(
+        self, item: Any, data: dict[str, Any], total_t: QTransform, parent: Any
+    ) -> None:
+        """Move+rotate an item via its own transform, no geometry rebuild.
+
+        M maps item-local -> Scene_At_Start; M * total_t -> Scene_At_Current.
+        """
+        M_prime = data["scene_transform"] * total_t
+        new_scene_pos = M_prime.map(QPointF(0, 0))
+        new_scene_rot = math.degrees(math.atan2(M_prime.m12(), M_prime.m11()))
+        if parent is not None:
+            item.setPos(parent.mapFromScene(new_scene_pos))
+            item.setRotation(new_scene_rot - self._extract_scene_rotation(parent))
+        else:
+            item.setPos(new_scene_pos)
+            item.setRotation(new_scene_rot)
+
+    def _apply_transform(self, scale_x: float = 1.0, scale_y: float = 1.0) -> None:
+        total_t = self._build_total_transform(scale_x, scale_y)
+        if total_t is None:
+            return
+
+        rotate_only = self._mode == "rotate"
 
         selected_set = set(self._targets)
         for item, data in self._start_data:
@@ -3580,7 +3664,13 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 if scale_x == 1.0 and scale_y == 1.0:
                     continue
 
-            if isinstance(item, StrokeItem):
+            if isinstance(item, StrokeItem) and rotate_only:
+                # A rotation is rigid, so preview it with the item's own
+                # transform (paint-time, no path rebuild) exactly as text/media
+                # do below; the ink is baked back into points once on release
+                # (_bake_stroke_geometry) — the move optimisation, for rotate.
+                self._apply_native_transform(item, data, total_t, parent)
+            elif isinstance(item, StrokeItem):
                 new_points = [total_t.map(p) for p in data["points_scene"]]
                 item.replace_points(new_points)
             elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):

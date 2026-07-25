@@ -5,8 +5,8 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QObject, QTimer
-from PyQt6.QtGui import QIcon, QPixmapCache
+from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
+from PyQt6.QtGui import QIcon, QPixmap, QPixmapCache
 from PyQt6.QtWidgets import QApplication
 
 
@@ -51,7 +51,60 @@ class _TabletToolTipSuppressor(QObject):
         return super().eventFilter(obj, event)
 
 
+def _app_icon() -> QIcon:
+    """The window/taskbar icon, pre-scaled to the sizes desktops ask for.
+
+    A PNG rather than an SVG: rendering SVG needs Qt's svg image plugin, which
+    a distro-packaged PyQt6 (Arch's ``python-pyqt6``) leaves in a separate
+    package — without it ``QIcon`` loads nothing and the window shows the
+    toolkit's blank default. Handing Qt one 1024px source and letting it scale
+    to 16px on demand also reads as mush, so the sizes are baked here.
+    """
+    source = Path(__file__).parent / "assets" / "app_icon.png"
+    icon = QIcon()
+    pixmap = QPixmap(str(source))
+    if pixmap.isNull():
+        return icon
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        icon.addPixmap(
+            pixmap.scaled(
+                size,
+                size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+    return icon
+
+
+def _run_subcommand(argv: list[str]) -> int | None:
+    """Handle the terminal-only commands; None means "start the app"."""
+    from .updater import USAGE, installed_version, run_update
+
+    if not argv:
+        return None
+    if argv[0] == "update":
+        return run_update(argv[1:])
+    if argv[0] in ("--version", "-V", "version"):
+        print(f"penultimate {installed_version()}")
+        return 0
+    if argv[0] in ("--help", "-h", "help"):
+        print(
+            "Usage: penultimate [command]\n\n"
+            "With no command, Penultimate opens.\n\n"
+            "Commands:\n"
+            "  update      pull the latest version into this checkout\n"
+            "  version     print the installed version\n\n" + USAGE
+        )
+        return 0
+    return None
+
+
 def main() -> None:
+    subcommand_status = _run_subcommand(sys.argv[1:])
+    if subcommand_status is not None:
+        sys.exit(subcommand_status)
+
     from .ui.main_window import MainWindow
 
     # Platform: prefer xcb (XWayland) on Linux/Wayland. Under native Wayland the
@@ -83,8 +136,10 @@ def main() -> None:
     tooltip_suppressor = _TabletToolTipSuppressor(app)
     app.installEventFilter(tooltip_suppressor)
 
-    icon_path = Path(__file__).parent / "assets" / "app_icon.svg"
-    app.setWindowIcon(QIcon(str(icon_path)))
+    app.setWindowIcon(_app_icon())
+    # Wayland has no per-window icon protocol: the compositor finds the icon by
+    # matching this name against the installed .desktop file. Harmless on xcb.
+    app.setDesktopFileName("penultimate")
 
     window = MainWindow()
     window.show()

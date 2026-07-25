@@ -754,6 +754,9 @@ class CanvasView(QGraphicsView):
         self.scale(scale, scale)
         self._zoom_factor = factor
         self.zoom_changed.emit(self._zoom_factor)
+        # Zoom rescales the device pixmap each stroke's cache would allocate;
+        # re-evaluate the DeviceCoordinateCache/NoCache choice once it settles.
+        self._scene.schedule_stroke_simplification()
 
     # ── Flight (presentation) ────────────────────────────────────────
 
@@ -1140,11 +1143,20 @@ class CanvasView(QGraphicsView):
                     self._scene.finalize_active_text_item(clear_selection=False)
                 super().mousePressEvent(event)
                 return
+            # A box that is already open for editing keeps taking clicks as
+            # caret placement, whichever tool opened it — the select tool's
+            # double-click drops you into the very same editing session, so a
+            # click inside it must move the caret, not raise selection handles.
+            if (
+                isinstance(item, TextBoxItem)
+                and item.is_editing()
+                and isinstance(self._tool, TextTool | SelectTool)
+            ):
+                super().mousePressEvent(event)
+                return
+
             if isinstance(self._tool, TextTool):
                 if isinstance(item, TextBoxItem):
-                    if item.is_editing():
-                        super().mousePressEvent(event)
-                        return
                     active = self._scene.active_text_item()
                     if active is not None and active is not item:
                         self._scene.finalize_active_text_item(clear_selection=False)
@@ -1183,6 +1195,18 @@ class CanvasView(QGraphicsView):
 
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self.mapToScene(event.position().toPoint())
+            # Inside an open editing session the item's own handler is the
+            # better one: it re-opens an equation under the cursor, and failing
+            # that Qt selects the word — which is what a double-click in text
+            # is for. The tools only need the click that *starts* a session.
+            item = self._scene.itemAt(pos, self.transform())
+            if (
+                isinstance(item, TextBoxItem)
+                and item.is_editing()
+                and isinstance(self._tool, TextTool | SelectTool)
+            ):
+                super().mouseDoubleClickEvent(event)
+                return
             self._tool.on_double_click(pos, event.modifiers())
             event.accept()
             return
@@ -1596,6 +1620,14 @@ class CanvasView(QGraphicsView):
             self._scene.paste_copied_items()
             event.accept()
             return
+
+        if event.key() in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            if self._scene.selectedItems():
+                self._scene.delete_selected_items()
+                if isinstance(self._tool, SelectTool):
+                    self._tool._sync_overlay()
+                event.accept()
+                return
 
         if event.key() in (
             Qt.Key.Key_Up,

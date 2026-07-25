@@ -44,6 +44,7 @@ from ..model.page import (
     BackgroundStyle,
     Page,
     PageLayout,
+    PageLink,
     RulerStyle,
 )
 from ..model.stroke import Stroke
@@ -139,9 +140,12 @@ class CanvasScene(QGraphicsScene):
     delete_current_page_requested = pyqtSignal()
     text_format_changed = pyqtSignal(bool, bool, bool)
     text_color_state_changed = pyqtSignal(str)  # caret/selection ink for toolbar
-    navigation_requested = pyqtSignal(str, str)  # "page"|"tag", target_name
+    navigation_requested = pyqtSignal(str, str)  # "page"|"tag"|"*_uid"|"url", target
+    connection_add_requested = pyqtSignal(QPointF)  # scene anchor for the picker
     content_changed = pyqtSignal()  # text edited/formatted — for save-status
     undo_availability_changed = pyqtSignal()  # undo/redo buttons enable state
+    # A tool asking the window to hand the canvas to another one (ToolType).
+    tool_change_requested = pyqtSignal(object)
     # The scene now holds a different page (or none). Anything keeping its own
     # items in the scene must rebuild: load_page clear()s them out from under it.
     page_loaded = pyqtSignal()
@@ -160,6 +164,10 @@ class CanvasScene(QGraphicsScene):
         self._theme_is_dark = False
         self._theme_colors = dict(_SCENE_THEME_LIGHT)
         self._suppress_interactive_foreground = False
+        # Export-only: drops UI affordances that are not page content (the
+        # connections row's "+" chip). Distinct from the foreground flag, which
+        # the pan render buffer also sets and re-draws over.
+        self._suppress_ui_affordances = False
         self._suppress_media_badges = False
         self._clipboard_items: list[dict[str, Any]] = []
         self._ruler_handle_hovered = False
@@ -198,17 +206,22 @@ class CanvasScene(QGraphicsScene):
     _SIMPLIFY_BUDGET_S = 0.008
 
     def schedule_stroke_simplification(self) -> None:
-        """(Re)arm the idle simplify pass; called when settled stroke paths
-        (re)enter the scene or get rebuilt."""
+        """(Re)arm the idle simplify + cache-mode pass; called when settled stroke
+        paths (re)enter the scene or get rebuilt, and when the zoom settles (the
+        zoom changes the device size each stroke's cache would allocate)."""
         self._simplify_timer.start(self._SIMPLIFY_DEBOUNCE_MS)
 
     def _simplify_stroke_batch(self) -> None:
         deadline = time.perf_counter() + self._SIMPLIFY_BUDGET_S
+        views = self.views()
+        view_scale = abs(views[0].transform().m11()) if views else 1.0
         for item in self.items():
-            if isinstance(item, StrokeItem) and item.ensure_simplified():
-                if time.perf_counter() >= deadline:
-                    self._simplify_timer.start(16)
-                    return
+            if not isinstance(item, StrokeItem):
+                continue
+            item.refresh_cache_mode(view_scale)
+            if item.ensure_simplified() and time.perf_counter() >= deadline:
+                self._simplify_timer.start(16)
+                return
 
     # ── Page loading ─────────────────────────────────────────────────
 
@@ -252,16 +265,22 @@ class CanvasScene(QGraphicsScene):
         self.addItem(header_item)
         self._page_header_item = header_item
 
-        metadata_item = PageMetadataItem(page.tags)
+        metadata_item = PageMetadataItem()
         metadata_item.apply_theme_text_color(self._theme_colors["text_default"])
         self.addItem(metadata_item)
         metadata_item.set_theme_mode(self._theme_is_dark)
         self._page_metadata_item = metadata_item
+        # After addItem: resolving a link's title goes back through the scene.
+        metadata_item.set_connections(page.tags, page.links)
 
         self._position_page_header_item()
 
         self.ensure_scene_rect_covers_non_fixed_content()
         self._repaint_all_views()
+        # Evaluate each stroke's cache mode at the current zoom (an oversized
+        # stroke loaded zoomed-in must drop the device cache), even if none
+        # needs simplification.
+        self.schedule_stroke_simplification()
         self.page_loaded.emit()
 
     @staticmethod
@@ -328,12 +347,27 @@ class CanvasScene(QGraphicsScene):
             return float(size[0]) * 0.5, True
         return _HEADER_LEFT_MARGIN, False
 
+    def _header_width_for_page(self, page: Page) -> float:
+        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            template = page.layout_template_size_px
+            if template is not None:
+                return float(template[0])
+        size = page.size_px
+        if size is not None:
+            return float(size[0])
+        return PageHeaderItem.DEFAULT_MAX_WIDTH
+
+    def reflow_page_header(self) -> None:
+        """Public hook the header item calls as its text wraps mid-edit."""
+        self._position_page_header_item()
+
     def _position_page_header_item(self) -> None:
         page = self.current_page
         header = self._page_header_item
         metadata = self._page_metadata_item
         if page is None or header is None:
             return
+        header.set_max_width(self._header_width_for_page(page))
         x_anchor, centered = self._header_anchor_x_for_page(page)
         y = _HEADER_TOP_MARGIN
         width = header.boundingRect().width()
@@ -341,7 +375,9 @@ class CanvasScene(QGraphicsScene):
         header.setPos(QPointF(x, y))
 
         if metadata is not None:
-            my = y + header.boundingRect().height() + 4.0
+            # Clear of the title's underline, which is drawn inside the header's
+            # own bounding rect — 4px used to run it straight through the chips.
+            my = y + header.boundingRect().height() + 10.0
             m_width = metadata.boundingRect().width()
             mx = x_anchor - (m_width * 0.5) if centered else x_anchor
             metadata.setPos(QPointF(mx, my))
@@ -359,12 +395,67 @@ class CanvasScene(QGraphicsScene):
         if changed and emit_signal:
             self.page_title_changed.emit(normalized)
 
+    # ── Connections (the tag/link chip row) ──────────────────────────
+    def set_connection_resolver(self, resolver) -> None:
+        """Inject uid -> title lookup; only MainWindow knows the notebook."""
+        self._connection_resolver = resolver
+
+    def resolve_connection_title(self, kind: str, uid: str) -> str:
+        resolver = getattr(self, "_connection_resolver", None)
+        return (resolver(kind, uid) or "") if resolver is not None else ""
+
+    def request_connection_picker(self, scene_pos: QPointF) -> None:
+        self.connection_add_requested.emit(scene_pos)
+
+    def add_page_connection(self, kind: str, value: str) -> None:
+        page = self.current_page
+        if page is None or not value:
+            return
+        if kind == "tag":
+            if value in page.tags:
+                return
+            page.tags.append(value)
+        elif kind in {"page", "section"}:
+            if any(link.kind == kind and link.uid == value for link in page.links):
+                return
+            page.links.append(PageLink(kind=kind, uid=value))
+        else:
+            return
+        self.refresh_page_connections()
+
+    def remove_page_connection(self, kind: str, value: str) -> None:
+        page = self.current_page
+        if page is None:
+            return
+        if kind == "tag":
+            if value not in page.tags:
+                return
+            page.tags = [tag for tag in page.tags if tag != value]
+        else:
+            before = len(page.links)
+            page.links = [
+                link
+                for link in page.links
+                if not (link.kind == kind and link.uid == value)
+            ]
+            if len(page.links) == before:
+                return
+        self.refresh_page_connections()
+
+    def refresh_page_connections(self) -> None:
+        page = self.current_page
+        item = self._page_metadata_item
+        if page is None or item is None:
+            return
+        item.set_connections(page.tags, page.links)
+        self.media_changed.emit()  # marks dirty so the change is autosaved
+        self._position_page_header_item()
+
     def update_page_tags(self, tags: list[str]) -> None:
         if self.current_page is None:
             return
         self.current_page.tags = tags
-        self.media_changed.emit() # Force save via MainWindow (hacky but works for now)
-        self._position_page_header_item()
+        self.refresh_page_connections()
 
     def header_anchor_position(self) -> QPointF | None:
         page = self.current_page
@@ -1355,6 +1446,10 @@ class CanvasScene(QGraphicsScene):
         cursor.mergeCharFormat(fmt)
         item.setTextCursor(cursor)
         item.text_box.modified_at = time.time()
+
+    @property
+    def theme_is_dark(self) -> bool:
+        return self._theme_is_dark
 
     def set_theme_mode(self, *, dark: bool) -> None:
         if self._theme_is_dark == dark:

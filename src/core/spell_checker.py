@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import weakref
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
@@ -108,6 +109,14 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
     # Class-level cache for spell-checker instances
     _spell_checkers: dict[str, SpellChecker] = {}
 
+    # Words the user has taught us via "Add to Dictionary" / "Ignore". Shared
+    # across every language and every live highlighter so a word accepted in one
+    # text box stops being flagged everywhere. Persisted words are loaded once
+    # from preferences on first use; "Ignore" adds here without persisting.
+    _custom_words: set[str] = set()
+    _custom_loaded = False
+    _instances: "weakref.WeakSet[MultiLanguageSpellChecker]" = weakref.WeakSet()
+
     # Regex pattern to extract words, including accented characters
     _WORD_PATTERN = re.compile(r"\b[\w\u00C0-\u024F]+\b")
     _SUPPORTED_LATEX_COMMANDS = {
@@ -180,6 +189,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         """
         super().__init__(document)
         self._enabled = True
+        type(self)._load_custom_words_once()
+        type(self)._instances.add(self)
         language = resolve_language(language)
         self._language = language
         self._underline_format = QTextCharFormat()
@@ -230,7 +241,46 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             )
 
         if language not in cls._spell_checkers:
-            cls._spell_checkers[language] = SpellChecker(language=language)
+            checker = SpellChecker(language=language)
+            if cls._custom_words:
+                checker.word_frequency.load_words(sorted(cls._custom_words))
+            cls._spell_checkers[language] = checker
+
+    @classmethod
+    def _load_custom_words_once(cls) -> None:
+        if cls._custom_loaded:
+            return
+        cls._custom_loaded = True
+        try:
+            from .preferences import get_pref_set
+
+            for word in get_pref_set("custom_dictionary"):
+                cls._custom_words.add(word.lower())
+        except Exception:
+            pass
+
+    @classmethod
+    def mark_known(cls, word: str) -> str:
+        """Teach every language/highlighter to accept *word* for this session.
+
+        Returns the normalised (lower-cased) form so the caller can persist it.
+        Persistence is the caller's job — this only affects the running app.
+        """
+        key = word.strip().lower()
+        if not key:
+            return ""
+        cls._custom_words.add(key)
+        for checker in cls._spell_checkers.values():
+            try:
+                checker.word_frequency.add(key)
+            except Exception:
+                pass
+        for inst in list(cls._instances):
+            try:
+                inst.rehighlight()
+            except RuntimeError:
+                pass
+        return key
 
     def highlightBlock(self, text: str) -> None:
         """Highlight misspelled words in the given text block.

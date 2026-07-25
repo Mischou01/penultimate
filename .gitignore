@@ -14,6 +14,11 @@ venv/
 .idea/
 .vscode
 .vscode/
+*.save
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
 
 # Tests & local fixtures (kept on disk, not published)
 /tests/
@@ -23,16 +28,13 @@ venv/
 # Logs
 *.log
 
-# Local scratch & experiments (kept out of the repo)
+# Local scratch & experiments (kept on disk, not published)
+/legacy/
 /patch_*.py
-/cursor_probe.py
-/test_html*.py
-/test_text_box.py
-/test_table_html.py
-/bench_stroke.py
-/check_stroke_holes.py
+/probe_*.py
 /repro_*.py
 /repro_*.png
+/bench_*.py
 
 # Tooling / editor / AI assistants
 /.claude/

@@ -4,8 +4,10 @@ Owns a slot *cursor* over a live :class:`~src.core.math_model.Row` tree (the
 same object held in the text box's registry, so mutating it re-renders for
 free) and turns key/mouse input into structural edits: typing into the active
 box, Tab/Shift-Tab between the empty boxes, arrow navigation, backspace/unwrap,
-and the type-to-build operators ``/`` ``^`` ``_``. It also paints the editing
-decorations (active-slot highlight + blinking caret) on top of a laid-out box.
+and the type-to-build operators ``/`` ``^`` ``_``. It also owns the *selection*
+— a run of siblings within one row, which is what makes part of a formula
+copyable — and paints the editing decorations (active-slot highlight, selection
+band, blinking caret) on top of a laid-out box.
 
 The structural logic is Qt-free and unit-tested; only the optional caret-blink
 timer and :meth:`draw_decorations` touch Qt.
@@ -18,6 +20,7 @@ from typing import Callable
 from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QPainter, QPen
 
+from .accent import accent as accent_color
 from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
 from .math_model import (
     Accent,
@@ -215,8 +218,6 @@ def owner_of_slot(root: Row, slot: Row) -> tuple[Row, int, MathNode] | None:
 
 
 class MathEditController:
-    ACCENT = "#c96442"
-
     def __init__(
         self, equation_id: str, root: Row, on_change: Callable[[], None] | None = None
     ) -> None:
@@ -225,6 +226,11 @@ class MathEditController:
         self.cursor_row: Row = root
         self.cursor_index: int = len(root.children)
         self.caret_visible = True
+        # Selection: a run of siblings in `_sel_row`, from `_sel_anchor` to the
+        # cursor. Holding the row (not just the index) means any move to another
+        # slot drops the selection on its own, however the caret got there.
+        self._sel_row: Row | None = None
+        self._sel_anchor = 0
         self._on_change = on_change
         self._timer = None
         # `\command` autocomplete capture state.
@@ -263,8 +269,20 @@ class MathEditController:
 
         self._timer = QTimer()
         self._timer.setInterval(530)
-        self._timer.timeout.connect(lambda: (self._toggle_caret(), on_blink()))
+        self._timer.timeout.connect(lambda: self._blink(on_blink))
         self._timer.start()
+
+    def _blink(self, on_blink: Callable[[], None]) -> None:
+        self._toggle_caret()
+        try:
+            on_blink()
+        except RuntimeError:
+            # What we repaint is a QGraphicsItem, and it can be deleted with an
+            # equation still open (page switch, undo, quit) without anything
+            # getting the chance to detach us. PyQt6 turns an exception raised
+            # inside a slot into an abort of the whole app, so a dead wrapper
+            # here has to end the blink rather than propagate.
+            self.detach()
 
     def detach(self) -> None:
         if self._timer is not None:
@@ -285,8 +303,139 @@ class MathEditController:
         if self._on_change is not None:
             self._on_change()
 
+    # -- selection ------------------------------------------------------- #
+    def selection_range(self) -> tuple[int, int] | None:
+        """``(start, end)`` into ``cursor_row.children``, or None if nothing is
+        selected.
+
+        A selection is always a contiguous run of siblings in one row. The tree
+        has no meaning for "half a numerator and half a denominator", so an
+        extension that would cross into a construct takes the construct whole
+        instead — the same rule MathQuill and Word's equation editor use.
+        """
+        row = self._sel_row
+        if row is None or row is not self.cursor_row:
+            return None
+        limit = len(row.children)
+        lo, hi = sorted((self._sel_anchor, self.cursor_index))
+        lo = max(0, min(lo, limit))
+        hi = max(0, min(hi, limit))
+        return (lo, hi) if hi > lo else None
+
+    @property
+    def has_selection(self) -> bool:
+        return self.selection_range() is not None
+
+    def clear_selection(self) -> None:
+        self._sel_row = None
+
+    def _begin_selection(self) -> None:
+        if self._sel_row is not self.cursor_row:
+            self._sel_row = self.cursor_row
+            self._sel_anchor = self.cursor_index
+
+    def select_all(self) -> None:
+        """Select the caret's row; repeat to climb to the enclosing construct.
+
+        Ctrl+A inside a fraction's numerator means "this box" the first time and
+        "the fraction" the next, so a subexpression can be reached without
+        having to drag exactly across it.
+        """
+        row = self.cursor_row
+        filled = bool(row.children)
+        if filled and self.selection_range() == (0, len(row.children)):
+            loc = owner_of_slot(self.root, row)
+            if loc is not None:
+                container, index, _ = loc
+                self.cursor_row = container
+                self._sel_row = container
+                self._sel_anchor = index
+                self.cursor_index = index + 1
+                self._move_caret()
+                return
+        self._sel_row = row
+        self._sel_anchor = 0
+        self.cursor_index = len(row.children)
+        self._move_caret()
+
+    def extend_horizontal(self, right: bool) -> bool:
+        """Shift+arrow: grow or shrink the selection inside the current row."""
+        self._begin_selection()
+        target = self.cursor_index + (1 if right else -1)
+        if not 0 <= target <= len(self.cursor_row.children):
+            return False
+        self.cursor_index = target
+        self._move_caret()
+        return True
+
+    def extend_to_point(self, box: LBox, px: float, py: float) -> bool:
+        """Drag-select: the moving end follows the pointer.
+
+        Confined to the row the drag started in — the nearest cursor slot by x —
+        so dragging down out of a numerator clamps to that row's end rather than
+        starting an unrepresentable cross-construct selection.
+        """
+        self._begin_selection()
+        row = self._sel_row
+        if row is None:
+            return False
+        geo: SlotGeometry | None = slot_map(box).get(id(row))
+        if geo is None or not geo.cursor_xs:
+            return False
+        index = min(
+            range(len(geo.cursor_xs)), key=lambda i: abs(geo.cursor_xs[i] - px)
+        )
+        if index == self.cursor_index:
+            return True
+        self.cursor_row = row
+        self.cursor_index = index
+        self._move_caret()
+        return True
+
+    def selected_nodes(self) -> list[MathNode]:
+        """The selected run, as live nodes: serialise them, never re-insert."""
+        sel = self.selection_range()
+        if sel is None:
+            return []
+        lo, hi = sel
+        return self.cursor_row.children[lo:hi]
+
+    def _take_selection(self) -> list[MathNode] | None:
+        """Lift the selected run out of the tree; None when nothing was
+        selected. Silent — the caller reports the change."""
+        sel = self.selection_range()
+        if sel is None:
+            return None
+        lo, hi = sel
+        taken = self.cursor_row.children[lo:hi]
+        del self.cursor_row.children[lo:hi]
+        self.cursor_index = lo
+        self.clear_selection()
+        return taken
+
+    def delete_selection(self) -> bool:
+        if self._take_selection() is None:
+            return False
+        self._changed()
+        return True
+
+    def insert_nodes(self, nodes: list[MathNode]) -> None:
+        """Splice a run in at the caret, replacing any selection.
+
+        Unlike :meth:`insert_node` the caret lands *after* the run rather than
+        inside it — pasting a fraction leaves you past it, not in its numerator.
+        """
+        if not nodes:
+            return
+        self._take_selection()
+        row = self.cursor_row
+        row.children[self.cursor_index : self.cursor_index] = list(nodes)
+        self.cursor_index += len(nodes)
+        self._changed()
+
     # -- insertion ------------------------------------------------------- #
     def insert_node(self, node: MathNode) -> None:
+        self._take_selection()
         self.cursor_row.children.insert(self.cursor_index, node)
         self.cursor_index += 1
         target = first_slot(node)
@@ -465,17 +614,35 @@ class MathEditController:
         return None
 
     def _build_fraction(self) -> None:
-        prev = self._pop_preceding()
-        frac = Fraction(Row([prev] if prev is not None else []), Row())
+        # A selection is what the operator applies to: select `x+1`, press `/`,
+        # and the run you highlighted becomes the numerator.
+        numerator = self._take_selection()
+        if numerator is None:
+            prev = self._pop_preceding()
+            numerator = [prev] if prev is not None else []
+        frac = Fraction(Row(numerator), Row())
         self.cursor_row.children.insert(self.cursor_index, frac)
         self.cursor_index += 1
         # Land in the numerator if it is empty, else the denominator.
-        target = frac.num if prev is None else frac.den
+        target = frac.num if not numerator else frac.den
         self.cursor_row = target
         self.cursor_index = len(target.children)
         self._changed()
 
     def _build_script(self, sup: bool) -> None:
+        taken = self._take_selection()
+        if taken is not None:
+            # The highlighted run is the base being raised or lowered.
+            script = Script(
+                Row(taken), sup=Row() if sup else None, sub=None if sup else Row()
+            )
+            self.cursor_row.children.insert(self.cursor_index, script)
+            self.cursor_index += 1
+            target = script.sup if sup else script.sub
+            self.cursor_row = target if target is not None else script.base
+            self.cursor_index = len(self.cursor_row.children)
+            self._changed()
+            return
         prev = self._pop_preceding()
         if isinstance(prev, Script):
             script = prev
@@ -497,6 +664,8 @@ class MathEditController:
 
     # -- deletion -------------------------------------------------------- #
     def backspace(self) -> None:
+        if self.delete_selection():
+            return
         if self._cmd_active:
             if self._cmd_buffer:
                 self._cmd_buffer = self._cmd_buffer[:-1]
@@ -524,6 +693,7 @@ class MathEditController:
 
     # -- navigation ------------------------------------------------------ #
     def tab(self, forward: bool = True) -> None:
+        self.clear_selection()
         slots = iter_slots(self.root)
         ids = [id(s) for s in slots]
         try:
@@ -536,6 +706,13 @@ class MathEditController:
         self._move_caret()
 
     def move_horizontal(self, right: bool) -> bool:
+        sel = self.selection_range()
+        if sel is not None:
+            # An arrow out of a selection collapses to the end it points at.
+            self.cursor_index = sel[1] if right else sel[0]
+            self.clear_selection()
+            self._move_caret()
+            return True
         if right:
             if self.cursor_index < len(self.cursor_row.children):
                 self.cursor_index += 1
@@ -563,6 +740,7 @@ class MathEditController:
         return True
 
     def move_vertical(self, down: bool) -> bool:
+        self.clear_selection()
         loc = owner_of_slot(self.root, self.cursor_row)
         if loc is None:
             return False
@@ -672,6 +850,7 @@ class MathEditController:
         hit = hit_test_slot(slot_map(box), px, py)
         if hit is None:
             return False
+        self.clear_selection()
         geo, index = hit
         self.cursor_row = geo.row
         self.cursor_index = index
@@ -688,15 +867,25 @@ class MathEditController:
         top = baseline_y + geo.baseline_y - geo.ascent
         height = geo.ascent + geo.descent
         painter.save()
-        highlight = QColor(self.ACCENT)
+        highlight = QColor(accent_color("border"))
         highlight.setAlphaF(0.10)
         painter.fillRect(
             QRectF(ox + geo.left - 1, top, geo.width + 2, height), highlight
         )
-        if self.caret_visible:
+        sel = self.selection_range()
+        if sel is not None:
+            # The band replaces the caret rather than joining it: a blink under
+            # a highlight reads as a second, competing cursor.
+            if len(geo.cursor_xs) > sel[1]:
+                band = QColor(accent_color("border"))
+                band.setAlphaF(0.30)
+                x0 = ox + geo.cursor_xs[sel[0]]
+                x1 = ox + geo.cursor_xs[sel[1]]
+                painter.fillRect(QRectF(x0, top, x1 - x0, height), band)
+        elif self.caret_visible:
             i = min(self.cursor_index, len(geo.cursor_xs) - 1)
             cx = ox + geo.cursor_xs[i]
-            pen = QPen(QColor(self.ACCENT))
+            pen = QPen(QColor(accent_color("border")))
             pen.setWidthF(1.4)
             painter.setPen(pen)
             painter.drawLine(QPointF(cx, top), QPointF(cx, top + height))

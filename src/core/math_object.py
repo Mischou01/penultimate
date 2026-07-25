@@ -20,8 +20,10 @@ from PyQt6.QtCore import QObject, QSizeF
 from PyQt6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QFontMetricsF,
     QPainter,
+    QTextDocument,
     QTextFormat,
     QTextObjectInterface,
 )
@@ -30,28 +32,66 @@ from .math_layout import LBox, layout_formula, paint_box
 from .math_model import Row
 
 EQN_SCHEME = "eqn:"
-# Small breathing room so radicals/denominators are never clipped at the edges.
+# Horizontal breathing room so a formula never touches the text beside it.
 PAD = 1.0
 
 
-def _axis(font: QFont) -> float:
-    """The math axis height (fraction-bar line) above the baseline."""
-    xh = QFontMetricsF(font).xHeight()
-    return xh * 0.5 if xh > 0 else QFontMetricsF(font).ascent() * 0.25
+def _middle_offset(font: QFont) -> float:
+    """How far above the baseline Qt centres an ``AlignMiddle`` inline object.
 
-
-def _axis_metrics(box: LBox, font: QFont) -> tuple[float, float]:
-    """Return ``(half, pad_top)`` that centre the equation's axis in the image.
-
-    Inline objects are placed with ``AlignMiddle`` (geometric centre on the
-    text's centre), so we pad the box symmetrically about its math axis. A bare
-    ``x`` then sits on the baseline while a fraction straddles it.
+    ``resizeInlineObject`` gives the object ``ascent = (h + xHeight/2) / 2`` and
+    ``descent = (h - xHeight/2) / 2``, off *integer* font metrics — so the offset
+    is a quarter of the rounded x-height, and the object's own metrics are what
+    grow the line box around it.
     """
-    axis = _axis(font)
-    top_to_axis = box.ascent - axis
-    axis_to_bottom = box.descent + axis
-    half = max(top_to_axis, axis_to_bottom)
-    return half, half - top_to_axis
+    return QFontMetrics(font).xHeight() / 4.0
+
+
+def _reserved_height(box: LBox, font: QFont) -> float:
+    """Intrinsic height that keeps the formula's line tall enough to hold it.
+
+    A line takes its height from the tallest thing on it, so it is tempting to
+    reserve nothing and lean on the text alongside — an ordinary inline formula
+    is exactly as tall as the font, and line spacing would stay untouched. But
+    an equation can end up on a line with no text at all: a paragraph of its
+    own, or a wrap that lands a run of equations together. Such a line draws
+    *no* metrics from the font, so an object that reserves nothing collapses it
+    to a few pixels and the formula lands across the line above.
+
+    Centring means reserving above the baseline reserves as much below it; that
+    slack under the line is the price of ``AlignMiddle``.
+    """
+    offset = _middle_offset(font)
+    return 2.0 * max(box.ascent - offset, box.descent + offset, 0.0)
+
+
+def _text_baseline(
+    doc: QTextDocument | None, pos_in_document: int, rect, font: QFont
+) -> float:
+    """The surrounding text's baseline, in the same coordinates as *rect*.
+
+    Read off the laid-out line rather than reconstructed from the object's own
+    padding. Qt centres the object in the *line* box, whose height depends on
+    everything else sharing the line — other equations, taller runs of text — so
+    any offset the formula works out on its own is a guess that a neighbour can
+    invalidate. The line knows, so ask it.
+    """
+    if doc is not None:
+        block = doc.findBlock(pos_in_document)
+        if block.isValid():
+            layout = block.layout()
+            if layout is not None:
+                line = layout.lineForTextPosition(pos_in_document - block.position())
+                if line.isValid():
+                    return layout.position().y() + line.y() + line.ascent()
+    # No line to read (an unlaid-out document): fall back to where Qt puts the
+    # centre of an object that doesn't grow the line.
+    metrics = QFontMetricsF(font)
+    return (
+        rect.top()
+        + rect.height() / 2.0
+        + (metrics.ascent() - metrics.descent()) / 2.0
+    )
 
 
 def equation_name(eqid: str) -> str:
@@ -106,8 +146,8 @@ class MathObjectInterface(QObject, QTextObjectInterface):
         box = self._box(fmt)
         if box is None:
             return QSizeF(0.0, 0.0)
-        half, _ = _axis_metrics(box, equation_font(fmt))
-        return QSizeF(box.width + 2 * PAD, 2 * half + 2 * PAD)
+        height = _reserved_height(box, equation_font(fmt))
+        return QSizeF(box.width + 2 * PAD, height)
 
     def drawObject(  # noqa: N802 (Qt override)
         self, painter: QPainter | None, rect, doc, pos_in_document, fmt: QTextFormat
@@ -122,7 +162,6 @@ class MathObjectInterface(QObject, QTextObjectInterface):
             return
         font = equation_font(fmt)
         box = layout_formula(model, font)
-        _, pad_top = _axis_metrics(box, font)
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -132,7 +171,7 @@ class MathObjectInterface(QObject, QTextObjectInterface):
         painter.setPen(pen)
 
         ox = rect.left() + PAD
-        baseline_y = rect.top() + PAD + pad_top + box.ascent
+        baseline_y = _text_baseline(doc, pos_in_document, rect, font)
 
         # Remember where this equation drew (item coords) so a double-click can
         # be mapped onto the slot under the pointer.

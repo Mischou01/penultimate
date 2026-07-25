@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penultimate"
-version = "0.4.0"
+version = "0.6.0"
 description = "A fast, lightweight, infinite-canvas note-taking app"
 requires-python = ">=3.12"
 dependencies = [
@@ -24,3 +24,7 @@ penultimate-convert = "src.cli_convert:main"
 where = ["."]
 include = ["src", "src.*"]
 exclude = ["tests", "tests.*"]
+
+[tool.setuptools.package-data]
+# assets/ has no __init__.py, so it ships as data of the src package itself.
+src = ["assets/*.png"]

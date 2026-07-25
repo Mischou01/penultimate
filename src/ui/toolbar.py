@@ -5,7 +5,16 @@ from __future__ import annotations
 import os
 
 from PyQt6 import sip
-from PyQt6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QSignalBlocker, pyqtSignal
+from PyQt6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -30,8 +39,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.accent import accent
 from ..core.island import paint_island
-from ..core.glass_menu import SHADOW_PAD, GlassMenu, popup_below
+from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core.glass_slider import GlassSlider
 from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import SlidingPill
@@ -93,14 +103,14 @@ def tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
 
     if dark:
         ink_primary = QColor("#e8e5dc")
-        ink_accent = QColor("#d97757")
+        ink_accent = QColor(accent("border"))
         text_ink = QColor("#f3efe7")
         eraser_edge = QColor("#8f8d83")
         eraser_fill = QColor("#bdbbb0")
         eraser_band = QColor("#8f8d83")
     else:
         ink_primary = QColor("#3d3929")
-        ink_accent = QColor("#c96442")
+        ink_accent = QColor(accent("border"))
         text_ink = QColor("#23211d")
         eraser_edge = QColor("#857f74")
         eraser_fill = QColor("#f1ede2")
@@ -390,6 +400,8 @@ class _SaveStatusIndicator(QWidget):
 class ToolBar(QWidget):
     tool_changed = pyqtSignal(ToolType)
     color_changed = pyqtSignal(str)
+    # The pen colour should track the light/dark theme again (adaptive ink).
+    color_auto_requested = pyqtSignal()
     width_changed = pyqtSignal(float)
     pen_style_changed = pyqtSignal(str)
     select_style_changed = pyqtSignal(str)
@@ -422,15 +434,18 @@ class ToolBar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_color = "#000000"
+        self._color_is_auto = True
         self._current_text_color = "#000000"
         self._current_width = 2.5
         self._active_tool = ToolType.PEN
         self._icons_dark = False
-        self._pen_style = "solid"
+        # Only the pen carries a dash style; a dashed highlighter reads as a
+        # mistake rather than a mark-up, so that tool is solid, full stop.
+        self._line_styles: dict[ToolType, str] = {ToolType.PEN: "solid"}
         self._select_style = "lasso"
         self._tool_buttons: dict[ToolType, QToolButton] = {}
         self._menu_tool_buttons: list[_MenuChevronToolButton] = []
-        self._pen_style_actions: dict[str, QAction] = {}
+        self._line_style_actions: dict[ToolType, dict[str, QAction]] = {}
         self._select_style_actions: dict[str, QAction] = {}
         self._text_size = 14
         self._text_size_actions: dict[int, QAction] = {}
@@ -441,7 +456,13 @@ class ToolBar(QWidget):
         self._current_ruler_style = RulerStyle.FLAT
         self._island_tint = QColor(250, 249, 245)
         self._island_dark = False
+        self._collapsed: list[str] = []
+        self._emptied_groups: list[QWidget] = []
+        self._collapsing = False
+        self._measuring = False
+        self._collapsed_floor = 0
         self._build_ui()
+        self._collapsed_floor = self._measure_collapsed_floor()
 
     # The bar floats: it paints its own rounded island, and these margins are
     # the room the shadow falls into. The sides stay at 10px because the bar's
@@ -454,6 +475,10 @@ class ToolBar(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 16)
         layout.setSpacing(8)
+        # A box layout otherwise stamps its own minimum straight onto the
+        # widget, which would win over minimumSizeHint() and re-impose the
+        # uncollapsed width on the window.
+        layout.setSizeConstraint(QHBoxLayout.SizeConstraint.SetNoConstraint)
 
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
@@ -469,20 +494,14 @@ class ToolBar(QWidget):
         tools_group = self._create_group(layout)
 
         for ttype, tooltip, shortcut in tool_defs:
-            button_cls = (
-                _MenuChevronToolButton
-                if ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}
-                else QToolButton
-            )
+            has_menu = ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}
+            button_cls = _MenuChevronToolButton if has_menu else QToolButton
             btn = button_cls()
             btn.setIcon(tool_icon(ttype, dark=self._icons_dark))
             btn.setIconSize(QSize(22, 22))
             btn.setToolTip(f"{tooltip} tool ({shortcut})")
             btn.setCheckable(True)
-            if ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
-                btn.setFixedSize(46, 38)
-            else:
-                btn.setFixedSize(38, 38)
+            btn.setFixedSize(46 if has_menu else 38, 38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setProperty("tool_type", ttype)
             btn.setProperty("isToolButton", True)
@@ -496,7 +515,7 @@ class ToolBar(QWidget):
             self._tool_buttons[ttype] = btn
 
             if ttype == ToolType.PEN:
-                self._attach_pen_style_menu(btn)
+                self._attach_line_style_menu(btn, ttype)
             elif ttype == ToolType.SELECT:
                 self._attach_select_style_menu(btn)
             elif ttype == ToolType.TEXT:
@@ -721,6 +740,21 @@ class ToolBar(QWidget):
         self._save_indicator = _SaveStatusIndicator()
         layout.addWidget(self._save_indicator)
 
+        # Appears only when the bar is too narrow to show everything; holds
+        # whatever the collapse dropped (see _apply_responsive_collapse).
+        self._overflow_btn = QToolButton()
+        self._overflow_btn.setObjectName("overflowBtn")
+        self._overflow_btn.setText("⋯")
+        self._overflow_btn.setToolTip("More tools")
+        self._overflow_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._overflow_btn.setFixedSize(36, 36)
+        self._overflow_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._overflow_menu = GlassMenu(self._overflow_btn)
+        self._overflow_menu.aboutToShow.connect(self._build_overflow_menu)
+        self._overflow_btn.setMenu(self._overflow_menu)
+        self._overflow_btn.hide()
+        layout.addWidget(self._overflow_btn)
+
         self._fullscreen_btn = QToolButton()
         self._fullscreen_btn.setObjectName("fullscreenBtn")
         self._fullscreen_btn.setIcon(_fullscreen_icon(False, dark=self._icons_dark))
@@ -841,6 +875,16 @@ class ToolBar(QWidget):
         if pill is not None:
             pill.sync()
         self._update_text_control_visibility()
+        self._update_auto_color_visibility()
+
+    def _update_auto_color_visibility(self) -> None:
+        """Adaptive ink is a pen idea — a black-or-white highlighter is not."""
+        auto = getattr(self, "_color_auto_action", None)
+        if auto is None:  # may fire mid-build
+            return
+        visible = self._active_tool != ToolType.HIGHLIGHTER
+        auto.setVisible(visible)
+        self._color_auto_separator.setVisible(visible)
 
     def _set_tool_button_active(self, button: QToolButton, is_active: bool) -> None:
         if bool(button.property("toolActive")) == is_active:
@@ -851,11 +895,228 @@ class ToolBar(QWidget):
         style.polish(button)
         button.update()
 
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt override)
+        """Never make the window wider than the screen.
+
+        A single row of fixed-size controls is naturally ~1150 px wide, and Qt
+        propagates that to the QMainWindow as a hard minimum — which on a 1366
+        px laptop leaves a window that cannot be shrunk, tiled, or even fully
+        placed, and on Wayland starts a resize tug-of-war with the compositor.
+        The bar collapses instead (see _apply_responsive_collapse), so the real
+        floor is what is left once everything collapsible is gone.
+        """
+        hint = super().minimumSizeHint()
+        if not self._collapsed_floor:
+            return hint
+        return QSize(min(hint.width(), self._collapsed_floor), hint.height())
+
+    def _measure_collapsed_floor(self) -> int:
+        """Narrowest the row can honestly get, in its widest mode.
+
+        Measured rather than hard-coded: the buttons carrying text (B/I/U, the
+        spell toggle, the width readout) size to the system font, so a number
+        that looked right here would clip on a machine with a wider UI font.
+        """
+        real_tool = self._active_tool
+        self._active_tool = ToolType.TEXT  # widest mode: B/I/U plus spell-check
+        self._collapsing = True  # keep the collapse pass out of the measurement
+        try:
+            self._apply_mode_visibility()
+            for _key, widgets in self._collapse_steps():
+                for widget in widgets:
+                    widget.setVisible(False)
+            self._refresh_layout_minimums()
+            return self.layout().minimumSize().width()
+        finally:
+            self._active_tool = real_tool
+            self._collapsing = False
+            self._apply_responsive_collapse()
+
     def resizeEvent(self, a0) -> None:
         super().resizeEvent(a0)
         self._update_text_control_visibility()
 
+    def changeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(a0)
+        # Control widths come partly from the stylesheet and the UI font, and
+        # the window applies its QSS well after the bar is built — so the floor
+        # measured in the constructor is provisional until this fires.
+        if a0 is not None and a0.type() in (
+            QEvent.Type.StyleChange,
+            QEvent.Type.FontChange,
+        ):
+            self._remeasure_collapsed_floor()
+
+    def _remeasure_collapsed_floor(self) -> None:
+        if self._measuring or not hasattr(self, "_overflow_btn"):
+            return  # a style can land mid-build, before there is a row to measure
+        self._measuring = True
+        try:
+            floor = self._measure_collapsed_floor()
+        finally:
+            self._measuring = False
+        if floor != self._collapsed_floor:
+            self._collapsed_floor = floor
+            self.updateGeometry()
+
+    # Controls dropped as the bar narrows, least precious first. Everything
+    # that is actionable rather than a readout comes back in the overflow menu.
+    def _collapse_steps(self) -> list[tuple[str, list[QWidget]]]:
+        return [
+            ("readout", [self._width_title, self._width_label]),
+            ("zoom", [self._zoom_label]),
+            ("ruler", [self._ruler_style_btn]),
+            ("insert", [self._insert_image_btn, self._insert_pdf_btn]),
+            ("history", [self._undo_btn, self._redo_btn]),
+            ("spell", [self._spell_group_widget]),
+            ("background", [self._background_combo]),
+        ]
+
+    def _apply_responsive_collapse(self) -> None:
+        if self._collapsing or not hasattr(self, "_overflow_btn"):
+            return
+        self._collapsing = True
+        try:
+            layout = self.layout()
+            steps = self._collapse_steps()
+            # Start from everything the current mode wants shown; the mode pass
+            # runs second so it still owns the per-tool groups.
+            for group in self._emptied_groups:
+                group.setVisible(True)
+            self._emptied_groups = []
+            for _key, widgets in steps:
+                for widget in widgets:
+                    widget.setVisible(True)
+            self._apply_mode_visibility()
+
+            dropped: list[str] = []
+            for key, widgets in steps:
+                if all(widget.isHidden() for widget in widgets):
+                    continue  # this mode doesn't show them; nothing to reclaim
+                self._refresh_layout_minimums()
+                if layout.minimumSize().width() <= self.width():
+                    break
+                for widget in widgets:
+                    widget.setVisible(False)
+                dropped.append(key)
+
+            self._collapsed = dropped
+            # "readout" and "zoom" are labels — nothing to put in a menu, so the
+            # button only earns its own width once something actionable is gone.
+            self._overflow_btn.setVisible(
+                bool(set(dropped) - {"readout", "zoom"})
+            )
+            self._hide_emptied_groups()
+        finally:
+            self._collapsing = False
+
+    def _hide_emptied_groups(self) -> None:
+        """A group is only a pill drawn around its controls — once the collapse
+        has taken all of them away it would sit on the bar as an empty box."""
+        for group in self.findChildren(QWidget, "toolbarGroup"):
+            if group.isHidden():
+                continue
+            group_layout = group.layout()
+            if group_layout is None:
+                continue
+            children = [
+                group_layout.itemAt(index).widget()
+                for index in range(group_layout.count())
+            ]
+            if children and all(
+                child is None or child.isHidden() for child in children
+            ):
+                group.setVisible(False)
+                self._emptied_groups.append(group)
+
+    def _refresh_layout_minimums(self) -> None:
+        """Re-measure the row right now, groups included.
+
+        Hiding a child only invalidates its layout on the next posted
+        LayoutRequest, and each group widget carries a minimum its own layout
+        stamped on it — so without this every step after the first would read a
+        stale width and the bar would collapse in one jump.
+        """
+        for group in self.findChildren(QWidget, "toolbarGroup"):
+            group_layout = group.layout()
+            if group_layout is not None:
+                group_layout.invalidate()
+                group_layout.activate()
+        layout = self.layout()
+        layout.invalidate()
+        layout.activate()
+
+    def _build_overflow_menu(self) -> None:
+        menu = self._overflow_menu
+        menu.clear()
+        if "background" in self._collapsed:
+            background = add_glass_submenu(menu, "Background")
+            for index in range(self._background_combo.count()):
+                label = self._background_combo.itemText(index)
+                action = QAction(label, background)
+                action.triggered.connect(
+                    lambda checked, i=index: self._background_combo.setCurrentIndex(i)
+                )
+                background.addAction(action)
+        if "spell" in self._collapsed:
+            spell = QAction("Spell check", menu)
+            spell.setCheckable(True)
+            spell.setChecked(self._spell_check_btn.isChecked())
+            spell.triggered.connect(self._spell_check_btn.click)
+            menu.addAction(spell)
+            language = add_glass_submenu(menu, "Spell-check language")
+            for index in range(self._spell_language_combo.count()):
+                label = self._spell_language_combo.itemData(
+                    index, _ChevronComboBox.MENU_LABEL_ROLE
+                )
+                entry = QAction(label or self._spell_language_combo.itemText(index), language)
+                entry.setCheckable(True)
+                entry.setChecked(index == self._spell_language_combo.currentIndex())
+                entry.triggered.connect(
+                    lambda checked, i=index: self._spell_language_combo.setCurrentIndex(i)
+                )
+                language.addAction(entry)
+        if "history" in self._collapsed:
+            undo = QAction("Undo", menu)
+            undo.setEnabled(self._undo_btn.isEnabled())
+            undo.triggered.connect(self.undo_requested.emit)
+            menu.addAction(undo)
+            redo = QAction("Redo", menu)
+            redo.setEnabled(self._redo_btn.isEnabled())
+            redo.triggered.connect(self.redo_requested.emit)
+            menu.addAction(redo)
+        if "insert" in self._collapsed:
+            image = QAction("Insert image…", menu)
+            image.triggered.connect(self.image_insert_requested.emit)
+            menu.addAction(image)
+            pdf = QAction("Insert PDF…", menu)
+            pdf.triggered.connect(self.pdf_insert_requested.emit)
+            menu.addAction(pdf)
+        if "ruler" in self._collapsed:
+            ruler = add_glass_submenu(menu, "Ruler")
+            off = QAction("Off", ruler)
+            off.setCheckable(True)
+            off.setChecked(not self._ruler_style_btn.isChecked())
+            off.triggered.connect(lambda: self.ruler_style_changed.emit(RulerStyle.OFF))
+            ruler.addAction(off)
+            ruler.addSeparator()
+            for style, action in self._ruler_style_actions.items():
+                entry = QAction(action.text(), ruler)
+                entry.setCheckable(True)
+                entry.setChecked(
+                    self._ruler_style_btn.isChecked() and action.isChecked()
+                )
+                entry.triggered.connect(
+                    lambda checked, s=style: self._on_ruler_style_menu_triggered(s)
+                )
+                ruler.addAction(entry)
+
     def _update_text_control_visibility(self) -> None:
+        # Mode decides what the bar *wants* to show; width decides what fits,
+        # and the collapse pass applies the mode itself before measuring.
+        self._apply_responsive_collapse()
+
+    def _apply_mode_visibility(self) -> None:
         text_mode = self._active_tool == ToolType.TEXT
         # Select and laser draw nothing, so a stroke width means nothing to them.
         width_mode = self._active_tool not in {
@@ -912,6 +1173,14 @@ class ToolBar(QWidget):
     def _build_color_menu(self) -> None:
         menu = GlassMenu(self._color_btn)
         self._color_actions: dict[str, QAction] = {}
+        # Adaptive ink: black on light, white on dark. Its own entry so a user
+        # who once picked a fixed colour can get the theme tracking back.
+        auto = QAction("Automatic", menu)
+        auto.setCheckable(True)
+        auto.triggered.connect(self._request_auto_color)
+        menu.addAction(auto)
+        self._color_auto_action = auto
+        self._color_auto_separator = menu.addSeparator()
         for name, color in self.COLOR_CHOICES:
             action = QAction(_color_icon(color, 18), name, menu)
             action.setCheckable(True)
@@ -926,17 +1195,30 @@ class ToolBar(QWidget):
         self._sync_color_menu_checked()
 
     def _sync_color_menu_checked(self) -> None:
+        auto_action = getattr(self, "_color_auto_action", None)
+        if auto_action is not None:
+            blocker = QSignalBlocker(auto_action)
+            auto_action.setChecked(self._color_is_auto)
+            del blocker
         current = QColor(self._current_color).name()
         for color, action in self._color_actions.items():
             blocker = QSignalBlocker(action)
-            action.setChecked(QColor(color).name() == current)
+            action.setChecked(
+                not self._color_is_auto and QColor(color).name() == current
+            )
             del blocker
 
     def _update_color_swatch(self) -> None:
         self._color_btn.setIcon(_color_icon(self._current_color, 22))
         self._sync_color_menu_checked()
 
+    def _request_auto_color(self) -> None:
+        self._color_is_auto = True
+        self._sync_color_menu_checked()
+        self.color_auto_requested.emit()
+
     def _set_color(self, color: str) -> None:
+        self._color_is_auto = False
         self._current_color = color
         self._update_color_swatch()
         self.color_changed.emit(color)
@@ -944,6 +1226,11 @@ class ToolBar(QWidget):
     def set_current_color(self, color: str) -> None:
         self._current_color = color
         self._update_color_swatch()
+
+    def set_color_is_auto(self, auto: bool) -> None:
+        """Reflect the window's adaptive-ink state in the menu (no signal)."""
+        self._color_is_auto = auto
+        self._sync_color_menu_checked()
 
     def _pick_custom_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._current_color), self)
@@ -1006,10 +1293,11 @@ class ToolBar(QWidget):
         self._width_label.setText(f"{self._current_width:.1f}")
         self.width_changed.emit(self._current_width)
 
-    def _attach_pen_style_menu(self, button: QToolButton) -> None:
+    def _attach_line_style_menu(self, button: QToolButton, tool: ToolType) -> None:
         menu = GlassMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
+        actions: dict[str, QAction] = {}
 
         for label, style in [
             ("Solid", "solid"),
@@ -1019,12 +1307,13 @@ class ToolBar(QWidget):
             action = QAction(label, menu)
             action.setCheckable(True)
             action.triggered.connect(
-                lambda checked, s=style: self._set_pen_style_from_menu(s)
+                lambda checked, s=style, t=tool: self._set_line_style_from_menu(t, s)
             )
             group.addAction(action)
             menu.addAction(action)
-            self._pen_style_actions[style] = action
+            actions[style] = action
 
+        self._line_style_actions[tool] = actions
         button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         button.setMenu(menu)
         button.setProperty("hasDropMenu", "true")
@@ -1033,8 +1322,7 @@ class ToolBar(QWidget):
             and button not in self._menu_tool_buttons
         ):
             self._menu_tool_buttons.append(button)
-        button.setToolTip("Pen tool")
-        self._sync_pen_menu_checked()
+        self._sync_line_style_menu_checked(tool)
 
     def _attach_select_style_menu(self, button: QToolButton) -> None:
         menu = GlassMenu(button)
@@ -1092,16 +1380,18 @@ class ToolBar(QWidget):
         button.setToolTip("Text tool")
         self._sync_text_size_menu_checked()
 
-    def _set_pen_style_from_menu(self, style: str) -> None:
-        if style not in self._pen_style_actions:
+    def _set_line_style_from_menu(self, tool: ToolType, style: str) -> None:
+        if style not in self._line_style_actions.get(tool, {}):
             return
-        style_changed = style != self._pen_style
+        style_changed = style != self._line_styles[tool]
         if style_changed:
-            self._pen_style = style
-            self._sync_pen_menu_checked()
-        if self._active_tool != ToolType.PEN:
-            self.sync_active_tool(ToolType.PEN)
-            self.tool_changed.emit(ToolType.PEN)
+            self._line_styles[tool] = style
+            self._sync_line_style_menu_checked(tool)
+        # The tool switch goes out first: the window routes the new style to
+        # whichever tool is active by then.
+        if self._active_tool != tool:
+            self.sync_active_tool(tool)
+            self.tool_changed.emit(tool)
         if style_changed:
             self.pen_style_changed.emit(style)
 
@@ -1164,10 +1454,10 @@ class ToolBar(QWidget):
             self.tool_changed.emit(ToolType.TEXT)
         self.text_size_changed.emit(size)
 
-    def _sync_pen_menu_checked(self) -> None:
-        for style, action in self._pen_style_actions.items():
+    def _sync_line_style_menu_checked(self, tool: ToolType) -> None:
+        for style, action in self._line_style_actions.get(tool, {}).items():
             blocker = QSignalBlocker(action)
-            action.setChecked(style == self._pen_style)
+            action.setChecked(style == self._line_styles[tool])
             del blocker
 
     def _sync_select_menu_checked(self) -> None:
@@ -1233,11 +1523,13 @@ class ToolBar(QWidget):
         for button in self._menu_tool_buttons:
             button.set_chevron_color(color)
 
-    def set_pen_style(self, style: str) -> None:
-        if style not in self._pen_style_actions or style == self._pen_style:
+    def set_pen_style(self, style: str, tool: ToolType = ToolType.PEN) -> None:
+        if style not in self._line_style_actions.get(tool, {}):
             return
-        self._pen_style = style
-        self._sync_pen_menu_checked()
+        if style == self._line_styles[tool]:
+            return
+        self._line_styles[tool] = style
+        self._sync_line_style_menu_checked(tool)
 
     def set_select_style(self, style: str) -> None:
         if style not in self._select_style_actions or style == self._select_style:

@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.accent import accent as accent_color
 from ..core.glass_dialog import glass_warn
 
 try:
@@ -420,7 +421,7 @@ class FunctionRow(QWidget):
         )
         self._clr_btn.setStyleSheet(
             f"QPushButton{{border:1px solid {bdr};border-radius:5px;padding:0;}}"
-            f"QPushButton:hover{{border-color:#c96442;}}"
+            f"QPushButton:hover{{border-color:{accent_color('border')};}}"
         )
 
     def _pick_color(self) -> None:
@@ -1816,8 +1817,8 @@ class GraphPlotterWindow(QWidget):
         chip = p.get("chip", "#30302e" if dark else "#f1eee4")
         sl = p.get("slider", "#3e3e38" if dark else "#dad9d4")
         slh = p.get("slider_handle", "#d97757" if dark else "#c96442")
-        accent = "#d97757" if dark else "#c96442"
-        accent_hov = "#c96442" if dark else "#b4542f"
+        accent = accent_color("border")
+        accent_hov = QColor(accent).darker(115).name()
         cta_txt = "#fdf6f2"
 
         # NB: generic widgets are kept transparent (only the root, side panel and

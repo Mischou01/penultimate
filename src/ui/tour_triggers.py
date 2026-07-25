@@ -53,6 +53,7 @@ def count_connections(notebook) -> int:
     total = 0
     for page in _loaded_pages(notebook):
         total += len(getattr(page, "tags", []) or [])
+        total += len(getattr(page, "links", []) or [])
         for box in getattr(page, "text_boxes", []):
             content = _MARKUP.sub("", box.html or "")
             total += len(_LINK.findall(content))

@@ -31,6 +31,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 
+from .accent import accent
 from .glass_popup import blur_pixmap, mean_color, paint_glass, tinted
 from .island import paint_shadow
 from .sliding_pill import HoverPill, hover_colors, paint_pill
@@ -45,15 +46,22 @@ _BLUR = 22.0
 _REVEAL_MS = 150
 
 _dark = False
+_accent_key = ""
 _live: weakref.WeakSet = weakref.WeakSet()
 
 
 def set_glass_theme(dark: bool) -> None:
-    """App-wide light/dark flag: popups outlive the widget that spawns them."""
-    global _dark
-    if dark == _dark:
+    """App-wide light/dark flag: popups outlive the widget that spawns them.
+
+    The accent is part of the key: a colourway change repaints live pills for
+    free (``_pills`` runs per paint) but not the stylesheet-driven text.
+    """
+    global _dark, _accent_key
+    key = accent("border")
+    if dark == _dark and key == _accent_key:
         return
     _dark = dark
+    _accent_key = key
     for widget in list(_live):
         # The Python wrapper outlives the C++ widget when a parent deletes it,
         # and a WeakSet can't see that.
@@ -68,13 +76,13 @@ def _colors() -> dict[str, str]:
         return {
             "text": "#f0ede4",
             "disabled": "#8a877e",
-            "checked_text": "#f7e6de",
+            "checked_text": accent("text"),
             "separator": "rgba(255, 255, 255, 0.10)",
         }
     return {
         "text": "#3d3929",
         "disabled": "#a8a49a",
-        "checked_text": "#9a4a2c",
+        "checked_text": accent("text"),
         "separator": "rgba(0, 0, 0, 0.10)",
     }
 
@@ -91,14 +99,14 @@ def _pills() -> dict[str, QColor]:
     if _dark:
         return {
             # Checked wears the island's selection pill (palette values).
-            "checked": QColor("#3a302b"),
-            "checked_edge": QColor("#d97757"),
+            "checked": QColor(accent("bg")),
+            "checked_edge": QColor(accent("border")),
             "hover": hover,
             "hover_edge": hover_edge,
         }
     return {
-        "checked": QColor("#f5ddd0"),
-        "checked_edge": QColor("#c96442"),
+        "checked": QColor(accent("bg")),
+        "checked_edge": QColor(accent("border")),
         "hover": hover,
         "hover_edge": hover_edge,
     }

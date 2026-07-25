@@ -1,329 +1,360 @@
-"""Graphics item for page metadata (tags and links) shown under the title."""
+"""The connections row under a page title — tags and links as chips.
+
+This used to be a bare editable text line, invisible until it had content, so
+the only discoverable way to link two pages was to type ``[[Title]]`` into a
+text box somewhere. Now it is always a visible affordance: existing connections
+render as chips and a ghost ``+`` chip opens the picker.
+
+Inline ``[[links]]`` and ``#tags`` in text boxes still work and still feed the
+graph — this is the structured half, stored on the page by uid rather than by
+title, so renaming a page cannot break a link.
+"""
 
 from __future__ import annotations
 
-import re
+from dataclasses import dataclass, field
 from typing import Any
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QSyntaxHighlighter
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QListWidget, QFrame
+from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsObject
+
+from .accent import accent as accent_color
+
+_HEIGHT = 22.0
+_RADIUS = 11.0
+_GAP = 6.0
+_PAD_X = 9.0  # text inset from the chip edge
+_GLYPH_W = 11.0  # leading icon column
+_GLYPH_GAP = 5.0
+_CLOSE_W = 14.0  # always reserved, so revealing the × cannot reflow the row
+_CLOSE_HIT = 16.0
+_MAX_LABEL = 150.0
+_FONT_PT = 10.5
 
 
-class MetadataHighlighter(QSyntaxHighlighter):
-    def __init__(self, document):
-        super().__init__(document)
-        self.link_format = QTextCharFormat()
+@dataclass
+class _Chip:
+    kind: str  # "tag" | "page" | "section" | "add"
+    key: str  # tag name, target uid, or "" for the add chip
+    label: str
+    rect: QRectF = field(default_factory=QRectF)
 
-        self.tag_format = QTextCharFormat()
-        
-        self.set_dark_mode(True)
-
-    def set_dark_mode(self, dark: bool) -> None:
-        if dark:
-            self.link_format.setForeground(QColor("#e0875f"))
-            self.tag_format.setForeground(QColor("#d6a444"))   # warm amber
-        else:
-            self.link_format.setForeground(QColor("#c15f3c"))
-            self.tag_format.setForeground(QColor("#a9772a"))   # deep amber
-        self.rehighlight()
-
-    def highlightBlock(self, text: str) -> None:
-        for match in re.finditer(r'\[\[(.*?)\]\]', text):
-            if not match.group(1).strip():
-                continue
-            self.setFormat(match.start(), match.end() - match.start(), self.link_format)
-        for match in re.finditer(r'#\w+', text):
-            self.setFormat(match.start(), match.end() - match.start(), self.tag_format)
+    @property
+    def removable(self) -> bool:
+        return self.kind != "add"
 
 
-class PageMetadataItem(QGraphicsTextItem):
-    """Editable area for tags (#tag) and links ([[Page Title]]) below the header."""
+class PageMetadataItem(QGraphicsObject):
+    """A row of tag/link chips with a trailing "add" chip."""
 
-    def __init__(self, tags: list[str], parent: QGraphicsItem | None = None):
+    def __init__(
+        self,
+        tags: list[str] | None = None,
+        links: list[Any] | None = None,
+        parent: QGraphicsItem | None = None,
+    ):
         super().__init__(parent)
-        self._editing = False
-        self._before_edit_text = " ".join(tags)
-        
-        font = QFont(self.font())
-        font.setPointSizeF(11.0)
-        self.setFont(font)
-        
-        self.setPlainText(self._before_edit_text)
-        self.setToolTip("How it works:\n"
-                        "- #tag: Groups this page under a central tag node\n"
-                        "- [[Page Title]]: Creates a clickable link to another page\n"
-                        "Connections appear in the Graph View (Ctrl+G)")
-        
+        self._chips: list[_Chip] = []
+        self._width = 0.0
+        self._hover_index = -1
+        self._hover_close = False
+        self._dark = True
+        self._text_color = QColor("#3d3929")
+
+        font = QFont()
+        font.setPointSizeF(_FONT_PT)
+        self._font = font
+
         self.setZValue(8_000)
-        self.setTabChangesFocus(False)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
-        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-        
-        self._highlighter = MetadataHighlighter(self.document())
-        self._completer_popup: QListWidget | None = None
-        self.document().contentsChanged.connect(self._on_contents_changed)
+        self.setAcceptHoverEvents(True)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setToolTip(
+            "Connections\n"
+            "Click ＋ to link a page or section, or add a tag.\n"
+            "Click a chip to follow it; click its × to remove it."
+        )
+        self.set_connections(tags or [], links or [])
 
-    def _on_contents_changed(self) -> None:
-        if self._editing:
-            # Re-position while typing to keep it centered
-            scene_obj: Any = self.scene()
-            if scene_obj and hasattr(scene_obj, "_position_page_header_item"):
-                scene_obj._position_page_header_item()
+    # ── content ──────────────────────────────────────────────────────
+    def set_connections(self, tags: list[str], links: list[Any]) -> None:
+        chips = [_Chip("tag", name, name) for name in tags if name]
+        for link in links:
+            title = self._resolve(link.kind, link.uid)
+            if title:  # a link to a deleted page has nothing to show or follow
+                chips.append(_Chip(link.kind, link.uid, title))
+        chips.append(_Chip("add", "", ""))
+        self.prepareGeometryChange()
+        self._chips = chips
+        self._layout_chips()
+        self._hover_index = -1
+        self.update()
 
+    def _resolve(self, kind: str, uid: str) -> str:
+        scene = self.scene()
+        resolve = getattr(scene, "resolve_connection_title", None)
+        return resolve(kind, uid) if resolve is not None else ""
+
+    def _layout_chips(self) -> None:
+        metrics = QFontMetricsF(self._font)
+        x = 0.0
+        for chip in self._chips:
+            if chip.kind == "add":
+                width = _PAD_X * 2 + _GLYPH_W
+            else:
+                label = metrics.elidedText(
+                    chip.label, Qt.TextElideMode.ElideRight, int(_MAX_LABEL)
+                )
+                chip.label = label
+                width = (
+                    _PAD_X * 2
+                    + _GLYPH_W
+                    + _GLYPH_GAP
+                    + metrics.horizontalAdvance(label)
+                    + _CLOSE_W
+                )
+            chip.rect = QRectF(x, 0.0, width, _HEIGHT)
+            x += width + _GAP
+        self._width = max(0.0, x - _GAP)
+
+    # ── theming ──────────────────────────────────────────────────────
     def apply_theme_text_color(self, color: str) -> None:
         qcolor = QColor(color)
         if qcolor.isValid():
-            self.setDefaultTextColor(qcolor)
+            self._text_color = qcolor
+            self.update()
 
     def set_theme_mode(self, dark: bool) -> None:
-        """Update highlighter and completer colors for the current theme."""
-        if hasattr(self, "_highlighter"):
-            self._highlighter.set_dark_mode(dark)
-        
-        if self._completer_popup is not None:
-            bg = "#262624" if dark else "#fdfcf8"
-            border = "#3e3e38" if dark else "#dad9d4"
-            text = "#e8e5dc" if dark else "#3d3929"
-            hover = "#383836" if dark else "#f1ede2"
-            
-            self._completer_popup.setStyleSheet(f"""
-                QListWidget {{
-                    background-color: {bg};
-                    border: 1px solid {border};
-                    border-radius: 8px;
-                    color: {text};
-                    outline: none;
-                }}
-                QListWidget::item {{
-                    padding: 8px 12px;
-                    border-radius: 6px;
-                    margin: 2px 4px;
-                }}
-                QListWidget::item:hover {{
-                    background-color: {hover};
-                }}
-                QListWidget::item:selected {{
-                    background-color: #c96442;
-                    color: #fffaf6;
-                }}
-            """)
+        self._dark = dark
+        self.update()
 
-    def begin_editing(self) -> None:
-        if self._editing:
-            return
-        self._editing = True
-        self._before_edit_text = self.toPlainText()
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
-        self.setFocus(Qt.FocusReason.MouseFocusReason)
+    # ── geometry ─────────────────────────────────────────────────────
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt override)
+        return QRectF(0.0, 0.0, self._width, _HEIGHT)
 
-    def _commit_editing(self) -> None:
-        text = self.toPlainText().strip()
-        self._editing = False
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-        
-        # Parse tags
-        tags = re.findall(r'#(\w+)', text)
-        
-        scene_obj: Any = self.scene()
-        if scene_obj and hasattr(scene_obj, "update_page_tags"):
-            scene_obj.update_page_tags(tags)
-        
-        # We keep the raw text (including links) in the plaintext for display
-        # The links are handled by the same logic that parses all text boxes for links
+    # ── painting ─────────────────────────────────────────────────────
+    def _palette(self) -> dict[str, QColor]:
+        accent = QColor(accent_color("border"))
+        muted = QColor(self._text_color)
+        muted.setAlpha(140)
+        neutral = QColor(self._text_color)
+        neutral.setAlpha(20 if self._dark else 16)
+        tint = QColor(accent)
+        tint.setAlpha(44 if self._dark else 40)
+        return {
+            "accent": accent,
+            "accent_text": QColor(accent_color("text")),
+            "tint": tint,
+            "neutral": neutral,
+            "muted": muted,
+            "text": QColor(self._text_color),
+        }
 
-    def _get_link_or_tag_at_pos(self, pos: int) -> tuple[str, str] | None:
-        if pos < 0:
-            return None
-        plain_text = self.toPlainText()
-        for match in re.finditer(r'\[\[(.*?)\]\]', plain_text):
-            if match.start() <= pos < match.end():
-                if not match.group(1).strip():
-                    continue
-                return ("page", match.group(1))
-        for match in re.finditer(r'#(\w+)', plain_text):
-            if match.start() <= pos < match.end():
-                return ("tag", match.group(1))
-        return None
+    def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: N802
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(self._font)
+        colors = self._palette()
 
-    def _revert_editing(self) -> None:
-        self.setPlainText(self._before_edit_text)
-        self._editing = False
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        self.begin_editing()
-        super().mouseDoubleClickEvent(event)
-
-    def mousePressEvent(self, event) -> None:
-        if event is not None and event.button() == Qt.MouseButton.LeftButton:
-            if not self._editing:
-                hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
-                target = self._get_link_or_tag_at_pos(hit_pos)
-                if target is not None:
-                    nav_type, name = target
-                    scene_obj: Any = self.scene()
-                    if scene_obj and hasattr(scene_obj, "request_navigation"):
-                        scene_obj.request_navigation(nav_type, name)
-                    event.accept()
-                    return
-            event.accept()
-        super().mousePressEvent(event)
-
-    def hoverMoveEvent(self, event) -> None:
-        if not self._editing:
-            hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
-            if self._get_link_or_tag_at_pos(hit_pos) is not None:
-                self.setCursor(Qt.CursorShape.PointingHandCursor)
+        exporting = bool(getattr(self.scene(), "_suppress_ui_affordances", False))
+        for index, chip in enumerate(self._chips):
+            hovered = index == self._hover_index
+            if chip.kind == "add":
+                if not exporting:
+                    self._paint_add(painter, chip, colors, hovered)
             else:
-                self.unsetCursor()
+                self._paint_chip(painter, chip, colors, hovered)
+
+    def _paint_add(
+        self, painter: QPainter, chip: _Chip, colors: dict, hovered: bool
+    ) -> None:
+        rect = chip.rect.adjusted(0.5, 0.5, -0.5, -0.5)
+        pen = QPen(colors["accent"] if hovered else colors["muted"], 1.0)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        pen.setDashPattern([2.4, 2.4])
+        painter.setPen(pen)
+        painter.setBrush(colors["tint"] if hovered else Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, _RADIUS, _RADIUS)
+
+        centre = rect.center()
+        painter.setPen(QPen(colors["accent"] if hovered else colors["muted"], 1.4))
+        painter.drawLine(
+            QPointF(centre.x() - 3.5, centre.y()), QPointF(centre.x() + 3.5, centre.y())
+        )
+        painter.drawLine(
+            QPointF(centre.x(), centre.y() - 3.5), QPointF(centre.x(), centre.y() + 3.5)
+        )
+
+    def _paint_chip(
+        self, painter: QPainter, chip: _Chip, colors: dict, hovered: bool
+    ) -> None:
+        is_tag = chip.kind == "tag"
+        rect = chip.rect.adjusted(0.5, 0.5, -0.5, -0.5)
+
+        # Tags stay neutral and links carry the accent, so the two kinds read
+        # apart at a glance without the tag colour fighting a custom colourway.
+        if is_tag:
+            fill = QColor(colors["neutral"])
+            if hovered:
+                fill.setAlpha(fill.alpha() + 16)
+            painter.setPen(Qt.PenStyle.NoPen)
+            label_ink = colors["text"] if hovered else colors["muted"]
+            glyph_ink = colors["accent"]
+        else:
+            fill = QColor(colors["tint"])
+            if hovered:
+                fill.setAlpha(fill.alpha() + 20)
+            edge = QColor(colors["accent"])
+            edge.setAlpha(160 if hovered else 110)
+            painter.setPen(QPen(edge, 1.0))
+            label_ink = colors["accent_text"]
+            glyph_ink = colors["accent"]
+
+        painter.setBrush(fill)
+        painter.drawRoundedRect(rect, _RADIUS, _RADIUS)
+
+        glyph_rect = QRectF(
+            chip.rect.left() + _PAD_X, chip.rect.top(), _GLYPH_W, _HEIGHT
+        )
+        self._paint_glyph(painter, chip.kind, glyph_rect, glyph_ink)
+
+        painter.setPen(label_ink)
+        text_rect = QRectF(
+            glyph_rect.right() + _GLYPH_GAP,
+            chip.rect.top(),
+            chip.rect.width() - _PAD_X * 2 - _GLYPH_W - _GLYPH_GAP - _CLOSE_W,
+            _HEIGHT,
+        )
+        painter.drawText(
+            text_rect,
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            chip.label,
+        )
+
+        cross = colors["text"] if (hovered and self._hover_close) else colors["muted"]
+        cross.setAlpha(255 if (hovered and self._hover_close) else (110 if hovered else 55))
+        centre = self._close_rect(chip).center()
+        painter.setPen(QPen(cross, 1.2))
+        painter.drawLine(
+            QPointF(centre.x() - 2.8, centre.y() - 2.8),
+            QPointF(centre.x() + 2.8, centre.y() + 2.8),
+        )
+        painter.drawLine(
+            QPointF(centre.x() + 2.8, centre.y() - 2.8),
+            QPointF(centre.x() - 2.8, centre.y() + 2.8),
+        )
+
+    def _paint_glyph(
+        self, painter: QPainter, kind: str, rect: QRectF, ink: QColor
+    ) -> None:
+        """Icons are drawn, not typed — no font is guaranteed to carry ↗ or ⊞."""
+        centre = rect.center()
+        painter.setPen(QPen(ink, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "tag":
+            painter.save()
+            font = QFont(self._font)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(
+                rect, int(Qt.AlignmentFlag.AlignCenter), "#"
+            )
+            painter.restore()
+        elif kind == "section":
+            box = QRectF(centre.x() - 4.0, centre.y() - 4.0, 8.0, 8.0)
+            painter.drawRoundedRect(box, 1.6, 1.6)
+            painter.drawLine(
+                QPointF(box.left(), box.top() + 3.0),
+                QPointF(box.right(), box.top() + 3.0),
+            )
+        else:  # page — an outward arrow
+            path = QPainterPath()
+            path.moveTo(centre.x() - 3.6, centre.y() + 3.6)
+            path.lineTo(centre.x() + 3.6, centre.y() - 3.6)
+            painter.drawPath(path)
+            painter.drawLine(
+                QPointF(centre.x() - 0.4, centre.y() - 3.6),
+                QPointF(centre.x() + 3.6, centre.y() - 3.6),
+            )
+            painter.drawLine(
+                QPointF(centre.x() + 3.6, centre.y() - 3.6),
+                QPointF(centre.x() + 3.6, centre.y() + 0.4),
+            )
+
+    def _close_rect(self, chip: _Chip) -> QRectF:
+        return QRectF(
+            chip.rect.right() - _PAD_X - _CLOSE_W,
+            chip.rect.top(),
+            _CLOSE_W,
+            _HEIGHT,
+        )
+
+    # ── interaction ──────────────────────────────────────────────────
+    def _chip_at(self, pos: QPointF) -> int:
+        for index, chip in enumerate(self._chips):
+            if chip.rect.contains(pos):
+                return index
+        return -1
+
+    def _update_hover(self, pos: QPointF) -> None:
+        index = self._chip_at(pos)
+        over_close = False
+        if index >= 0:
+            chip = self._chips[index]
+            if chip.removable:
+                hit = self._close_rect(chip).adjusted(
+                    -(_CLOSE_HIT - _CLOSE_W) / 2.0, 0.0, 0.0, 0.0
+                )
+                over_close = hit.contains(pos)
+        if index == self._hover_index and over_close == self._hover_close:
+            return
+        self._hover_index, self._hover_close = index, over_close
+        if index >= 0:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    def hoverMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self._update_hover(event.pos())
         super().hoverMoveEvent(event)
 
-    def hoverLeaveEvent(self, event) -> None:
+    def hoverEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self._update_hover(event.pos())
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self.unsetCursor()
+        if self._hover_index != -1:
+            self._hover_index, self._hover_close = -1, False
+            self.update()
         super().hoverLeaveEvent(event)
 
-    def focusOutEvent(self, event) -> None:
-        self._hide_completer()
-        super().focusOutEvent(event)
-        if self._editing:
-            self._commit_editing()
-
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:
-        if event is None:
-            return
-
-        if self._completer_popup and self._completer_popup.isVisible():
-            if event.key() == Qt.Key.Key_Up:
-                row = self._completer_popup.currentRow()
-                self._completer_popup.setCurrentRow(max(0, row - 1))
-                event.accept()
-                return
-            if event.key() == Qt.Key.Key_Down:
-                row = self._completer_popup.currentRow()
-                self._completer_popup.setCurrentRow(min(self._completer_popup.count() - 1, row + 1))
-                event.accept()
-                return
-            if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
-                current = self._completer_popup.currentItem()
-                if current:
-                    self._on_completer_item_clicked(current)
-                event.accept()
-                return
-            if event.key() == Qt.Key.Key_Escape:
-                self._hide_completer()
-                event.accept()
-                return
-
-        if self._editing and event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
-            # Allow newlines? Maybe not for metadata.
-            self._commit_editing()
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.activate_at(event.pos()):
             event.accept()
-            return
-        if self._editing and event is not None and event.key() == Qt.Key.Key_Escape:
-            self._revert_editing()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-        self._check_for_completer()
-
-    def _check_for_completer(self) -> None:
-        if not self._editing:
-            return
-        
-        cursor = self.textCursor()
-        pos = cursor.position()
-        text = self.toPlainText()
-        
-        # Look for [[ part
-        prefix = text[:pos]
-        match = re.search(r'\[\[([^\]]*)$', prefix)
-        if match:
-            search_term = match.group(1)
-            self._show_completer(search_term)
         else:
-            self._hide_completer()
+            event.ignore()
 
-    def _show_completer(self, search_term: str) -> None:
-        scene_obj: Any = self.scene()
-        if not scene_obj:
-            return
-        
-        titles = []
-        if hasattr(scene_obj, "get_page_title_suggestions"):
-            titles = scene_obj.get_page_title_suggestions(search_term)
-        
-        if not titles:
-            self._hide_completer()
-            return
-            
-        if self._completer_popup is None:
-            self._completer_popup = QListWidget()
-            self._completer_popup.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
-            self._completer_popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            self._completer_popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self._completer_popup.setFrameShape(QFrame.Shape.StyledPanel)
-            self._completer_popup.itemClicked.connect(self._on_completer_item_clicked)
-            self._completer_popup.setStyleSheet("""
-                QListWidget {
-                    background-color: #262624;
-                    border: 1px solid #3e3e38;
-                    border-radius: 6px;
-                    color: #e8e5dc;
-                    outline: none;
-                }
-                QListWidget::item {
-                    padding: 6px 10px;
-                    border-radius: 4px;
-                    margin: 2px;
-                }
-                QListWidget::item:hover {
-                    background-color: #383836;
-                }
-                QListWidget::item:selected {
-                    background-color: #c96442;
-                    color: #fffaf6;
-                }
-            """)
+    def activate_at(self, pos: QPointF) -> bool:
+        """Act on the chip under *pos*; False if there isn't one."""
+        self._update_hover(pos)
+        index = self._chip_at(pos)
+        if index < 0:
+            return False
+        chip = self._chips[index]
+        scene: Any = self.scene()
 
-        self._completer_popup.clear()
-        self._completer_popup.addItems(titles)
-        self._completer_popup.setCurrentRow(0)
-        
-        views = self.scene().views()
-        if not views:
-            return
-        view = views[0]
-        
-        rect = self.boundingRect()
-        bottom_left = rect.bottomLeft()
-        screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(bottom_left)))
-        
-        self._completer_popup.setFixedWidth(200)
-        self._completer_popup.setFixedHeight(min(200, self._completer_popup.count() * 28 + 10))
-        self._completer_popup.move(screen_pos)
-        self._completer_popup.show()
-
-    def _hide_completer(self) -> None:
-        if self._completer_popup:
-            self._completer_popup.hide()
-
-    def _on_completer_item_clicked(self, item) -> None:
-        title = item.text()
-        cursor = self.textCursor()
-        pos = cursor.position()
-        text = self.toPlainText()
-        
-        prefix = text[:pos]
-        match = re.search(r'\[\[([^\]]*)$', prefix)
-        if match:
-            start = match.start() + 2
-            cursor.setPosition(start)
-            cursor.setPosition(pos, QTextCursor.MoveMode.KeepAnchor)
-            cursor.insertText(title + "]]")
-            self.setTextCursor(cursor)
-        
-        self._hide_completer()
-        self.setFocus()
+        if chip.kind == "add":
+            if scene is not None and hasattr(scene, "request_connection_picker"):
+                anchor = self.mapToScene(QPointF(chip.rect.left(), chip.rect.bottom()))
+                scene.request_connection_picker(anchor)
+        elif self._hover_close:
+            if scene is not None and hasattr(scene, "remove_page_connection"):
+                scene.remove_page_connection(chip.kind, chip.key)
+        elif scene is not None and hasattr(scene, "request_navigation"):
+            nav = "tag" if chip.kind == "tag" else f"{chip.kind}_uid"
+            scene.request_navigation(nav, chip.key)
+        return True

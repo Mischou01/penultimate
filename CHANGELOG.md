@@ -7,6 +7,120 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.6.0] — 2026-07-25
+
+### Added
+- **Copy and paste part of an equation.** Editing a formula, you could copy the
+  whole thing as a block or nothing at all — rebuilding a subscript you already
+  had two lines up meant typing it again. Select a run inside a formula with
+  `Shift`+arrows, by dragging across it, or with `Ctrl+A` (press it again to
+  take in the enclosing fraction/root/script), then cut, copy and paste it: back
+  into the same formula, into a different one, or over a selection to replace
+  it. Double-clicking selects the box you land in.
+
+  A selection is always a run of side-by-side terms in one box — "half a
+  numerator and half a denominator" isn't a thing a formula can hold — so
+  reaching across a construct takes the whole construct, and pressing `/` or `^`
+  with something selected makes it the numerator or the base.
+
+  A copy also leaves plain latex on the clipboard, so the same `Ctrl+C` is worth
+  something in a LaTeX document or a terminal, and latex copied from elsewhere
+  parses on the way in.
+- **`penultimate update`.** Updating used to mean remembering to pull, and then
+  remembering that the dependencies might have moved. The command fetches,
+  fast-forwards and reinstalls in one go, shows you the commits it is about to
+  take, and refuses to touch a checkout with uncommitted changes.
+  `penultimate update --check` reports without changing anything, and
+  `penultimate version` says what you are running.
+- **The highlighter has its own colour.** Picking a colour for the highlighter
+  no longer repaints the pen you were just writing with — each keeps its own,
+  alongside the widths they already kept separately. "Automatic" ink stays a
+  pen idea rather than offering a black highlighter, and the highlighter has no
+  dash-style menu: a dashed highlighter reads as a mistake, not a mark-up.
+- **Double-clicking a text box switches to the text tool.** Doing it with the
+  select tool already dropped a caret in the box, but the toolbar kept claiming
+  "select" while you typed. It now says what the canvas is actually doing.
+
+### Fixed
+- **The axis marks around a snapped shape line up with it.** The four ticks
+  that say a held shape has come onto a canvas axis were hung on the shape's
+  rotation pivot — the average of the points you drew, which for anything
+  hand-drawn sits wherever the samples happened to bunch up. On a rectangle
+  that put them a tenth of its width off-centre, so the thing meant to confirm
+  the shape was square looked crooked. They now sit on the shape's own box, an
+  equal margin off every edge.
+- **The equation `\command` suggestions follow the canvas.** The popup is a
+  floating window pinned to a spot on the page, and panning or zooming used to
+  leave it parked where the page no longer was.
+- **The window can be resized again.** A single row of toolbar controls is
+  naturally wider than a 1366-px laptop screen, and Qt turns that into a hard
+  minimum for the whole window — so it opened partly off-screen, could not be
+  tiled or shrunk, and on Wayland fought the compositor for its size (which
+  showed up as pan and zoom "rebounding"). The bar now collapses as it narrows:
+  the width readout and zoom percentage go first, then the ruler, insert,
+  undo/redo, spell-check and background controls move into a `⋯` menu, so the
+  window closes down to about 900 px with nothing unreachable.
+- **The window reopens where you left it**, at a size that fits the screen it
+  opens on, instead of always at a fixed 1280×800.
+- **The app icon shows up on Arch and other distro-packaged setups.** The icon
+  was an SVG, which Qt can only draw with its svg plugin — a separate package
+  on some distros, and without it the window got the toolkit's blank default.
+  It is a PNG now, it is the actual brand icon rather than the placeholder it
+  had been since the rebrand, and the installer registers it in the icon theme
+  with a `StartupWMClass` so taskbars match the window to it.
+- **Losing a text box with a formula open no longer takes the app with it.**
+  The caret in an equation blinks on a clock of its own, and that clock kept
+  running after the box it was drawn in had gone — the next tick repainted
+  something that no longer existed, which Qt answers by closing the app on the
+  spot. Switching page, undoing the box away, or quitting mid-equation could
+  all do it.
+- **A text box is no longer selected and editable at the same time.**
+  Double-clicking one with the select tool drops the caret in, as before; a
+  click after that used to raise the selection handles while leaving the box
+  typeable. Clicking inside now moves the caret (and double-clicking selects a
+  word, or re-opens an equation), while clicking away commits the edit and goes
+  back to selecting.
+
+## [0.5.0] — 2026-07-22
+
+### Added
+- **A connections row under every page title.** Tags and links now live in a
+  row of chips below the title, with a `+` that is there even when the row is
+  empty — linking two pages no longer means finding somewhere to put a text box
+  and typing `[[Brackets]]` into it. The `+` opens a search over every page,
+  section and tag in the notebook; type something new to coin a tag. Click a
+  chip to follow it, or its `×` to take it off. Links made here are stored by
+  id, so renaming a page does not break them, and they show up in the graph
+  view alongside the inline ones. Typing `[[links]]` and `#tags` into your notes
+  still works exactly as before.
+- **Pick the app's accent colour.** Settings offers clay (the original), sage,
+  indigo, plum, amber and slate, plus a colour picker for anything else. The
+  choice carries through everything that was coral: the active tool, the
+  selected page, chips, the width slider, selection outlines and link chips.
+  Whatever you pick, its tinted backgrounds and text shades are derived from it,
+  so the whole set stays in balance in both light and dark.
+- **The sidebar can sit on the right.** Settings › Sidebar Side. The hover strip
+  that collapses it moves with it and points the right way.
+
+### Fixed
+- **Zooming the graph view no longer drifts sideways.** A wheel gesture eases
+  over many small steps, and each one re-measured the point under the cursor
+  from an already-rounded scroll position, so the error compounded — ten notches
+  slid the graph roughly 260 px off the point being zoomed into. The anchor is
+  now fixed once at the start of the gesture and the scroll offsets are rounded
+  rather than truncated; the same ten notches now drift under a pixel.
+- Quitting with the settings panel still open could crash on the way out.
+- **Copy and paste now carries inline equations.** An equation's model lives in
+  a per-text-box registry, not in the document, so a plain rich-text copy pasted
+  an empty glyph — nothing at all in a different text box. Copy, cut and paste
+  now ride the models alongside the text and re-key them on paste, so a pasted
+  equation is a fully independent copy (editing it no longer changes the
+  original) and survives crossing between text boxes.
+- **A way back to theme-adaptive pen ink.** Picking any pen colour turned off
+  the ink that follows the light/dark theme, with no way to switch it back on;
+  the colour menu now has an **Automatic** entry that restores it (black on
+  light, white on dark).
+
 ## [0.4.0] — 2026-07-22
 
 ### Added

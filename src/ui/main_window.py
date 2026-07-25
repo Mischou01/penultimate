@@ -8,8 +8,17 @@ from typing import TYPE_CHECKING
 import hashlib
 import uuid
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent as QtEvent
-from PyQt6.QtCore import QMarginsF, QRectF, QSettings, QSizeF, QTimer
+from PyQt6.QtCore import (
+    QByteArray,
+    QMarginsF,
+    QRect,
+    QRectF,
+    QSettings,
+    QSizeF,
+    QTimer,
+)
 from PyQt6.QtGui import (
     QColor,
     QImageReader,
@@ -37,6 +46,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.accent import set_accent
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
@@ -82,6 +92,7 @@ from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
 from ..core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_warn
 from ..ui.presentation_minimap import PresentationMinimap
+from ..ui.connections_popup import Candidate, ConnectionsPopup
 from ..ui.presentation_pacing import PacingBar
 from ..ui.presentation_panel import PresentationPanel
 from ..ui.presentation_save_panel import PresentationSavePanel
@@ -145,10 +156,15 @@ class SidebarHoverStrip(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._is_hovered = False
         self._is_sidebar_visible = True
+        self._on_right = False
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
     def set_sidebar_visible(self, visible: bool) -> None:
         self._is_sidebar_visible = visible
+        self.update()
+
+    def set_on_right(self, on_right: bool) -> None:
+        self._on_right = on_right
         self.update()
 
     def enterEvent(self, event) -> None:
@@ -201,16 +217,13 @@ class SidebarHoverStrip(QWidget):
             )
         )
 
+        # The chevron always points the way the sidebar would travel: outward
+        # to collapse it, back toward the canvas to bring it in.
+        tip = 2 if self._is_sidebar_visible == self._on_right else -2
         path = QPainterPath()
-        if self._is_sidebar_visible:
-            path.moveTo(center_x + 2, center_y - 5)
-            path.lineTo(center_x - 2, center_y)
-            path.lineTo(center_x + 2, center_y + 5)
-        else:
-            path.moveTo(center_x - 2, center_y - 5)
-            path.lineTo(center_x + 2, center_y)
-            path.lineTo(center_x - 2, center_y + 5)
-
+        path.moveTo(center_x - tip, center_y - 5)
+        path.lineTo(center_x + tip, center_y)
+        path.lineTo(center_x - tip, center_y + 5)
         painter.drawPath(path)
 
 
@@ -218,7 +231,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
-        self.resize(1280, 800)
+        self._restore_window_geometry()
 
         # ── Data ─────────────────────────────────────────────────────
         self.current_workspace_path: str | None = None
@@ -237,6 +250,7 @@ class MainWindow(QMainWindow):
         )  # Connect toolbar to scene for text box access
         self._sidebar = Sidebar()
         self._settings_popup: SettingsPopup | None = None
+        self._connections_popup: ConnectionsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._tour: TourController | None = None
         self._graph_window: GraphWindow | None = None
@@ -256,6 +270,11 @@ class MainWindow(QMainWindow):
         # floating dock overlaid on the canvas (see _enter_fullscreen).
         self._is_fullscreen = False
         self._pre_fullscreen_sidebar_visible = True
+        # Linux WMs don't reliably restore the pre-fullscreen rect on showNormal()
+        # (they tend to hand back a screen-wide, short window, then remember it
+        # for next launch). Capture the geometry ourselves and put it back.
+        self._pre_fullscreen_geometry = None
+        self._pre_fullscreen_maximized = False
 
         self._hover_strip = SidebarHoverStrip()
         self._hover_strip.toggled.connect(self._on_sidebar_toggled)
@@ -274,9 +293,9 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        body.addWidget(self._hover_strip)
-        body.addWidget(self._sidebar)
-        body.addWidget(self._center_stack, stretch=1)
+        self._body = body
+        self._sidebar_side = get_pref("sidebar_side")
+        self._apply_sidebar_side()
         root_layout.addLayout(body)
 
         self.setCentralWidget(central)
@@ -321,6 +340,7 @@ class MainWindow(QMainWindow):
         # ── Signal wiring ────────────────────────────────────────────
         self._toolbar.tool_changed.connect(self._on_tool_changed)
         self._toolbar.color_changed.connect(self._on_color_changed)
+        self._toolbar.color_auto_requested.connect(self._on_pen_color_auto)
         self._toolbar.width_changed.connect(self._on_width_changed)
         self._toolbar.pen_style_changed.connect(self._on_pen_style_changed)
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
@@ -328,6 +348,7 @@ class MainWindow(QMainWindow):
         self._toolbar.undo_requested.connect(self._scene.undo)
         self._toolbar.redo_requested.connect(self._scene.redo)
         self._scene.undo_availability_changed.connect(self._sync_history_buttons)
+        self._scene.tool_change_requested.connect(self._switch_tool)
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
@@ -343,6 +364,7 @@ class MainWindow(QMainWindow):
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
         self._view.zoom_changed.connect(self._toolbar.set_zoom_text)
+        self._view.zoom_changed.connect(lambda _z: self._on_canvas_scrolled())
         self._view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
         # Stylus side-button hold → temporary tool; release restores the
         # previous one. "eraser" is the pen's dedicated eraser button/end.
@@ -366,6 +388,8 @@ class MainWindow(QMainWindow):
         )
         self._scene.navigation_requested.connect(self._on_navigation_requested)
         self._scene.set_title_suggestion_provider(self._get_title_suggestions)
+        self._scene.set_connection_resolver(self._resolve_connection_title)
+        self._scene.connection_add_requested.connect(self._open_connections_picker)
         # Save-status: any stroke, media or text edit flags unsaved changes.
         self._scene.stroke_added.connect(self._mark_dirty)
         self._scene.media_changed.connect(self._mark_dirty)
@@ -407,6 +431,7 @@ class MainWindow(QMainWindow):
             else get_pref("pen_color")
         )
         self._pen_width = get_pref("pen_width")
+        self._highlighter_color = get_pref("highlighter_color")
         self._highlighter_width = get_pref("highlighter_width")
         self._pen_style = get_pref("pen_style")
         self._stroke_recognition_mode = get_pref("stroke_recognition_mode")
@@ -424,6 +449,7 @@ class MainWindow(QMainWindow):
         self._smooth_images_enabled = get_pref("smooth_images")
         self._full_redraw_enabled = get_pref("full_redraw")
         self._theme_mode = get_pref("theme_mode")
+        self._accent = get_pref("accent")
         self._theme_is_dark = False
         self._palette: dict = {}
         self._applying_style = False
@@ -459,6 +485,7 @@ class MainWindow(QMainWindow):
         self._toolbar.set_select_style(self._select_style)
         self._toolbar.set_text_size(self._text_point_size)
         self._toolbar.set_current_color(self._pen_color)
+        self._toolbar.set_color_is_auto(self._pen_color_auto)
         self._toolbar.set_current_width(self._pen_width)
         self._scene.set_default_text_point_size(self._text_point_size)
 
@@ -691,6 +718,11 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _on_canvas_scrolled(self) -> None:
+        # Shutdown deletes the scene while the scrollbars are still emitting,
+        # and an exception raised in a slot ends the process rather than
+        # unwinding — so a dead scene has to return, not raise.
+        if sip.isdeleted(self._scene):
+            return
         self._position_overlays()
 
     def _position_overlays(self) -> None:
@@ -725,6 +757,11 @@ class MainWindow(QMainWindow):
             self._position_presentation_minimap()
         if self._save_panel is not None and self._save_panel.isVisible():
             self._position_save_panel()
+        # Not a viewport child but anchored to one: the equation \command
+        # popup is a top-level glass window pinned to a scene position.
+        text_item = self._scene.active_text_item()
+        if text_item is not None:
+            text_item.reanchor_math_suggestions()
 
     def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
         """Wrap an embedded tool in a page with a slim 'back to notes' header."""
@@ -867,6 +904,18 @@ class MainWindow(QMainWindow):
 
             QDesktopServices.openUrl(QUrl(target))
             return
+        if nav_type == "page_uid":
+            location = self._find_page_location(target)
+            if location is not None:
+                self._sidebar.select_page(*location)
+            return
+        if nav_type == "section_uid":
+            section = self._find_section(target)
+            if section is not None and section.pages:
+                self._sidebar.select_page(section.uid, section.pages[0].uid)
+            elif section is not None:
+                self._sidebar.select_section(section.uid)
+            return
         if nav_type == "page":
             # Find page by title
             for section in self._notebook.sections:
@@ -880,6 +929,62 @@ class MainWindow(QMainWindow):
             # For now, let's just open the graph view (if not open) and highlight? 
             # Or just ignore for now as filtering isn't implemented.
             self._open_graph_view()
+
+    # ── Connections row (tag/link chips under the page title) ────────
+    def _resolve_connection_title(self, kind: str, uid: str) -> str:
+        """Title for a linked page/section, or "" once the target is gone."""
+        if kind == "section":
+            section = self._find_section(uid)
+            return section.title if section is not None else ""
+        for section in self._notebook.sections:
+            for page in section.pages:
+                if page.uid == uid:
+                    return page.title
+        return ""
+
+    def _connection_candidates(self) -> list[Candidate]:
+        current = self._scene.current_page
+        current_uid = current.uid if current is not None else None
+        candidates: list[Candidate] = []
+        tags: set[str] = set()
+        for section in self._notebook.sections:
+            if getattr(section, "hidden", False):
+                continue  # daily notes aren't a place you link to on purpose
+            count = len(section.pages)
+            candidates.append(
+                Candidate(
+                    "section",
+                    section.uid,
+                    section.title,
+                    f"{count} page{'s' if count != 1 else ''}",
+                )
+            )
+            for page in section.pages:
+                if page.uid != current_uid:  # a page linking to itself is noise
+                    candidates.append(
+                        Candidate("page", page.uid, page.title, section.title)
+                    )
+                tags.update(tag for tag in page.tags if tag)
+        candidates.extend(
+            Candidate("tag", tag, f"#{tag}", "tag") for tag in sorted(tags)
+        )
+        return candidates
+
+    def _open_connections_picker(self, scene_pos) -> None:
+        page = self._scene.current_page
+        if page is None:
+            return
+        popup = self._connections_popup
+        if popup is None:
+            popup = ConnectionsPopup(self)
+            popup.chosen.connect(self._scene.add_page_connection)
+            self._connections_popup = popup
+        popup.set_theme(self._theme_is_dark, self._palette)
+
+        taken = {("tag", tag) for tag in page.tags}
+        taken |= {(link.kind, link.uid) for link in page.links}
+        anchor = self._view.viewport().mapToGlobal(self._view.mapFromScene(scene_pos))
+        popup.open_at(anchor, self._connection_candidates(), taken)
 
     def _get_title_suggestions(self, prefix: str) -> list[str]:
         """Return list of page titles starting with or containing prefix."""
@@ -1206,7 +1311,7 @@ class MainWindow(QMainWindow):
             self._reposition_dock()
         # The in-run pen slider writes to the shared _pen_width, so the docked
         # slider has to be re-read from it or it would show a stale number.
-        self._sync_toolbar_width_for_tool(self._current_tool_type)
+        self._sync_toolbar_for_tool(self._current_tool_type)
         self._apply_tool()
         self._view.setFocus()
 
@@ -1417,8 +1522,15 @@ class MainWindow(QMainWindow):
     def _enter_fullscreen(self) -> None:
         if self._is_fullscreen:
             return
-        self._is_fullscreen = True
         self._pre_fullscreen_sidebar_visible = self._sidebar.isVisible()
+        # Remember where the window sat so exit can restore it exactly, and
+        # bank it for the next launch too — quitting from fullscreen must not
+        # cost the arrangement.
+        self._save_window_geometry()
+        self._is_fullscreen = True
+        self._pre_fullscreen_maximized = self.isMaximized()
+        if not self._pre_fullscreen_maximized:
+            self._pre_fullscreen_geometry = self.geometry()
 
         # Hide the chrome: sidebar + its hover strip yield the full canvas.
         self._sidebar.setVisible(False)
@@ -1448,7 +1560,26 @@ class MainWindow(QMainWindow):
         self._hover_strip.setVisible(True)
         self._hover_strip.set_sidebar_visible(self._pre_fullscreen_sidebar_visible)
 
+        self._restore_windowed_geometry()
+
+    def _restore_windowed_geometry(self) -> None:
+        """Leave fullscreen back into the exact rect we came from.
+
+        A plain showNormal() lets the window manager pick the restored size, and
+        on Linux it routinely picks wrong. We drop the fullscreen state, then put
+        our saved geometry back — synchronously, and once more on the next tick to
+        override any late configure event the WM sends after the state change.
+        """
+        if self._pre_fullscreen_maximized:
+            self.showMaximized()
+            return
+
         self.showNormal()
+        rect = self._pre_fullscreen_geometry
+        if rect is None:
+            return
+        self.setGeometry(rect)
+        QTimer.singleShot(0, lambda: self.setGeometry(rect))
 
     def _reposition_dock(self) -> None:
         if not getattr(self, "_is_fullscreen", False):
@@ -1719,11 +1850,48 @@ class MainWindow(QMainWindow):
         set_pref("daily_schedule_start", self._daily_schedule_start)
         set_pref("daily_schedule_end", self._daily_schedule_end)
 
+    def _restore_window_geometry(self) -> None:
+        """Reopen where the window was left, or at a size the screen can hold.
+
+        The old fixed 1280x800 was bigger than a 1366x768 laptop's usable area
+        once decorations were counted, so the window opened partly off-screen
+        with no way to shrink it (see ToolBar.minimumSizeHint).
+        """
+        saved = QSettings("Penultimate", "NoteTaking").value("window_geometry")
+        if isinstance(saved, QByteArray) and self.restoreGeometry(saved):
+            return
+
+        screen = self.screen() or QApplication.primaryScreen()
+        available = (
+            screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 800)
+        )
+        self.resize(
+            max(min(1280, available.width() - 80), 800),
+            max(min(800, available.height() - 80), 520),
+        )
+
+    def _save_window_geometry(self) -> None:
+        # A fullscreen rect is the whole screen, and restoring one would put the
+        # window back fullscreen without _enter_fullscreen ever running (docked
+        # toolbar, hidden sidebar). Entering fullscreen saves the windowed rect
+        # on the way in, so there is nothing worth recording here.
+        if self._is_fullscreen:
+            return
+        QSettings("Penultimate", "NoteTaking").setValue(
+            "window_geometry", self.saveGeometry()
+        )
+
     def closeEvent(self, event) -> None:
         try:
             self._persist_session()
+            self._save_window_geometry()
         except Exception:
             pass
+        # Tearing the interpreter down with a Qt.Popup still open segfaults in
+        # sip's final collection — dismiss ours rather than gamble on GC order.
+        self._dismiss_settings_popup()
+        if self._connections_popup is not None:
+            self._connections_popup.hide()
         super().closeEvent(event)
 
     # ── Slots ────────────────────────────────────────────────────────
@@ -1733,7 +1901,7 @@ class MainWindow(QMainWindow):
         self._stylus_hold_prev_tool = None
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
-        self._sync_toolbar_width_for_tool(ttype)
+        self._sync_toolbar_for_tool(ttype)
         self._apply_tool()
         self._reposition_dock()
 
@@ -1753,14 +1921,21 @@ class MainWindow(QMainWindow):
             return
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
-        self._sync_toolbar_width_for_tool(ttype)
+        self._sync_toolbar_for_tool(ttype)
         self._apply_tool()
         self._reposition_dock()
 
     def _sync_history_buttons(self) -> None:
         self._toolbar.set_history_state(self._scene.can_undo(), self._scene.can_redo())
 
-    def _sync_toolbar_width_for_tool(self, ttype: ToolType) -> None:
+    def _sync_toolbar_for_tool(self, ttype: ToolType) -> None:
+        """Point the shared width slider and colour swatch at the active tool."""
+        if ttype == ToolType.HIGHLIGHTER:
+            self._toolbar.set_current_color(self._highlighter_color)
+        else:
+            self._toolbar.set_current_color(self._pen_color)
+            self._toolbar.set_color_is_auto(self._pen_color_auto)
+
         if ttype == ToolType.ERASER:
             self._toolbar.set_width_range(*_ERASER_RADIUS_RANGE, label="Size")
             self._toolbar.set_current_width(self._eraser_radius)
@@ -1772,10 +1947,14 @@ class MainWindow(QMainWindow):
             self._toolbar.set_current_width(self._pen_width)
 
     def _on_color_changed(self, color: str) -> None:
-        self._pen_color = color
-        self._pen_color_auto = False
-        set_pref("pen_color", color)
-        set_pref("pen_color_auto", False)
+        if self._current_tool_type == ToolType.HIGHLIGHTER:
+            self._highlighter_color = color
+            set_pref("highlighter_color", color)
+        else:
+            self._pen_color = color
+            self._pen_color_auto = False
+            set_pref("pen_color", color)
+            set_pref("pen_color_auto", False)
 
         from ..core.stroke_item import StrokeItem
         from ..core.undo import STROKE, ChangeItems, Patch
@@ -1799,6 +1978,16 @@ class MainWindow(QMainWindow):
 
         self._apply_tool()
 
+    def _on_pen_color_auto(self) -> None:
+        """Return the pen to theme-adaptive ink (black on light, white on dark)."""
+        self._pen_color_auto = True
+        self._pen_color = self._default_pen_color(self._theme_is_dark)
+        set_pref("pen_color_auto", True)
+        set_pref("pen_color", self._pen_color)
+        self._toolbar.set_current_color(self._pen_color)
+        self._toolbar.set_color_is_auto(True)
+        self._apply_tool()
+
     def _on_width_changed(self, width: float) -> None:
         if self._current_tool_type == ToolType.ERASER:
             self._on_eraser_radius_changed(width)
@@ -1814,7 +2003,7 @@ class MainWindow(QMainWindow):
     def _on_pen_style_changed(self, style: str) -> None:
         self._pen_style = style
         set_pref("pen_style", style)
-        self._toolbar.set_pen_style(style)
+        self._toolbar.set_pen_style(style, ToolType.PEN)
         self._apply_tool()
 
     def _on_select_style_changed(self, style: str) -> None:
@@ -1915,9 +2104,9 @@ class MainWindow(QMainWindow):
         if tt == ToolType.HIGHLIGHTER:
             return HighlighterTool(
                 self._scene,
-                self._pen_color,
+                self._highlighter_color,
                 self._highlighter_width,
-                line_style=self._pen_style,
+                line_style="solid",
                 shape_recognition_mode=self._stroke_recognition_mode,
                 stabilization_strength=self._pen_stabilization_strength,
                 pressure_smoothing_strength=self._pressure_smoothing_strength,
@@ -1967,6 +2156,32 @@ class MainWindow(QMainWindow):
         if self._settings_popup is not None:
             self._settings_popup.set_theme_mode(mode)
         self._apply_style()
+
+    def _on_accent_changed(self, value: str) -> None:
+        self._accent = value
+        set_pref("accent", value)
+        if self._settings_popup is not None:
+            self._settings_popup.set_accent(value)
+        self._apply_style()
+
+    def _on_sidebar_side_changed(self, side: str) -> None:
+        if side not in {"left", "right"}:
+            return
+        self._sidebar_side = side
+        set_pref("sidebar_side", side)
+        if self._settings_popup is not None:
+            self._settings_popup.set_sidebar_side(side)
+        self._apply_sidebar_side()
+
+    def _apply_sidebar_side(self) -> None:
+        on_right = self._sidebar_side == "right"
+        order = [self._hover_strip, self._sidebar, self._center_stack]
+        if on_right:
+            order.reverse()
+        for widget in order:
+            self._body.removeWidget(widget)
+            self._body.addWidget(widget, 1 if widget is self._center_stack else 0)
+        self._hover_strip.set_on_right(on_right)
 
     def _on_text_style_changed(self, bold: bool, italic: bool, underline: bool) -> None:
         self._scene.apply_text_style(bold=bold, italic=italic, underline=underline)
@@ -2316,6 +2531,8 @@ class MainWindow(QMainWindow):
             lambda: self._view.zoom_to(self._view.zoom_level * 1.2)
         )
         popup.theme_mode_changed.connect(self._on_theme_mode_changed)
+        popup.accent_changed.connect(self._on_accent_changed)
+        popup.sidebar_side_changed.connect(self._on_sidebar_side_changed)
         popup.graph_plotter_requested.connect(self._open_graph_plotter)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.tour_requested.connect(self.start_tour_chapter)
@@ -2476,6 +2693,12 @@ class MainWindow(QMainWindow):
                 if candidate.uid == page.uid:
                     self._on_delete_page_requested(section.uid, page.uid)
                     return
+
+    def _find_section(self, section_uid: str):
+        for section in self._notebook.sections:
+            if section.uid == section_uid:
+                return section
+        return None
 
     def _find_page_location(self, page_uid: str) -> tuple[str, str] | None:
         for section in self._notebook.sections:
@@ -2897,6 +3120,9 @@ class MainWindow(QMainWindow):
         export_scene.set_theme_mode(dark=self._theme_is_dark)
         export_scene._suppress_interactive_foreground = True
         export_scene._suppress_media_badges = True
+        # Tags and links belong in an export the way the title does; the ghost
+        # "+" that opens the picker is chrome and does not.
+        export_scene._suppress_ui_affordances = True
 
         writer = QPdfWriter(str(output_path))
         writer.setCreator("penultimate")
@@ -3142,6 +3368,7 @@ class MainWindow(QMainWindow):
             theme_changed = dark != self._theme_is_dark
             self._theme_is_dark = dark
             self._toolbar.set_tool_icon_theme(dark)
+            accent_roles = set_accent(self._accent, dark)
             if dark:
                 palette = {
                     "window": "#1f1e1d",
@@ -3155,23 +3382,23 @@ class MainWindow(QMainWindow):
                     "tree": "#262624",
                     "tree_border": "#3e3e38",
                     "tree_text": "#e8e5dc",
-                    "tree_selected_bg": "#3a302b",
-                    "tree_selected_text": "#f0b79c",
+                    "tree_selected_bg": accent_roles["bg"],
+                    "tree_selected_text": accent_roles["text"],
                     "hover": "#383836",
                     # Translucent so the sliding pill still reads through a
                     # button it happens to pass under.
                     "tool_hover": "rgba(232, 229, 220, 0.10)",
-                    "checked": "#3a302b",
-                    "checked_border": "#d97757",
-                    "checked_text": "#f0b79c",
+                    "checked": accent_roles["bg"],
+                    "checked_border": accent_roles["border"],
+                    "checked_text": accent_roles["text"],
                     "chip": "#30302e",
-                    "chip_checked_text": "#f0b79c",
+                    "chip_checked_text": accent_roles["text"],
                     "slider": "#3e3e38",
-                    "slider_handle": "#d97757",
-                    "selection": "#4a3a30",
+                    "slider_handle": accent_roles["border"],
+                    "selection": accent_roles["selection"],
                     "combo_popup_bg": "#30302e",
                     "combo_popup_hover": "#383836",
-                    "combo_popup_selected": "#3a302b",
+                    "combo_popup_selected": accent_roles["bg"],
                     "combo_arrow": "#b7b5a9",
                     "settings_bg": "#262624",
                 }
@@ -3188,21 +3415,21 @@ class MainWindow(QMainWindow):
                     "tree": "#fdfcf8",
                     "tree_border": "#e3e1d8",
                     "tree_text": "#3d3929",
-                    "tree_selected_bg": "#f5ddd0",
-                    "tree_selected_text": "#9a4a2c",
+                    "tree_selected_bg": accent_roles["bg"],
+                    "tree_selected_text": accent_roles["text"],
                     "hover": "#eae6db",
                     "tool_hover": "rgba(61, 57, 41, 0.07)",
-                    "checked": "#f5ddd0",
-                    "checked_border": "#c96442",
-                    "checked_text": "#9a4a2c",
+                    "checked": accent_roles["bg"],
+                    "checked_border": accent_roles["border"],
+                    "checked_text": accent_roles["text"],
                     "chip": "#f1eee4",
-                    "chip_checked_text": "#9a4a2c",
+                    "chip_checked_text": accent_roles["text"],
                     "slider": "#dad9d4",
-                    "slider_handle": "#c96442",
-                    "selection": "#f5ddd0",
+                    "slider_handle": accent_roles["border"],
+                    "selection": accent_roles["selection"],
                     "combo_popup_bg": "#fdfcf8",
                     "combo_popup_hover": "#f1ede2",
-                    "combo_popup_selected": "#f5ddd0",
+                    "combo_popup_selected": accent_roles["bg"],
                     "combo_arrow": "#83827d",
                     "settings_bg": "#faf9f5",
                 }
@@ -3237,7 +3464,8 @@ class MainWindow(QMainWindow):
 
             if self._pen_color_auto and theme_changed:
                 self._pen_color = self._default_pen_color(dark)
-                self._toolbar.set_current_color(self._pen_color)
+                if self._current_tool_type != ToolType.HIGHLIGHTER:
+                    self._toolbar.set_current_color(self._pen_color)
                 self._apply_tool()
 
             self._scene.set_selection_theme_colors(
@@ -3328,6 +3556,14 @@ class MainWindow(QMainWindow):
             }}
             #topToolbar QToolButton[hasDropMenu="true"] {{
                 padding-right: 20px;
+            }}
+            /* The ⋯ glyph already reads as "more"; a menu arrow beside it is
+               noise, and the drop-menu padding would shove it off-centre. */
+            #topToolbar QToolButton#overflowBtn::menu-indicator,
+            #topToolbar QToolButton#overflowBtn::menu-arrow {{
+                image: none;
+                width: 0px;
+                height: 0px;
             }}
             #topToolbar QToolButton[hasDropMenu="true"]:hover {{
                 background: {palette["hover"]};
@@ -3776,6 +4012,8 @@ class MainWindow(QMainWindow):
 
         popup.set_autosave_interval(self._autosave_interval_ms)
         popup.set_theme_mode(self._theme_mode)
+        popup.set_accent(self._accent)
+        popup.set_sidebar_side(self._sidebar_side)
         popup.set_render_options(
             antialiasing=self._antialiasing_enabled,
             smooth_images=self._smooth_images_enabled,

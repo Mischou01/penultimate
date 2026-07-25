@@ -22,6 +22,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
+    QColorDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -33,6 +34,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import mean_color, paint_glass, tinted
@@ -74,6 +76,8 @@ class SettingsPopup(QFrame):
     zoom_reset_requested = pyqtSignal()
     zoom_in_requested = pyqtSignal()
     theme_mode_changed = pyqtSignal(str)
+    accent_changed = pyqtSignal(str)  # preset id or "#rrggbb"
+    sidebar_side_changed = pyqtSignal(str)
     stroke_recognition_mode_changed = pyqtSignal(str)
     pen_stabilization_changed = pyqtSignal(float)
     pressure_smoothing_changed = pyqtSignal(float)
@@ -108,6 +112,9 @@ class SettingsPopup(QFrame):
 
         self._autosave_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
+        self._accent_buttons: dict[str, QPushButton] = {}
+        self._accent = DEFAULT
+        self._sidebar_side_buttons: dict[str, QPushButton] = {}
         self._layout_buttons: dict[PageLayout, QPushButton] = {}
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
@@ -172,6 +179,8 @@ class SettingsPopup(QFrame):
         self._add_daily_section(content_layout)
         self._add_autosave_section(content_layout)
         self._add_theme_section(content_layout)
+        self._add_accent_section(content_layout)
+        self._add_sidebar_side_section(content_layout)
         self._add_render_section(content_layout)
         self._add_view_section(content_layout)
         self._add_layout_section(content_layout)
@@ -295,6 +304,59 @@ class SettingsPopup(QFrame):
             group.addButton(button)
             row.addWidget(button)
             self._theme_mode_buttons[mode] = button
+
+        row.addStretch()
+        root.addLayout(row)
+        self._attach_pill(group)
+
+    def _add_accent_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Accent Colour")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+
+        entries = list(PRESETS.items()) + [("custom", ("Custom…", ""))]
+        for index, (key, (label, _seed)) in enumerate(entries):
+            button = self._chip(label)
+            button.setCheckable(True)
+            button.clicked.connect(lambda _c, k=key: self._on_accent_chip(k))
+            group.addButton(button)
+            grid.addWidget(button, index // 3, index % 3)
+            self._accent_buttons[key] = button
+        root.addLayout(grid)
+        self._attach_pill(group)
+
+    def _on_accent_chip(self, key: str) -> None:
+        if key != "custom":
+            self.accent_changed.emit(key)
+            return
+        # The picker is the one place a colourway is not a preset, so seed it
+        # with whatever is live rather than with the default.
+        current = QColor(seed_for(self._accent))
+        chosen = QColorDialog.getColor(current, self, "Pick an accent colour")
+        if chosen.isValid():
+            self.accent_changed.emit(chosen.name())
+        else:
+            self.set_accent(self._accent)  # cancelled — put the check back
+
+    def _add_sidebar_side_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Sidebar Side")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+
+        for label, side in [("Left", "left"), ("Right", "right")]:
+            button = self._chip(label)
+            button.setCheckable(True)
+            button.clicked.connect(
+                lambda _checked, s=side: self.sidebar_side_changed.emit(s)
+            )
+            group.addButton(button)
+            row.addWidget(button)
+            self._sidebar_side_buttons[side] = button
 
         row.addStretch()
         root.addLayout(row)
@@ -646,6 +708,23 @@ class SettingsPopup(QFrame):
             button.setChecked(True)
             del blocker
 
+    def set_accent(self, value: str) -> None:
+        self._accent = value
+        button = self._accent_buttons.get(
+            value if value in PRESETS else "custom"
+        )
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
+    def set_sidebar_side(self, side: str) -> None:
+        button = self._sidebar_side_buttons.get(side)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
     def set_render_options(self, antialiasing: bool, smooth_images: bool) -> None:
         blocker_aa = QSignalBlocker(self._antialias_btn)
         blocker_smooth = QSignalBlocker(self._smooth_btn)
@@ -770,7 +849,7 @@ class SettingsPopup(QFrame):
             QLabel[sectionTitle="true"] {{
                 font-weight: 700;
                 font-size: 13px;
-                color: {palette["checked_border"] if dark else "#c96442"};
+                color: {palette["checked_border"]};
                 margin-top: 12px;
                 margin-bottom: 2px;
                 text-transform: uppercase;

@@ -266,6 +266,17 @@ class StrokeItem(QGraphicsItem):
     _COMMITTED_PIX_MARGIN = 96.0          # scene-unit slack added per (re)alloc
     _COMMITTED_PIX_MAX_SCALE = 6.0        # device px per scene unit ceiling
 
+    # DeviceCoordinateCache renders the whole item into a single device-resolution
+    # pixmap sized boundingRect × zoom.  Scaling a stroke up (its off-screen extent
+    # counts too) and/or zooming in pushes a side of that pixmap past what the
+    # GL/driver paint engine will allocate as one surface — it then draws the
+    # stroke torn into fragments (seen on Mesa/Arch; the software raster engine
+    # tolerates far larger surfaces, so on other setups it only showed live during
+    # rotate/scale, when the off-screen extent balloons the rect).  Past this
+    # device-pixel span we drop to NoCache: an oversized stroke is rare and cheap
+    # to re-fill, and drawing it whole beats keeping the pan-cache win.
+    _CACHE_DEVICE_MAX_DIM = 4096  # device px per side
+
     def __init__(self, stroke: Stroke, parent: QGraphicsItem | None = None):
         super().__init__(parent)
         self.stroke = stroke
@@ -299,6 +310,7 @@ class StrokeItem(QGraphicsItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self._rebuild()
+        self.refresh_cache_mode()
 
     # ── Path construction ────────────────────────────────────────────
 
@@ -596,7 +608,9 @@ class StrokeItem(QGraphicsItem):
         self._committed_pixmap = None
         self._committed_px_rect = QRectF()
         self._committed_px_overflow = False
-        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        # A just-finished stroke may be oversized (drawn zoomed-in / very long);
+        # let the size guard decide rather than blindly re-enabling the cache.
+        self.refresh_cache_mode()
 
     def _grow_fixed_bounds(self) -> None:
         if self._fixed_bounds is not None and self._fixed_bounds.contains(self._rect):
@@ -698,6 +712,7 @@ class StrokeItem(QGraphicsItem):
             return
         self.prepareGeometryChange()
         self._rebuild(preview=preview)
+        self.refresh_cache_mode()
         self.update()
         if self._needs_simplify:
             self._request_scene_simplify()
@@ -743,6 +758,39 @@ class StrokeItem(QGraphicsItem):
             return self._fixed_bounds
         return self._rect
 
+    def _view_scale(self) -> float:
+        """Current device px per scene unit (view zoom); 1.0 if not in a view."""
+        scene = self.scene()
+        if scene is not None:
+            views = scene.views()
+            if views:
+                return abs(views[0].transform().m11()) or 1.0
+        return 1.0
+
+    def refresh_cache_mode(self, view_scale: float | None = None) -> None:
+        """Pick DeviceCoordinateCache vs NoCache from the item's on-screen span.
+
+        Runs after every geometry rebuild and, via the scene's idle batch, when
+        the zoom settles — the two moments the device pixmap the cache would
+        allocate can cross ``_CACHE_DEVICE_MAX_DIM``.  A no-op while a live
+        preview owns the cache mode (begin_preview sets NoCache itself).
+        """
+        if self._preview_active:
+            return
+        if view_scale is None:
+            view_scale = self._view_scale()
+        too_big = (
+            self._rect.width() * view_scale > self._CACHE_DEVICE_MAX_DIM
+            or self._rect.height() * view_scale > self._CACHE_DEVICE_MAX_DIM
+        )
+        want = (
+            QGraphicsItem.CacheMode.NoCache
+            if too_big
+            else QGraphicsItem.CacheMode.DeviceCoordinateCache
+        )
+        if self.cacheMode() != want:
+            self.setCacheMode(want)
+
     def shape(self) -> QPainterPath:
         if self._path is None:
             return QPainterPath()
@@ -787,8 +835,12 @@ class StrokeItem(QGraphicsItem):
                     # Translucent ink (highlighter): the tail overlaps the
                     # committed prefix, so two drawPath calls would composite
                     # the overlap twice and show dark seams.  Fill both as one
-                    # WindingFill path -> single coverage.
+                    # WindingFill path -> single coverage.  self._path may still
+                    # be the uncommitted __init__ dot (a short dab never reaches
+                    # _COMMIT_INTERVAL), whose default OddEvenFill would carve
+                    # holes out of the self-overlapping tail — force WindingFill.
                     combined = QPainterPath(self._path)
+                    combined.setFillRule(Qt.FillRule.WindingFill)
                     combined.addPath(self._tail_path)
                     painter.drawPath(combined)
                 elif self._committed_pixmap is not None:

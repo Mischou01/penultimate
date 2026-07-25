@@ -5,24 +5,32 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.4.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.6.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
 ## Highlights
 
 - **Smooth freehand inking** — pen, highlighter, and eraser with
-  adaptive curve smoothing and shape recognition.
+  adaptive curve smoothing and shape recognition. The pen and the highlighter
+  each keep their own colour and width, and the pen its own dash style.
 - **Native interactive equations** — a built-in MathQuill/OneNote-style editor.
   Type `\` anywhere in a text box to start an equation, then build it with
   `\command` autocomplete and a suggestion popup
   (fractions, roots, sub/superscripts, sums/integrals/products, matrices,
-  accents/vectors, Greek, blackboard-bold sets, and more). Equations are vector
-  drawn, so they stay crisp at any zoom and re-open for editing on double-click.
+  accents/vectors, Greek, blackboard-bold sets, and more). Select part of a
+  formula with `Shift`+arrows or by dragging across it, and cut/copy/paste it
+  like text — within the formula, into another one, or out to any other app as
+  latex. Equations are vector drawn, so they stay crisp at any zoom and re-open
+  for editing on double-click.
 - **Graph plotter** — plot functions, polar and parametric curves, and (experimental) 3D
   surfaces from the settings panel, then drop the result onto the page.
 - **Markdown-style autoformatting** in text boxes, plus `[[wiki-links]]` between
   pages, `#tags`, and clickable web links that open in your browser.
+- **Connections row** — a row of tag and link chips under every page title, with
+  a `+` that searches every page, section and tag in the notebook. Chips are
+  clickable, links are stored by id so renaming a page never breaks them, and
+  everything shows up in the graph view.
 - **Notebook graph** — `Ctrl+G` maps sections, pages, tags and `[[links]]` as a
   force-directed graph. Hover to isolate a neighbourhood, double-click to open
   the page.
@@ -41,7 +49,8 @@ no cloud, no telemetry.
 - **Backgrounds** — dot grid, lines, squares, music staves, blank, or a custom
   image.
 - **Theme aware** — Light, Dark, or Auto (follows the system palette). Default
-  ink follows the theme so saved notes stay legible.
+  ink follows the theme so saved notes stay legible. Pick the accent colour from
+  six presets or any colour you like, and put the sidebar on either side.
 - **Fluid navigation** — Ctrl+wheel and pinch/trackpad zoom, space-drag / middle
   -mouse pan, and globally eased smooth scrolling.
 - **Stylus side buttons** — hold a pen barrel button to switch to a temporary
@@ -106,6 +115,22 @@ This pulls in the runtime dependencies declared in `pyproject.toml`:
 `PyQt6`, `pypdfium2` (PDF rendering), `matplotlib` + `numpy` (graph plotter),
 and `sympy` (equation/math support).
 
+### Updating
+
+Penultimate runs from the checkout you installed it into, so updating is one
+command — it fetches, fast-forwards, and reinstalls in case the dependencies
+moved:
+
+```bash
+penultimate update           # asks before changing anything
+penultimate update --check   # just report whether there is anything new
+penultimate update --yes     # no prompt
+penultimate version          # what you are running now
+```
+
+It refuses to touch a checkout with uncommitted changes, and tells you what to
+do instead if the copy did not come from git.
+
 ### Linux display notes
 
 Penultimate runs on the **xcb** (X11 / XWayland) platform plugin, which gives
@@ -141,6 +166,8 @@ notebook conversion.
 | Start an equation | Select the **Text** tool, click to place a box, type `\` |
 | Accept a `\command` | `Tab` / `Enter` (navigate the popup with `↑` / `↓`, dismiss with `Esc`) |
 | Move between equation slots | `Tab` / `Shift+Tab`; arrow keys step in/out |
+| Select part of an equation | `Shift`+`←`/`→`, drag across it, or `Ctrl+A` (again to take the enclosing construct) |
+| Copy/cut/paste inside an equation | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` — copies also leave latex on the clipboard |
 | Open daily notes | `Ctrl+D` |
 | Search the notebook | `Ctrl+F`, then click a result to jump to it |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` |

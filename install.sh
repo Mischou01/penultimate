@@ -375,11 +375,12 @@ create_desktop_entry() {
   local apps_dir="$HOME/.local/share/applications"
   local desktop_file="$apps_dir/$APP_NAME.desktop"
   local exec_path="$PROJECT_ROOT/$VENV_DIR/bin/penultimate"
-  local icon_path="$PROJECT_ROOT/icons/Penultimate-icon-light.png"
+  local icon_source="$PROJECT_ROOT/icons/Penultimate-icon-light.png"
 
   if [[ $DRY_RUN -eq 1 ]]; then
     warn "[dry-run] would offer to write a desktop entry to $desktop_file"
-    printf '    Exec="%s"\n    Icon=%s\n' "$exec_path" "$icon_path"
+    printf '    Exec="%s"\n    Icon=%s (installed into the hicolor icon theme)\n' \
+      "$exec_path" "$APP_NAME"
     return
   fi
 
@@ -388,16 +389,22 @@ create_desktop_entry() {
     return
   fi
 
+  install_icon_theme "$icon_source"
+
   mkdir -p "$apps_dir"
+  # StartupWMClass ties the running window back to this entry: without it the
+  # taskbar treats the window as an unknown app and shows a generic icon (most
+  # visible on KDE and GNOME). Qt reports the class as the application name.
   cat > "$desktop_file" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Penultimate
 Comment=Another note-taking app
 Exec="$exec_path"
-Icon=$icon_path
+Icon=$APP_NAME
 Terminal=false
 Categories=Utility;
+StartupWMClass=$APP_NAME
 EOF
   ok "Desktop entry written: $desktop_file"
 
@@ -405,6 +412,57 @@ EOF
   # the entry to show up in app menus (those pick up new files via inotify).
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+  fi
+}
+
+# install_icon_theme <source-png>
+# Copies the icon into the user's hicolor theme. An absolute Icon= path is
+# legal but several desktops (and every Wayland compositor, which matches
+# windows to .desktop files rather than reading a window icon) only look the
+# name up in the theme, so a checkout-local path silently yields no icon.
+install_icon_theme() {
+  local source="$1"
+  if [[ ! -r "$source" ]]; then
+    warn "Icon not found at $source — the launcher will fall back to a generic icon."
+    return
+  fi
+  local theme_dir="$HOME/.local/share/icons/hicolor"
+  local size
+  for size in 512 256 128 64 48; do
+    mkdir -p "$theme_dir/${size}x${size}/apps"
+  done
+
+  # Qt is already in the venv by now, so the per-size copies can be resampled
+  # properly instead of leaning on ImageMagick or shipping one 1024px file
+  # under every size directory (which reads as mush at 48px on some panels).
+  if ! "$VENV_DIR/bin/python" - "$source" "$theme_dir" "$APP_NAME" <<'PY' 2>/dev/null
+import sys
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage
+
+source, theme_dir, name = sys.argv[1:4]
+image = QImage(source)
+if image.isNull():
+    raise SystemExit(1)
+for size in (512, 256, 128, 64, 48):
+    scaled = image.scaled(
+        size,
+        size,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    if not scaled.save(f"{theme_dir}/{size}x{size}/apps/{name}.png"):
+        raise SystemExit(1)
+PY
+  then
+    warn "Could not resample the icon; installing the full-size copy instead."
+    for size in 512 256 128 64 48; do
+      cp -f "$source" "$theme_dir/${size}x${size}/apps/$APP_NAME.png"
+    done
+  fi
+  ok "Icon installed into $theme_dir"
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$theme_dir" >/dev/null 2>&1 || true
   fi
 }
 

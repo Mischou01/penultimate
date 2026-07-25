@@ -63,6 +63,28 @@ SHEET_GAP_PX = 20.0
 
 
 @dataclass
+class PageLink:
+    """A connection from this page to another page or section.
+
+    Stored by uid, not by title: inline ``[[Title]]`` links break the moment a
+    page is renamed, and the whole point of the chip row is that these don't.
+    """
+
+    kind: str  # "page" | "section"
+    uid: str
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "uid": self.uid}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Self | None:
+        kind, uid = d.get("kind"), d.get("uid")
+        if kind not in {"page", "section"} or not isinstance(uid, str) or not uid:
+            return None
+        return cls(kind=kind, uid=uid)
+
+
+@dataclass
 class Page:
     """A single page of notes."""
 
@@ -83,6 +105,7 @@ class Page:
     # Total minutes budgeted for the deck; 0.0 means untimed (no pacing bar).
     presentation_minutes: float = 0.0
     tags: list[str] = field(default_factory=list)
+    links: list[PageLink] = field(default_factory=list)
     sheet_count: int = 1
     # Format of each sheet after the first, so one page can stack mixed sizes
     # (an A5 sheet under an A4). Entries missing from the tail inherit
@@ -231,6 +254,7 @@ class Page:
             "sheet_layouts": [layout.value for layout in self.sheet_layouts],
             "created_at": self.created_at,
             "tags": self.tags,
+            "links": [link.to_dict() for link in self.links],
             "strokes": [s.to_dict() for s in self.strokes],
             "text_boxes": [tb.to_dict() for tb in self.text_boxes],
             "media_items": [media.to_dict() for media in self.media_items],
@@ -258,6 +282,7 @@ class Page:
             sheet_layouts=cls._parse_sheet_layouts(d.get("sheet_layouts")),
             created_at=cls._parse_created_at(d.get("created_at")),
             tags=d.get("tags", []),
+            links=cls._parse_links(d.get("links")),
         )
         p.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         p.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]
@@ -279,6 +304,13 @@ class Page:
             return PageLayout(value)
         except ValueError:
             return PageLayout.INFINITE
+
+    @classmethod
+    def _parse_links(cls, value: object) -> list[PageLink]:
+        if not isinstance(value, list):
+            return []
+        parsed = [PageLink.from_dict(v) for v in value if isinstance(v, dict)]
+        return [link for link in parsed if link is not None]
 
     @classmethod
     def _parse_sheet_layouts(cls, value: object) -> list[PageLayout]:

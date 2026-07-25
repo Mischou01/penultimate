@@ -19,6 +19,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "autosave_interval_ms": (30_000, int),
     # Appearance
     "theme_mode": ("auto", str),
+    # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
+    "accent": ("clay", str),
+    "sidebar_side": ("left", str),
     "antialiasing": (True, bool),
     "smooth_images": (True, bool),
     "full_redraw": (False, bool),
@@ -26,6 +29,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "pen_color": ("#000000", str),
     "pen_color_auto": (True, bool),
     "pen_width": (2.5, float),
+    # The highlighter keeps its own colour and width: reaching for it to mark
+    # up what the pen just wrote should not repaint the pen.
+    "highlighter_color": ("#ffdd00", str),
     "highlighter_width": (14.0, float),
     "eraser_radius": (12.0, float),
     "pen_style": ("solid", str),
@@ -36,6 +42,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "ignore_touch_while_pen_active": (True, bool),
     "text_point_size": (16, int),
     "spell_language": ("en", str),
+    # Comma-joined words the user added to their personal dictionary.
+    "custom_dictionary": ("", str),
     # Notes
     "daily_pages_enabled": (True, bool),
     "daily_schedule_start": (8, int),

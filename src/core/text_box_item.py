@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import re
 import time
 
@@ -12,6 +13,7 @@ import uuid
 
 from PyQt6.QtCore import (
     Qt,
+    QMimeData,
     QRectF,
     QEvent,
     QLineF,
@@ -38,9 +40,10 @@ from PyQt6.QtGui import (
     QTextCharFormat,
     QSyntaxHighlighter,
 )
-from PyQt6.QtGui import QTextDocument, QContextMenuEvent
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
+from PyQt6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
+from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
 
+from .accent import accent as accent_color
 from ..model.text_box import TextBox
 from .markdown_autoformat import (
     HEADING_SCALE,
@@ -55,6 +58,7 @@ from .math_model import (
     PALETTE,
     Row,
     SYMBOL_GLYPHS,
+    from_latex,
     new_accent,
     new_bigop,
     new_fraction,
@@ -71,6 +75,18 @@ from . import paint_stats
 
 # Tab stop for the text document, in px. Half of Qt's 80px default.
 _TAB_STOP_PX = 40.0
+
+# Clipboard payload carrying the models of copied inline equations. The document
+# only stores each equation as an ``eqn:<id>`` marker; the model itself lives in
+# a per-text-box registry, so a plain rich-text copy pastes an empty glyph. We
+# ride the models alongside on this format and re-key them on paste.
+_EQUATION_MIME = "application/x-penultimate-equations"
+
+# Clipboard payload for a run copied from *inside* an equation, as a serialised
+# `Row`. Copying also puts the latex on the clipboard as plain text, so the same
+# copy pastes usefully into any other app; this format is what makes a paste
+# back into an equation lossless rather than a re-parse.
+_MATH_NODES_MIME = "application/x-penultimate-math-nodes"
 
 # Line-leading checklist glyphs and what clicking one turns them into.
 _CHECKBOX_TOGGLE = {"☐": "☑", "☑": "☐"}
@@ -180,6 +196,8 @@ class TextBoxItem(QGraphicsTextItem):
         self._equations: dict[str, Row] = {}
         self._math_editor: MathEditController | None = None
         self._math_edit_pos: int | None = None
+        # True between press and release of a drag-select inside an equation.
+        self._math_dragging = False
         # Last painted geometry per equation (LBox, ox, baseline_y) in item
         # coords, so a double-click can land the caret in the slot it hit.
         self._equation_geometry: dict[str, tuple] = {}
@@ -283,7 +301,7 @@ class TextBoxItem(QGraphicsTextItem):
                     background-color: {hover};
                 }}
                 QListWidget::item:selected {{
-                    background-color: #c96442;
+                    background-color: {accent_color("border")};
                     color: #fffaf6;
                 }}
             """)
@@ -771,6 +789,156 @@ class TextBoxItem(QGraphicsTextItem):
                 return pos
         return None
 
+    # ── Equation-aware clipboard ─────────────────────────────────────
+    def _selected_equation_ids(self) -> list[str]:
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return []
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        return [
+            eqid
+            for eqid, pos in self._iter_equation_positions()
+            if start <= pos < end
+        ]
+
+    def _copy_selection_with_equations(self, event: QKeyEvent) -> None:
+        """Let Qt copy/cut, then attach the models of any equations copied.
+
+        Read before the cut removes them from the registry — the plain
+        rich-text Qt puts on the clipboard only carries the markers."""
+        ids = self._selected_equation_ids()
+        payload = {
+            eqid: self._equations[eqid].to_dict()
+            for eqid in ids
+            if eqid in self._equations
+        }
+        super().keyPressEvent(event)
+        if not payload:
+            return
+        clipboard = QApplication.clipboard()
+        source = clipboard.mimeData()
+        if source is None:
+            return
+        carrier = QMimeData()
+        for fmt in source.formats():
+            carrier.setData(fmt, source.data(fmt))
+        carrier.setData(_EQUATION_MIME, json.dumps(payload).encode("utf-8"))
+        clipboard.setMimeData(carrier)
+
+    def _paste_with_equations(self, event: QKeyEvent) -> None:
+        clipboard = QApplication.clipboard()
+        source = clipboard.mimeData()
+        if (
+            source is None
+            or not source.hasFormat(_EQUATION_MIME)
+            or not source.hasHtml()
+        ):
+            super().keyPressEvent(event)
+            return
+        try:
+            payload = json.loads(bytes(source.data(_EQUATION_MIME)).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            super().keyPressEvent(event)
+            return
+
+        # Re-key every pasted equation so a copy never shares a model with its
+        # original (editing one would otherwise change both); register the fresh
+        # models before insertion so the renderer resolves them immediately.
+        remap: dict[str, str] = {}
+        for old_id, model_dict in payload.items():
+            try:
+                node = MathNode.from_dict(model_dict)
+            except Exception:
+                continue
+            new_id = uuid.uuid4().hex[:8]
+            self._equations[new_id] = node if isinstance(node, Row) else Row([node])
+            remap[old_id] = new_id
+
+        html_body = source.html()
+        html_body = re.sub(
+            r"eqn:([0-9a-fA-F]+)",
+            lambda m: equation_name(remap.get(m.group(1), m.group(1))),
+            html_body,
+        )
+        cursor = self.textCursor()
+        cursor.insertHtml(html_body)
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+        self.update()
+
+    # ── Clipboard inside one equation ────────────────────────────────
+    def _copy_math_selection(self, cut: bool) -> bool:
+        """Put the selected run of the live equation on the clipboard.
+
+        Two payloads: the serialised nodes, so a paste back into an equation
+        rebuilds exactly what was copied, and the latex as plain text, so the
+        same Ctrl+C is worth something in a terminal or a LaTeX document.
+        """
+        editor = self._math_editor
+        if editor is None:
+            return False
+        nodes = editor.selected_nodes()
+        if not nodes:
+            return False
+        run = Row(nodes)
+        carrier = QMimeData()
+        carrier.setText(run.to_latex())
+        carrier.setData(
+            _MATH_NODES_MIME, json.dumps(run.to_dict()).encode("utf-8")
+        )
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setMimeData(carrier)
+        if cut and editor.delete_selection():
+            self._discard_if_emptied()
+        return True
+
+    def _math_nodes_from_clipboard(self) -> list[MathNode]:
+        """Whatever the clipboard holds, read as a run of math nodes."""
+        clipboard = QApplication.clipboard()
+        source = clipboard.mimeData() if clipboard is not None else None
+        if source is None:
+            return []
+        if source.hasFormat(_MATH_NODES_MIME):
+            try:
+                data = json.loads(bytes(source.data(_MATH_NODES_MIME)).decode("utf-8"))
+                return Row.from_dict(data).children
+            except (ValueError, UnicodeDecodeError, KeyError):
+                pass
+        if source.hasFormat(_EQUATION_MIME):
+            # A whole equation copied from the document, pasted inside another:
+            # unwrap it rather than nesting a formula in a formula.
+            try:
+                payload = json.loads(bytes(source.data(_EQUATION_MIME)).decode("utf-8"))
+                models = list(payload.values())
+                if len(models) == 1:
+                    node = MathNode.from_dict(models[0])
+                    return node.children if isinstance(node, Row) else [node]
+            except (ValueError, UnicodeDecodeError, KeyError):
+                pass
+        text = source.text() if source.hasText() else ""
+        # The object-replacement char is what Qt puts on the clipboard in place
+        # of an equation glyph — a marker, not content to paste in.
+        text = text.replace("\ufffc", "").strip()
+        return from_latex(text).children if text else []
+
+    def _paste_into_math(self) -> bool:
+        editor = self._math_editor
+        if editor is None:
+            return False
+        nodes = self._math_nodes_from_clipboard()
+        if not nodes:
+            return False
+        editor.insert_nodes(nodes)
+        return True
+
+    def _discard_if_emptied(self) -> None:
+        """Drop an equation whose last content was just cut away."""
+        editor = self._math_editor
+        if editor is not None and not editor.root.children:
+            self._discard_active_equation()
+
     def _equation_id_at_point(self, point: QPointF) -> str | None:
         doc = cast(QTextDocument, self.document())
         layout = doc.documentLayout()
@@ -783,6 +951,31 @@ class TextBoxItem(QGraphicsTextItem):
             if pos <= hit <= pos + 1:
                 return eqid
         return None
+
+    def _math_local_point(self, point: QPointF) -> tuple[Any, float, float] | None:
+        """``(box, x, y)`` for *point* in the live equation's own coordinates."""
+        editor = self._math_editor
+        if editor is None:
+            return None
+        geom = self._equation_geometry.get(editor.equation_id)
+        if geom is None:
+            return None
+        box, ox, baseline_y = geom
+        return box, point.x() - ox, point.y() - baseline_y
+
+    def _begin_math_drag(self, point: QPointF) -> bool:
+        """A press inside the live equation: place the caret and arm a
+        drag-select. False when the press landed outside it, so the click goes
+        on to mean what it always did in the text."""
+        editor = self._math_editor
+        target = self._math_local_point(point)
+        if editor is None or target is None:
+            return False
+        box, x, y = target
+        if not editor.move_to_point(box, x, y):
+            return False
+        self._math_dragging = True
+        return True
 
     def _begin_math_edit(self, eqid: str, at_point: QPointF | None = None) -> None:
         self._end_math_edit()
@@ -816,6 +1009,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _end_math_edit(self) -> None:
         self._hide_math_suggestions()
+        self._math_dragging = False
         editor = self._math_editor
         if editor is not None:
             # Finalize any half-typed \command so its literal run isn't left
@@ -931,6 +1125,34 @@ class TextBoxItem(QGraphicsTextItem):
                 editor.commit_command()
                 self._update_math_suggestions()
                 return True
+        # ── Selection + clipboard, inside the one equation ──
+        clipboard_key = command and key in {
+            Qt.Key.Key_A,
+            Qt.Key.Key_C,
+            Qt.Key.Key_V,
+            Qt.Key.Key_X,
+        }
+        if editor.command_active and (clipboard_key or key == Qt.Key.Key_Delete):
+            # Resolve a half-typed \command first: it tracks a literal run by
+            # index, which a paste or a cut would move out from under it.
+            editor.commit_command()
+            self._hide_math_suggestions()
+        if command and key == Qt.Key.Key_A:
+            editor.select_all()
+            return True
+        if command and key in {Qt.Key.Key_C, Qt.Key.Key_X}:
+            self._copy_math_selection(cut=key == Qt.Key.Key_X)
+            return True
+        if command and key == Qt.Key.Key_V:
+            self._paste_into_math()
+            return True
+        if shift and key in {Qt.Key.Key_Left, Qt.Key.Key_Right}:
+            editor.extend_horizontal(right=key == Qt.Key.Key_Right)
+            return True
+        if key == Qt.Key.Key_Delete:
+            if editor.delete_selection():
+                self._discard_if_emptied()
+            return True
         if key == Qt.Key.Key_Escape:
             self._end_math_edit()
             return True
@@ -1105,6 +1327,16 @@ class TextBoxItem(QGraphicsTextItem):
         snapshot = viewport.grab(QRect(top_left, glass.size()))
         glass.set_backdrop(blur_pixmap(snapshot, radius=22.0))
 
+    def reanchor_math_suggestions(self) -> None:
+        """Re-run the anchoring after the canvas moved under the popup.
+
+        The glass is a top-level window placed in *global* coordinates, so a
+        pan or zoom leaves it parked over empty canvas until it is recomputed.
+        """
+        glass = self._math_suggest_glass
+        if glass is not None and glass.isVisible():
+            self._update_math_suggestions()
+
     def _hide_math_suggestions(self) -> None:
         if self._math_suggest_glass is not None:
             self._math_suggest_glass.hide()
@@ -1256,9 +1488,17 @@ class TextBoxItem(QGraphicsTextItem):
 
     def mouseDoubleClickEvent(self, event) -> None:
         if self.reopen_math_at(event.pos()):
+            # Double-clicking in a formula selects the box it landed in, the way
+            # double-clicking text selects a word.
+            self._math_dragging = False
+            if self._math_editor is not None:
+                self._math_editor.select_all()
             event.accept()
             return
-        self.begin_editing()
+        # Re-opening a session that is already open would re-baseline the undo
+        # bookend, turning one visit to the box into two history steps.
+        if not self.is_editing():
+            self.begin_editing()
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
@@ -1319,6 +1559,21 @@ class TextBoxItem(QGraphicsTextItem):
         if not self.is_editing():
             super().keyPressEvent(event)
             return
+        # Copy/cut/paste must carry inline-equation models, which the document
+        # itself doesn't hold (only their ``eqn:<id>`` markers). Left to Qt's
+        # default, an equation pastes as an empty glyph anywhere its model isn't
+        # already registered. Not while a \command capture / math edit is live.
+        if self._math_editor is None:
+            if event.matches(QKeySequence.StandardKey.Copy) or event.matches(
+                QKeySequence.StandardKey.Cut
+            ):
+                self._copy_selection_with_equations(event)
+                event.accept()
+                return
+            if event.matches(QKeySequence.StandardKey.Paste):
+                self._paste_with_equations(event)
+                event.accept()
+                return
         if self.is_latex_capture_shortcut(event):
             self._start_inline_equation()
             event.accept()
@@ -1469,7 +1724,7 @@ class TextBoxItem(QGraphicsTextItem):
         border_color = "#3e3e38"
         text_color = "#e8e5dc"
         hover_color = "#383836"
-        selected_bg = "#c96442"
+        selected_bg = accent_color("border")
         selected_text = "#fffaf6"
         
         self._completer_popup.setStyleSheet(f"""
@@ -1699,6 +1954,10 @@ class TextBoxItem(QGraphicsTextItem):
                 event.accept()
                 return
 
+            if self._begin_math_drag(event.pos()):
+                event.accept()
+                return
+
             if not self.is_editing():
                 hit_pos = self.document().documentLayout().hitTest(event.pos(), Qt.HitTestAccuracy.ExactHit)
                 target = self._get_link_or_tag_at_pos(hit_pos)
@@ -1718,7 +1977,20 @@ class TextBoxItem(QGraphicsTextItem):
         if rect is not None:
             self.update(rect)
 
+    def mouseMoveEvent(self, event) -> None:
+        if self._math_dragging:
+            target = self._math_local_point(event.pos())
+            editor = self._math_editor
+            if editor is not None and target is not None:
+                box, x, y = target
+                editor.extend_to_point(box, x, y)
+                event.accept()
+                return
+            self._math_dragging = False
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
+        self._math_dragging = False
         if self._table_btn_pressed:
             self._table_btn_pressed = False
             rect = self._get_table_dropdown_rect()
@@ -1885,7 +2157,12 @@ class TextBoxItem(QGraphicsTextItem):
 
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
-        super().paint(painter, option, widget)
+        if self._math_editor is not None:
+            # An inline equation being edited draws its own caret; letting
+            # QGraphicsTextItem also draw the document caret shows two at once.
+            self._draw_document_without_caret(painter, option)
+        else:
+            super().paint(painter, option, widget)
 
         self._paint_search_flash(painter)
 
@@ -1913,6 +2190,29 @@ class TextBoxItem(QGraphicsTextItem):
             painter.drawLine(
                 QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
             )
+
+    def _draw_document_without_caret(self, painter: QPainter, option) -> None:
+        """Draw the text document without Qt's own text caret.
+
+        Mirrors QGraphicsTextItem's content painting but forces
+        ``cursorPosition = -1`` so no document caret is drawn while an inline
+        equation renders its own.
+        """
+        from PyQt6.QtGui import QAbstractTextDocumentLayout, QPalette
+
+        doc = cast(QTextDocument, self.document())
+        layout = doc.documentLayout() if doc is not None else None
+        if layout is None:
+            return
+        ctx = QAbstractTextDocumentLayout.PaintContext()
+        ctx.palette.setColor(QPalette.ColorRole.Text, self.defaultTextColor())
+        ctx.cursorPosition = -1
+        painter.save()
+        if option is not None and not option.exposedRect.isNull():
+            ctx.clip = option.exposedRect
+            painter.setClipRect(option.exposedRect, Qt.ClipOperation.IntersectClip)
+        layout.draw(painter, ctx)
+        painter.restore()
 
     def _schedule_sync(self) -> None:
         """Debounce model sync while typing; structural edits flush directly."""
@@ -2001,6 +2301,21 @@ class TextBoxItem(QGraphicsTextItem):
             return self._spell_highlighter.get_suggestions(word)
         return []
 
+    def _add_word_to_dictionary(self, word: str) -> None:
+        """Accept *word* everywhere and remember it across restarts."""
+        if self._spell_highlighter is None:
+            return
+        normalized = self._spell_highlighter.mark_known(word)
+        if normalized:
+            from .preferences import add_to_pref_set
+
+            add_to_pref_set("custom_dictionary", normalized)
+
+    def _ignore_word(self, word: str) -> None:
+        """Accept *word* for this session only (not persisted)."""
+        if self._spell_highlighter is not None:
+            self._spell_highlighter.mark_known(word)
+
     def _is_word_misspelled(self, word: str) -> bool:
         """Check if a word is misspelled.
 
@@ -2086,7 +2401,6 @@ class TextBoxItem(QGraphicsTextItem):
         word = cursor_at_pos.selectedText().strip()
 
         # Show spell-check suggestions if applicable
-        suggestions_added = False
         if word and self.is_spell_check_enabled() and self._is_word_misspelled(word):
             suggestions = self.get_spell_suggestions(word)
             if suggestions:
@@ -2100,22 +2414,40 @@ class TextBoxItem(QGraphicsTextItem):
                             self._replace_word_in_range(start, end, w)
                         )
                     )
-                    suggestions_added = True
 
-                if suggestions_added:
-                    menu.addSeparator()
+            add_to_dict = menu.addAction("Add to Dictionary")
+            add_to_dict.triggered.connect(
+                lambda checked=False, w=word: self._add_word_to_dictionary(w)
+            )
+            ignore_word = menu.addAction("Ignore")
+            ignore_word.triggered.connect(
+                lambda checked=False, w=word: self._ignore_word(w)
+            )
+            menu.addSeparator()
 
-        # Add standard edit actions
+        # Add standard edit actions. With an equation open they act on the
+        # formula's own selection — the caret is in there, not in the text.
+        math_editor = self._math_editor
         cut_action = menu.addAction("Cut")
-        cut_action.setEnabled(clicked_cursor.hasSelection())
-        cut_action.triggered.connect(lambda: self.cut())
-
         copy_action = menu.addAction("Copy")
-        copy_action.setEnabled(clicked_cursor.hasSelection())
-        copy_action.triggered.connect(lambda: self.copy())
-
         paste_action = menu.addAction("Paste")
-        paste_action.triggered.connect(lambda: self.paste())
+        if math_editor is not None:
+            has_math_selection = math_editor.has_selection
+            cut_action.setEnabled(has_math_selection)
+            copy_action.setEnabled(has_math_selection)
+            cut_action.triggered.connect(
+                lambda: self._copy_math_selection(cut=True)
+            )
+            copy_action.triggered.connect(
+                lambda: self._copy_math_selection(cut=False)
+            )
+            paste_action.triggered.connect(lambda: self._paste_into_math())
+        else:
+            cut_action.setEnabled(clicked_cursor.hasSelection())
+            copy_action.setEnabled(clicked_cursor.hasSelection())
+            cut_action.triggered.connect(lambda: self.cut())
+            copy_action.triggered.connect(lambda: self.copy())
+            paste_action.triggered.connect(lambda: self.paste())
 
         menu.addSeparator()
         insert_table_2_action = menu.addAction("Insert Table (2 columns)")

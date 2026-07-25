@@ -866,6 +866,8 @@ class GraphView(QGraphicsView):
         self._zoom = 1.0
         self._target = 1.0
         self._anchor = QPointF()
+        self._pivot = QPointF()  # scene point latched under the anchor
+        self._latched_state: tuple = ()
         self._ease = QTimer(self)
         self._ease.setInterval(12)
         self._ease.timeout.connect(self._ease_step)
@@ -875,30 +877,67 @@ class GraphView(QGraphicsView):
         return self._zoom
 
     def zoom_by(self, factor: float, anchor: Optional[QPointF] = None) -> None:
-        self._anchor = anchor if anchor is not None else QPointF(
-            self.viewport().rect().center()
-        )
+        if anchor is None:
+            anchor = self._viewport_centre()
+        if anchor != self._anchor or self._view_state() != self._latched_state:
+            self._latch(anchor)
         self._target = _clamp(self._target * factor, ZOOM_MIN, ZOOM_MAX)
         if not self._ease.isActive():
             self._ease.start()
+
+    def _viewport_centre(self) -> QPointF:
+        rect = self.viewport().rect()
+        return QPointF(rect.width() / 2.0, rect.height() / 2.0)
+
+    def _view_state(self) -> tuple:
+        return (
+            self.horizontalScrollBar().value(),
+            self.verticalScrollBar().value(),
+            self._zoom,
+        )
+
+    def _latch(self, anchor: QPointF) -> None:
+        """Pin the scene point currently under ``anchor``.
+
+        Re-measuring it on every eased step instead would fold each step's
+        rounding error into the next one's reference point, which is what
+        made a wheel gesture slide the graph sideways. A latch survives until
+        the anchor moves or something other than our own zoom scrolls the view.
+        """
+        self._anchor = anchor
+        inverse, ok = self.viewportTransform().inverted()
+        self._pivot = inverse.map(anchor) if ok else QPointF(anchor)
+        self._latched_state = self._view_state()
 
     def _ease_step(self) -> None:
         value = self._zoom + (self._target - self._zoom) * ZOOM_SMOOTH
         if abs(self._target - value) < 1e-4:
             value = self._target
             self._ease.stop()
-        self._apply_zoom(value, self._anchor)
+        self._apply_zoom(value)
 
-    def _apply_zoom(self, zoom: float, anchor: QPointF) -> None:
+    def _apply_zoom(self, zoom: float, anchor: Optional[QPointF] = None) -> None:
+        if anchor is not None and anchor != self._anchor:
+            self._latch(anchor)
         zoom = _clamp(zoom, ZOOM_MIN, ZOOM_MAX)
         if abs(zoom - self._zoom) < 1e-6:
             return
-        before = self.mapToScene(anchor.toPoint())
         self._zoom = zoom
         self.setTransform(QTransform().scale(zoom, zoom))
-        # Keep the scene point that was under the cursor exactly there.
-        centre_offset = QPointF(self.viewport().rect().center()) - anchor
-        self.centerOn(before + centre_offset / zoom)
+        # Put the latched scene point back exactly under the anchor.
+        self._centre_on(self._pivot + (self._viewport_centre() - self._anchor) / zoom)
+        self._latched_state = self._view_state()
+
+    def _centre_on(self, scene_point: QPointF) -> None:
+        """``centerOn`` truncates the scroll offsets toward zero; across an
+        eased zoom that bias accumulates into a visible sideways slide."""
+        point = self.transform().map(scene_point)
+        self.horizontalScrollBar().setValue(
+            round(point.x() - self.viewport().width() / 2.0)
+        )
+        self.verticalScrollBar().setValue(
+            round(point.y() - self.viewport().height() / 2.0)
+        )
 
     def fit(self) -> None:
         scene = self.scene()
@@ -923,6 +962,7 @@ class GraphView(QGraphicsView):
         self._ease.stop()
         self.setTransform(QTransform().scale(zoom, zoom))
         self.centerOn(rect.center())
+        self._latch(self._viewport_centre())
 
     # ── input ────────────────────────────────────────────────────
     def wheelEvent(self, event) -> None:  # noqa: N802 (Qt override)
@@ -1244,6 +1284,14 @@ class GraphWindow(QWidget):
                 for title in links:
                     target_uid = page_by_title.get(title.strip())
                     target = page_nodes.get(target_uid) if target_uid else None
+                    if target is not None and target is not source:
+                        self.scene.add_edge(source, target, "wikilink")
+
+                # Structured links from the connections chip row. These carry a
+                # uid, so unlike [[Title]] they survive a rename.
+                for link in getattr(page, "links", None) or []:
+                    pool = section_nodes if link.kind == "section" else page_nodes
+                    target = pool.get(link.uid)
                     if target is not None and target is not source:
                         self.scene.add_edge(source, target, "wikilink")
 
