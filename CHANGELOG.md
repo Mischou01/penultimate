@@ -7,6 +7,44 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.7.0] — 2026-07-26
+
+### Added
+- **The ruler moves under a pen or a finger.** Its two handles only ever
+  answered the mouse — with a stylus in hand the ruler could be turned on but
+  not placed, which is most of what a ruler is for. Pen and touch now grab them
+  too, with a target sized to the device rather than to a mouse hotspot.
+- **Graph View and Presentation open from the settings panel.** Both were
+  keyboard-only (`Ctrl+G`, `Ctrl+Shift+P`), so unless you had read the tour you
+  had no way of knowing they existed. They sit beside the plotter now.
+
+### Fixed
+- **Resizing or rotating a selection no longer deforms the ink.** Keeping a
+  selection on the page clamped every stroke *point* to the page edge
+  individually: a shape grown past the margin silently stopped growing, and a
+  rotated one came back kinked, with points piled up tightly enough that the
+  curve through them zigzagged. Ink can only move rigidly, so the whole
+  selection is now offered one shift instead — and something too big to fit is
+  left overflowing rather than crushed.
+- **The same, for the drag after a hold-to-snap.** Resizing a freshly snapped
+  shape before lifting the pen ran through the same clamp, which turned an
+  oversized square into an arbitrary quadrilateral and a circle into the page
+  border itself.
+- **Rotating and scaling a selection is smooth.** Both dragged the whole
+  stroke's geometry through a per-frame rebuild while the device cache re-rendered
+  it — off-screen parts included — at every step: 21 ms a frame for an 800-point
+  stroke, 87 ms at 2000. A scale now rides the item's own transform where a
+  rotate already did, and the cache steps aside for the drag. Measured 21 → 8.4 ms.
+- **Large or rotated strokes no longer tear into fragments.** The guard that
+  keeps a stroke's cached pixmap inside what the driver will allocate measured
+  the shape before its rotation and ignored the screen's pixel ratio, so on a
+  HiDPI display a rotated stroke crossed the real limit at half the size the
+  guard was watching for.
+- **The OS cursor stops flashing through the pen one.** Hovering re-pushed the
+  application cursor on every tablet event — hundreds a second — and each push
+  left the stack empty for the instant in between. The eraser also rebuilt its
+  cursor pixmap from scratch on every one of those events.
+
 ## [0.6.0] — 2026-07-25
 
 ### Added

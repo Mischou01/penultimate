@@ -101,6 +101,8 @@ class CanvasTool(ABC):
 
     def __init__(self, scene: CanvasScene):
         self.scene = scene
+        self._cursor_cache: QCursor | None = None
+        self._cursor_cache_key: tuple | None = None
 
     def _current_view_scale(self) -> float:
         views = self.scene.views() if hasattr(self.scene, "views") else []
@@ -115,8 +117,32 @@ class CanvasTool(ABC):
     def deactivate(self) -> None:
         return
 
-    def get_cursor(self) -> QCursor | Qt.CursorShape | None:
+    def _cursor_key(self, dpr: float) -> tuple | None:
+        """Everything that changes the cursor pixmap. None = no custom cursor."""
         return None
+
+    def _build_cursor(self, dpr: float) -> QCursor:
+        raise NotImplementedError
+
+    def get_cursor(self) -> QCursor | Qt.CursorShape | None:
+        """Return the tool cursor, rebuilding the pixmap only when it changes.
+
+        Called on every hover event, and the *identity* of what comes back is
+        what CanvasView tests before re-pushing the application override
+        cursor — handing out a fresh QCursor per call makes that override pop
+        and re-push at tablet event rate, which flashes the OS cursor through.
+        """
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
+        key = self._cursor_key(dpr)
+        if key is None:
+            return None
+        if key != self._cursor_cache_key or self._cursor_cache is None:
+            self._cursor_cache = self._build_cursor(dpr)
+            self._cursor_cache_key = key
+        return self._cursor_cache
 
     @abstractmethod
     def on_press(
@@ -373,8 +399,6 @@ class PenTool(CanvasTool):
         self._has_moved_since_recognition = False
         self._is_snapped = False
         self._is_near_original = False
-        self._cursor_cache: QCursor | None = None
-        self._cursor_cache_key: tuple | None = None
         self._snap_timer = QTimer()
         self._snap_timer.setSingleShot(True)
         self._snap_timer.timeout.connect(self._on_snap_timeout)
@@ -402,21 +426,8 @@ class PenTool(CanvasTool):
         self._discard_charge_ring()
         self._discard_axis_guide()
 
-    def get_cursor(self) -> QCursor | Qt.CursorShape | None:
-        """Return the tool cursor, rebuilding the pixmap only when it changes.
-
-        ``get_cursor`` is hit on every hover/press tablet event, so the QPixmap
-        build is cached keyed by what actually affects it (width, colour, DPR).
-        """
-        from PyQt6.QtWidgets import QApplication
-
-        app = QApplication.instance()
-        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
-        key = (type(self).__name__, round(float(self.width), 2), self.color, dpr)
-        if key != self._cursor_cache_key or self._cursor_cache is None:
-            self._cursor_cache = self._build_cursor(dpr)
-            self._cursor_cache_key = key
-        return self._cursor_cache
+    def _cursor_key(self, dpr: float) -> tuple | None:
+        return (type(self).__name__, round(float(self.width), 2), self.color, dpr)
 
     def _build_cursor(self, dpr: float) -> QCursor:
         from PyQt6.QtGui import QPixmap, QCursor
@@ -1112,6 +1123,33 @@ class PenTool(CanvasTool):
         angle = math.atan2(ref.y(), ref.x()) + math.radians(locked)
         return QPointF(math.cos(angle) * length, math.sin(angle) * length)
 
+    def _page_bounds_shift(self, points: list[Point], pad: float) -> QPointF:
+        """The rigid shift that brings a held shape back onto the page.
+
+        Clamping the points one at a time — which this used to do — folds every
+        outlying corner onto the page edge on its own account, so a square
+        dragged oversized came back as an arbitrary quadrilateral and a circle
+        came back as the page border itself.  A shape can only move rigidly, so
+        it is offered one correction for the whole of it, exactly as a
+        selection drag is (see ``clamp_selection_items_to_page_bounds``); a
+        shape too big to fit is left overflowing rather than deformed.
+
+        *points* are in item coordinates, which for the stroke being drawn are
+        the scene's: the item is added at the origin and never moved until the
+        pen comes up.
+        """
+        correction = getattr(self.scene, "page_bounds_correction", None)
+        if not callable(correction) or not points:
+            return QPointF()
+        xs = [p.x for p in points]
+        ys = [p.y for p in points]
+        return correction(
+            QRectF(
+                QPointF(min(xs) - pad, min(ys) - pad),
+                QPointF(max(xs) + pad, max(ys) + pad),
+            )
+        )
+
     def _update_hold_shape_adjustment(self, pos: QPointF) -> bool:
         if (
             self._current_stroke is None
@@ -1154,20 +1192,13 @@ class PenTool(CanvasTool):
             self._hold_reference_vector,
             to_vector,
         )
-        clamp_point = getattr(self.scene, "clamp_point_to_page_bounds", None)
-        if callable(clamp_point):
-            clamped_points: list[Point] = []
+        shift = self._page_bounds_shift(
+            transformed, max(self._current_stroke.base_width, 0.4) / 2.0 + 2.0
+        )
+        if abs(shift.x()) > 1e-6 or abs(shift.y()) > 1e-6:
             for point in transformed:
-                clamped = clamp_point(QPointF(point.x, point.y))
-                clamped_points.append(
-                    Point(
-                        clamped.x(),
-                        clamped.y(),
-                        point.pressure,
-                        point.timestamp,
-                    )
-                )
-            transformed = clamped_points
+                point.x += shift.x()
+                point.y += shift.y()
         self._current_stroke.points = transformed
         # Banked so a later selection-rotate carries on from the angle the
         # shape was left at instead of calling it zero.
@@ -1246,11 +1277,16 @@ class PenTool(CanvasTool):
         self._is_near_original = True
         self._hold_timer.stop()
         # Leaving freehand preview for shape adjustment: restore the tight
-        # bounds + device cache so adjustment moves repaint only the shape, not
-        # the frozen page-sized preview bounds.
+        # bounds so adjustment moves repaint only the shape, not the frozen
+        # page-sized preview bounds.  The device cache stays off, though —
+        # what follows is a drag that rebuilds the shape's geometry every
+        # frame, so the cache would re-render the whole item into a fresh
+        # pixmap each time, and that pixmap grows with the shape until the
+        # driver hands back a surface it has to tear into fragments.
         self._preview_timer.stop()
         self._preview_dirty = False
         self._current_item.end_preview()
+        self._current_item.begin_transform_preview()
         self._current_item.update_path()
         return True
 
@@ -1281,6 +1317,14 @@ class PenTool(CanvasTool):
     def _reset_input_state(self) -> None:
         self._preview_timer.stop()
         self._preview_dirty = False
+        if self._current_item is not None:
+            try:
+                # Last stop for a hold-adjust drag, whether it ended on a
+                # release or was abandoned.  Runs once the geometry is final so
+                # the size guard weighs the rect the item will actually keep.
+                self._current_item.end_transform_preview()
+            except RuntimeError:
+                pass  # the scene took the item with it
         self._current_stroke = None
         self._current_item = None
         self._shape_recognition_active = False
@@ -2218,13 +2262,13 @@ class EraserTool(CanvasTool):
         # have already shortened — undo would put the ink back in the wrong z-order.
         self._slots: dict[int, int] = {}
 
-    def get_cursor(self) -> QCursor | Qt.CursorShape | None:
+    def _cursor_key(self, dpr: float) -> tuple | None:
+        return (type(self).__name__, round(float(self.radius), 2), dpr)
+
+    def _build_cursor(self, dpr: float) -> QCursor:
         from PyQt6.QtGui import QPixmap, QCursor
-        from PyQt6.QtWidgets import QApplication
 
         size = max(4, int(self.radius * 2))
-        app = QApplication.instance()
-        dpr = float(app.devicePixelRatio()) if app is not None else 1.0
 
         pm = QPixmap(int(size * dpr), int(size * dpr))
         pm.setDevicePixelRatio(dpr)
@@ -2813,6 +2857,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._snap_timer = QTimer()
         self._snap_timer.setInterval(self._SNAP_TICK_MS)
         self._snap_timer.timeout.connect(self._on_snap_tick)
+        # Scale factors the preview last drew, so the release bakes that same
+        # transform (a rotate leaves these at 1.0).
+        self._current_scale: tuple[float, float] = (1.0, 1.0)
+        # Strokes riding the drag on their own transform (see _apply_transform).
+        self._native_preview: set[StrokeItem] = set()
 
     def boundingRect(self) -> QRectF:
         if self._bounds.isNull():
@@ -3232,12 +3281,39 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._overlay_start_pos = self.pos()
         self._overlay_start_rotation = self.rotation()
 
+        # A drag that never saw its release (overlay torn down mid-gesture) left
+        # its targets uncached; nothing else clears that, so do it here.
+        for item, _data in self._start_data:
+            if isinstance(item, StrokeItem):
+                item.end_transform_preview()
+
         self._before = self._capture_geometry()
         want_points = self._mode != "move"
         self._start_data = [
             (item, self._snapshot_points(item, points=want_points))
             for item in self._targets
         ]
+        self._current_scale = (1.0, 1.0)
+        self._native_preview = set()
+        if want_points:
+            targets = set(self._targets)
+            for item in self._targets:
+                if not isinstance(item, StrokeItem):
+                    continue
+                # Rotate and scale both change every stroke's transform or
+                # geometry per frame, which the device cache cannot absorb.
+                item.begin_transform_preview()
+                # Only a rotation can ride the item's transform.  A scale would
+                # take the ink's *width* with it and then pop back on release,
+                # since base_width is deliberately left alone when a stroke is
+                # resized — so scaling still rebuilds the path per frame.
+                # Ink attached to a selected image is excluded either way: it
+                # follows that item's own size, not a transform.
+                parent = item.parentItem()
+                if self._mode == "rotate" and (
+                    parent is None or parent not in targets
+                ):
+                    self._native_preview.add(item)
         self._start_scene_pos = scene_pos
         self._group_base_angle = self._starting_angle()
         self._clear_snap_state()
@@ -3356,41 +3432,15 @@ class SelectionOverlayItem(QGraphicsPathItem):
             dy = scene_pos.y() - self._start_scene_pos.y()
 
             scene_obj = self.scene()
-            if scene_obj is not None:
-                page = getattr(scene_obj, "current_page", None)
-                if page is not None:
-                    # Capture actual visible group rect in scene
-                    scene_group_rect = self._start_overlay_scene_transform.mapRect(
-                        self._start_bounds
-                    )
-                    scene_group_rect.translate(dx, dy)
-
-                    cx_dx, cx_dy = 0.0, 0.0
-                    if page.layout.value in {"SEMI_INFINITE"}:
-                        cx_dx = -min(scene_group_rect.left(), 0.0)
-                        cx_dy = -min(scene_group_rect.top(), 0.0)
-                    elif page.layout.value in {"A4_INFINITE", "A5_INFINITE"}:
-                        template_size = getattr(page, "layout_template_size_px", None)
-                        if template_size is not None:
-                            max_x = float(template_size[0])
-                            if scene_group_rect.left() < 0.0:
-                                cx_dx = -scene_group_rect.left()
-                            elif scene_group_rect.right() > max_x:
-                                cx_dx = max_x - scene_group_rect.right()
-                    elif page.size_px is not None:
-                        bounds = QRectF(
-                            0.0, 0.0, float(page.size_px[0]), float(page.size_px[1])
-                        )
-                        if scene_group_rect.left() < bounds.left():
-                            cx_dx = bounds.left() - scene_group_rect.left()
-                        elif scene_group_rect.right() > bounds.right():
-                            cx_dx = bounds.right() - scene_group_rect.right()
-                        if scene_group_rect.top() < bounds.top():
-                            cx_dy = bounds.top() - scene_group_rect.top()
-                        elif scene_group_rect.bottom() > bounds.bottom():
-                            cx_dy = bounds.bottom() - scene_group_rect.bottom()
-                    dx += cx_dx
-                    dy += cx_dy
+            correction = getattr(scene_obj, "page_bounds_correction", None)
+            if callable(correction):
+                scene_group_rect = self._start_overlay_scene_transform.mapRect(
+                    self._start_bounds
+                )
+                scene_group_rect.translate(dx, dy)
+                nudge = correction(scene_group_rect)
+                dx += nudge.x()
+                dy += nudge.y()
 
             # A move is a rigid translation, so it is expressed purely as item
             # positions: no ink is rebuilt and no model is touched while the
@@ -3428,6 +3478,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return
 
         sx, sy = self._scale_factors(local_pos_at_start)
+        self._current_scale = (sx, sy)
         self._apply_transform(scale_x=sx, scale_y=sy)
 
     def _bake_move_offsets(self) -> None:
@@ -3461,20 +3512,21 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 item.stroke.rotation = round((start + delta) % 360.0, 6)
 
     def _bake_stroke_geometry(self) -> None:
-        """Flatten a stroke rotate preview into its points — one rebuild each.
+        """Flatten a stroke transform preview into its points — one rebuild each.
 
         During the drag each stroke rode on its own item transform; here that is
         reset to the identity baseline the rest of the app assumes and the turn
-        is folded into the points, so exactly one path rebuild happens per stroke
-        instead of one per frame.
+        (and any growth) is folded into the points, so exactly one path rebuild
+        happens per stroke instead of one per frame.
         """
-        total_t = self._build_total_transform()
+        total_t = self._build_total_transform(*self._current_scale)
         if total_t is None:
             return
         for item, data in self._start_data:
-            if not isinstance(item, StrokeItem) or "points_scene" not in data:
+            if item not in self._native_preview or "points_scene" not in data:
                 continue
             item.setRotation(0.0)
+            item.setTransform(QTransform())
             item.setPos(data["pos"])
             item.replace_points([total_t.map(p) for p in data["points_scene"]])
 
@@ -3483,13 +3535,21 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._interacting = False
         if was == "move":
             self._bake_move_offsets()
-        elif was == "rotate":
+        elif was is not None and was != "delete":
             self._bake_stroke_geometry()
-            self._bake_rotation()
+            if was == "rotate":
+                self._bake_rotation()
         self._clamp_targets_to_scene_bounds()  # also syncs text/media to model
+        # After the geometry is final, so the size guard sees the rect it will
+        # actually have to cache.
+        for item, _data in self._start_data:
+            if isinstance(item, StrokeItem):
+                item.end_transform_preview()
         self._push_transform_command(was)
         self._mode = None
         self._start_data = []
+        self._native_preview = set()
+        self._current_scale = (1.0, 1.0)
         self._clear_snap_state()
         self._rebuild_geometry()
 
@@ -3630,29 +3690,35 @@ class SelectionOverlayItem(QGraphicsPathItem):
         it.translate(-self._local_pivot.x(), -self._local_pivot.y())
         return s2o_start * it * o2s_start
 
+    @staticmethod
     def _apply_native_transform(
-        self, item: Any, data: dict[str, Any], total_t: QTransform, parent: Any
+        item: Any, data: dict[str, Any], total_t: QTransform, parent: Any
     ) -> None:
-        """Move+rotate an item via its own transform, no geometry rebuild.
+        """Ride the drag on the item's own transform, with no geometry rebuild.
 
-        M maps item-local -> Scene_At_Start; M * total_t -> Scene_At_Current.
+        ``M`` maps item-local -> Scene_At_Start, so ``M * total_t`` maps
+        item-local -> Scene_At_Current; dividing the parent back out leaves the
+        item->parent transform Qt wants.  Qt builds that as ``transform()``
+        followed by the position, so the linear part and the translation are set
+        separately — and ``setRotation`` is zeroed because it would compose on
+        top of the matrix rather than being described by it.
         """
-        M_prime = data["scene_transform"] * total_t
-        new_scene_pos = M_prime.map(QPointF(0, 0))
-        new_scene_rot = math.degrees(math.atan2(M_prime.m12(), M_prime.m11()))
+        local = data["scene_transform"] * total_t
         if parent is not None:
-            item.setPos(parent.mapFromScene(new_scene_pos))
-            item.setRotation(new_scene_rot - self._extract_scene_rotation(parent))
-        else:
-            item.setPos(new_scene_pos)
-            item.setRotation(new_scene_rot)
+            p_inv, ok = parent.sceneTransform().inverted()
+            if not ok:
+                return
+            local = local * p_inv
+        item.setRotation(0.0)
+        item.setTransform(
+            QTransform(local.m11(), local.m12(), local.m21(), local.m22(), 0.0, 0.0)
+        )
+        item.setPos(QPointF(local.dx(), local.dy()))
 
     def _apply_transform(self, scale_x: float = 1.0, scale_y: float = 1.0) -> None:
         total_t = self._build_total_transform(scale_x, scale_y)
         if total_t is None:
             return
-
-        rotate_only = self._mode == "rotate"
 
         selected_set = set(self._targets)
         for item, data in self._start_data:
@@ -3664,15 +3730,15 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 if scale_x == 1.0 and scale_y == 1.0:
                     continue
 
-            if isinstance(item, StrokeItem) and rotate_only:
-                # A rotation is rigid, so preview it with the item's own
-                # transform (paint-time, no path rebuild) exactly as text/media
-                # do below; the ink is baked back into points once on release
-                # (_bake_stroke_geometry) — the move optimisation, for rotate.
-                self._apply_native_transform(item, data, total_t, parent)
-            elif isinstance(item, StrokeItem):
-                new_points = [total_t.map(p) for p in data["points_scene"]]
-                item.replace_points(new_points)
+            if isinstance(item, StrokeItem):
+                if item in self._native_preview:
+                    # Rotate and scale are both affine, so preview them with the
+                    # item's own transform (paint-time, no path rebuild) exactly
+                    # as text/media do below; the ink is folded back into points
+                    # once on release, in _bake_stroke_geometry.
+                    self._apply_native_transform(item, data, total_t, parent)
+                else:
+                    item.replace_points([total_t.map(p) for p in data["points_scene"]])
             elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):
                 # M maps Item_Local -> Scene_At_Start
                 # M_prime = M * total_t maps Item_Local -> Scene_At_Current

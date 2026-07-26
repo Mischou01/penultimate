@@ -151,6 +151,8 @@ class SettingsPopup(QFrame):
     pressure_smoothing_changed = pyqtSignal(float)
     ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
     graph_plotter_requested = pyqtSignal()
+    graph_view_requested = pyqtSignal()
+    presentation_panel_requested = pyqtSignal()
     shortcuts_requested = pyqtSignal()
     tour_requested = pyqtSignal(str)  # chapter uid
     math_suggestions_toggled = pyqtSignal(bool)
@@ -600,6 +602,19 @@ class SettingsPopup(QFrame):
         plotter_btn.setToolTip("Open math function plotter (Ctrl+P)")
         plotter_btn.clicked.connect(self.graph_plotter_requested.emit)
         row.addWidget(plotter_btn)
+
+        graph_view_btn = self._chip("Graph View")
+        graph_view_btn.setToolTip("See pages and their links as a graph (Ctrl+G)")
+        graph_view_btn.clicked.connect(self.graph_view_requested.emit)
+        row.addWidget(graph_view_btn)
+
+        presentation_btn = self._chip("Presentation")
+        presentation_btn.setToolTip(
+            "Save views of this page as frames, then press F5 to present "
+            "(Ctrl+Shift+P)"
+        )
+        presentation_btn.clicked.connect(self.presentation_panel_requested.emit)
+        row.addWidget(presentation_btn)
 
         row.addStretch()
         root.addLayout(row)

@@ -252,6 +252,7 @@ class CanvasView(QGraphicsView):
         self._touch_prev_pinch_distance: float | None = None
         self._touch_pinch_active = False
         self._touch_block_single_finger_pan = False
+        self._touch_ruler_drag = False
         self._gesture_last_scale_factor: float | None = None
         self._tablet_stroke_active = False
         self._last_tablet_activity_ts = 0.0
@@ -317,13 +318,91 @@ class CanvasView(QGraphicsView):
             return pixels
         return pixels / scale
 
-    def _should_start_ruler_center_drag(self, scene_pos: QPointF) -> bool:
-        tolerance = self._scene_distance_for_pixels(16.0)
+    # Grab radius for the ruler handles, per input device. A fingertip covers
+    # far more screen than a mouse hotspot and lands with less precision, and
+    # the stylus sits between the two.
+    _RULER_GRAB_PX_MOUSE = 16.0
+    _RULER_GRAB_PX_PEN = 22.0
+    _RULER_GRAB_PX_TOUCH = 30.0
+
+    def _should_start_ruler_center_drag(
+        self, scene_pos: QPointF, grab_px: float = _RULER_GRAB_PX_MOUSE
+    ) -> bool:
+        tolerance = self._scene_distance_for_pixels(grab_px)
         return self._scene.is_near_ruler_center(scene_pos, tolerance)
 
-    def _should_start_ruler_rotation_drag(self, scene_pos: QPointF) -> bool:
-        tolerance = self._scene_distance_for_pixels(16.0)
+    def _should_start_ruler_rotation_drag(
+        self, scene_pos: QPointF, grab_px: float = _RULER_GRAB_PX_MOUSE
+    ) -> bool:
+        tolerance = self._scene_distance_for_pixels(grab_px)
         return self._scene.is_near_ruler_rotation_handle(scene_pos, tolerance)
+
+    def _ruler_drag_active(self) -> bool:
+        return self._dragging_ruler_center or self._dragging_ruler_rotation
+
+    def _begin_ruler_drag(
+        self, scene_pos: QPointF, grab_px: float = _RULER_GRAB_PX_MOUSE
+    ) -> bool:
+        """Grab a ruler handle at ``scene_pos``. True if a drag started.
+
+        Shared by mouse, stylus and touch: the handles are the ruler's only
+        affordance, so every device that can reach the canvas has to be able
+        to take hold of them.
+        """
+        if self._should_start_ruler_center_drag(scene_pos, grab_px):
+            center = self._scene.ruler_center_point()
+            if center is not None:
+                self._dragging_ruler_center = True
+                self._ruler_drag_offset = scene_pos - center
+                self._scene.set_ruler_handle_state(hovered=True, active=True)
+                return True
+        elif self._should_start_ruler_rotation_drag(scene_pos, grab_px):
+            center = self._scene.ruler_center_point()
+            page = self._scene.current_page
+            if center is not None and page is not None:
+                self._dragging_ruler_rotation = True
+                self._ruler_rotation_start_angle = page.ruler_angle_deg
+                self._ruler_rotation_start_mouse_angle = math.degrees(
+                    math.atan2(scene_pos.y() - center.y(), scene_pos.x() - center.x())
+                )
+                self._scene.set_ruler_rotation_handle_state(hovered=True, active=True)
+                return True
+        return False
+
+    def _update_ruler_drag(
+        self, scene_pos: QPointF, modifiers: Qt.KeyboardModifier
+    ) -> bool:
+        if self._dragging_ruler_center:
+            self._scene.set_ruler_center(scene_pos - self._ruler_drag_offset)
+            return True
+
+        if self._dragging_ruler_rotation:
+            center = self._scene.ruler_center_point()
+            if center is not None:
+                current_angle = math.degrees(
+                    math.atan2(scene_pos.y() - center.y(), scene_pos.x() - center.x())
+                )
+                new_angle = (
+                    self._ruler_rotation_start_angle
+                    + current_angle
+                    - self._ruler_rotation_start_mouse_angle
+                ) % 360.0
+                if modifiers & Qt.KeyboardModifier.ShiftModifier:
+                    new_angle = round(new_angle / 15.0) * 15.0
+                self._scene.set_ruler_angle(new_angle)
+            return True
+
+        return False
+
+    def _end_ruler_drag(self, scene_pos: QPointF | None = None) -> bool:
+        if not self._ruler_drag_active():
+            return False
+        self._dragging_ruler_center = False
+        self._dragging_ruler_rotation = False
+        self._scene.set_ruler_handle_state(active=False)
+        self._scene.set_ruler_rotation_handle_state(active=False)
+        self._update_ruler_handle_hover(scene_pos)
+        return True
 
     def _update_ruler_handle_hover(self, scene_pos: QPointF | None) -> None:
         if (
@@ -359,7 +438,7 @@ class CanvasView(QGraphicsView):
             self._scene.set_ruler_rotation_handle_state(hovered=hovering_rotation)
 
         if hovering_center or hovering_rotation:
-            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            self._set_viewport_cursor(Qt.CursorShape.OpenHandCursor)
         elif not self._is_panning and not self._space_held:
             self._apply_tool_cursor()
 
@@ -392,10 +471,14 @@ class CanvasView(QGraphicsView):
             # Wayland backend does not re-send that to the stylus cursor surface,
             # so the pen cursor sticks on whatever was first set (it never updates
             # after a toolbar tool switch). A restore+set pops and re-pushes,
-            # forcing the compositor to adopt the new cursor; on xcb this is
-            # equivalent to changeOverrideCursor.
-            QApplication.restoreOverrideCursor()
-            QApplication.setOverrideCursor(qcursor)
+            # forcing the compositor to adopt the new cursor. Everywhere else
+            # prefer changeOverrideCursor: the pop leaves the stack empty for an
+            # instant, and the OS cursor underneath flashes through that gap.
+            if self._pen_ring_enabled:
+                QApplication.restoreOverrideCursor()
+                QApplication.setOverrideCursor(qcursor)
+            else:
+                QApplication.changeOverrideCursor(qcursor)
         else:
             QApplication.setOverrideCursor(qcursor)
             self._override_active = True
@@ -410,6 +493,24 @@ class CanvasView(QGraphicsView):
         self._override_active = False
         self._last_override_cursor = None
 
+    def _set_viewport_cursor(self, cursor: QCursor | Qt.CursorShape | None) -> None:
+        """setCursor the viewport, but only when the cursor actually changed.
+
+        Hover handlers run once per input event, so re-setting the same cursor
+        means a window-system round trip 200× a second under the stylus. The
+        check reads the widget's real state rather than a remembered value:
+        QGraphicsView sets this cursor itself for items that declare one, and
+        a stale cache would make us skip putting the tool cursor back.
+        None = unset.
+        """
+        vp = self.viewport()
+        if cursor is None:
+            vp.unsetCursor()
+            return
+        if vp.testAttribute(Qt.WidgetAttribute.WA_SetCursor) and vp.cursor() == cursor:
+            return
+        vp.setCursor(cursor)
+
     def _pointer_left_canvas(self) -> None:
         """The pointer is over another widget: hand the cursor back to it."""
         if not (self._pointer_over_canvas or self._override_active):
@@ -421,7 +522,7 @@ class CanvasView(QGraphicsView):
     def _apply_tool_cursor(self, view_pos: QPoint | None = None) -> None:
         if self._is_panning or self._space_held:
             self._clear_override_cursor()
-            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            self._set_viewport_cursor(Qt.CursorShape.OpenHandCursor)
             return
 
         if view_pos is None:
@@ -436,7 +537,7 @@ class CanvasView(QGraphicsView):
                 f"(under_mouse={self.viewport().underMouse()})"
             )
             self._clear_override_cursor()
-            self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+            self._set_viewport_cursor(Qt.CursorShape.ArrowCursor)
             return
 
         cursor = self._tool.get_cursor()
@@ -446,7 +547,7 @@ class CanvasView(QGraphicsView):
             f"under_mouse={self.viewport().underMouse()}"
         )
         if cursor is not None:
-            self.viewport().setCursor(cursor)
+            self._set_viewport_cursor(cursor)
             # TextTool: don't use the app-wide override cursor so that
             # QGraphicsItem cursors (e.g. the table dropdown button) can show
             # through. The override is only needed for drawing tools where the
@@ -456,7 +557,7 @@ class CanvasView(QGraphicsView):
             else:
                 self._clear_override_cursor()
         else:
-            self.viewport().unsetCursor()
+            self._set_viewport_cursor(None)
             self._clear_override_cursor()
 
     # ── Painted pen cursor (Wayland: compositor won't let us set/hide it) ────
@@ -631,6 +732,9 @@ class CanvasView(QGraphicsView):
         self._touch_pinch_active = False
         self._touch_block_single_finger_pan = False
         self._gesture_last_scale_factor = None
+        if self._touch_ruler_drag:
+            self._touch_ruler_drag = False
+            self._end_ruler_drag()
 
     def _tablet_recently_active(self) -> bool:
         if self._tablet_stroke_active:
@@ -664,6 +768,13 @@ class CanvasView(QGraphicsView):
 
         if event_type == QEvent.Type.TouchBegin:
             self._touch_active = True
+            # A finger that lands on a ruler handle drags the ruler; without
+            # this the pen tools' single-finger pan swallows the gesture and
+            # the handles are reachable by mouse only.
+            if len(points) == 1 and self._begin_ruler_drag(
+                self._scene_pos(points[0].position()), self._RULER_GRAB_PX_TOUCH
+            ):
+                self._touch_ruler_drag = True
 
         if not points:
             self._reset_touch_state()
@@ -675,6 +786,21 @@ class CanvasView(QGraphicsView):
             self._touch_last_point_count = point_count
             self._touch_last_center_view_pos = None
             self._touch_prev_pinch_distance = None
+            # A second finger turns the gesture into a pan/pinch: let go of the
+            # ruler rather than dragging it from an averaged centre.
+            if point_count != 1 and self._touch_ruler_drag:
+                self._touch_ruler_drag = False
+                self._end_ruler_drag()
+            event.accept()
+            return True
+
+        if self._touch_ruler_drag and point_count == 1:
+            self._update_ruler_drag(
+                self._scene_pos(points[0].position()), Qt.KeyboardModifier.NoModifier
+            )
+            self._touch_last_center_view_pos = points[0].position()
+            if event_type in {QEvent.Type.TouchEnd, QEvent.Type.TouchCancel}:
+                self._reset_touch_state()
             event.accept()
             return True
 
@@ -972,10 +1098,24 @@ class CanvasView(QGraphicsView):
             self._apply_tool_cursor(view_pos)
             self._set_pen_ring(a0.position(), False)  # hidden while drawing
             self._mark_tablet_activity(stroke_active=True)
-            self._is_drawing = True
-            self._tool.on_press(pos, pressure, a0.modifiers())
+            # The ruler handles come first: a pen tap on one moves the ruler
+            # rather than inking, exactly as a click does.
+            if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
+                self._is_drawing = True
+                self._tool.on_press(pos, pressure, a0.modifiers())
             a0.accept()
         elif etype == QEvent.Type.TabletMove:
+            if self._ruler_drag_active():
+                if self._phantom_left_hold and pressure <= 0.0:
+                    # Barrel-button pens report the lift as a pressure edge and
+                    # never send the release that would otherwise end the drag.
+                    self._end_ruler_drag(pos)
+                    self._mark_tablet_activity(stroke_active=False)
+                else:
+                    self._mark_tablet_activity(stroke_active=True)
+                    self._update_ruler_drag(pos, a0.modifiers())
+                a0.accept()
+                return
             # While the barrel button holds left at the X level, tip contact
             # sends no press/release events — only a pressure edge.
             if self._phantom_left_hold and self._is_drawing != (pressure > 0.0):
@@ -983,8 +1123,9 @@ class CanvasView(QGraphicsView):
                     self._end_zoom_preview()
                     self._set_pen_ring(a0.position(), False)
                     self._mark_tablet_activity(stroke_active=True)
-                    self._is_drawing = True
-                    self._tool.on_press(pos, pressure, a0.modifiers())
+                    if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
+                        self._is_drawing = True
+                        self._tool.on_press(pos, pressure, a0.modifiers())
                 else:
                     self._tool.on_release(pos, pressure, a0.modifiers())
                     self._is_drawing = False
@@ -1004,6 +1145,7 @@ class CanvasView(QGraphicsView):
             if self._is_drawing:
                 self._tool.on_release(pos, pressure, a0.modifiers())
                 self._is_drawing = False
+            self._end_ruler_drag(pos)
             self._mark_tablet_activity(stroke_active=False)
             self._apply_tool_cursor(view_pos)
             self._set_pen_ring(a0.position(), self._pen_ring_visible_at(pos))
@@ -1037,7 +1179,7 @@ class CanvasView(QGraphicsView):
             self._pan_residual = QPointF()
             self._smooth_scroller.cancel()
             self._set_pen_ring(None, False)
-            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._set_viewport_cursor(Qt.CursorShape.ClosedHandCursor)
             self._scene.set_ruler_handle_state(hovered=False, active=False)
             self._scene.set_ruler_rotation_handle_state(hovered=False, active=False)
             self._hovering_ruler_handle = False
@@ -1087,34 +1229,18 @@ class CanvasView(QGraphicsView):
                 event.accept()
                 return
 
-            if self._should_start_ruler_center_drag(pos):
-                center = self._scene.ruler_center_point()
-                if center is not None:
-                    self._dragging_ruler_center = True
-                    self._ruler_drag_offset = pos - center
-                    self._scene.set_ruler_handle_state(hovered=True, active=True)
-                    self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
-                    event.accept()
-                    return
-            elif self._should_start_ruler_rotation_drag(pos):
-                center = self._scene.ruler_center_point()
-                page = self._scene.current_page
-                if center is not None and page is not None:
-                    import math
-
-                    self._dragging_ruler_rotation = True
-                    self._ruler_rotation_start_angle = page.ruler_angle_deg
-                    dy = pos.y() - center.y()
-                    dx = pos.x() - center.x()
-                    self._ruler_rotation_start_mouse_angle = math.degrees(
-                        math.atan2(dy, dx)
-                    )
-                    self._scene.set_ruler_rotation_handle_state(
-                        hovered=True, active=True
-                    )
-                    self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
-                    event.accept()
-                    return
+            # Touch only reaches this handler as a synthesized press (the
+            # touch handler itself claims fingers for pen tools), and it
+            # deserves the same fat target it gets there.
+            grab_px = (
+                self._RULER_GRAB_PX_TOUCH
+                if self._is_mouse_synthesized(event)
+                else self._RULER_GRAB_PX_MOUSE
+            )
+            if self._begin_ruler_drag(pos, grab_px):
+                self._set_viewport_cursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
             item = self._scene.itemAt(pos, self.transform())
             if isinstance(item, TextBoxItem) and isinstance(
                 self._tool, TextTool | SelectTool
@@ -1232,29 +1358,9 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
-        if self._dragging_ruler_center:
+        if self._ruler_drag_active():
             pos = self.mapToScene(event.position().toPoint())
-            self._scene.set_ruler_center(pos - self._ruler_drag_offset)
-            event.accept()
-            return
-
-        if self._dragging_ruler_rotation:
-            pos = self.mapToScene(event.position().toPoint())
-            center = self._scene.ruler_center_point()
-            if center is not None:
-                dy = pos.y() - center.y()
-                dx = pos.x() - center.x()
-                current_mouse_angle = math.degrees(math.atan2(dy, dx))
-                angle_diff = (
-                    current_mouse_angle - self._ruler_rotation_start_mouse_angle
-                )
-                new_angle = (self._ruler_rotation_start_angle + angle_diff) % 360.0
-
-                # Snap to 15 degree increments if shift is held
-                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                    new_angle = round(new_angle / 15.0) * 15.0
-
-                self._scene.set_ruler_angle(new_angle)
+            self._update_ruler_drag(pos, event.modifiers())
             event.accept()
             return
 
@@ -1292,20 +1398,8 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
-        if self._dragging_ruler_center and event.button() == Qt.MouseButton.LeftButton:
-            self._dragging_ruler_center = False
-            self._scene.set_ruler_handle_state(active=False)
-            self._update_ruler_handle_hover(self.mapToScene(event.position().toPoint()))
-            event.accept()
-            return
-
-        if (
-            self._dragging_ruler_rotation
-            and event.button() == Qt.MouseButton.LeftButton
-        ):
-            self._dragging_ruler_rotation = False
-            self._scene.set_ruler_rotation_handle_state(active=False)
-            self._update_ruler_handle_hover(self.mapToScene(event.position().toPoint()))
+        if self._ruler_drag_active() and event.button() == Qt.MouseButton.LeftButton:
+            self._end_ruler_drag(self.mapToScene(event.position().toPoint()))
             event.accept()
             return
 
@@ -1455,6 +1549,7 @@ class CanvasView(QGraphicsView):
         if evt_type in interruption_types:
             self._clear_tablet_activity_state()
             self._reset_touch_state()
+            self._end_ruler_drag()
             self._pointer_left_canvas()
 
         touch_types = {
@@ -1603,7 +1698,7 @@ class CanvasView(QGraphicsView):
             return
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_held = True
-            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            self._set_viewport_cursor(Qt.CursorShape.OpenHandCursor)
             self._scene.set_ruler_handle_state(hovered=False, active=False)
             self._scene.set_ruler_rotation_handle_state(hovered=False, active=False)
             self._hovering_ruler_handle = False

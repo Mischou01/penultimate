@@ -55,7 +55,7 @@ from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
 from .preferences import get_pref
 from .spell_checker import resolve_language
-from .stroke_item import StrokeItem
+from .stroke_item import StrokeItem, view_device_scale
 from .text_box_item import TextBoxItem
 from .undo import (
     MEDIA,
@@ -214,7 +214,7 @@ class CanvasScene(QGraphicsScene):
     def _simplify_stroke_batch(self) -> None:
         deadline = time.perf_counter() + self._SIMPLIFY_BUDGET_S
         views = self.views()
-        view_scale = abs(views[0].transform().m11()) if views else 1.0
+        view_scale = view_device_scale(views[0]) if views else 1.0
         for item in self.items():
             if not isinstance(item, StrokeItem):
                 continue
@@ -3005,58 +3005,86 @@ class CanvasScene(QGraphicsScene):
             return None
         return projected
 
-    def clamp_stroke_item_to_page_bounds(self, item: StrokeItem) -> bool:
+    @staticmethod
+    def _axis_correction(low: float, high: float, min_v: float, max_v: float) -> float:
+        """Shift that shoves the span [low, high] inside [min_v, max_v].
+
+        A span longer than the range cannot be contained, and picking an edge to
+        align it to would yank it sideways out from under the pointer, so it is
+        left alone: overflowing is better than jumping.
+        """
+        if high - low > max_v - min_v:
+            return 0.0
+        if low < min_v:
+            return min_v - low
+        if high > max_v:
+            return max_v - high
+        return 0.0
+
+    def page_bounds_correction(self, rect: QRectF) -> QPointF:
+        """The rigid shift that brings *rect* (scene coords) back onto the page."""
         page = self.current_page
         if page is None:
-            return False
-        changed = False
-
-        bounds = self.page_bounds_rect()
+            return QPointF()
+        inf = float("inf")
         if page.layout == PageLayout.SEMI_INFINITE:
-            for point in item.stroke.points:
-                nx = max(0.0, point.x)
-                ny = max(0.0, point.y)
-                if abs(nx - point.x) > 1e-6 or abs(ny - point.y) > 1e-6:
-                    point.x = nx
-                    point.y = ny
-                    changed = True
+            min_x = min_y = 0.0
+            max_x = max_y = inf
         elif page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
             template_size = page.layout_template_size_px
             if template_size is None:
-                return False
-            max_x = float(template_size[0])
-            for point in item.stroke.points:
-                nx = max(0.0, min(point.x, max_x))
-                if abs(nx - point.x) > 1e-6:
-                    point.x = nx
-                    changed = True
-        elif bounds is not None:
-            for point in item.stroke.points:
-                nx = max(bounds.left(), min(point.x, bounds.right()))
-                ny = max(bounds.top(), min(point.y, bounds.bottom()))
-                if abs(nx - point.x) > 1e-6 or abs(ny - point.y) > 1e-6:
-                    point.x = nx
-                    point.y = ny
-                    changed = True
-
-        if changed:
-            item.update_path()
-        return changed
+                return QPointF()
+            min_x, max_x = 0.0, float(template_size[0])
+            min_y, max_y = -inf, inf  # the page grows downward without limit
+        else:
+            bounds = self.page_bounds_rect()
+            if bounds is None:
+                return QPointF()
+            min_x, max_x = bounds.left(), bounds.right()
+            min_y, max_y = bounds.top(), bounds.bottom()
+        return QPointF(
+            self._axis_correction(rect.left(), rect.right(), min_x, max_x),
+            self._axis_correction(rect.top(), rect.bottom(), min_y, max_y),
+        )
 
     def clamp_selection_items_to_page_bounds(
         self, items: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
     ) -> bool:
-        changed = False
+        """Nudge a whole selection back onto the page without deforming it.
+
+        Clamping the *points* of a stroke individually — which this used to do —
+        folds every outlying point onto the page edge: a grown shape silently
+        stops growing at the margin, and a rotated one comes back kinked, with
+        neighbouring points piled up close enough that the spline through them
+        overshoots into visible zigzag.  Ink can only move rigidly, so the
+        correction is computed once for the selection and applied as one shift.
+        """
+        if not items:
+            return False
+        rect = items[0].sceneBoundingRect()
+        for item in items[1:]:
+            rect = rect.united(item.sceneBoundingRect())
+        shift = self.page_bounds_correction(rect)
+        moved = abs(shift.x()) > 1e-6 or abs(shift.y()) > 1e-6
+
+        selected = set(items)
         for item in items:
-            if isinstance(item, StrokeItem):
-                changed = self.clamp_stroke_item_to_page_bounds(item) or changed
-            elif isinstance(item, TextBoxItem):
-                changed = self.clamp_text_item_to_page_bounds(item) or changed
+            parent = item.parentItem()
+            # A selected parent already carries its children along.
+            if moved and (parent is None or parent not in selected):
+                # Ink attached to a PDF/image lives in that item's coordinates,
+                # so a scene-space shift has to be expressed in its parent's.
+                local = shift
+                if parent is not None:
+                    origin = parent.mapFromScene(QPointF())
+                    local = parent.mapFromScene(shift) - origin
+                if isinstance(item, StrokeItem):
+                    item.translate_by(local.x(), local.y())
+                else:
+                    item.setPos(item.pos() + local)
+            if not isinstance(item, StrokeItem):
                 item.sync_to_model()
-            elif isinstance(item, MediaGraphicsItem):
-                changed = self.clamp_media_item_to_page_bounds(item) or changed
-                item.sync_to_model()
-        return changed
+        return moved
 
     @staticmethod
     def _draw_ruler_flat(painter: QPainter, edge: QLineF) -> None:

@@ -5,68 +5,37 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.6.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.7.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
 ## Highlights
 
-- **Smooth freehand inking** — pen, highlighter, and eraser with
-  adaptive curve smoothing and shape recognition. The pen and the highlighter
-  each keep their own colour and width, and the pen its own dash style.
-- **Native interactive equations** — a built-in MathQuill/OneNote-style editor.
-  Type `\` anywhere in a text box to start an equation, then build it with
-  `\command` autocomplete and a suggestion popup
-  (fractions, roots, sub/superscripts, sums/integrals/products, matrices,
-  accents/vectors, Greek, blackboard-bold sets, and more). Select part of a
-  formula with `Shift`+arrows or by dragging across it, and cut/copy/paste it
-  like text — within the formula, into another one, or out to any other app as
-  latex. Equations are vector drawn, so they stay crisp at any zoom and re-open
-  for editing on double-click.
-- **Graph plotter** — plot functions, polar and parametric curves, and (experimental) 3D
-  surfaces from the settings panel, then drop the result onto the page.
-- **Markdown-style autoformatting** in text boxes, plus `[[wiki-links]]` between
-  pages, `#tags`, and clickable web links that open in your browser.
-- **Connections row** — a row of tag and link chips under every page title, with
-  a `+` that searches every page, section and tag in the notebook. Chips are
-  clickable, links are stored by id so renaming a page never breaks them, and
-  everything shows up in the graph view.
-- **Notebook graph** — `Ctrl+G` maps sections, pages, tags and `[[links]]` as a
-  force-directed graph. Hover to isolate a neighbourhood, double-click to open
-  the page.
-- **Full-text search** — `Ctrl+F` searches every page in the notebook and jumps
-  straight to a hit, flashing the match in place.
-- **Daily notes** — an optional planning page (Priorities / Schedule / To-do /
-  Notes) that can open on launch (`Ctrl+D`), stored in a hidden section so it
-  never clutters the sidebar.
-- **Notebook hierarchy** — sections containing pages, with inline rename and
-  drag-and-drop reordering / moving across sections.
-- **Rich text boxes** — per-character bold / italic / underline, colour, and
-  size; spell-checking.
-- **Images & PDFs** — drop image files or multi-page PDFs onto a page; move,
-  scale, and rotate them; extract/copy selectable PDF text. Large multi-page
-  PDFs render lazily off the UI thread, so pages stay responsive.
-- **Backgrounds** — dot grid, lines, squares, music staves, blank, or a custom
-  image.
-- **Theme aware** — Light, Dark, or Auto (follows the system palette). Default
-  ink follows the theme so saved notes stay legible. Pick the accent colour from
-  six presets or any colour you like, and put the sidebar on either side.
-- **Fluid navigation** — Ctrl+wheel and pinch/trackpad zoom, space-drag / middle
-  -mouse pan, and globally eased smooth scrolling.
-- **Stylus side buttons** — hold a pen barrel button to switch to a temporary
-  eraser (or other mapped tool) and release to snap back to the previous one.
-- **Presentation mode** — draw frames on the page (`Ctrl+Shift+P`) and present
-  them in order (`F5`). The view flies between frames, everything outside the
-  current one dims, and a frame can either appear at once or *replay* — redrawn
-  at the speed it was originally written. Annotate mid-talk with a pen, eraser,
-  text or laser from an edge-summoned toolbar, press `m` for a minimap of the
-  whole deck, and budget minutes per frame to get a pacing bar that shows
-  whether you are running ahead or late. When the talk ends you choose whether
-  to keep what you drew.
-- **Full undo/redo history** — the stack survives switching pages and sections,
-  so a step taken on one page can still be undone after visiting another.
-  Rapid edits of the same kind collapse into one step.
-- **Rebindable keyboard shortcuts** and periodic autosave.
+- **Smooth freehand inking** — pen, highlighter and eraser with adaptive
+  smoothing, pressure, and hold-to-snap shape recognition.
+- **Native interactive equations** — type `\` in any text box for a
+  MathQuill-style editor with `\command` autocomplete: fractions, roots,
+  scripts, sums/integrals, matrices, accents, Greek. Select part of a formula
+  and copy it out as latex. Vector drawn, so crisp at any zoom.
+- **Graph plotter** — functions, polar and parametric curves, and
+  (experimental) 3D surfaces, dropped straight onto the page.
+- **Linked notes** — `[[wiki-links]]`, `#tags` and a connections row under every
+  page title, all mapped as a force-directed graph (`Ctrl+G`). Links are stored
+  by id, so renaming a page never breaks them.
+- **Full-text search** — `Ctrl+F` across the whole notebook, jumping straight to
+  the hit.
+- **Presentation mode** — save views of a page as frames (`Ctrl+Shift+P`) and
+  present them (`F5`): the view flies between them, a frame can *replay* itself
+  at the speed it was written, and you can annotate mid-talk with a laser, pen
+  or text. Minimap, presenter pacing bar, and a prompt to keep or drop your
+  annotations at the end.
+- **Rich text and media** — per-character formatting and spell-checking,
+  markdown-style autoformatting, plus images and multi-page PDFs you can move,
+  scale, rotate and copy text out of.
+- **Daily notes** — an optional planning page (`Ctrl+D`) in a hidden section.
+- **Made to sit still with** — light/dark/auto theming with a pickable accent,
+  five page backgrounds, fluid zoom and pan, stylus side-button tools, undo
+  history that survives page switches, rebindable shortcuts and autosave.
 
 ---
 
@@ -165,17 +134,14 @@ notebook conversion.
 | Switch tools | Toolbar (Pen / Highlighter / Eraser / Select / Text / Image / PDF) |
 | Start an equation | Select the **Text** tool, click to place a box, type `\` |
 | Accept a `\command` | `Tab` / `Enter` (navigate the popup with `↑` / `↓`, dismiss with `Esc`) |
-| Move between equation slots | `Tab` / `Shift+Tab`; arrow keys step in/out |
-| Select part of an equation | `Shift`+`←`/`→`, drag across it, or `Ctrl+A` (again to take the enclosing construct) |
-| Copy/cut/paste inside an equation | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` — copies also leave latex on the clipboard |
-| Open daily notes | `Ctrl+D` |
+| Move around an equation | `Tab` / `Shift+Tab` between slots; arrow keys step in and out |
+| Snap a shape | Draw it, then hold the pen still — drag to resize before lifting |
 | Search the notebook | `Ctrl+F`, then click a result to jump to it |
-| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
+| Notebook graph / daily notes | `Ctrl+G` / `Ctrl+D` |
 | Edit presentation frames | `Ctrl+Shift+P`, then drag on empty canvas to add one |
 | Present | `F5` from the start, `Shift+F5` from the selected frame |
 | While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
-| Zoom | `Ctrl` + scroll wheel, or pinch / trackpad gesture |
-| Pan | Middle-mouse drag, or hold `Space` and drag |
+| Zoom / pan | `Ctrl` + wheel or pinch; middle-mouse drag or hold `Space` |
 | Settings | Top-right hamburger (theme, autosave, equation popup, plotter, shortcuts) |
 
 Keyboard shortcuts are rebindable from **Settings → Shortcuts**.
@@ -223,19 +189,6 @@ src/
   model/             Notebook / Section / Page / Stroke / Frame data models
   io/                .note read/write and autosave helpers
 ```
-
----
-
-## Roadmap
-
-- **Ink & editing** — visible autosave / recovery feedback.
-- **Equations** — cases / piecewise constructs; insertion entry from the
-  toolbar.
-- **Presentation** — a presenter view for the notes each frame already stores;
-  exporting a deck to PDF.
-- **Productivity** — richer page metadata and templates; export / interop
-  improvements.
-- **Sync** — optional cloud backend and multi-device state (longer term).
 
 ---
 

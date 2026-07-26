@@ -163,10 +163,11 @@ CONTENT = TourChapter(
         TourStep(
             title="Present without leaving",
             body=(
-                "Save views of a page as frames using the presentation tool - " 
-                "which defaults to Ctrl+Shift+P -, then press F5 present."
-                "The laser pointer is in your hand from the first frame, "
-                "and when you stop it asks whether to keep what you wrote."
+                "Ctrl+Shift+P opens the frame panel, where you save views of "
+                "this page as frames; F5 then presents them (Shift+F5 starts "
+                "from the frame you're on). The laser pointer is in your hand "
+                "from the first frame, and when you stop it asks whether to "
+                "keep what you wrote."
             ),
             target="canvas",
             placement=CENTER,
@@ -293,8 +294,9 @@ SESSION_TIPS = (
         uid="presentation",
         title="Pages can be presentations",
         body=(
-            "F5 turns the current page into a deck: save frames for the views "
-            "you want, then fly between them with a laser pointer in hand."
+            "Any page can be a deck. Ctrl+Shift+P opens the frame panel — save "
+            "a frame per view you want — then F5 flies between them with a "
+            "laser pointer in hand."
         ),
         target="canvas",
         session=5,

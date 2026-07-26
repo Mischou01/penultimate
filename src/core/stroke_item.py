@@ -242,6 +242,17 @@ _SHAPE_KINDS = {
 _STATE_NOT_SELECTED = ~QStyle.StateFlag.State_Selected
 
 
+def view_device_scale(view: Any) -> float:
+    """Device pixels per scene unit in *view*: the zoom times the screen ratio.
+
+    What DeviceCoordinateCache allocates is a pixmap in real device pixels, so
+    a HiDPI screen doubles what any given zoom costs it.  Sizing that against
+    the zoom alone let an item sail past the guard below at half the span that
+    actually tears.
+    """
+    return (abs(view.transform().m11()) or 1.0) * view.devicePixelRatioF()
+
+
 class StrokeItem(QGraphicsItem):
     """Renders a model Stroke as a variable-width filled path.
 
@@ -289,6 +300,8 @@ class StrokeItem(QGraphicsItem):
         self._is_dot: bool = False
         # Live-drawing state (see begin_preview / update_path).
         self._preview_active: bool = False
+        # Selection rotate/scale drag (see begin_transform_preview).
+        self._transform_preview: bool = False
         self._fixed_bounds: QRectF | None = None
         self._prev_tail_rect: QRectF | None = None
         self._last_commit_rect: QRectF | None = None
@@ -612,6 +625,28 @@ class StrokeItem(QGraphicsItem):
         # let the size guard decide rather than blindly re-enabling the cache.
         self.refresh_cache_mode()
 
+    def begin_transform_preview(self) -> None:
+        """Enter a selection rotate/scale drag: drop the device cache.
+
+        DeviceCoordinateCache holds one pixmap per *device* transform, so a drag
+        that changes the transform every frame re-renders the whole item every
+        frame — and unlike a normal repaint that render covers the item's full
+        extent, off-screen part included, so it gets *more* expensive the bigger
+        and more zoomed-in the stroke is (measured 21 ms/frame for an 800-point
+        stroke at 2× against 9 ms uncached, 87 ms vs 3 ms at 2000 points).  It is
+        also where the torn-fragment artifact comes from: rotating balloons the
+        device rect past what the driver will allocate as one surface, and the
+        guard in ``refresh_cache_mode`` runs on rebuilds, which a transform
+        preview deliberately skips.
+        """
+        self._transform_preview = True
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+
+    def end_transform_preview(self) -> None:
+        """Leave the drag; let the size guard decide about the cache again."""
+        self._transform_preview = False
+        self.refresh_cache_mode()
+
     def _grow_fixed_bounds(self) -> None:
         if self._fixed_bounds is not None and self._fixed_bounds.contains(self._rect):
             return
@@ -733,8 +768,16 @@ class StrokeItem(QGraphicsItem):
         the union to identical pixels at ~2.5x cheaper fills, but costs
         ~0.4 ms per stroke — so it runs from the scene's debounced idle batch,
         never inline in a rebuild.  Returns True if work was done.
+
+        Skipped for a stroke mid-drag: the batch fires on any pause long enough
+        to look idle, and the next frame throws the result away.
         """
-        if not self._needs_simplify or self._preview_active or self._path is None:
+        if (
+            not self._needs_simplify
+            or self._preview_active
+            or self._transform_preview
+            or self._path is None
+        ):
             return False
         self._needs_simplify = False
         self._path = self._path.simplified()
@@ -759,12 +802,12 @@ class StrokeItem(QGraphicsItem):
         return self._rect
 
     def _view_scale(self) -> float:
-        """Current device px per scene unit (view zoom); 1.0 if not in a view."""
+        """Current device px per scene unit; 1.0 if not in a view."""
         scene = self.scene()
         if scene is not None:
             views = scene.views()
             if views:
-                return abs(views[0].transform().m11()) or 1.0
+                return view_device_scale(views[0])
         return 1.0
 
     def refresh_cache_mode(self, view_scale: float | None = None) -> None:
@@ -773,15 +816,22 @@ class StrokeItem(QGraphicsItem):
         Runs after every geometry rebuild and, via the scene's idle batch, when
         the zoom settles — the two moments the device pixmap the cache would
         allocate can cross ``_CACHE_DEVICE_MAX_DIM``.  A no-op while a live
-        preview owns the cache mode (begin_preview sets NoCache itself).
+        preview or a transform drag owns the cache mode (both set NoCache
+        themselves).
+
+        The span measured is the item's rect *as the scene sees it*: a rotation
+        the item carries on its own transform widens the axis-aligned device
+        rect Qt allocates by up to √2, and reading the local rect alone let
+        rotated strokes tear.
         """
-        if self._preview_active:
+        if self._preview_active or self._transform_preview:
             return
         if view_scale is None:
             view_scale = self._view_scale()
+        scene_rect = self.sceneTransform().mapRect(self._rect)
         too_big = (
-            self._rect.width() * view_scale > self._CACHE_DEVICE_MAX_DIM
-            or self._rect.height() * view_scale > self._CACHE_DEVICE_MAX_DIM
+            scene_rect.width() * view_scale > self._CACHE_DEVICE_MAX_DIM
+            or scene_rect.height() * view_scale > self._CACHE_DEVICE_MAX_DIM
         )
         want = (
             QGraphicsItem.CacheMode.NoCache

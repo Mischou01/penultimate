@@ -2534,6 +2534,8 @@ class MainWindow(QMainWindow):
         popup.accent_changed.connect(self._on_accent_changed)
         popup.sidebar_side_changed.connect(self._on_sidebar_side_changed)
         popup.graph_plotter_requested.connect(self._open_graph_plotter)
+        popup.graph_view_requested.connect(self._open_graph_view)
+        popup.presentation_panel_requested.connect(self._open_presentation_panel)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.tour_requested.connect(self.start_tour_chapter)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
