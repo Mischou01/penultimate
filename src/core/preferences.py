@@ -17,6 +17,17 @@ _APP = "NoteTaking"
 _SPEC: dict[str, tuple[object, type]] = {
     # File handling
     "autosave_interval_ms": (30_000, int),
+    # Days a deleted page or section stays in .trash/. 0 keeps them forever.
+    "trash_retention_days": (30, int),
+    # Version history. The interval is the *floor* between snapshots while the
+    # notebook is dirty, not a timer — 0 turns history off entirely. Retention
+    # is short on purpose: this is an undo that survives restarts, not an
+    # archive. The size cap is a backstop that should never fire.
+    "history_interval_min": (15, int),
+    "history_retention_days": (7, int),
+    "history_max_mb": (500, int),
+    # Keep .history/ out of the notebook folder (and so out of its sync).
+    "history_external": (False, bool),
     # Appearance
     "theme_mode": ("auto", str),
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
@@ -24,6 +35,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "sidebar_side": ("left", str),
     "antialiasing": (True, bool),
     "smooth_images": (True, bool),
+    # "buffered" | "compatibility". Both repaint the whole viewport every frame
+    # — see CanvasView; this only picks whether the render buffer composes it.
+    # Supersedes the older three-way ladder and "full_redraw", which is still
+    # written so a downgrade to a build without the buffer starts up sane.
+    "render_mode": ("buffered", str),
     "full_redraw": (False, bool),
     # Tools
     "pen_color": ("#000000", str),

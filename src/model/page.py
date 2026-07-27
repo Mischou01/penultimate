@@ -151,19 +151,30 @@ class Page:
         self.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         self.presentation_minutes = self._parse_minutes(d.get("presentation_minutes"))
 
+        self.resolve_assets(workspace_path)
+        self.is_loaded = True
+
+    def resolve_assets(self, workspace_path: str | object) -> None:
+        """Point this page's media at the real files under ``assets/``.
+
+        Media carry a workspace-relative ``asset_path``; everything that draws
+        them wants an absolute one. Any page rebuilt from stored JSON — a lazy
+        stub, a restored version — has to come through here.
+        """
+        from pathlib import Path
+
         wp = Path(str(workspace_path))
         for media in self.media_items:
             asset_path = getattr(media, "asset_path", None)
-            if asset_path:
-                full_asset_path = wp / asset_path
-                if full_asset_path.is_file():
-                    media.source_path = str(full_asset_path.resolve())
-                    try:
-                        media.asset_bytes = full_asset_path.read_bytes()
-                    except OSError:
-                        media.asset_bytes = None
-
-        self.is_loaded = True
+            if not asset_path:
+                continue
+            full_asset_path = wp / asset_path
+            if full_asset_path.is_file():
+                media.source_path = str(full_asset_path.resolve())
+                try:
+                    media.asset_bytes = full_asset_path.read_bytes()
+                except OSError:
+                    media.asset_bytes = None
 
     # ── Sheets ───────────────────────────────────────────────────────
     def sheet_layout_at(self, index: int) -> PageLayout:

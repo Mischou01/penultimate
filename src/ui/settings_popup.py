@@ -136,9 +136,16 @@ class SettingsPopup(QFrame):
     save_as_notebook_requested = pyqtSignal()
     export_pdf_requested = pyqtSignal()
     autosave_interval_changed = pyqtSignal(int)
+    export_copy_requested = pyqtSignal()
+    history_interval_changed = pyqtSignal(int)  # minutes; 0 is off
+    history_retention_changed = pyqtSignal(int)  # days
+    history_budget_changed = pyqtSignal(int)  # megabytes
+    history_external_toggled = pyqtSignal(bool)
+    snapshot_now_requested = pyqtSignal()
+    trash_retention_changed = pyqtSignal(int)  # days; 0 keeps forever
     antialiasing_toggled = pyqtSignal(bool)
     smooth_images_toggled = pyqtSignal(bool)
-    full_redraw_toggled = pyqtSignal(bool)
+    render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
     page_layout_changed = pyqtSignal(PageLayout)
     zoom_out_requested = pyqtSignal()
     zoom_reset_requested = pyqtSignal()
@@ -181,6 +188,10 @@ class SettingsPopup(QFrame):
         self._pills: list[SlidingPill] = []
 
         self._autosave_buttons: dict[int, QPushButton] = {}
+        self._history_interval_buttons: dict[int, QPushButton] = {}
+        self._history_retention_buttons: dict[int, QPushButton] = {}
+        self._history_budget_buttons: dict[int, QPushButton] = {}
+        self._trash_retention_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
@@ -248,6 +259,7 @@ class SettingsPopup(QFrame):
         self._add_notebook_actions_section(content_layout)
         self._add_daily_section(content_layout)
         self._add_autosave_section(content_layout)
+        self._add_history_section(content_layout)
         self._add_theme_section(content_layout)
         self._add_accent_section(content_layout)
         self._add_sidebar_side_section(content_layout)
@@ -298,7 +310,15 @@ class SettingsPopup(QFrame):
 
         export_pdf_btn = self._chip("Export PDF")
         export_pdf_btn.clicked.connect(self.export_pdf_requested.emit)
-        grid.addWidget(export_pdf_btn, 2, 0, 1, 2)
+        grid.addWidget(export_pdf_btn, 2, 0)
+
+        export_copy_btn = self._chip("Export Copy")
+        export_copy_btn.setToolTip(
+            "Zip the whole notebook folder — pages, assets and trash — as a "
+            "backup you can put anywhere"
+        )
+        export_copy_btn.clicked.connect(self.export_copy_requested.emit)
+        grid.addWidget(export_copy_btn, 2, 1)
 
         root.addLayout(grid)
 
@@ -338,6 +358,87 @@ class SettingsPopup(QFrame):
             row.addWidget(button)
             self._autosave_buttons[interval] = button
 
+        row.addStretch()
+        root.addLayout(row)
+        self._attach_pill(group)
+
+    def _add_history_section(self, root: QVBoxLayout) -> None:
+        self._add_section_title(root, "Version History")
+
+        self._add_chip_row(
+            root,
+            "Snapshot every",
+            [("Off", 0), ("5 min", 5), ("15 min", 15), ("30 min", 30)],
+            self._history_interval_buttons,
+            self.history_interval_changed,
+        )
+        self._add_chip_row(
+            root,
+            "Keep for",
+            [("1 day", 1), ("7 days", 7), ("30 days", 30)],
+            self._history_retention_buttons,
+            self.history_retention_changed,
+        )
+        self._add_chip_row(
+            root,
+            "Disk budget",
+            [("100 MB", 100), ("500 MB", 500), ("1 GB", 1024)],
+            self._history_budget_buttons,
+            self.history_budget_changed,
+        )
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._history_external_btn = self._toggle_chip("Store outside notebook")
+        self._history_external_btn.setToolTip(
+            "Keep version history in your data folder instead of the notebook "
+            "folder, so it never syncs with the notebook."
+        )
+        self._history_external_btn.toggled.connect(self.history_external_toggled.emit)
+        row.addWidget(self._history_external_btn)
+        snapshot_btn = self._chip("Snapshot now")
+        snapshot_btn.clicked.connect(self.snapshot_now_requested.emit)
+        row.addWidget(snapshot_btn)
+        row.addStretch()
+        root.addLayout(row)
+
+        self._history_status = QLabel("")
+        self._history_status.setProperty("hint", True)
+        self._history_status.setWordWrap(True)
+        root.addWidget(self._history_status)
+
+        self._add_chip_row(
+            root,
+            "Recently deleted kept for",
+            [("7 days", 7), ("30 days", 30), ("Forever", 0)],
+            self._trash_retention_buttons,
+            self.trash_retention_changed,
+        )
+
+    def _add_chip_row(
+        self,
+        root: QVBoxLayout,
+        label: str,
+        options: list[tuple[str, int]],
+        registry: dict[int, QPushButton],
+        signal,
+    ) -> None:
+        """A captioned row of mutually exclusive chips wearing the sliding pill."""
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        caption = QLabel(label)
+        caption.setProperty("hint", True)
+        row.addWidget(caption)
+
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for text, value in options:
+            button = self._chip(text)
+            button.setCheckable(True)
+            button.clicked.connect(lambda _checked, v=value: signal.emit(v))
+            group.addButton(button)
+            row.addWidget(button)
+            registry[value] = button
         row.addStretch()
         root.addLayout(row)
         self._attach_pill(group)
@@ -431,25 +532,39 @@ class SettingsPopup(QFrame):
         self._attach_pill(group)
 
     def _add_view_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "View Update Mode")
+        self._add_section_title(root, "Canvas Rendering")
         row = QHBoxLayout()
         row.setSpacing(6)
         group = QButtonGroup(self)
         group.setExclusive(True)
 
-        self._balanced_btn = self._chip("Balanced")
-        self._balanced_btn.setCheckable(True)
-        self._balanced_btn.clicked.connect(lambda: self.full_redraw_toggled.emit(False))
-        group.addButton(self._balanced_btn)
-        row.addWidget(self._balanced_btn)
-
-        self._full_redraw_btn = self._chip("Full Redraw")
-        self._full_redraw_btn.setCheckable(True)
-        self._full_redraw_btn.clicked.connect(
-            lambda: self.full_redraw_toggled.emit(True)
-        )
-        group.addButton(self._full_redraw_btn)
-        row.addWidget(self._full_redraw_btn)
+        # Both repaint the whole viewport every frame, so both are immune to the
+        # display-stack artifacts (see CanvasView) — this only picks how the
+        # frame is composed. Compatibility exists because the buffer is the part
+        # that could go wrong on an unusual display scale.
+        self._render_mode_buttons = {}
+        for mode, label, tip in (
+            (
+                "buffered",
+                "Buffered",
+                "Fastest. Reuses a rendered copy of the canvas while you pan.",
+            ),
+            (
+                "compatibility",
+                "Compatibility",
+                "Redraws the canvas from scratch each frame. Slower; "
+                "try it if panning looks wrong.",
+            ),
+        ):
+            button = self._chip(label)
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            button.clicked.connect(
+                lambda _checked=False, m=mode: self.render_mode_changed.emit(m)
+            )
+            group.addButton(button)
+            row.addWidget(button)
+            self._render_mode_buttons[mode] = button
 
         row.addStretch()
         root.addLayout(row)
@@ -782,6 +897,34 @@ class SettingsPopup(QFrame):
             button.setChecked(True)
             del blocker
 
+    def set_history_options(
+        self,
+        *,
+        interval_min: int,
+        retention_days: int,
+        budget_mb: int,
+        external: bool,
+        trash_retention_days: int,
+    ) -> None:
+        for registry, value in (
+            (self._history_interval_buttons, interval_min),
+            (self._history_retention_buttons, retention_days),
+            (self._history_budget_buttons, budget_mb),
+            (self._trash_retention_buttons, trash_retention_days),
+        ):
+            button = registry.get(value)
+            if button is not None:
+                blocker = QSignalBlocker(button)
+                button.setChecked(True)
+                del blocker
+        blocker = QSignalBlocker(self._history_external_btn)
+        self._history_external_btn.setChecked(external)
+        del blocker
+
+    def set_history_status(self, text: str) -> None:
+        """The live "what history is costing you" line under the chips."""
+        self._history_status.setText(text)
+
     def set_theme_mode(self, mode: str) -> None:
         button = self._theme_mode_buttons.get(mode)
         if button is not None:
@@ -818,15 +961,13 @@ class SettingsPopup(QFrame):
         del blocker_aa
         del blocker_smooth
 
-    def set_full_redraw(self, enabled: bool) -> None:
-        blocker_balanced = QSignalBlocker(self._balanced_btn)
-        blocker_full = QSignalBlocker(self._full_redraw_btn)
-        if enabled:
-            self._full_redraw_btn.setChecked(True)
-        else:
-            self._balanced_btn.setChecked(True)
-        del blocker_balanced
-        del blocker_full
+    def set_render_mode(self, mode: str) -> None:
+        button = self._render_mode_buttons.get(
+            mode, self._render_mode_buttons["buffered"]
+        )
+        blocker = QSignalBlocker(button)
+        button.setChecked(True)
+        del blocker
 
     def set_page_layout(self, layout: PageLayout) -> None:
         button = self._layout_buttons.get(layout)
@@ -942,6 +1083,10 @@ class SettingsPopup(QFrame):
                 margin-bottom: 2px;
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
+            }}
+            QLabel[hint="true"] {{
+                color: {palette["muted_text"]};
+                font-size: 12px;
             }}
             QPushButton[chip="true"] {{
                 background-color: {_css(chip_fill)};

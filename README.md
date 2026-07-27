@@ -5,7 +5,7 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.7.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.8.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -36,6 +36,8 @@ no cloud, no telemetry.
 - **Made to sit still with** — light/dark/auto theming with a pickable accent,
   five page backgrounds, fluid zoom and pan, stylus side-button tools, undo
   history that survives page switches, rebindable shortcuts and autosave.
+- **Nothing is lost quietly** — deleted pages and sections go to a Recently
+  Deleted list, and every page keeps a restorable version history.
 
 ---
 
@@ -166,8 +168,24 @@ embedded media under `assets/`. The model is a straightforward dataclass tree:
   `notes`, and a `duration` in minutes (`0` = share the leftover time)
 
 Older notebooks are migrated automatically on load; missing optional fields are
-defaulted safely. Autosaves are written to
-`~/.local/share/penultimate/autosave/`.
+defaulted safely. Autosave writes the current page straight into the workspace
+folder, atomically (temp file + replace), so an interrupted save cannot leave a
+half-written page behind.
+
+Deleted pages and sections are not unlinked — they move to `.trash/` inside the
+workspace, listed under **Recently Deleted** at the bottom of the sidebar, and
+are removed after 30 days.
+
+Version history covers the other half: editing a page and saving over it.
+Snapshots are taken when a notebook opens, at most every 15 minutes while you
+are working, before bulk deletes and on quit — never per autosave. They live in
+`.history/` as zlib-compressed, content-addressed page bodies, so an unchanged
+page costs nothing and a day's editing costs a few hundred KB. Right-click a
+page → **Page History…** to see its stored versions with thumbnails and restore
+one; the current state is snapshotted first, so a restore is itself undoable.
+Interval, retention (7 days by default), disk budget and whether history lives
+outside the notebook folder are all in **Settings → Version History**, next to
+**Export Copy**, which zips the whole workspace.
 
 ---
 
@@ -187,7 +205,8 @@ src/
                      undo command stack, presentation controller and
                      frame items, shortcuts, smooth scroll
   model/             Notebook / Section / Page / Stroke / Frame data models
-  io/                .note read/write and autosave helpers
+  io/                Workspace read/write, .note import, trash store,
+                     version-history snapshots
 ```
 
 ---

@@ -26,6 +26,7 @@ def _cdebug(msg: str) -> None:
         print(f"[cursor] {msg}", flush=True)
 
 from PyQt6.QtCore import (
+    QAbstractAnimation,
     QEasingCurve,
     QEvent,
     QObject,
@@ -66,6 +67,7 @@ from PyQt6 import sip
 from . import paint_stats
 from .canvas_scene import CanvasScene
 from .pan_coalescer import PanCoalescer
+from .render_buffer import ViewportRenderBuffer
 from .smooth_scroll import attach_smooth_scrolling
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
@@ -73,6 +75,7 @@ from .text_box_item import TextBoxItem
 from .stroke_item import StrokeItem
 from .media_item_graphics import MediaGraphicsItem
 from .tools import CanvasTool, PenTool, TextTool, SelectTool
+from ..model.page import RulerStyle
 
 
 class _PointerTargetWatch(QObject):
@@ -146,6 +149,12 @@ class _PointerTargetWatch(QObject):
 class CanvasView(QGraphicsView):
     """Main drawing surface."""
 
+    # QGraphicsView's own constructor can call scrollContentsBy before __init__
+    # gets to assign it, and an AttributeError raised inside a Qt override takes
+    # the process down rather than propagating. An immutable class-level default
+    # so the override always has something to read.
+    _render_buffer: ViewportRenderBuffer | None = None
+
     zoom_changed = pyqtSignal(float)
     # str channel ("eraser" | "middle" | "right") while a stylus side button /
     # eraser end is held, None when released. Carries object to allow None.
@@ -164,13 +173,13 @@ class CanvasView(QGraphicsView):
         # View config
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        # BoundingRectViewportUpdate repaints one rect per frame instead of
-        # SmartViewportUpdate's heuristic mix of region splits and backing-store
-        # blits — same measured cost while drawing, none of the stale-blit
-        # artifacts (chunks of neighbouring strokes replaced by background).
+        # Every frame repaints the whole viewport — see "Trusting the display
+        # stack" below. The render buffer is what makes that affordable.
         self.setViewportUpdateMode(
-            QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
+            QGraphicsView.ViewportUpdateMode.FullViewportUpdate
         )
+        self._render_buffer = ViewportRenderBuffer(self)
+        scene.changed.connect(self._on_scene_changed)
         # Without this Qt inflates every update rect by 2 device px to be safe
         # around antialiased edges; item bounding rects here already carry
         # their own AA padding (StrokeItem pads ±2 scene units).
@@ -884,6 +893,88 @@ class CanvasView(QGraphicsView):
         # re-evaluate the DeviceCoordinateCache/NoCache choice once it settles.
         self._scene.schedule_stroke_simplification()
 
+    # ── Trusting the display stack ───────────────────────────────────
+    #
+    # Partial updates are correct here — the damage Qt computes provably covers
+    # every pixel that changes, at every zoom and devicePixelRatio.  What is not
+    # guaranteed is that the stack *below* Qt keeps the pixels outside that
+    # damage.  Qt's xcb backend holds the window's pixels in an X pixmap and
+    # touches it two ways that both assume the rest of it stays intact: a
+    # partial ``xcb_shm_put_image`` for a repaint, and — for a pan —
+    # ``xcb_copy_area`` shifting the still-valid pixels sideways *within the
+    # same drawable*.  Under Xwayland that pixmap lives on the GPU and both go
+    # through glamor, so a driver that gets an overlapping self-copy or a
+    # recycled buffer wrong replays stale content: trails of the selection box
+    # on a rotate, torn bands on a pan.  Nothing the app can detect from inside.
+    #
+    # So the canvas stopped relying on either.  Every frame repaints the whole
+    # viewport, and a pan never asks for the server-side blit.  What used to
+    # make that expensive was re-rendering the scene each time; the render
+    # buffer removes that, leaving one pixmap blit per frame.  Same bargain
+    # Xournal++ and the GTK4 note apps strike, and the reason "redraw
+    # everything" is the cheap option for them.
+    #
+    # The buffer is an optimisation, never a correctness dependency: when it
+    # declines a frame (a gesture mutating the scene, an unusual transform, no
+    # memory budget) the view simply renders live — still whole-viewport.
+
+    def _on_scene_changed(self, _regions) -> None:
+        if self._render_buffer is not None:
+            self._render_buffer.invalidate()
+
+    def set_render_buffer_enabled(self, enabled: bool) -> None:
+        """Turn the buffer off to fall back on live whole-viewport rendering."""
+        if self._render_buffer is not None:
+            self._render_buffer.set_enabled(enabled)
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:  # noqa: N802 (Qt override)
+        """Pan without the server-side blit.
+
+        QGraphicsView reaches for ``viewport()->scroll()`` unless the update mode
+        is FullViewportUpdate, which is exactly the ``xcb_copy_area`` we are
+        declining — so the mode set in __init__ is load-bearing, not a
+        performance knob.  Kept as an override only to document that.
+        """
+        super().scrollContentsBy(dx, dy)
+
+    def begin_render_bypass(self, key: str) -> None:
+        """Render live, not from the buffer, until *key* is released.
+
+        For gestures that mutate the scene every frame: re-rendering the
+        buffer's margin for content the user is still moving is pure waste.
+        Keyed rather than counted so a gesture whose item is torn down mid-drag
+        can only ever leak its own hold, and so a repeated begin is a no-op.
+        """
+        if self._render_buffer is not None:
+            self._render_buffer.begin_bypass(key)
+
+    def end_render_bypass(self, key: str) -> None:
+        if self._render_buffer is not None:
+            self._render_buffer.end_bypass(key)
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def _live_render_required(self) -> bool:
+        """Gestures the view can see for itself, asked per frame rather than hooked.
+
+        A pull like this cannot leak a hold the way paired begin/end calls can,
+        which matters because several of these states are cleared from more than
+        one place.
+        """
+        if self._is_drawing or self._tablet_stroke_active:
+            return True  # ink must never land on a blit
+        if self._fly_anim.state() == QAbstractAnimation.State.Running:
+            return True
+        scene = self._scene
+        if scene.is_text_editing_active():
+            return True
+        page = scene.current_page
+        return page is not None and page.ruler_style != RulerStyle.OFF
+
     # ── Flight (presentation) ────────────────────────────────────────
 
     def fly_to(
@@ -1439,6 +1530,8 @@ class CanvasView(QGraphicsView):
         t0 = time.perf_counter() if paint_stats.ENABLED else 0.0
         if self._paint_zoom_preview():
             branch = "paint.blit"
+        elif self._paint_from_buffer():
+            branch = "paint.buffer"
         else:
             super().paintEvent(event)
             branch = "paint.live"
@@ -1446,6 +1539,28 @@ class CanvasView(QGraphicsView):
             r = event.rect()
             paint_stats.record(branch, (time.perf_counter() - t0) * 1000.0)
             paint_stats.count("exposed_px", r.width() * r.height())
+
+    def _paint_from_buffer(self) -> bool:
+        """Blit the whole viewport from the render buffer, foreground drawn live."""
+        buffer = self._render_buffer
+        viewport = self.viewport()
+        if buffer is None or viewport is None or self._live_render_required():
+            return False
+        painter = QPainter(viewport)
+        try:
+            if not buffer.paint(painter):
+                return False
+            # The buffer deliberately holds no foreground: the pen ring and the
+            # ruler would otherwise be baked in at the position they had when it
+            # was rendered and smear across the pan.
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setTransform(self.viewportTransform())
+            self.drawForeground(
+                painter, self.mapToScene(viewport.rect()).boundingRect()
+            )
+        finally:
+            painter.end()
+        return True
 
     def _paint_zoom_preview(self) -> bool:
         pm = self._zoom_preview

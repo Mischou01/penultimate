@@ -7,6 +7,72 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.8.0] — 2026-07-27
+
+### Added
+- **Deleting a page or a section is no longer permanent.** Both used to remove
+  the files there and then, and undo did not survive a restart — one misclick
+  and a term of notes was gone. Deletions now move into a `.trash/` folder
+  inside the notebook, reachable from **Recently Deleted** at the bottom of the
+  sidebar, which stays hidden until there is something in it. Restoring a page
+  puts it back in its original section *at its original position*, or in a
+  section named after where it came from if that one was deleted too; restoring
+  a section brings back every page in order. Entries older than 30 days are
+  cleared when the notebook opens, and anything can be deleted for good from
+  the panel.
+
+- **Every page keeps a history you can go back through.** Deleting was the
+  loud way to lose work; quietly editing a page and letting autosave write over
+  it was the other, and undo has never survived a restart. The notebook now
+  stores snapshots of itself — when it opens, at most every 15 minutes while
+  you are actually working, before a bulk delete or an import, and on quit —
+  and right-clicking a page offers **Page History…**, a list of its stored
+  versions with a thumbnail of each. Restoring one puts that version back on
+  the page; the current state is snapshotted first, so a restore you did not
+  mean is itself undoable. Versions are kept for a week by default and are
+  cheap: pages are stored compressed and shared between snapshots, so a page
+  you have not touched costs nothing to keep and a day's editing runs to a few
+  hundred kilobytes. **Settings → Version History** carries the interval, how
+  long to keep versions, a disk budget with a live reading of what history is
+  actually using, and a switch to store it outside the notebook folder so it
+  never syncs with it.
+- **Export Copy** in the settings zips the entire notebook — pages, assets and
+  trash — into a single file you can put on another disk. Version history
+  answers "I broke this page"; this answers "I lost the machine".
+
+### Fixed
+- **Panning is fast on a display at 125%, 150% or 175% scaling.** The buffer
+  that makes a pan cost one copy instead of a full redraw only worked at 100%
+  and 200%, and switched itself off at everything in between — which is what
+  most laptops actually run. It works at any scaling now: a pan measures 0.33 ms
+  a frame at 125% where it used to take 3.4 ms, and the frame it produces is
+  identical, pixel for pixel, to one drawn from scratch. The reason it was
+  limited is that a rasterized buffer can only be moved by whole screen pixels,
+  and at 125% scrolling by one pixel moves the page by one and a quarter; the
+  quarter is now accounted for rather than avoided.
+- **The page background is sharp on a scaled display.** Grid, dots, squares and
+  ruling are drawn by repeating one pre-rendered patch of the pattern, and that
+  patch was being rendered at the size the window *reports* rather than the
+  size it is actually shown at — so on any display above 100% the system
+  stretched it, and the lines came out soft and slightly uneven. Noticeable at
+  200%, worse at 125% where the stretch does not divide evenly. Drawing the
+  background also got about twice as fast at fractional scaling as a result.
+- **Nothing stored inside the notebook folder can masquerade as your notes.**
+  Loading a workspace read *every* directory in it looking for pages and kept
+  whichever copy was newest, so a stored page could quietly replace the live one
+  or bring a deleted page back as a "Recovered" section. Folders beginning with
+  a dot are now skipped — the trash above depends on it.
+- **A formula copied out of the equation editor pastes as a formula.** Copying
+  from inside an equation puts its LaTeX on the clipboard too, so the same
+  `Ctrl+C` is worth something in another app — but pasting back into ordinary
+  text took that plain text, and a copied matrix landed as
+  `\begin{bmatrix} & \\ & \end{bmatrix}` in the middle of a sentence. Such a
+  paste now rebuilds the rendered equation, in the same text box or any other.
+- The README described autosaves as going to
+  `~/.local/share/penultimate/autosave/`. They have never gone there; the
+  constant naming that folder was dead code and has been removed, and the README
+  now describes the atomic write into the workspace that actually happens.
+
 ## [0.7.0] — 2026-07-26
 
 ### Added

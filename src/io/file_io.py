@@ -29,6 +29,20 @@ def _sanitize_dir_name(title: str) -> str:
     return name
 
 
+def _is_section_dir(child: Path) -> bool:
+    """True for a directory that may hold section data.
+
+    ``assets/`` is shared storage, and dot-directories are ours (``.trash/``,
+    ``.history/``). Both matter: ``load_workspace`` keeps the newest copy of each
+    page uid it finds anywhere, so a stored ``.page`` would beat the live page on
+    mtime, and one belonging to a deleted page would resurrect it into
+    ``__recovered__``.
+    """
+    return (
+        child.is_dir() and child.name != "assets" and not child.name.startswith(".")
+    )
+
+
 def _read_section_uid(section_dir: Path) -> str | None:
     """Return the uid recorded in ``section_dir/section.json``, or None."""
     section_json = section_dir / "section.json"
@@ -63,7 +77,7 @@ def _resolve_section_dir_name(
     base = _sanitize_dir_name(title)
     if section_uid is not None and workspace_path.is_dir():
         for child in workspace_path.iterdir():
-            if not child.is_dir() or child.name == "assets":
+            if not _is_section_dir(child):
                 continue
             if _read_section_uid(child) == section_uid:
                 return child.name
@@ -312,24 +326,35 @@ def delete_page_file(
     page_uid: str,
     section_uid: str | None = None,
 ) -> None:
-    """Delete a page's .page file."""
+    """Move a page's .page file to the trash."""
+    from .trash import trash_page
+
     workspace_path = Path(workspace_path)
     dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
     page_file = workspace_path / dir_name / f"{page_uid}.page"
     if page_file.is_file():
+        trash_page(
+            workspace_path,
+            page_file,
+            section_uid=section_uid,
+            section_title=section_title,
+        )
         page_file.unlink()
 
 
 def delete_section_dir(
     workspace_path: Path | str, section_title: str, section_uid: str | None = None
 ) -> None:
-    """Delete a section directory and all its contents."""
+    """Move a section directory and all its pages to the trash."""
     import shutil
+
+    from .trash import trash_section
 
     workspace_path = Path(workspace_path)
     dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
     section_dir = workspace_path / dir_name
     if section_dir.is_dir():
+        trash_section(workspace_path, section_dir)
         shutil.rmtree(str(section_dir))
 
 
@@ -372,7 +397,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
 
     # ── Best-effort: give legacy 12-hex directories their title-based name ──
     for child in list(workspace_path.iterdir()):
-        if not child.is_dir() or child.name == "assets":
+        if not _is_section_dir(child):
             continue
         if not re.fullmatch(r"[0-9a-f]{12}", child.name):
             continue
@@ -396,7 +421,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
     page_owner: dict[str, str] = {}  # page uid -> group key (from page_order)
 
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
-        if not child.is_dir() or child.name == "assets":
+        if not _is_section_dir(child):
             continue
         section_json = child / "section.json"
         if not section_json.is_file():
@@ -438,7 +463,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
     # ── Assign every .page file to its section: by page uid first (reliable),
     #    then by directory name, keeping the newest copy of each page ──
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
-        if not child.is_dir() or child.name == "assets":
+        if not _is_section_dir(child):
             continue
         for page_file in child.glob("*.page"):
             try:

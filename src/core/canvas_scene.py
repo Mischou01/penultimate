@@ -82,6 +82,11 @@ def _describe(entries: list[Entry], verb: str) -> str:
 
 
 _GRID_SPACING = 25.0  # px between grid lines / dots
+
+# Ceiling on a background pattern tile, device px per side. Fractional display
+# scaling needs several periods per tile to land on the pixel grid, and at a
+# deep zoom several periods is a big pixmap for little gain.
+_MAX_TILE_PX = 384
 _FIXED_PAGE_PADDING = 220.0
 _RULER_SNAP_DISTANCE = 18.0
 _RULER_HALF_LENGTH = 480.0
@@ -2393,6 +2398,21 @@ class CanvasScene(QGraphicsScene):
             self._undo = stack
         self.undo_availability_changed.emit()
 
+    def discard_undo_history(self, page_uid: str) -> None:
+        """Forget a page's undo stack — its commands address models by identity.
+
+        Called when a page's content is replaced wholesale (restoring a stored
+        version), where undoing "add this stroke" would target a stroke object
+        the page no longer contains.
+        """
+        stack = self._undo_stacks.pop(page_uid, None)
+        if stack is None:
+            return
+        stack.clear()
+        if self._undo is stack:
+            self._undo = None
+        self.undo_availability_changed.emit()
+
     def push_command(self, command: Command) -> None:
         """Record an edit that has already been applied to the scene."""
         if self._undo is not None:
@@ -3170,47 +3190,95 @@ class CanvasScene(QGraphicsScene):
         engine = painter.paintEngine()
         return engine is not None and engine.type() == QPaintEngine.Type.Raster
 
-    def _pattern_tile(
-        self, kind: str, sp: float, scale: float, draw_cell
-    ) -> tuple[QPixmap, float]:
-        """Return (one-period tile, logical offset of the element in the cell).
+    @staticmethod
+    def _target_scale(painter: QPainter) -> float:
+        """Device pixels per scene unit — zoom *and* the display's own scaling.
 
-        The element is drawn at an *integer* pixel coordinate inside the tile —
-        the loop-drawn patterns land on integer device positions at the common
-        zoom stops, and matching that phase keeps the antialiasing character
-        (e.g. a 0.5 px grid line feathering across two pixels) identical.
+        ``_device_scale`` deliberately stops at logical pixels because that is
+        the unit the level-of-detail thresholds are written in.  Rasterizing to
+        it is a different question and the tile got it wrong: on a 2x display it
+        was drawn at half the resolution it would be shown at and Qt scaled it
+        up, which is why the grid read softer there than the loop-drawn version
+        it replaced (measured 12-28/255 against it at 2x, worse at 3x).
         """
-        ipx = max(2, round(sp * max(scale, 1e-3)))
-        epx = float(ipx // 2)  # element position inside the tile, device px
-        dpr = ipx / sp  # device px per scene unit inside the tile
-        key = (kind, round(sp, 3), ipx)
+        device = painter.device()
+        dpr = device.devicePixelRatioF() if device is not None else 1.0
+        return CanvasScene._device_scale(painter) * (dpr or 1.0)
+
+    @staticmethod
+    def _tile_periods(sp: float, scale: float, limit: int = 8) -> int:
+        """Periods to bake into one tile so its edge lands on a whole pixel.
+
+        A one-period tile only does when ``sp * scale`` is itself whole, which
+        it is at integer display scaling and is not at 1.25x: there a 25-unit
+        grid is 31.25 device pixels, the tile rounds to 31, and Qt then resizes
+        every repetition by that 0.8% — the pattern comes out soft and each cell
+        differently so.  Four periods at 1.25x measure exactly whole, two at
+        1.5x, and the tile is drawn 1:1.  An arbitrary zoom has no such period,
+        and falls back to the single cell it uses today — as does one zoomed far
+        enough in that several periods would be a large pixmap, where the cells
+        are big and sparse and there was little to win by tiling anyway.
+        """
+        period = sp * scale
+        for n in range(1, limit + 1):
+            if n * period > _MAX_TILE_PX:
+                break
+            if abs(n * period - round(n * period)) < 1e-6 * max(1.0, n * period):
+                return n
+        return 1
+
+    def _pattern_tile(
+        self, kind: str, sp: float, scale: float, draw_cells
+    ) -> tuple[QPixmap, float, float]:
+        """Return (tile, logical offset of the first element, tiling period).
+
+        The first element is drawn at an *integer* pixel coordinate inside the
+        tile — the loop-drawn patterns land on integer device positions at the
+        common zoom stops, and matching that phase keeps the antialiasing
+        character (e.g. a 0.5 px grid line feathering across two pixels)
+        identical.  Any further elements sit at the true fractional period after
+        it, which is what the loop-drawn pattern would have done too.
+        """
+        scale = max(scale, 1e-3)
+        periods = self._tile_periods(sp, scale)
+        period_px = sp * scale
+        ipx = max(2, round(periods * period_px))
+        epx = float(round(period_px) // 2)  # first element, device px
+        positions = [epx + i * period_px for i in range(periods)]
+        span = periods * sp  # tiling period, scene units
+        dpr = ipx / span  # device px per scene unit inside the tile
+        key = (kind, round(sp, 3), ipx, periods)
         tile = self._bg_tile_cache.get(key)
         if tile is None:
             tile = QPixmap(ipx, ipx)
             tile.fill(Qt.GlobalColor.transparent)
             p = QPainter(tile)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            draw_cell(p, float(ipx), epx, dpr)
+            draw_cells(p, float(ipx), positions, dpr)
             p.end()
             tile.setDevicePixelRatio(dpr)
-            if len(self._bg_tile_cache) > 64:
+            # Fewer entries than before, because each is now up to a whole
+            # display ratio larger per side; a handful are live at any moment.
+            if len(self._bg_tile_cache) > 16:
                 self._bg_tile_cache.clear()
             self._bg_tile_cache[key] = tile
-        return tile, epx / dpr
+        return tile, epx / dpr, span
 
     def _draw_pattern_tiled(
         self,
         painter: QPainter,
         rect: QRectF,
-        sp: float,
+        span: float,
         tile: QPixmap,
         off: float,
     ) -> None:
         # Offset the tiling so each cell's element lands on integer multiples
         # of sp, where the loop-drawn patterns put them.
-        left = math.floor(rect.left() / sp) * sp - off
-        top = math.floor(rect.top() / sp) * sp - off
-        target = QRectF(left, top, rect.right() - left + sp, rect.bottom() - top + sp)
+        left = math.floor(rect.left() / span) * span - off
+        top = math.floor(rect.top() / span) * span - off
+        target = QRectF(
+            left, top, rect.right() - left + span, rect.bottom() - top + span
+        )
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.drawTiledPixmap(target, tile, QPointF(0.0, 0.0))
@@ -3223,13 +3291,16 @@ class CanvasScene(QGraphicsScene):
 
         if self._is_raster_target(painter):
 
-            def cell(p: QPainter, size: float, epx: float, dpr: float) -> None:
+            def cells(p: QPainter, size: float, at: list[float], dpr: float) -> None:
                 p.setPen(QPen(color, 0.5 * dpr))
-                p.drawLine(QLineF(epx, 0.0, epx, size))
-                p.drawLine(QLineF(0.0, epx, size, epx))
+                for e in at:
+                    p.drawLine(QLineF(e, 0.0, e, size))
+                    p.drawLine(QLineF(0.0, e, size, e))
 
-            tile, off = self._pattern_tile("grid", sp, scale, cell)
-            self._draw_pattern_tiled(painter, rect, sp, tile, off)
+            tile, off, span = self._pattern_tile(
+                "grid", sp, self._target_scale(painter), cells
+            )
+            self._draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
         painter.setPen(QPen(color, 0.5))
@@ -3258,7 +3329,7 @@ class CanvasScene(QGraphicsScene):
 
         if self._is_raster_target(painter):
 
-            def cell(p: QPainter, size: float, epx: float, dpr: float) -> None:
+            def cells(p: QPainter, size: float, at: list[float], dpr: float) -> None:
                 p.setPen(
                     QPen(
                         color,
@@ -3267,10 +3338,14 @@ class CanvasScene(QGraphicsScene):
                         Qt.PenCapStyle.RoundCap,
                     )
                 )
-                p.drawPoint(QPointF(epx, epx))
+                for y in at:
+                    for x in at:
+                        p.drawPoint(QPointF(x, y))
 
-            tile, off = self._pattern_tile("dot", sp, scale, cell)
-            self._draw_pattern_tiled(painter, rect, sp, tile, off)
+            tile, off, span = self._pattern_tile(
+                "dot", sp, self._target_scale(painter), cells
+            )
+            self._draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
         painter.setPen(
@@ -3301,14 +3376,18 @@ class CanvasScene(QGraphicsScene):
 
         if self._is_raster_target(painter):
 
-            def cell(p: QPainter, size: float, epx: float, dpr: float) -> None:
+            def cells(p: QPainter, size: float, at: list[float], dpr: float) -> None:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(color)
                 half = square_size * dpr / 2.0
-                p.drawRect(QRectF(epx - half, epx - half, 2.0 * half, 2.0 * half))
+                for y in at:
+                    for x in at:
+                        p.drawRect(QRectF(x - half, y - half, 2.0 * half, 2.0 * half))
 
-            tile, off = self._pattern_tile("squares", sp, scale, cell)
-            self._draw_pattern_tiled(painter, rect, sp, tile, off)
+            tile, off, span = self._pattern_tile(
+                "squares", sp, self._target_scale(painter), cells
+            )
+            self._draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
         painter.setPen(Qt.PenStyle.NoPen)
@@ -3345,12 +3424,15 @@ class CanvasScene(QGraphicsScene):
 
         if self._is_raster_target(painter):
 
-            def cell(p: QPainter, size: float, epx: float, dpr: float) -> None:
+            def cells(p: QPainter, size: float, at: list[float], dpr: float) -> None:
                 p.setPen(QPen(color, 0.8 * dpr))
-                p.drawLine(QLineF(0.0, epx, size, epx))
+                for y in at:
+                    p.drawLine(QLineF(0.0, y, size, y))
 
-            tile, off = self._pattern_tile("lined", sp, scale, cell)
-            self._draw_pattern_tiled(painter, rect, sp, tile, off)
+            tile, off, span = self._pattern_tile(
+                "lined", sp, self._target_scale(painter), cells
+            )
+            self._draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
         painter.setPen(QPen(color, 0.8))

@@ -283,6 +283,8 @@ class Sidebar(QWidget):
     export_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
     export_section_requested = pyqtSignal(str)  # section_uid
     delete_empty_sections_requested = pyqtSignal()
+    open_trash_requested = pyqtSignal()
+    page_history_requested = pyqtSignal(str, str)  # section_uid, page_uid
     page_renamed = pyqtSignal(str, str, str)  # section_uid, page_uid, new_title
     section_renamed = pyqtSignal(str, str)  # section_uid, new_title
     open_pages_changed = pyqtSignal()  # the set of open tabs changed (add/close/prune)
@@ -448,6 +450,21 @@ class Sidebar(QWidget):
         btn_row.addWidget(add_page_btn, 1)
 
         tree_view_layout.addWidget(buttons)
+
+        # Only shown once something is actually in the trash: a permanent row
+        # would cost sidebar height every day to answer a question asked twice
+        # a year.
+        self._trash_btn = QPushButton("Recently Deleted")
+        self._trash_btn.setObjectName("sidebarTrashBtn")
+        self._trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._trash_btn.clicked.connect(self.open_trash_requested.emit)
+        self._trash_btn.hide()
+        tree_view_layout.addWidget(self._trash_btn)
+
+    def set_trash_count(self, count: int) -> None:
+        """Show the trash entry point, labelled with *count*, or hide it at 0."""
+        self._trash_btn.setVisible(count > 0)
+        self._trash_btn.setText(f"Recently Deleted  ({count})")
 
     # ── Floating island ──────────────────────────────────────────────
     def set_island_theme(self, tint: QColor, dark: bool) -> None:
@@ -1035,6 +1052,13 @@ class Sidebar(QWidget):
                     )
 
                     menu.addSeparator()
+                    history_action = menu.addAction("Page History…")
+                    history_action.triggered.connect(
+                        lambda checked=False, sid=section_uid, pid=page_uid: (
+                            self.page_history_requested.emit(sid, pid)
+                        )
+                    )
+
                     export_action = menu.addAction("Export Page as PDF…")
                     export_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (

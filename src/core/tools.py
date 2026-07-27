@@ -80,6 +80,29 @@ def _describe_entries(entries: list[Entry], verb: str) -> str:
     return f"{verb} {_count_label(len(entries))}"
 
 
+def _bypass_render_buffer(scene: Any, key: str, active: bool) -> None:
+    """Ask the views to render live for the duration of a drag.
+
+    A transform drag mutates the scene every frame, so the render buffer would
+    re-render itself — margin included — for content the user is still moving.
+    Cheaper to skip it and paint the viewport directly; see CanvasView's
+    begin_render_bypass.  Best-effort: a scene with plain QGraphicsViews attached
+    simply has nothing to bypass.
+    """
+    get_views = getattr(scene, "views", None)
+    if not callable(get_views):
+        return
+    try:
+        views = get_views()
+    except RuntimeError:  # the scene's C++ side is already gone
+        return
+    name = "begin_render_bypass" if active else "end_render_bypass"
+    for view in views:
+        fn = getattr(view, name, None)
+        if callable(fn):
+            fn(key)
+
+
 class ToolType(Enum):
     PEN = auto()
     HIGHLIGHTER = auto()
@@ -1288,6 +1311,7 @@ class PenTool(CanvasTool):
         self._current_item.end_preview()
         self._current_item.begin_transform_preview()
         self._current_item.update_path()
+        _bypass_render_buffer(self.scene, "shape-adjust", True)
         return True
 
     def _on_snap_timeout(self) -> None:
@@ -1325,6 +1349,7 @@ class PenTool(CanvasTool):
                 self._current_item.end_transform_preview()
             except RuntimeError:
                 pass  # the scene took the item with it
+        _bypass_render_buffer(self.scene, "shape-adjust", False)
         self._current_stroke = None
         self._current_item = None
         self._shape_recognition_active = False
@@ -3325,6 +3350,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         )
         self._current_angle = 0.0
         self._interacting = True
+        _bypass_render_buffer(self.scene(), "selection-drag", True)
         return True
 
     # ── Rotation snapping ────────────────────────────────────────────
@@ -3533,6 +3559,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def end_interaction(self) -> None:
         was = self._mode
         self._interacting = False
+        _bypass_render_buffer(self.scene(), "selection-drag", False)
         if was == "move":
             self._bake_move_offsets()
         elif was is not None and was != "delete":

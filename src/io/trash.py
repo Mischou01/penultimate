@@ -1,0 +1,198 @@
+"""Trash — deleted pages and sections kept for a while instead of unlinked.
+
+Unlike version history, a trash entry is the *only* remaining copy of what it
+holds, so ``.trash/`` always lives inside the notebook folder and always syncs
+with it. Entries are ``.trash/<uid>.json``: the deleted object, where it came
+from, and when it went. Written by ``file_io.delete_page_file`` /
+``delete_section_dir`` rather than by the UI, so nothing can delete around it.
+
+Deliberately free of Qt and of the app's model classes: restoring is a matter of
+putting JSON back where it came from, and the caller owns the live notebook.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+TRASH_DIR_NAME = ".trash"
+DEFAULT_RETENTION_DAYS = 30
+_ENTRY_VERSION = 1
+
+
+def trash_dir(workspace_path: Path | str) -> Path:
+    return Path(workspace_path) / TRASH_DIR_NAME
+
+
+def _write_entry(workspace_path: Path, entry: dict) -> None:
+    from .file_io import _atomic_write_json
+
+    target = trash_dir(workspace_path) / f"{entry['uid']}.json"
+    _atomic_write_json(target, entry, separators=(",", ":"))
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def trash_page(
+    workspace_path: Path | str,
+    page_file: Path,
+    *,
+    section_uid: str | None,
+    section_title: str,
+) -> bool:
+    """Record *page_file* in the trash. Returns False if it could not be read."""
+    page_dict = _read_json(page_file)
+    if page_dict is None:
+        return False
+    uid = page_dict.get("uid") or page_file.stem
+    _write_entry(
+        Path(workspace_path),
+        {
+            "version": _ENTRY_VERSION,
+            "kind": "page",
+            "uid": uid,
+            "title": page_dict.get("title", "Untitled"),
+            "deleted_at": time.time(),
+            "section_uid": section_uid,
+            "section_title": section_title,
+            "page_index": _page_index(page_file.parent, uid),
+            "page": page_dict,
+        },
+    )
+    return True
+
+
+def _page_index(section_dir: Path, page_uid: str) -> int | None:
+    """Where the page sat in its section, so a restore can put it back there.
+
+    Read from the section's ``page_order`` on disk, which still lists the page:
+    the model drops it before the file is deleted, but section.json is only
+    rewritten at the next checkpoint. Best-effort — None means "append".
+    """
+    section_dict = _read_json(section_dir / "section.json")
+    if section_dict is None:
+        return None
+    try:
+        return list(section_dict.get("page_order", [])).index(page_uid)
+    except ValueError:
+        return None
+
+
+def trash_section(workspace_path: Path | str, section_dir: Path) -> bool:
+    """Record a whole section directory — its metadata and every page in it."""
+    section_dict = _read_json(section_dir / "section.json")
+    if section_dict is None:
+        return False
+    pages = [
+        page_dict
+        for page_file in sorted(section_dir.glob("*.page"))
+        if (page_dict := _read_json(page_file)) is not None
+    ]
+    # Page order lives in section.json, but a page whose file survived without
+    # being listed there would otherwise come back invisible.
+    order = list(section_dict.get("page_order", []))
+    known = {p.get("uid") for p in pages}
+    section_dict["page_order"] = [uid for uid in order if uid in known] + [
+        p.get("uid") for p in pages if p.get("uid") not in order
+    ]
+    _write_entry(
+        Path(workspace_path),
+        {
+            "version": _ENTRY_VERSION,
+            "kind": "section",
+            "uid": section_dict.get("uid") or section_dir.name,
+            "title": section_dict.get("title", "Untitled"),
+            "deleted_at": time.time(),
+            "section": section_dict,
+            "pages": pages,
+        },
+    )
+    return True
+
+
+def list_entries(workspace_path: Path | str) -> list[dict]:
+    """Trash entries newest first, without the page bodies.
+
+    Each summary carries ``uid``, ``kind``, ``title``, ``deleted_at``,
+    ``page_count`` and (for pages) ``section_title``.
+    """
+    entries: list[dict] = []
+    for path in trash_dir(workspace_path).glob("*.json"):
+        entry = _read_json(path)
+        if entry is None or "uid" not in entry:
+            continue
+        entries.append(
+            {
+                "uid": entry["uid"],
+                "kind": entry.get("kind", "page"),
+                "title": entry.get("title", "Untitled"),
+                "deleted_at": float(entry.get("deleted_at", 0.0)),
+                "section_title": entry.get("section_title"),
+                "page_count": (
+                    len(entry.get("pages", []))
+                    if entry.get("kind") == "section"
+                    else 1
+                ),
+            }
+        )
+    entries.sort(key=lambda e: e["deleted_at"], reverse=True)
+    return entries
+
+
+def read_entry(workspace_path: Path | str, uid: str) -> dict | None:
+    """The full entry, bodies included, or None if it is gone or unreadable."""
+    return _read_json(trash_dir(workspace_path) / f"{uid}.json")
+
+
+def discard_entry(workspace_path: Path | str, uid: str) -> None:
+    """Remove an entry — after a successful restore, or on a deliberate purge."""
+    try:
+        (trash_dir(workspace_path) / f"{uid}.json").unlink()
+    except OSError:
+        pass
+
+
+def purge_expired(
+    workspace_path: Path | str, retention_days: int = DEFAULT_RETENTION_DAYS
+) -> int:
+    """Delete entries older than *retention_days*. Returns how many went.
+
+    A retention of 0 or less keeps everything: "never expire" is a legitimate
+    setting, and it must not read as "expire immediately".
+    """
+    if retention_days <= 0:
+        return 0
+    cutoff = time.time() - retention_days * 86_400
+    purged = 0
+    for path in trash_dir(workspace_path).glob("*.json"):
+        entry = _read_json(path)
+        # Unreadable entries are left alone: they are the only copy of whatever
+        # they hold, and a parse failure is not evidence that they are stale.
+        if entry is None or float(entry.get("deleted_at", 0.0)) >= cutoff:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        purged += 1
+    return purged
+
+
+def empty_trash(workspace_path: Path | str) -> int:
+    """Delete every entry. Returns how many went."""
+    purged = 0
+    for path in trash_dir(workspace_path).glob("*.json"):
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        purged += 1
+    return purged

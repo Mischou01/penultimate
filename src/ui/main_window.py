@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 import hashlib
+import shutil
+import time
 import uuid
 
 from PyQt6 import sip
@@ -33,7 +36,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QFrame,
-    QGraphicsView,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -76,6 +78,23 @@ from ..io.file_io import (
     delete_section_dir,
     section_dir_name,
 )
+from ..io.history import (
+    history_dir,
+    list_snapshots,
+    page_versions as history_page_versions,
+    prune as prune_history,
+    read_object as read_history_object,
+    restore_page as history_restore_page,
+    snapshot as take_snapshot,
+    usage_bytes as history_usage_bytes,
+)
+from ..io.trash import (
+    discard_entry as discard_trash_entry,
+    empty_trash,
+    list_entries as list_trash_entries,
+    purge_expired,
+    read_entry as read_trash_entry,
+)
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
 from ..model.page import (
@@ -103,13 +122,13 @@ from ..ui.toolbar import ToolBar
 
 if TYPE_CHECKING:
     from ..ui.graph_plotter import GraphPlotterWindow
+    from ..ui.history_panel import HistoryPanel
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
     from ..ui.shortcuts_dialog import ShortcutsPanel
     from ..ui.tour import TourController
+    from ..ui.trash_panel import TrashPanel
 
-
-_AUTOSAVE_DIR = Path.home() / ".local" / "share" / "penultimate" / "autosave"
 
 # Open tabs are a "what am I working on right now" list, not history: a gap this
 # long (app closed, or machine asleep) means the next launch starts fresh.
@@ -120,6 +139,14 @@ _SESSION_TICK_MS = 60_000
 _DAILY_TEXTBOX_X = -65.0
 _DAILY_TEXTBOX_Y = 90.0
 _QPDF_DOCUMENT_CLASS_UNSET = object()
+
+
+def _format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
 
 # The toolbar width slider is shared: stroke tools set a nib width, the eraser
 # sets a radius, so the slider is retargeted per tool.
@@ -252,6 +279,12 @@ class MainWindow(QMainWindow):
         self._settings_popup: SettingsPopup | None = None
         self._connections_popup: ConnectionsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
+        self._trash_panel: TrashPanel | None = None
+        self._history_panel: HistoryPanel | None = None
+        self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
+        self._history_thumb_queue: list[str] = []
+        self._thumb_scene: CanvasScene | None = None
+        self._last_snapshot_at = 0.0  # monotonic; the interval floor, not a timer
         self._tour: TourController | None = None
         self._graph_window: GraphWindow | None = None
         self._graph_plotter: GraphPlotterWindow | None = None
@@ -416,6 +449,8 @@ class MainWindow(QMainWindow):
             self._on_delete_empty_sections_requested
         )
         self._sidebar.open_pages_changed.connect(self._persist_session)
+        self._sidebar.open_trash_requested.connect(self._open_trash_panel)
+        self._sidebar.page_history_requested.connect(self._open_history_panel)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
         self._shortcuts = ShortcutManager(self)
@@ -447,7 +482,14 @@ class MainWindow(QMainWindow):
         # ── Rendering state ──────────────────────────────────────────
         self._antialiasing_enabled = get_pref("antialiasing")
         self._smooth_images_enabled = get_pref("smooth_images")
-        self._full_redraw_enabled = get_pref("full_redraw")
+        self._render_mode = get_pref("render_mode")
+        if self._render_mode not in ("buffered", "compatibility"):
+            # Carried over from the three-way partial-update ladder the render
+            # buffer replaced. Everyone lands on "buffered", including whoever
+            # had escalated to "full": it makes the same promise to the display
+            # stack (whole viewport every frame, never a scroll-blit) and only
+            # differs in how the frame is composed in our own memory.
+            self._render_mode = "buffered"
         self._theme_mode = get_pref("theme_mode")
         self._accent = get_pref("accent")
         self._theme_is_dark = False
@@ -476,6 +518,7 @@ class MainWindow(QMainWindow):
         # ── Initial state ────────────────────────────────────────────
         self._sidebar.load_notebook(self._notebook)
         self._load_initial_selection()
+        self._on_workspace_ready()
 
         self._apply_tool()
 
@@ -497,7 +540,7 @@ class MainWindow(QMainWindow):
         self._view.setRenderHint(
             QPainter.RenderHint.SmoothPixmapTransform, self._smooth_images_enabled
         )
-        self._view.setViewportUpdateMode(self._viewport_update_mode())
+        self._apply_render_mode()
         self._view.set_ignore_touch_while_pen_active(
             self._ignore_touch_while_pen_active
         )
@@ -717,6 +760,486 @@ class MainWindow(QMainWindow):
         self._release_overlay_filter()
         self._view.setFocus()
 
+    # ── Trash ────────────────────────────────────────────────────────
+    def _trash_retention_days(self) -> int:
+        return int(get_pref("trash_retention_days"))
+
+    def _purge_expired_trash(self) -> None:
+        """Age out old entries, then refresh the sidebar's count."""
+        if self.current_workspace_path:
+            purge_expired(self.current_workspace_path, self._trash_retention_days())
+        self._refresh_trash_count()
+
+    def _refresh_trash_count(self) -> None:
+        entries = (
+            list_trash_entries(self.current_workspace_path)
+            if self.current_workspace_path
+            else []
+        )
+        self._sidebar.set_trash_count(len(entries))
+        if self._trash_panel is not None and self._trash_panel.isVisible():
+            self._trash_panel.set_entries(
+                entries, retention_days=self._trash_retention_days()
+            )
+            self._position_trash_panel()
+
+    def _open_trash_panel(self) -> None:
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        if self._trash_panel is None:
+            from ..ui.trash_panel import TrashPanel
+
+            self._trash_panel = TrashPanel(self._view.viewport())
+            self._trash_panel.hide()
+            self._trash_panel.closed.connect(self._on_trash_closed)
+            self._trash_panel.restore_requested.connect(self._restore_trash_entry)
+            self._trash_panel.purge_requested.connect(self._purge_trash_entry)
+            self._trash_panel.empty_requested.connect(self._empty_trash)
+        panel = self._trash_panel
+        already_open = panel.is_open()
+        panel.set_theme(self._theme_is_dark, self._palette)
+        panel.set_entries(
+            list_trash_entries(self.current_workspace_path)
+            if self.current_workspace_path
+            else [],
+            retention_days=self._trash_retention_days(),
+        )
+        panel.open_animated()
+        self._position_trash_panel()
+        if not already_open:
+            panel.play_open()
+            QApplication.instance().installEventFilter(self)
+
+    def _position_trash_panel(self) -> None:
+        panel = self._trash_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        wanted = panel.preferred_card_height()
+        card_h = min(max(wanted, 220), max(220, viewport.height() - 56))
+        panel.set_card_size(panel.CARD_W, card_h)
+        x = max(12, (viewport.width() - panel.CARD_W) // 2)
+        y = max(12, (viewport.height() - card_h) // 2)
+        panel.move_card(x, y)
+        self._refresh_overlay_backdrop(panel)
+
+    def _on_trash_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _restore_trash_entry(self, uid: str) -> None:
+        if not self.current_workspace_path:
+            return
+        entry = read_trash_entry(self.current_workspace_path, uid)
+        if entry is None:
+            glass_warn(self, "Restore", "That item is no longer in the trash.")
+            self._refresh_trash_count()
+            return
+
+        restored = (
+            self._restore_trashed_section(entry)
+            if entry.get("kind") == "section"
+            else self._restore_trashed_page(entry)
+        )
+        if restored is None:
+            glass_warn(self, "Restore", "That item could not be restored.")
+            return
+
+        discard_trash_entry(self.current_workspace_path, uid)
+        save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
+        self._sidebar.refresh()
+        self._refresh_trash_count()
+        section_uid, page_uid = restored
+        if page_uid is not None:
+            self._sidebar.select_page(section_uid, page_uid)
+
+    def _restore_trashed_page(self, entry: dict) -> tuple[str, str | None] | None:
+        page_dict = entry.get("page")
+        if not isinstance(page_dict, dict):
+            return None
+        try:
+            page = Page.from_dict(page_dict)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        section = None
+        origin_uid = entry.get("section_uid")
+        if origin_uid:
+            section = self._notebook.find_section(origin_uid)
+        if section is None:
+            # The section went too. Rather than guess, put the page somewhere
+            # named after where it came from, which the loader already models.
+            title = entry.get("section_title") or "Recovered"
+            section = next(
+                (s for s in self._notebook.sections if s.title == title), None
+            ) or self._notebook.add_section(Section(title=title))
+
+        # A page uid already present means this was restored twice, or never
+        # really left; either way the live copy wins.
+        if not any(p.uid == page.uid for p in section.pages):
+            index = entry.get("page_index")
+            if isinstance(index, int) and 0 <= index <= len(section.pages):
+                section.pages.insert(index, page)
+                section.touch()
+            else:
+                section.add_page(page)
+        self._notebook.touch()
+        save_page(self.current_workspace_path, section.title, page, section.uid)
+        return section.uid, page.uid
+
+    def _restore_trashed_section(self, entry: dict) -> tuple[str, str | None] | None:
+        section_dict = entry.get("section")
+        if not isinstance(section_dict, dict):
+            return None
+        try:
+            section = Section.from_dict({**section_dict, "pages": []})
+        except (KeyError, TypeError, ValueError):
+            return None
+
+        pages_by_uid: dict[str, Page] = {}
+        for page_dict in entry.get("pages", []):
+            try:
+                page = Page.from_dict(page_dict)
+            except (KeyError, TypeError, ValueError):
+                continue
+            pages_by_uid[page.uid] = page
+        section.pages = [
+            pages_by_uid[uid]
+            for uid in section_dict.get("page_order", [])
+            if uid in pages_by_uid
+        ]
+
+        if self._notebook.find_section(section.uid) is not None:
+            return None
+        self._notebook.add_section(section)
+        for page in section.pages:
+            save_page(self.current_workspace_path, section.title, page, section.uid)
+        first = section.pages[0].uid if section.pages else None
+        return section.uid, first
+
+    def _purge_trash_entry(self, uid: str) -> None:
+        if not self.current_workspace_path:
+            return
+        entry = read_trash_entry(self.current_workspace_path, uid)
+        name = (entry or {}).get("title", "this item")
+        if not glass_confirm(
+            self,
+            "Delete Permanently",
+            f'Permanently delete "{name}"? This cannot be undone.',
+        ):
+            return
+        discard_trash_entry(self.current_workspace_path, uid)
+        self._refresh_trash_count()
+
+    def _empty_trash(self) -> None:
+        if not self.current_workspace_path:
+            return
+        count = len(list_trash_entries(self.current_workspace_path))
+        if count == 0:
+            return
+        label = "item" if count == 1 else "items"
+        if not glass_confirm(
+            self,
+            "Empty Trash",
+            f"Permanently delete {count} {label}? This cannot be undone.",
+        ):
+            return
+        empty_trash(self.current_workspace_path)
+        self._refresh_trash_count()
+
+    # ── Version history ──────────────────────────────────────────────
+    def _history_external(self) -> bool:
+        return bool(get_pref("history_external"))
+
+    def _history_interval_min(self) -> int:
+        return int(get_pref("history_interval_min"))
+
+    def _snapshot_history(self, label: str, *, force: bool = False) -> str | None:
+        """Capture the workspace as it sits on disk. Never fatal.
+
+        History is derived data — the live pages are untouched either way — so a
+        failure here must not interrupt whatever the user was actually doing.
+        """
+        if not self.current_workspace_path:
+            return None
+        if not force and self._history_interval_min() <= 0:
+            return None
+        self._last_snapshot_at = time.monotonic()
+        try:
+            return take_snapshot(
+                self.current_workspace_path,
+                label=label,
+                external=self._history_external(),
+            )
+        except Exception as exc:
+            print(f"Snapshot failed: {exc}")
+            return None
+
+    def _maybe_snapshot_history(self) -> None:
+        """Snapshot from the autosave tick, at most once per interval."""
+        interval = self._history_interval_min()
+        if interval <= 0:
+            return
+        if time.monotonic() - self._last_snapshot_at < interval * 60:
+            return
+        self._snapshot_history("autosave")
+
+    def _snapshot_before(self, label: str) -> None:
+        """Capture the state a destructive bulk op is about to overwrite.
+
+        Snapshots read the *disk*, so the current page has to be flushed first
+        or the version that survives is the one from the last autosave.
+        """
+        if not self.current_workspace_path:
+            return
+        self._autosave()
+        self._snapshot_history(label)
+
+    def _prune_history(self) -> None:
+        if not self.current_workspace_path or self._history_interval_min() <= 0:
+            return
+        try:
+            prune_history(
+                self.current_workspace_path,
+                retention_days=int(get_pref("history_retention_days")),
+                max_bytes=int(get_pref("history_max_mb")) * 1024 * 1024,
+                external=self._history_external(),
+            )
+        except Exception as exc:
+            print(f"History prune failed: {exc}")
+
+    def _on_workspace_ready(self) -> None:
+        """Housekeeping for a workspace that has just been opened or created.
+
+        Snapshot *then* prune: the other order expires the whole history of a
+        notebook left alone for a fortnight before it records what it looks like
+        now.
+        """
+        self._purge_expired_trash()
+        self._snapshot_history("open")
+        self._prune_history()
+
+    # ── Page history panel ───────────────────────────────────────────
+    def _page_versions(self, page_uid: str) -> list[dict]:
+        if not self.current_workspace_path:
+            return []
+        try:
+            return history_page_versions(
+                self.current_workspace_path, page_uid, external=self._history_external()
+            )
+        except Exception as exc:
+            print(f"Reading history failed: {exc}")
+            return []
+
+    def _find_page(self, section_uid: str, page_uid: str) -> Page | None:
+        section = self._notebook.find_section(section_uid)
+        if section is None:
+            return None
+        return next((p for p in section.pages if p.uid == page_uid), None)
+
+    def _open_history_panel(self, section_uid: str, page_uid: str) -> None:
+        if not self.current_workspace_path:
+            return
+        page = self._find_page(section_uid, page_uid)
+        if page is None:
+            return
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        self._history_page = (section_uid, page_uid)
+
+        if self._history_panel is None:
+            from ..ui.history_panel import HistoryPanel
+
+            self._history_panel = HistoryPanel(self._view.viewport())
+            self._history_panel.hide()
+            self._history_panel.closed.connect(self._on_history_closed)
+            self._history_panel.restore_requested.connect(self._restore_page_version)
+        panel = self._history_panel
+        already_open = panel.is_open()
+        panel.set_theme(self._theme_is_dark, self._palette)
+        versions = self._page_versions(page_uid)
+        panel.set_versions(
+            page.title or "Untitled",
+            versions,
+            retention_days=int(get_pref("history_retention_days")),
+        )
+        panel.open_animated()
+        self._position_history_panel()
+        if not already_open:
+            panel.play_open()
+            QApplication.instance().installEventFilter(self)
+
+        # Thumbnails are rendered one per event-loop turn: the panel has to be
+        # on screen immediately, and a week of versions is a lot of page renders
+        # to do before showing anything.
+        self._history_thumb_queue = panel.version_hashes()
+        QTimer.singleShot(0, self._render_next_history_thumb)
+
+    def _position_history_panel(self) -> None:
+        panel = self._history_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        wanted = panel.preferred_card_height()
+        card_h = min(max(wanted, 260), max(260, viewport.height() - 56))
+        panel.set_card_size(panel.CARD_W, card_h)
+        x = max(12, (viewport.width() - panel.CARD_W) // 2)
+        y = max(12, (viewport.height() - card_h) // 2)
+        panel.move_card(x, y)
+        self._refresh_overlay_backdrop(panel)
+
+    def _on_history_closed(self) -> None:
+        self._history_thumb_queue = []
+        self._release_thumbnail_scene()
+        self._release_overlay_filter()
+        self._view.setFocus()
+
+    def _release_thumbnail_scene(self) -> None:
+        if self._thumb_scene is not None:
+            self._thumb_scene.clear_active_page()
+            self._thumb_scene = None
+
+    def _render_next_history_thumb(self) -> None:
+        panel = self._history_panel
+        if panel is None or not panel.isVisible() or not self._history_thumb_queue:
+            self._release_thumbnail_scene()
+            return
+        digest = self._history_thumb_queue.pop(0)
+        pixmap = self._render_history_thumb(digest)
+        if pixmap is not None:
+            panel.set_thumbnail(digest, pixmap)
+        QTimer.singleShot(0, self._render_next_history_thumb)
+
+    def _render_history_thumb(self, digest: str) -> QPixmap | None:
+        """Draw one version — or, for the empty digest, the live page."""
+        if not self.current_workspace_path or self._history_page is None:
+            return None
+        section_uid, page_uid = self._history_page
+        try:
+            if digest:
+                body = read_history_object(
+                    self.current_workspace_path,
+                    digest,
+                    external=self._history_external(),
+                )
+                if body is None:
+                    return None
+                page = Page.from_dict(body)
+                page.resolve_assets(self.current_workspace_path)
+            else:
+                page = self._find_page(section_uid, page_uid)
+                if page is None:
+                    return None
+                if not page.is_loaded:
+                    page.load_content(self.current_workspace_path)
+            return self._render_page_thumbnail(page)
+        except Exception as exc:
+            print(f"History thumbnail failed: {exc}")
+            return None
+
+    def _render_page_thumbnail(self, page: Page) -> QPixmap:
+        """Render *page* small, through the scene the PDF export already uses."""
+        from ..ui.history_panel import THUMB_H, THUMB_W
+
+        scene = self._thumb_scene
+        if scene is None:
+            scene = CanvasScene()
+            scene.set_theme_mode(dark=self._theme_is_dark)
+            scene._suppress_interactive_foreground = True
+            scene._suppress_media_badges = True
+            scene._suppress_ui_affordances = True
+            self._thumb_scene = scene
+
+        scene.load_page(page)
+        scene.prepare_media_for_export()
+        source = self._pdf_export_rect(scene, page)
+
+        dpr = self.devicePixelRatioF()
+        pixmap = QPixmap(round(THUMB_W * dpr), round(THUMB_H * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        scene.render(
+            painter,
+            QRectF(0, 0, THUMB_W, THUMB_H),
+            source,
+            Qt.AspectRatioMode.KeepAspectRatio,
+        )
+        painter.end()
+        return pixmap
+
+    def _restore_page_version(self, digest: str) -> None:
+        if not self.current_workspace_path or self._history_page is None:
+            return
+        section_uid, page_uid = self._history_page
+        section = self._notebook.find_section(section_uid)
+        page = self._find_page(section_uid, page_uid)
+        if section is None or page is None:
+            return
+
+        body = history_restore_page(
+            self.current_workspace_path,
+            page_uid,
+            digest,
+            external=self._history_external(),
+        )
+        if body is None:
+            glass_warn(self, "Restore", "That version is no longer available.")
+            self._open_history_panel(section_uid, page_uid)
+            return
+        if not glass_confirm(
+            self,
+            "Restore Version",
+            f'Replace "{page.title}" with this earlier version? '
+            "The current one is saved to history first, so this can be undone.",
+        ):
+            return
+
+        self._snapshot_before("pre-restore")
+        try:
+            restored = Page.from_dict(body)
+        except (KeyError, TypeError, ValueError):
+            glass_warn(self, "Restore", "That version could not be read.")
+            return
+
+        self._apply_page_version(page, restored)
+        save_page(self.current_workspace_path, section.title, page, section.uid)
+        save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
+        if (
+            self._scene.current_page is not None
+            and self._scene.current_page.uid == page.uid
+        ):
+            self._scene.load_page(page)
+        self._sidebar.refresh()
+        self._sidebar.select_page(section_uid, page_uid)
+        self._mark_clean()
+        if self._history_panel is not None:
+            self._history_panel.close_animated()
+
+    def _apply_page_version(self, page: Page, restored: Page) -> None:
+        """Copy a stored version onto the live page object, identity intact.
+
+        The scene, the sidebar and the open tabs all hold this exact object;
+        swapping in a new one would leave them pointing at the old content. The
+        skipped fields are the page's identity and where it lives, which a
+        restore is not entitled to change.
+        """
+        for spec in dataclass_fields(restored):
+            if spec.name in {"uid", "created_at", "file_path", "is_loaded"}:
+                continue
+            setattr(page, spec.name, getattr(restored, spec.name))
+        # A lazy stub that has just been handed a full body *is* loaded, and
+        # save_page silently skips pages that claim otherwise — so restoring
+        # onto a page the user has not opened this session would write nothing.
+        page.is_loaded = True
+        page.resolve_assets(self.current_workspace_path)
+        # Commands address models by identity, and none of those models are on
+        # the page any more.
+        self._scene.discard_undo_history(page.uid)
+        self._notebook.touch()
+
     def _on_canvas_scrolled(self) -> None:
         # Shutdown deletes the scene while the scrollbars are still emitting,
         # and an exception raised in a slot ends the process rather than
@@ -738,6 +1261,10 @@ class MainWindow(QMainWindow):
             self._position_search_panel()
         if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
             self._position_shortcuts_panel()
+        if self._trash_panel is not None and self._trash_panel.isVisible():
+            self._position_trash_panel()
+        if self._history_panel is not None and self._history_panel.isVisible():
+            self._position_history_panel()
         if (
             self._presentation_panel is not None
             and self._presentation_panel.isVisible()
@@ -1110,6 +1637,8 @@ class MainWindow(QMainWindow):
             for panel in (
                 self._search_panel,
                 self._shortcuts_panel,
+                self._trash_panel,
+                self._history_panel,
                 self._presentation_minimap,
                 self._save_panel,
             )
@@ -1261,6 +1790,10 @@ class MainWindow(QMainWindow):
             self._presentation.start(0)
 
     def _on_presentation_started(self) -> None:
+        # Spotlight, laser trail and fly_to all animate scene items every frame,
+        # which is the one case where re-rendering the buffer costs more than
+        # painting live.
+        self._view.begin_render_bypass("presentation")
         # Strip the chrome down to bare canvas: fullscreen hides the sidebar,
         # and the toolbar's floating dock has no place in a presentation.
         self._pre_presentation_fullscreen = self._is_fullscreen
@@ -1291,6 +1824,7 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _on_presentation_stopped(self) -> None:
+        self._view.end_render_bypass("presentation")
         if self._presentation_toolbar is not None:
             self._presentation_toolbar.end()
         if self._pacing_bar is not None:
@@ -1885,6 +2419,12 @@ class MainWindow(QMainWindow):
         try:
             self._persist_session()
             self._save_window_geometry()
+            # A clean quit is the one moment the on-disk state is definitively
+            # "what they left it as" — worth an anchor, and worth flushing the
+            # last edits first so the anchor is not the autosave from 20s ago.
+            if self._dirty:
+                self._autosave()
+            self._snapshot_history("quit")
         except Exception:
             pass
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
@@ -2510,10 +3050,21 @@ class MainWindow(QMainWindow):
         popup.save_notebook_requested.connect(self._save)
         popup.save_as_notebook_requested.connect(self._save_as)
         popup.export_pdf_requested.connect(self._export_pdf)
+        popup.export_copy_requested.connect(self._export_workspace_copy)
         popup.autosave_interval_changed.connect(self._set_autosave_interval)
+        popup.history_interval_changed.connect(self._on_history_interval_changed)
+        popup.history_retention_changed.connect(
+            lambda days: self._set_history_pref("history_retention_days", days)
+        )
+        popup.history_budget_changed.connect(
+            lambda mb: self._set_history_pref("history_max_mb", mb)
+        )
+        popup.history_external_toggled.connect(self._on_history_external_toggled)
+        popup.snapshot_now_requested.connect(self._on_snapshot_now)
+        popup.trash_retention_changed.connect(self._on_trash_retention_changed)
         popup.antialiasing_toggled.connect(self._on_antialiasing_toggled)
         popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
-        popup.full_redraw_toggled.connect(self._on_full_redraw_toggled)
+        popup.render_mode_changed.connect(self._on_render_mode_changed)
         popup.page_layout_changed.connect(self._on_page_layout_changed)
         popup.stroke_recognition_mode_changed.connect(
             self._on_stroke_recognition_mode_changed
@@ -2555,6 +3106,107 @@ class MainWindow(QMainWindow):
             return
         self._autosave_timer.start(interval_ms)
 
+    # ── History settings ─────────────────────────────────────────────
+    def _set_history_pref(self, key: str, value: int) -> None:
+        set_pref(key, value)
+        self._prune_history()
+        self._refresh_history_status()
+
+    def _on_history_interval_changed(self, minutes: int) -> None:
+        set_pref("history_interval_min", minutes)
+        # Turning history back on should not wait out a stale floor from the
+        # last time it ran.
+        self._last_snapshot_at = 0.0
+        self._refresh_history_status()
+
+    def _on_history_external_toggled(self, external: bool) -> None:
+        """Move the store, rather than orphaning what is already recorded."""
+        if not self.current_workspace_path or external == self._history_external():
+            return
+        source = history_dir(self.current_workspace_path, external=not external)
+        target = history_dir(self.current_workspace_path, external=external)
+        set_pref("history_external", external)
+        if source.is_dir() and not target.exists():
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(target))
+            except OSError as exc:
+                print(f"Moving history failed: {exc}")
+        self._refresh_history_status()
+
+    def _on_snapshot_now(self) -> None:
+        self._autosave()
+        taken = self._snapshot_history("manual", force=True)
+        self._refresh_history_status()
+        if taken is None:
+            glass_info(
+                self,
+                "Version History",
+                "Nothing has changed since the last version was stored.",
+            )
+
+    def _on_trash_retention_changed(self, days: int) -> None:
+        set_pref("trash_retention_days", days)
+        self._purge_expired_trash()
+        self._refresh_history_status()
+
+    def _refresh_history_status(self) -> None:
+        """The "what is this costing me" line: the honest answer, measured."""
+        popup = self._settings_popup
+        if popup is None:
+            return
+        if not self.current_workspace_path:
+            popup.set_history_status("Open a notebook to store versions.")
+            return
+        if self._history_interval_min() <= 0:
+            popup.set_history_status("History is off. No versions are being stored.")
+            return
+        try:
+            external = self._history_external()
+            entries = list_snapshots(self.current_workspace_path, external=external)
+            used = history_usage_bytes(self.current_workspace_path, external=external)
+        except Exception:
+            popup.set_history_status("")
+            return
+        if not entries:
+            popup.set_history_status("No versions stored yet.")
+            return
+        from ..ui.trash_panel import format_age
+
+        kept = "1 snapshot" if len(entries) == 1 else f"{len(entries)} snapshots"
+        popup.set_history_status(
+            f"Last saved {format_age(entries[0]['created_at'])} · "
+            f"{kept} kept · using {_format_bytes(used)}"
+        )
+
+    def _export_workspace_copy(self) -> None:
+        """Zip the whole notebook folder — the answer to losing the disk.
+
+        Deliberately not a sync feature: one file, chosen by the user, that any
+        backup they already have will pick up.
+        """
+        if not self.current_workspace_path:
+            return
+        source = Path(self.current_workspace_path)
+        suggested = str(
+            Path.home() / f"{source.name}-{datetime.now():%Y%m%d}.zip"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export a Full Copy", suggested, "Zip archives (*.zip)"
+        )
+        if not path:
+            return
+        self._autosave()
+        target = Path(path)
+        if target.suffix.lower() == ".zip":
+            target = target.with_suffix("")
+        try:
+            archive = shutil.make_archive(str(target), "zip", root_dir=str(source))
+        except (OSError, shutil.Error) as exc:
+            glass_warn(self, "Export Copy", f"Could not write the copy:\n{exc}")
+            return
+        glass_info(self, "Export Copy", f"Copied the notebook to\n{archive}")
+
     def _on_antialiasing_toggled(self, enabled: bool) -> None:
         self._antialiasing_enabled = enabled
         set_pref("antialiasing", enabled)
@@ -2565,16 +3217,18 @@ class MainWindow(QMainWindow):
         set_pref("smooth_images", enabled)
         self._view.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, enabled)
 
-    def _viewport_update_mode(self) -> QGraphicsView.ViewportUpdateMode:
-        # "Off" is the view's own tuned mode, not Minimal — see CanvasView.
-        if self._full_redraw_enabled:
-            return QGraphicsView.ViewportUpdateMode.FullViewportUpdate
-        return QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
+    def _apply_render_mode(self) -> None:
+        # Both modes repaint the whole viewport every frame; the buffer only
+        # decides whether that costs a blit or a live render — see CanvasView.
+        self._view.set_render_buffer_enabled(self._render_mode != "compatibility")
 
-    def _on_full_redraw_toggled(self, enabled: bool) -> None:
-        self._full_redraw_enabled = enabled
-        set_pref("full_redraw", enabled)
-        self._view.setViewportUpdateMode(self._viewport_update_mode())
+    def _on_render_mode_changed(self, mode: str) -> None:
+        self._render_mode = mode
+        set_pref("render_mode", mode)
+        # Kept in step so a downgrade to an older build still starts up sane:
+        # there, "compatibility" has to land on the one setting that was safe.
+        set_pref("full_redraw", mode == "compatibility")
+        self._apply_render_mode()
 
     def _on_page_layout_changed(self, layout: PageLayout) -> None:
         page = self._scene.current_page
@@ -2775,6 +3429,7 @@ class MainWindow(QMainWindow):
             delete_page_file(
                 self.current_workspace_path, section.title, page_uid, section.uid
             )
+            self._refresh_trash_count()
 
         self._reselect_after_delete(
             keep_page_uid=keep_page_uid,
@@ -2795,6 +3450,8 @@ class MainWindow(QMainWindow):
             f'Delete section "{section.title}" and its {page_count} {label}?',
         ):
             return
+
+        self._snapshot_before("delete-section")
 
         current_page_uid = (
             self._scene.current_page.uid
@@ -2833,6 +3490,7 @@ class MainWindow(QMainWindow):
 
         if self.current_workspace_path:
             delete_section_dir(self.current_workspace_path, section.title, section.uid)
+            self._refresh_trash_count()
 
         self._reselect_after_delete(
             keep_page_uid=keep_page_uid,
@@ -2975,6 +3633,8 @@ class MainWindow(QMainWindow):
         ):
             return
 
+        self._snapshot_before("delete-empty-sections")
+
         current_page_uid = (
             self._scene.current_page.uid
             if self._scene.current_page is not None
@@ -2989,6 +3649,7 @@ class MainWindow(QMainWindow):
                 delete_section_dir(
                     self.current_workspace_path, empty_section.title, empty_section.uid
                 )
+            self._refresh_trash_count()
 
         self._sidebar.refresh()
         if current_page_uid is not None:
@@ -3290,6 +3951,7 @@ class MainWindow(QMainWindow):
         self._load_initial_selection()
         self._attach_dirty_callback()
         self._mark_clean()
+        self._on_workspace_ready()
 
     def _on_import_legacy(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -3299,6 +3961,9 @@ class MainWindow(QMainWindow):
             "Notebooks (*.note)",
         )
         if path:
+            # An import replaces the open notebook and writes it straight over
+            # the workspace — the one bulk op with nothing else to fall back on.
+            self._snapshot_before("import")
             try:
                 self._notebook = import_legacy_note(path)
             except Exception as e:
@@ -3313,6 +3978,7 @@ class MainWindow(QMainWindow):
             self._load_initial_selection()
             self._attach_dirty_callback()
             self._mark_clean()
+            self._on_workspace_ready()
 
     def _new_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
@@ -3333,6 +3999,7 @@ class MainWindow(QMainWindow):
         self._load_initial_selection()
         self._attach_dirty_callback()
         self._mark_clean()
+        self._on_workspace_ready()
 
     def _autosave(self) -> None:
         """Silent autosave of the current page to the workspace."""
@@ -3355,6 +4022,10 @@ class MainWindow(QMainWindow):
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
             )
+            # Snapshot count should track hours of work, not keystrokes: only a
+            # dirty tick is a candidate, and the interval floor does the rest.
+            if self._dirty:
+                self._maybe_snapshot_history()
             self._mark_clean()
         except Exception as exc:
             print(f"Autosave failed: {exc}")
@@ -3455,6 +4126,10 @@ class MainWindow(QMainWindow):
 
             if self._shortcuts_panel is not None:
                 self._shortcuts_panel.set_theme(dark, palette)
+            if self._trash_panel is not None:
+                self._trash_panel.set_theme(dark, palette)
+            if self._history_panel is not None:
+                self._history_panel.set_theme(dark, palette)
 
             if self._tour is not None:
                 self._tour.set_theme(dark, palette)
@@ -3873,6 +4548,20 @@ class MainWindow(QMainWindow):
             #sidebarBtn:pressed {{
                 background: {palette["checked"]};
             }}
+            #sidebarTrashBtn {{
+                border: none;
+                background: transparent;
+                color: {palette["muted_text"]};
+                padding: 4px 6px;
+                font-size: 12px;
+                text-align: left;
+                outline: none;
+            }}
+            #sidebarTrashBtn:hover {{
+                color: {palette["text"]};
+                background: {palette["hover"]};
+                border-radius: 8px;
+            }}
             QSlider::groove:horizontal {{
                 height: 4px;
                 background: {palette["slider"]};
@@ -4013,6 +4702,14 @@ class MainWindow(QMainWindow):
             return
 
         popup.set_autosave_interval(self._autosave_interval_ms)
+        popup.set_history_options(
+            interval_min=self._history_interval_min(),
+            retention_days=int(get_pref("history_retention_days")),
+            budget_mb=int(get_pref("history_max_mb")),
+            external=self._history_external(),
+            trash_retention_days=self._trash_retention_days(),
+        )
+        self._refresh_history_status()
         popup.set_theme_mode(self._theme_mode)
         popup.set_accent(self._accent)
         popup.set_sidebar_side(self._sidebar_side)
@@ -4020,7 +4717,7 @@ class MainWindow(QMainWindow):
             antialiasing=self._antialiasing_enabled,
             smooth_images=self._smooth_images_enabled,
         )
-        popup.set_full_redraw(self._full_redraw_enabled)
+        popup.set_render_mode(self._render_mode)
         popup.set_stroke_recognition_mode(self._stroke_recognition_mode)
         popup.set_pen_stabilization(self._pen_stabilization_strength)
         popup.set_pressure_smoothing(self._pressure_smoothing_strength)

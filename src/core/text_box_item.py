@@ -705,8 +705,11 @@ class TextBoxItem(QGraphicsTextItem):
     def math_ink_color(self) -> QColor:
         return self.defaultTextColor()
 
-    def insert_math(self, model: Row | None = None) -> str:
-        """Insert an interactive equation at the cursor and start editing it."""
+    def insert_math(self, model: Row | None = None, start_editing: bool = True) -> str:
+        """Insert an interactive equation at the cursor and start editing it.
+
+        ``start_editing=False`` drops it in as finished content — what a paste
+        wants, so the caret carries on in the text after the formula."""
         if not self.is_editing():
             self.begin_editing()
         if model is None:
@@ -721,7 +724,8 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.insertImage(fmt)
         self.setTextCursor(cursor)
         self.sync_to_model()
-        self._begin_math_edit(eqid)
+        if start_editing:
+            self._begin_math_edit(eqid)
         return eqid
 
     def _start_inline_equation(self) -> None:
@@ -825,9 +829,30 @@ class TextBoxItem(QGraphicsTextItem):
         carrier.setData(_EQUATION_MIME, json.dumps(payload).encode("utf-8"))
         clipboard.setMimeData(carrier)
 
+    def _paste_math_run_as_equation(self, source: QMimeData) -> bool:
+        """Paste a run copied from *inside* a formula as its own equation.
+
+        Such a copy also carries its latex as plain text (for other apps), and
+        that is what Qt's paste would take — dropping raw ``\\begin{bmatrix}``
+        into the prose. In our own text the rendered formula is what was meant.
+        """
+        try:
+            data = json.loads(bytes(source.data(_MATH_NODES_MIME)).decode("utf-8"))
+            run = Row.from_dict(data)
+        except (ValueError, UnicodeDecodeError, KeyError):
+            return False
+        if not run.children:
+            return False
+        self.insert_math(run, start_editing=False)
+        self.update()
+        return True
+
     def _paste_with_equations(self, event: QKeyEvent) -> None:
         clipboard = QApplication.clipboard()
         source = clipboard.mimeData()
+        if source is not None and source.hasFormat(_MATH_NODES_MIME):
+            if self._paste_math_run_as_equation(source):
+                return
         if (
             source is None
             or not source.hasFormat(_EQUATION_MIME)
