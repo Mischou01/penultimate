@@ -40,6 +40,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.glass_popup import css_color, mean_color, paint_glass, tinted
+from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling
@@ -368,7 +369,7 @@ class HistoryPanel(QWidget):
             QWidget#historyPanel, QWidget#hiContent {{ background: transparent; }}
             QLabel {{
                 color: {text};
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 font-size: 13px;
                 background: transparent;
             }}

@@ -889,6 +889,7 @@ class CanvasView(QGraphicsView):
         self.scale(scale, scale)
         self._zoom_factor = factor
         self.zoom_changed.emit(self._zoom_factor)
+        self._tool.on_view_scale_changed()
         # Zoom rescales the device pixmap each stroke's cache would allocate;
         # re-evaluate the DeviceCoordinateCache/NoCache choice once it settles.
         self._scene.schedule_stroke_simplification()

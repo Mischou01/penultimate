@@ -5,7 +5,7 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.8.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.8.1). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -186,6 +186,18 @@ one; the current state is snapshotted first, so a restore is itself undoable.
 Interval, retention (7 days by default), disk budget and whether history lives
 outside the notebook folder are all in **Settings → Version History**, next to
 **Export Copy**, which zips the whole workspace.
+
+### Printing and export
+
+**Ctrl+Alt+P** opens a print preview (Ctrl+P was already the graph plotter;
+every shortcut is rebindable in **Settings → Shortcuts**) — paper rarely matches a note page's
+proportions, so each page is scaled to fit and centred, and the preview is where
+you check that before spending ink. **Settings → Export…** (Ctrl+E) writes PDF,
+PNG or SVG; the format is the save dialog's file-type list, so naming the file
+and choosing the format are one step. PNG renders at 2x so ink stays crisp when
+it is zoomed or dropped into a document, and since neither image format has
+pages, exporting several writes numbered files beside the name you picked.
+Right-click a page or section in the sidebar to export or print just that one.
 
 ---
 

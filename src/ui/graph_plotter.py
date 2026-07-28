@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.accent import accent as accent_color
+from ..core.emoji_font import font_stack_css
 from ..core.glass_dialog import glass_warn
 
 try:
@@ -1830,7 +1831,7 @@ class GraphPlotterWindow(QWidget):
             QWidget {{
                 background: transparent;
                 color: {text};
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 font-size: 13px;
             }}
             #plotterRoot, #plotterRight {{

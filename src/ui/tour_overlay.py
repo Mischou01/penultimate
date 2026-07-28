@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.glass_popup import paint_glass
+from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors
 
@@ -315,7 +316,7 @@ class TourCard(QWidget):
             QWidget#tourCard {{ background: transparent; }}
             QLabel {{
                 background: transparent;
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 color: {c["text"]};
             }}
             QLabel#tourCounter {{
@@ -327,7 +328,7 @@ class TourCard(QWidget):
             QLabel#tourTitle {{ font-size: 16px; font-weight: 700; }}
             QLabel#tourBody {{ font-size: 13px; color: {c["muted"]}; }}
             QPushButton {{
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 font-size: 12px;
                 border-radius: 9px;
                 padding: 7px 13px;

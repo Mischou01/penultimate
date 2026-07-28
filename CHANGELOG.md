@@ -7,6 +7,76 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.8.1] — 2026-07-28
+
+### Added
+- **Print, and export as PNG or SVG.** Export offered exactly one format, and
+  there was no way to reach a printer at all. **Ctrl+Alt+P** — or *Settings →
+  Print…*, or *Print Page/Section…* in the sidebar's right-click menu — opens a
+  print preview, which matters here because paper almost never matches a note
+  page's proportions: each page is scaled to fit the paper and centred, and the
+  preview is where you see that before spending ink. Export's save dialog now
+  carries a format list rather than a fixed `.pdf`, so the same flow writes PDF,
+  PNG (at 2x for crisp ink) or SVG; picking the format and picking the name are
+  one step. Neither image format has pages, so exporting several writes
+  numbered files beside the name you chose.
+
+- **Emoji render.** Typing one used to leave a blank gap: Qt can only draw
+  colour emoji from bitmap or outline fonts, and current distributions ship
+  Noto Color Emoji in the COLRv1 format only — which Qt measures, lays out, and
+  then paints as nothing. The app now carries its own copy (Noto Color Emoji's
+  bitmap build, renamed so it can be named unambiguously next to the system
+  one) and names it behind every font it uses, so emoji appear in notes, page
+  titles, tags, the sidebar, search results and the panels. Text without emoji
+  measures exactly as it did before.
+
+### Changed
+- **Selection handles hold their size as you zoom.** They were drawn in canvas
+  units, so the corner grips and the rotation handle were specks at 40% and
+  slabs covering the ink at 400% — and the ruler's grab dots drifted away from
+  the grab radius, which was always measured in screen pixels. Handles, the
+  delete button, the ruler dots and the rotation dial are now sized in screen
+  pixels at every zoom level, and the dial's protractor stays legible instead
+  of scaling off the edge of the window.
+
+- **Version history has its own panel.** Its four settings were four rows of
+  chips in the settings popup — a wall of numbers in a menu that is meant to be
+  skimmed. **Settings → Version History → History & Backups…** now opens a
+  glass card of its own with the snapshot interval, how long versions and
+  deleted pages are kept, and the disk budget as sliders, since all four are
+  ranges rather than modes. A slider commits when you let go of it, not on
+  every step you drag past, so sweeping retention down to 1 day and back no
+  longer prunes the store on the way.
+
+### Fixed
+- **Shapes got thinner the moment they snapped.** Hold-to-snap replaced your
+  ink with a clean shape drawn at `base_width × average pressure`, but freehand
+  ink is never painted thinner than 75% of its base width no matter how light
+  the pressure. A line held at a normal stylus pressure of 0.35–0.5 therefore
+  came back 1.75–2.4x thinner than the stroke it replaced, which reads as the
+  shape having shrunk. Snapped shapes now use the same width curve as the ink
+  they replace, so only the geometry changes. (The geometry itself was already
+  faithful — measured at 1.000x for rectangles and lines and 0.999x for
+  ellipses.)
+- **PDF pages that stayed on "Loading PDF…".** A card asks for its pixels the
+  first time it is painted, but skipped the request on scenes being rendered
+  offscreen for an export. The pan render buffer, added in 0.8.0, is flagged
+  the same way — and it paints the first frame a card is ever visible in, so
+  the one paint that was supposed to place the order never did. The card's
+  cached frame then held that placeholder, and only a redraw the buffer could
+  not serve — starting a stroke, dragging something — would finally load it.
+  Export scenes are now marked as such explicitly, and a card on the canvas
+  loads as soon as it is on screen.
+- **Panning and zooming a page with PDFs on it.** Each card kept a
+  device-resolution copy of itself to make panning cheap, which the render
+  buffer has done for the whole viewport since 0.8.0 — leaving the copy to
+  claim up to 138 MB across six cards (evicting the stroke caches that do earn
+  their keep) and to be rebuilt from scratch every time the zoom settled.
+  Beyond about 1.4x zoom Qt gave up caching a card whole and rebuilt part of it
+  every single frame. Dropping the per-card copy holds a redraw flat at ~5 ms
+  from 1x to 3x zoom, where it used to climb from 5.8 ms to 10.5 ms, and caps
+  the worst pan frame at 3.2 ms instead of 10.2 ms.
+
 ## [0.8.0] — 2026-07-27
 
 ### Added

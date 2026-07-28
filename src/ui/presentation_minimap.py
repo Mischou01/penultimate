@@ -248,12 +248,19 @@ class PresentationMinimap(QWidget):
         for item in hidden:
             item.setVisible(False)
         suppressed = self._scene._suppress_interactive_foreground
+        offscreen = self._scene._is_offscreen_render_target
         self._scene._suppress_interactive_foreground = True
+        # This is the *live* scene rendered at thumbnail scale. Without the
+        # offscreen flag a PDF card would size its raster to the thumbnail and
+        # queue a downgrade, going blurry on the canvas until the next paint
+        # queued it back up — two full page rasterisations for nothing.
+        self._scene._is_offscreen_render_target = True
         try:
             for frame in missing:
                 self._thumbs[frame.uid] = self._render_one(frame, dpr)
         finally:
             self._scene._suppress_interactive_foreground = suppressed
+            self._scene._is_offscreen_render_target = offscreen
             for item in hidden:
                 item.setVisible(True)
 

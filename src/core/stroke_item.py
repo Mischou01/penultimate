@@ -144,6 +144,16 @@ _STROKE_CHUNK = 18
 _STROKE_OVERLAP = 4
 
 
+def _effective_pressure(pressure: float) -> float:
+    """Map raw pressure onto the width fraction the taper actually paints.
+
+    Freehand ink never gets thinner than _WIDTH_MIN_FRAC of base_width, so a
+    snapped shape that scales base_width by *raw* pressure comes out up to 4x
+    thinner than the ink it replaced — which reads as the shape changing size.
+    """
+    return _WIDTH_MIN_FRAC + (1.0 - _WIDTH_MIN_FRAC) * pressure
+
+
 def _smooth_series(values: list[float], radius: int) -> list[float]:
     """Symmetric moving average over a 1-D series."""
     n = len(values)
@@ -174,7 +184,7 @@ def _build_stroke(
     if not spans:
         return QPainterPath(), QPainterPath()
 
-    p_eff = [_WIDTH_MIN_FRAC + (1.0 - _WIDTH_MIN_FRAC) * p for p in node_pressures]
+    p_eff = [_effective_pressure(p) for p in node_pressures]
     p_eff = _smooth_series(p_eff, _WIDTH_SMOOTH_RADIUS)
     widths = [max(base_width * pe, 0.4) for pe in p_eff]
     nodes = [start] + [s[2] for s in spans]
@@ -348,7 +358,7 @@ class StrokeItem(QGraphicsItem):
         if self.stroke.shape in _SHAPE_KINDS:
             self._tail_path = None
             avg_pressure = sum(p.pressure for p in pts) / len(pts) if pts else 1.0
-            shape_width = max(base_w * avg_pressure, 0.4)
+            shape_width = max(base_w * _effective_pressure(avg_pressure), 0.4)
 
             if self.stroke.shape in {"curve", "curved_arrow"}:
                 # Beautified freehand curve: a clean centripetal spline through

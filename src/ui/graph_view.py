@@ -63,6 +63,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.emoji_font import with_emoji
 from ..core.island import paint_island
 from ..model.notebook import Notebook
 
@@ -283,7 +284,7 @@ class GraphNode(QGraphicsItem):
         painter.save()
         painter.translate(0.0, self.radius + 5.0)
         painter.scale(k, k)
-        font = QFont(_FONT_FAMILY)
+        font = with_emoji(QFont(_FONT_FAMILY))
         font.setPointSizeF(8.5)
         if self.node_type == "section":
             font.setWeight(QFont.Weight.DemiBold)

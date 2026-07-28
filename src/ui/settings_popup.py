@@ -39,6 +39,7 @@ from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling
@@ -135,14 +136,10 @@ class SettingsPopup(QFrame):
     save_notebook_requested = pyqtSignal()
     save_as_notebook_requested = pyqtSignal()
     export_pdf_requested = pyqtSignal()
+    print_requested = pyqtSignal()
     autosave_interval_changed = pyqtSignal(int)
     export_copy_requested = pyqtSignal()
-    history_interval_changed = pyqtSignal(int)  # minutes; 0 is off
-    history_retention_changed = pyqtSignal(int)  # days
-    history_budget_changed = pyqtSignal(int)  # megabytes
-    history_external_toggled = pyqtSignal(bool)
-    snapshot_now_requested = pyqtSignal()
-    trash_retention_changed = pyqtSignal(int)  # days; 0 keeps forever
+    history_settings_requested = pyqtSignal()
     antialiasing_toggled = pyqtSignal(bool)
     smooth_images_toggled = pyqtSignal(bool)
     render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
@@ -188,10 +185,6 @@ class SettingsPopup(QFrame):
         self._pills: list[SlidingPill] = []
 
         self._autosave_buttons: dict[int, QPushButton] = {}
-        self._history_interval_buttons: dict[int, QPushButton] = {}
-        self._history_retention_buttons: dict[int, QPushButton] = {}
-        self._history_budget_buttons: dict[int, QPushButton] = {}
-        self._trash_retention_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
@@ -308,7 +301,8 @@ class SettingsPopup(QFrame):
         save_as_btn.clicked.connect(self.save_as_notebook_requested.emit)
         grid.addWidget(save_as_btn, 1, 1)
 
-        export_pdf_btn = self._chip("Export PDF")
+        export_pdf_btn = self._chip("Export…")
+        export_pdf_btn.setToolTip("Save the notebook as a PDF, PNG or SVG")
         export_pdf_btn.clicked.connect(self.export_pdf_requested.emit)
         grid.addWidget(export_pdf_btn, 2, 0)
 
@@ -319,6 +313,11 @@ class SettingsPopup(QFrame):
         )
         export_copy_btn.clicked.connect(self.export_copy_requested.emit)
         grid.addWidget(export_copy_btn, 2, 1)
+
+        print_btn = self._chip("Print…")
+        print_btn.setToolTip("Preview and send the notebook to a printer")
+        print_btn.clicked.connect(self.print_requested.emit)
+        grid.addWidget(print_btn, 3, 0, 1, 2)
 
         root.addLayout(grid)
 
@@ -363,57 +362,20 @@ class SettingsPopup(QFrame):
         self._attach_pill(group)
 
     def _add_history_section(self, root: QVBoxLayout) -> None:
+        """One door, not four rows of numbers — the settings live in their own
+        panel (see :class:`HistorySettingsPanel`), which has room for sliders."""
         self._add_section_title(root, "Version History")
-
-        self._add_chip_row(
-            root,
-            "Snapshot every",
-            [("Off", 0), ("5 min", 5), ("15 min", 15), ("30 min", 30)],
-            self._history_interval_buttons,
-            self.history_interval_changed,
-        )
-        self._add_chip_row(
-            root,
-            "Keep for",
-            [("1 day", 1), ("7 days", 7), ("30 days", 30)],
-            self._history_retention_buttons,
-            self.history_retention_changed,
-        )
-        self._add_chip_row(
-            root,
-            "Disk budget",
-            [("100 MB", 100), ("500 MB", 500), ("1 GB", 1024)],
-            self._history_budget_buttons,
-            self.history_budget_changed,
-        )
-
         row = QHBoxLayout()
-        row.setSpacing(8)
-        self._history_external_btn = self._toggle_chip("Store outside notebook")
-        self._history_external_btn.setToolTip(
-            "Keep version history in your data folder instead of the notebook "
-            "folder, so it never syncs with the notebook."
+        row.setSpacing(6)
+        button = self._chip("History & Backups…")
+        button.setToolTip(
+            "How often versions are stored, how long they and deleted pages "
+            "are kept, and where they live"
         )
-        self._history_external_btn.toggled.connect(self.history_external_toggled.emit)
-        row.addWidget(self._history_external_btn)
-        snapshot_btn = self._chip("Snapshot now")
-        snapshot_btn.clicked.connect(self.snapshot_now_requested.emit)
-        row.addWidget(snapshot_btn)
+        button.clicked.connect(self.history_settings_requested.emit)
+        row.addWidget(button)
         row.addStretch()
         root.addLayout(row)
-
-        self._history_status = QLabel("")
-        self._history_status.setProperty("hint", True)
-        self._history_status.setWordWrap(True)
-        root.addWidget(self._history_status)
-
-        self._add_chip_row(
-            root,
-            "Recently deleted kept for",
-            [("7 days", 7), ("30 days", 30), ("Forever", 0)],
-            self._trash_retention_buttons,
-            self.trash_retention_changed,
-        )
 
     def _add_chip_row(
         self,
@@ -780,7 +742,10 @@ class SettingsPopup(QFrame):
         root.addLayout(row)
 
     def _chip(self, text: str) -> QPushButton:
-        button = QPushButton(text)
+        # No chip carries a keyboard mnemonic, so an "&" in a label is always a
+        # literal ampersand — left unescaped Qt eats it and underlines the next
+        # letter ("History & Backups" → "History _Backups").
+        button = QPushButton(text.replace("&", "&&"))
         button.setProperty("chip", True)
         button.setMinimumHeight(32)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -896,34 +861,6 @@ class SettingsPopup(QFrame):
             blocker = QSignalBlocker(button)
             button.setChecked(True)
             del blocker
-
-    def set_history_options(
-        self,
-        *,
-        interval_min: int,
-        retention_days: int,
-        budget_mb: int,
-        external: bool,
-        trash_retention_days: int,
-    ) -> None:
-        for registry, value in (
-            (self._history_interval_buttons, interval_min),
-            (self._history_retention_buttons, retention_days),
-            (self._history_budget_buttons, budget_mb),
-            (self._trash_retention_buttons, trash_retention_days),
-        ):
-            button = registry.get(value)
-            if button is not None:
-                blocker = QSignalBlocker(button)
-                button.setChecked(True)
-                del blocker
-        blocker = QSignalBlocker(self._history_external_btn)
-        self._history_external_btn.setChecked(external)
-        del blocker
-
-    def set_history_status(self, text: str) -> None:
-        """The live "what history is costing you" line under the chips."""
-        self._history_status.setText(text)
 
     def set_theme_mode(self, mode: str) -> None:
         button = self._theme_mode_buttons.get(mode)
@@ -1067,7 +1004,7 @@ class SettingsPopup(QFrame):
             }}
             QLabel {{
                 color: {palette["text"]};
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 background: transparent;
             }}
             QLabel#settingsTitle {{

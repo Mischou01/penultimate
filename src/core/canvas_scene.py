@@ -174,6 +174,9 @@ class CanvasScene(QGraphicsScene):
         # the pan render buffer also sets and re-draws over.
         self._suppress_ui_affordances = False
         self._suppress_media_badges = False
+        # Set by prepare_media_for_export(): this scene is rendered once into a
+        # pixmap and never repainted, so media renders here must be synchronous.
+        self._is_offscreen_render_target = False
         self._clipboard_items: list[dict[str, Any]] = []
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
@@ -766,7 +769,12 @@ class CanvasScene(QGraphicsScene):
 
         PDF cards normally rasterise lazily and async — an export would
         otherwise embed loading placeholders (or screen-res cached pixmaps).
+
+        Calling this is also what marks the scene an offscreen render target:
+        nothing will ever repaint it, so a card must not queue async work whose
+        result arrives after the render is over. The live canvas never calls it.
         """
+        self._is_offscreen_render_target = True
         for item in self.items():
             if isinstance(item, MediaGraphicsItem):
                 item.ensure_export_render()
@@ -2816,6 +2824,13 @@ class CanvasScene(QGraphicsScene):
         self._draw_ruler_rotation_handle(painter)
         painter.restore()
 
+    @staticmethod
+    def _scene_per_pixel(painter: QPainter) -> float:
+        """Scene units one screen pixel covers, for chrome drawn at a fixed size."""
+        transform = painter.worldTransform()
+        zoom = math.hypot(transform.m11(), transform.m12())
+        return 1.0 / zoom if zoom > 1e-6 else 1.0
+
     def _draw_ruler_center_handle(self, painter: QPainter) -> None:
         center = self.ruler_center_point()
         if center is None:
@@ -2831,13 +2846,21 @@ class CanvasScene(QGraphicsScene):
             fill = QColor(30, 64, 175, 145)
             border = QColor(255, 255, 255, 200)
 
+        # Drawn in screen pixels: the grab tolerance is a pixel radius too
+        # (see CanvasView._RULER_GRAB_PX_*), so the dot only matches the target
+        # it advertises if it holds its size across the zoom range.
+        scale = self._scene_per_pixel(painter)
+        painter.save()
+        painter.translate(center)
+        painter.scale(scale, scale)
+
         outer_rect = QRectF(
-            center.x() - _RULER_GRAB_RADIUS,
-            center.y() - _RULER_GRAB_RADIUS,
+            -_RULER_GRAB_RADIUS,
+            -_RULER_GRAB_RADIUS,
             _RULER_GRAB_RADIUS * 2.0,
             _RULER_GRAB_RADIUS * 2.0,
         )
-        inner_rect = QRectF(center.x() - 2.4, center.y() - 2.4, 4.8, 4.8)
+        inner_rect = QRectF(-2.4, -2.4, 4.8, 4.8)
 
         painter.setPen(QPen(border, 1.3))
         painter.setBrush(fill)
@@ -2845,6 +2868,7 @@ class CanvasScene(QGraphicsScene):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(255, 255, 255, 220))
         painter.drawEllipse(inner_rect)
+        painter.restore()
 
     def _draw_ruler_rotation_handle(self, painter: QPainter) -> None:
         pos = self.ruler_rotation_handle_point()
@@ -2865,13 +2889,18 @@ class CanvasScene(QGraphicsScene):
             fill = QColor(5, 150, 105, 145)
             border = QColor(255, 255, 255, 200)
 
+        scale = self._scene_per_pixel(painter)
+        painter.save()
+        painter.translate(pos)
+        painter.scale(scale, scale)
+
         outer_rect = QRectF(
-            pos.x() - _RULER_GRAB_RADIUS,
-            pos.y() - _RULER_GRAB_RADIUS,
+            -_RULER_GRAB_RADIUS,
+            -_RULER_GRAB_RADIUS,
             _RULER_GRAB_RADIUS * 2.0,
             _RULER_GRAB_RADIUS * 2.0,
         )
-        inner_rect = QRectF(pos.x() - 2.4, pos.y() - 2.4, 4.8, 4.8)
+        inner_rect = QRectF(-2.4, -2.4, 4.8, 4.8)
 
         painter.setPen(QPen(border, 1.3))
         painter.setBrush(fill)
@@ -2883,7 +2912,8 @@ class CanvasScene(QGraphicsScene):
         # Draw the current angle dynamically next to the handle
         if self._ruler_rotation_handle_active or self._ruler_rotation_handle_hovered:
             painter.setPen(QPen(QColor(15, 23, 42, 220), 1.0))
-            painter.drawText(pos + QPointF(12.0, -12.0), f"{page.ruler_angle_deg:.1f}°")
+            painter.drawText(QPointF(12.0, -12.0), f"{page.ruler_angle_deg:.1f}°")
+        painter.restore()
 
     def ruler_edge_line(self) -> QLineF | None:
         page = self.current_page

@@ -70,9 +70,20 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
         self.setAcceptHoverEvents(True)
-        # Panning then blits the cached device-size raster instead of
-        # smooth-scaling the full base pixmap on every frame.
-        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        # No device cache. It was here so a pan blitted the cached device-size
+        # raster instead of smooth-scaling the base pixmap every frame — a job
+        # the viewport render buffer took over, since a buffered pan repaints
+        # the card 2-4 times per 80 frames whatever its cache mode. What the
+        # cache still did was allocate one device-resolution pixmap per card
+        # (23 MB each at 3x zoom, 138 MB across six cards, evicting the stroke
+        # caches that do earn their keep) and re-fill it on every zoom settle.
+        # Measured with the buffer engaged: NoCache holds a full render flat at
+        # ~5 ms where the cache climbed 5.8 -> 10.5 ms from 1x to 3x zoom, and
+        # caps the worst pan frame at 3.2 ms against 10.2 ms. On the live path
+        # the buffer bypasses for (inking, selection drags) it is worth 0.1
+        # ms/frame at 1x with two cards up, and loses from ~1.4x zoom on, where
+        # Qt stops caching a card whole and re-fills the exposed part instead.
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
 
         self.setPos(initial_x, initial_y)
         self.setRotation(initial_rotation)
@@ -200,8 +211,15 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if self._render_failed:
             return
         scene_obj = self._scene_typed()
-        if getattr(scene_obj, "_suppress_interactive_foreground", False):
-            return  # export/preview scene: sync path only, no queued work
+        # Only true offscreen targets skip the queue. Testing the *foreground*
+        # flag here used to look equivalent, but the pan render buffer sets it
+        # too — and the buffer paints the first frame a card is ever visible in,
+        # so the request that first paint exists to make was never sent. The
+        # device cache then held that placeholder frame and paint() was not
+        # called again, which is why a card would sit on "Loading PDF…" until
+        # something forced a live redraw.
+        if getattr(scene_obj, "_is_offscreen_render_target", False):
+            return  # rendered once into a pixmap: sync path only
         lod = 1.0
         if option is not None:
             lod = option.levelOfDetailFromTransform(painter.worldTransform())
@@ -284,8 +302,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
     def ensure_export_render(self) -> None:
         """Blocking high-quality render so exports never embed placeholders.
 
-        Also disables the device cache: scene.render must hand the PDF writer
-        the full-resolution pixmap, not the screen-resolution cached raster.
+        Pins NoCache as well: scene.render must hand the PDF writer the
+        full-resolution pixmap, never a screen-resolution cached raster.
         """
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         if self.media_item.kind == "pdf":

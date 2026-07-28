@@ -282,6 +282,8 @@ class Sidebar(QWidget):
     move_page_requested = pyqtSignal(str, str)  # page_uid, target_section_uid
     export_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
     export_section_requested = pyqtSignal(str)  # section_uid
+    print_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
+    print_section_requested = pyqtSignal(str)  # section_uid
     delete_empty_sections_requested = pyqtSignal()
     open_trash_requested = pyqtSignal()
     page_history_requested = pyqtSignal(str, str)  # section_uid, page_uid
@@ -1004,10 +1006,16 @@ class Sidebar(QWidget):
                     )
 
                     menu.addSeparator()
-                    export_action = menu.addAction("Export Section as PDF…")
+                    export_action = menu.addAction("Export Section…")
                     export_action.triggered.connect(
                         lambda checked=False, uid=section_uid: (
                             self.export_section_requested.emit(uid)
+                        )
+                    )
+                    print_action = menu.addAction("Print Section…")
+                    print_action.triggered.connect(
+                        lambda checked=False, uid=section_uid: (
+                            self.print_section_requested.emit(uid)
                         )
                     )
 
@@ -1059,10 +1067,16 @@ class Sidebar(QWidget):
                         )
                     )
 
-                    export_action = menu.addAction("Export Page as PDF…")
+                    export_action = menu.addAction("Export Page…")
                     export_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (
                             self.export_page_requested.emit(sid, pid)
+                        )
+                    )
+                    print_action = menu.addAction("Print Page…")
+                    print_action.triggered.connect(
+                        lambda checked=False, sid=section_uid, pid=page_uid: (
+                            self.print_page_requested.emit(sid, pid)
                         )
                     )
 

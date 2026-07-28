@@ -140,6 +140,10 @@ class CanvasTool(ABC):
     def deactivate(self) -> None:
         return
 
+    def on_view_scale_changed(self) -> None:
+        """The view zoomed; refit anything the tool sizes in screen pixels."""
+        return
+
     def _cursor_key(self, dpr: float) -> tuple | None:
         """Everything that changes the cursor pixmap. None = no custom cursor."""
         return None
@@ -2421,6 +2425,11 @@ class SelectTool(CanvasTool):
             return self._click_tolerance_px
         return self._click_tolerance_px / scale
 
+    def on_view_scale_changed(self) -> None:
+        overlay = self._overlay_alive()
+        if overlay is not None:
+            overlay.refresh_view_scale()
+
     def _overlay_alive(self) -> SelectionOverlayItem | None:
         if self._overlay is None:
             return None
@@ -2829,6 +2838,11 @@ class SelectTool(CanvasTool):
 
 
 class SelectionOverlayItem(QGraphicsPathItem):
+    # Chrome, not content: every constant below is in SCREEN pixels and is
+    # multiplied by ``_scale`` (scene units per pixel) before it reaches the
+    # scene, so a handle stays the same size to the eye — and the same size to
+    # the finger — at 40% as at 400%.  Scaling with the canvas instead left the
+    # grips as specks when zoomed out and as slabs covering the ink when in.
     _HANDLE_SIZE = 10.0
     _ROTATE_OFFSET = 26.0
     _DELETE_SIZE = 16.0
@@ -2887,14 +2901,37 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._current_scale: tuple[float, float] = (1.0, 1.0)
         # Strokes riding the drag on their own transform (see _apply_transform).
         self._native_preview: set[StrokeItem] = set()
+        # Scene units per screen pixel, refreshed whenever the geometry is.
+        self._scale = 1.0
+
+    def _screen_scale(self) -> float:
+        """Scene units per screen pixel, from the view this overlay is shown in."""
+        scene = self.scene()
+        views = scene.views() if scene is not None else []
+        if not views:
+            return 1.0
+        transform = views[0].transform()
+        zoom = math.hypot(transform.m11(), transform.m12())
+        return 1.0 / zoom if zoom > 1e-6 else 1.0
+
+    def refresh_view_scale(self) -> None:
+        """Re-fit the handles to a new zoom level (see the class comment)."""
+        if not self._targets or self._interacting:
+            return
+        if abs(self._screen_scale() - self._scale) < 1e-9:
+            return
+        self._rebuild_geometry()
+        self.update()
 
     def boundingRect(self) -> QRectF:
         if self._bounds.isNull():
             return QRectF()
-        margin = self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
+        margin = (
+            self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
+        ) * self._scale
         rect = self._bounds.adjusted(-margin, -margin, margin, margin)
         if self._interacting and self._mode == "rotate":
-            reach = self._dial_radius() + self._ANGLE_LABEL_MARGIN
+            reach = (self._dial_radius() + self._ANGLE_LABEL_MARGIN) * self._scale
             center = self.mapFromScene(self._scene_pivot)
             rect = rect.united(
                 QRectF(center.x() - reach, center.y() - reach, reach * 2.0, reach * 2.0)
@@ -2948,7 +2985,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     def _update_path_from_bounds(self) -> None:
         bounds = self._bounds
-        hs = self._HANDLE_SIZE
+        self._scale = scale = self._screen_scale()
+        hs = self._HANDLE_SIZE * scale
         cx = bounds.center().x()
         cy = bounds.center().y()
         self._handles = {
@@ -2962,12 +3000,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
             "w": QRectF(bounds.left() - hs / 2, cy - hs / 2, hs, hs),
         }
         self._rotation_handle = QRectF(
-            cx - hs / 2, bounds.top() - self._ROTATE_OFFSET - hs / 2, hs, hs
+            cx - hs / 2, bounds.top() - self._ROTATE_OFFSET * scale - hs / 2, hs, hs
         )
-        ds = self._DELETE_SIZE
+        ds = self._DELETE_SIZE * scale
         self._delete_button = QRectF(
-            bounds.right() - ds / 2 + self._DELETE_OFFSET,
-            bounds.top() - ds / 2 - self._DELETE_OFFSET,
+            bounds.right() - ds / 2 + self._DELETE_OFFSET * scale,
+            bounds.top() - ds / 2 - self._DELETE_OFFSET * scale,
             ds,
             ds,
         )
@@ -2981,6 +3019,20 @@ class SelectionOverlayItem(QGraphicsPathItem):
         path.moveTo(QPointF(cx, bounds.top()))
         path.lineTo(QPointF(cx, self._rotation_handle.center().y()))
         self.setPath(path)
+
+    @staticmethod
+    def _screen_pen(
+        color: QColor,
+        width: float,
+        *,
+        style: Qt.PenStyle = Qt.PenStyle.SolidLine,
+        cap: Qt.PenCapStyle = Qt.PenCapStyle.SquareCap,
+    ) -> QPen:
+        """A pen whose width is screen pixels — zoom can't fatten the chrome."""
+        pen = QPen(color, width, style)
+        pen.setCosmetic(True)
+        pen.setCapStyle(cap)
+        return pen
 
     def paint(
         self,
@@ -3009,16 +3061,16 @@ class SelectionOverlayItem(QGraphicsPathItem):
         is_rotating = self._mode == "rotate" and self._interacting
 
         if not is_rotating:
-            painter.setPen(QPen(outline, 1.4, Qt.PenStyle.DashLine))
+            painter.setPen(self._screen_pen(outline, 1.4, style=Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(self._bounds)
 
-            painter.setPen(QPen(handle_border, 1.1))
+            painter.setPen(self._screen_pen(handle_border, 1.1))
             painter.setBrush(handle_fill)
             for handle_rect in self._handles.values():
                 painter.drawRect(handle_rect)
             painter.drawEllipse(self._rotation_handle)
-            painter.setPen(QPen(guide, 1.0))
+            painter.setPen(self._screen_pen(guide, 1.0))
             painter.drawLine(
                 QPointF(self._bounds.center().x(), self._bounds.top()),
                 self._rotation_handle.center(),
@@ -3028,12 +3080,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             painter.setBrush(QColor("#ef4444"))
             painter.drawEllipse(self._delete_button)
             painter.setPen(
-                QPen(
-                    QColor("#ffffff"),
-                    1.5,
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                )
+                self._screen_pen(QColor("#ffffff"), 1.5, cap=Qt.PenCapStyle.RoundCap)
             )
             c = self._delete_button.center()
             r = self._delete_button.width() * 0.22
@@ -3050,9 +3097,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
     # ── Rotation dial ────────────────────────────────────────────────
 
     def _dial_radius(self) -> float:
+        """In screen pixels — ``_paint_rotation_dial`` draws in that space."""
         bounds = self._start_bounds if self._interacting else self._bounds
         half_diagonal = 0.5 * math.hypot(bounds.width(), bounds.height())
-        return max(52.0, min(half_diagonal + 20.0, 190.0))
+        return max(52.0, min(half_diagonal / self._scale + 20.0, 190.0))
 
     @staticmethod
     def _on_dial(radius: float, degrees: float) -> QPointF:
@@ -3069,6 +3117,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
         view — where the turn started, where it is, and which axis it is about
         to latch onto — and it counter-rotates with the overlay so those axes
         stay put while the selection turns under them.
+
+        Everything below the ``scale`` is drawn in screen pixels: the dial is a
+        readout, so its ticks, rays and degree pill hold their size and legibility
+        at every zoom.
         """
         radius = self._dial_radius()
         total = self.total_angle_deg()
@@ -3079,6 +3131,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         painter.save()
         painter.translate(self.mapFromScene(self._scene_pivot))
         painter.rotate(-self.rotation())
+        painter.scale(self._scale, self._scale)
 
         track = QColor(guide)
         track.setAlpha(75)

@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .glass_popup import blur_pixmap, css_color, mean_color, paint_glass, tinted
+from .emoji_font import font_stack_css
 from .island import paint_shadow
 from .sliding_pill import hover_colors, spring_curve
 from .smooth_scroll import attach_smooth_scrolling
@@ -406,7 +407,7 @@ class GlassDialog(QWidget):
             QWidget#glassDialog, QWidget#glassCard {{ background: transparent; }}
             QLabel {{
                 background: transparent;
-                font-family: 'Segoe UI', 'Inter', sans-serif;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
             }}
             QLabel#dlgTitle {{
                 color: {title_color}; font-size: 15px; font-weight: 600;

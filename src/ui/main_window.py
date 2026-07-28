@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import hashlib
 import shutil
 import time
@@ -19,11 +19,13 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     QSettings,
+    QSize,
     QSizeF,
     QTimer,
 )
 from PyQt6.QtGui import (
     QColor,
+    QImage,
     QImageReader,
     QPageLayout,
     QPageSize,
@@ -31,6 +33,8 @@ from PyQt6.QtGui import (
     QPdfWriter,
     QPixmap,
 )
+from PyQt6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -123,6 +127,7 @@ from ..ui.toolbar import ToolBar
 if TYPE_CHECKING:
     from ..ui.graph_plotter import GraphPlotterWindow
     from ..ui.history_panel import HistoryPanel
+    from ..ui.history_settings_panel import HistorySettingsPanel
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
     from ..ui.shortcuts_dialog import ShortcutsPanel
@@ -281,6 +286,7 @@ class MainWindow(QMainWindow):
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
+        self._history_settings_panel: HistorySettingsPanel | None = None
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
         self._history_thumb_queue: list[str] = []
         self._thumb_scene: CanvasScene | None = None
@@ -442,6 +448,10 @@ class MainWindow(QMainWindow):
         self._sidebar.export_page_requested.connect(self._on_export_page_requested)
         self._sidebar.export_section_requested.connect(
             self._on_export_section_requested
+        )
+        self._sidebar.print_page_requested.connect(self._on_print_page_requested)
+        self._sidebar.print_section_requested.connect(
+            self._on_print_section_requested
         )
         self._sidebar.page_renamed.connect(self._on_page_renamed)
         self._sidebar.section_renamed.connect(self._on_section_renamed)
@@ -629,6 +639,7 @@ class MainWindow(QMainWindow):
         reg("save", self._save)
         reg("save_as", self._save_as)
         reg("export_pdf", self._export_pdf)
+        reg("print", self._print_notebook)
         reg("zoom_in", lambda: self._view.zoom_to(self._view.zoom_level * 1.2))
         reg("zoom_out", lambda: self._view.zoom_to(self._view.zoom_level / 1.2))
         reg("zoom_reset", lambda: self._view.zoom_to(1.0))
@@ -1266,6 +1277,11 @@ class MainWindow(QMainWindow):
         if self._history_panel is not None and self._history_panel.isVisible():
             self._position_history_panel()
         if (
+            self._history_settings_panel is not None
+            and self._history_settings_panel.isVisible()
+        ):
+            self._position_history_settings_panel()
+        if (
             self._presentation_panel is not None
             and self._presentation_panel.isVisible()
         ):
@@ -1639,6 +1655,7 @@ class MainWindow(QMainWindow):
                 self._shortcuts_panel,
                 self._trash_panel,
                 self._history_panel,
+                self._history_settings_panel,
                 self._presentation_minimap,
                 self._save_panel,
             )
@@ -3050,18 +3067,10 @@ class MainWindow(QMainWindow):
         popup.save_notebook_requested.connect(self._save)
         popup.save_as_notebook_requested.connect(self._save_as)
         popup.export_pdf_requested.connect(self._export_pdf)
+        popup.print_requested.connect(self._print_notebook)
         popup.export_copy_requested.connect(self._export_workspace_copy)
         popup.autosave_interval_changed.connect(self._set_autosave_interval)
-        popup.history_interval_changed.connect(self._on_history_interval_changed)
-        popup.history_retention_changed.connect(
-            lambda days: self._set_history_pref("history_retention_days", days)
-        )
-        popup.history_budget_changed.connect(
-            lambda mb: self._set_history_pref("history_max_mb", mb)
-        )
-        popup.history_external_toggled.connect(self._on_history_external_toggled)
-        popup.snapshot_now_requested.connect(self._on_snapshot_now)
-        popup.trash_retention_changed.connect(self._on_trash_retention_changed)
+        popup.history_settings_requested.connect(self._open_history_settings_panel)
         popup.antialiasing_toggled.connect(self._on_antialiasing_toggled)
         popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
         popup.render_mode_changed.connect(self._on_render_mode_changed)
@@ -3107,6 +3116,61 @@ class MainWindow(QMainWindow):
         self._autosave_timer.start(interval_ms)
 
     # ── History settings ─────────────────────────────────────────────
+    def _open_history_settings_panel(self) -> None:
+        self._dismiss_settings_popup()
+        self._show_canvas()
+        if self._history_settings_panel is None:
+            from ..ui.history_settings_panel import HistorySettingsPanel
+
+            panel = HistorySettingsPanel(self._view.viewport())
+            panel.hide()
+            panel.closed.connect(self._on_history_settings_closed)
+            panel.interval_changed.connect(self._on_history_interval_changed)
+            panel.retention_changed.connect(
+                lambda days: self._set_history_pref("history_retention_days", days)
+            )
+            panel.budget_changed.connect(
+                lambda mb: self._set_history_pref("history_max_mb", mb)
+            )
+            panel.external_toggled.connect(self._on_history_external_toggled)
+            panel.snapshot_now_requested.connect(self._on_snapshot_now)
+            panel.trash_retention_changed.connect(self._on_trash_retention_changed)
+            self._history_settings_panel = panel
+
+        panel = self._history_settings_panel
+        already_open = panel.is_open()
+        panel.set_theme(self._theme_is_dark, self._palette)
+        panel.set_options(
+            interval_min=self._history_interval_min(),
+            retention_days=int(get_pref("history_retention_days")),
+            budget_mb=int(get_pref("history_max_mb")),
+            external=self._history_external(),
+            trash_retention_days=self._trash_retention_days(),
+        )
+        panel.open_animated()
+        self._position_history_settings_panel()
+        self._refresh_history_status()
+        if not already_open:
+            panel.play_open()
+            QApplication.instance().installEventFilter(self)
+
+    def _position_history_settings_panel(self) -> None:
+        panel = self._history_settings_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        wanted = panel.preferred_card_height()
+        card_h = min(wanted, max(240, viewport.height() - 56))
+        panel.set_card_size(panel.CARD_W, card_h)
+        x = max(12, (viewport.width() - panel.CARD_W) // 2)
+        y = max(12, (viewport.height() - card_h) // 2)
+        panel.move_card(x, y)
+        self._refresh_overlay_backdrop(panel)
+
+    def _on_history_settings_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
+
     def _set_history_pref(self, key: str, value: int) -> None:
         set_pref(key, value)
         self._prune_history()
@@ -3152,29 +3216,29 @@ class MainWindow(QMainWindow):
 
     def _refresh_history_status(self) -> None:
         """The "what is this costing me" line: the honest answer, measured."""
-        popup = self._settings_popup
-        if popup is None:
+        panel = self._history_settings_panel
+        if panel is None:
             return
         if not self.current_workspace_path:
-            popup.set_history_status("Open a notebook to store versions.")
+            panel.set_status("Open a notebook to store versions.")
             return
         if self._history_interval_min() <= 0:
-            popup.set_history_status("History is off. No versions are being stored.")
+            panel.set_status("History is off. No versions are being stored.")
             return
         try:
             external = self._history_external()
             entries = list_snapshots(self.current_workspace_path, external=external)
             used = history_usage_bytes(self.current_workspace_path, external=external)
         except Exception:
-            popup.set_history_status("")
+            panel.set_status("")
             return
         if not entries:
-            popup.set_history_status("No versions stored yet.")
+            panel.set_status("No versions stored yet.")
             return
         from ..ui.trash_panel import format_age
 
         kept = "1 snapshot" if len(entries) == 1 else f"{len(entries)} snapshots"
-        popup.set_history_status(
+        panel.set_status(
             f"Last saved {format_age(entries[0]['created_at'])} · "
             f"{kept} kept · using {_format_bytes(used)}"
         )
@@ -3578,7 +3642,7 @@ class MainWindow(QMainWindow):
         if page is None:
             return
         filename = self._safe_export_filename(page.title)
-        self._export_pages_to_pdf([page], filename, "Export Page as PDF")
+        self._export_pages_to_pdf([page], filename, "Export Page")
 
     def _on_export_section_requested(self, section_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
@@ -3586,11 +3650,11 @@ class MainWindow(QMainWindow):
             return
         if not section.pages:
             glass_info(
-                self, "Export Section as PDF", "This section has no pages to export."
+                self, "Export Section", "This section has no pages to export."
             )
             return
         filename = self._safe_export_filename(section.title)
-        self._export_pages_to_pdf(section.pages, filename, "Export Section as PDF")
+        self._export_pages_to_pdf(section.pages, filename, "Export Section")
 
     def _on_page_renamed(self, section_uid: str, page_uid: str, new_title: str) -> None:
         page = self._notebook.find_page(section_uid, page_uid)
@@ -3729,11 +3793,20 @@ class MainWindow(QMainWindow):
 
         pages = [page for section in self._notebook.sections for page in section.pages]
         if not pages:
-            glass_info(self, "Export PDF", "There are no pages to export.")
+            glass_info(self, "Export", "There are no pages to export.")
             return
 
         default_name = self._safe_export_filename(self._notebook.title)
-        self._export_pages_to_pdf(pages, default_name, "Export PDF")
+        self._export_pages_to_pdf(pages, default_name, "Export")
+
+    # The save dialog's filter list *is* the format picker — choosing "PNG"
+    # and choosing a name are one step instead of two.
+    _EXPORT_FILTERS = (
+        "PDF document (*.pdf);;"
+        "PNG image (*.png);;"
+        "SVG vector image (*.svg)"
+    )
+    _FILTER_SUFFIX = {"PDF": ".pdf", "PNG": ".png", "SVG": ".svg"}
 
     def _export_pages_to_pdf(
         self, pages: list[Page], default_name: str, dialog_title: str
@@ -3743,26 +3816,169 @@ class MainWindow(QMainWindow):
             return
 
         default_path = Path(self._notebook_dialog_dir(ensure_notebooks_dir=False))
-        path, _ = QFileDialog.getSaveFileName(
+        path, chosen = QFileDialog.getSaveFileName(
             self,
             dialog_title,
             str(default_path / f"{default_name}.pdf"),
-            "PDF Files (*.pdf)",
+            self._EXPORT_FILTERS,
         )
         if not path:
             return
 
         output_path = Path(path)
-        if output_path.suffix.lower() != ".pdf":
-            output_path = output_path.with_suffix(".pdf")
+        # An explicit extension wins; otherwise the picked filter names it.
+        suffix = output_path.suffix.lower()
+        if suffix not in {".pdf", ".png", ".svg"}:
+            suffix = self._FILTER_SUFFIX.get(chosen.split(" ")[0], ".pdf")
+            output_path = output_path.with_suffix(suffix)
 
         try:
-            self._write_pages_pdf(output_path, pages)
+            if suffix == ".pdf":
+                self._write_pages_pdf(output_path, pages)
+                written = [output_path]
+            else:
+                written = self._write_pages_images(output_path, pages, suffix)
         except Exception as exc:
-            glass_warn(self, dialog_title, f"Failed to export PDF:\n{exc}")
+            glass_warn(self, dialog_title, f"Failed to export:\n{exc}")
             return
 
-        glass_info(self, dialog_title, f"Exported PDF:\n{output_path}")
+        if len(written) == 1:
+            glass_info(self, dialog_title, f"Exported:\n{written[0]}")
+        else:
+            glass_info(
+                self,
+                dialog_title,
+                f"Exported {len(written)} pages to\n{written[0].parent}",
+            )
+
+    def _write_pages_images(
+        self, output_path: Path, pages: list[Page], suffix: str
+    ) -> list[Path]:
+        """One image per page — PNG raster or SVG vector.
+
+        Neither format has a concept of multiple pages, so a multi-page export
+        gets numbered files next to the name the user picked.
+        """
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        export_scene = self._build_export_scene()
+        written: list[Path] = []
+        try:
+            for index, page in enumerate(pages, start=1):
+                export_rect = self._load_page_into(export_scene, page)
+                if len(pages) == 1:
+                    target_path = output_path
+                else:
+                    target_path = output_path.with_name(
+                        f"{output_path.stem}-{index:02d}{suffix}"
+                    )
+
+                if suffix == ".svg":
+                    self._render_scene_svg(export_scene, export_rect, target_path)
+                else:
+                    self._render_scene_png(export_scene, export_rect, target_path)
+                written.append(target_path)
+        finally:
+            export_scene.clear_active_page()
+        return written
+
+    # 2x keeps ink crisp when the PNG is zoomed or dropped into a document,
+    # while staying well clear of any single-image memory cliff.
+    _PNG_SCALE = 2.0
+
+    def _render_scene_png(
+        self, scene: CanvasScene, export_rect: QRectF, target_path: Path
+    ) -> None:
+        width = max(1, round(export_rect.width() * self._PNG_SCALE))
+        height = max(1, round(export_rect.height() * self._PNG_SCALE))
+        image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter()
+        if not painter.begin(image):
+            raise RuntimeError("Could not initialize the image painter.")
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            scene.render(
+                painter, QRectF(0.0, 0.0, float(width), float(height)), export_rect
+            )
+        finally:
+            painter.end()
+
+        if not image.save(str(target_path), "PNG"):
+            raise RuntimeError(f"Could not write {target_path}.")
+
+    def _render_scene_svg(
+        self, scene: CanvasScene, export_rect: QRectF, target_path: Path
+    ) -> None:
+        generator = QSvgGenerator()
+        generator.setFileName(str(target_path))
+        width = max(1, round(export_rect.width()))
+        height = max(1, round(export_rect.height()))
+        generator.setSize(QSize(width, height))
+        generator.setViewBox(QRectF(0.0, 0.0, float(width), float(height)))
+        generator.setTitle(self._notebook.title)
+        generator.setDescription("Exported from penultimate")
+
+        painter = QPainter()
+        if not painter.begin(generator):
+            raise RuntimeError("Could not initialize the SVG painter.")
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            scene.render(
+                painter, QRectF(0.0, 0.0, float(width), float(height)), export_rect
+            )
+        finally:
+            painter.end()
+
+    # ── printing ──────────────────────────────────────────────────────
+
+    def _print_notebook(self) -> None:
+        self._scene.sync_text_items_to_model()
+        pages = [page for section in self._notebook.sections for page in section.pages]
+        self._print_pages(pages, "Print")
+
+    def _on_print_page_requested(self, section_uid: str, page_uid: str) -> None:
+        page = self._find_page(section_uid, page_uid)
+        if page is None:
+            return
+        self._scene.sync_text_items_to_model()
+        self._print_pages([page], "Print Page")
+
+    def _on_print_section_requested(self, section_uid: str) -> None:
+        section = self._find_section(section_uid)
+        if section is None:
+            return
+        self._scene.sync_text_items_to_model()
+        self._print_pages(list(section.pages), "Print Section")
+
+    def _print_pages(self, pages: list[Page], dialog_title: str) -> None:
+        if not pages:
+            glass_info(self, dialog_title, "There are no pages to print.")
+            return
+
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setDocName(self._safe_export_filename(self._notebook.title))
+
+        # Preview rather than a bare print dialog: paper rarely matches a note
+        # page's aspect, so seeing the fit before spending ink matters.
+        preview = QPrintPreviewDialog(printer, self)
+        preview.setWindowTitle(dialog_title)
+        failure: list[str] = []
+
+        def render(target_printer: QPrinter) -> None:
+            try:
+                self._paint_pages_to_device(
+                    target_printer, pages, fit_to_device=True
+                )
+            except Exception as exc:  # surfaced after the dialog closes
+                failure.append(str(exc))
+
+        preview.paintRequested.connect(render)
+        preview.exec()
+
+        if failure:
+            glass_warn(self, dialog_title, f"Failed to print:\n{failure[0]}")
 
     @staticmethod
     def _safe_export_filename(title: str) -> str:
@@ -3776,9 +3992,8 @@ class MainWindow(QMainWindow):
         pages = [page for section in self._notebook.sections for page in section.pages]
         self._write_pages_pdf(output_path, pages)
 
-    def _write_pages_pdf(self, output_path: Path, pages: list[Page]) -> None:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
+    def _build_export_scene(self) -> CanvasScene:
+        """A detached scene that paints page content without editor chrome."""
         export_scene = CanvasScene()
         export_scene.set_theme_mode(dark=self._theme_is_dark)
         export_scene._suppress_interactive_foreground = True
@@ -3786,41 +4001,77 @@ class MainWindow(QMainWindow):
         # Tags and links belong in an export the way the title does; the ghost
         # "+" that opens the picker is chrome and does not.
         export_scene._suppress_ui_affordances = True
+        return export_scene
 
-        writer = QPdfWriter(str(output_path))
-        writer.setCreator("penultimate")
-        writer.setTitle(self._notebook.title)
-        writer.setResolution(96)
+    def _load_page_into(self, scene: CanvasScene, page: Page) -> QRectF:
+        if not page.is_loaded and self.current_workspace_path:
+            page.load_content(self.current_workspace_path)
+        scene.load_page(page)
+        scene.prepare_media_for_export()
+        return self._pdf_export_rect(scene, page)
 
+    def _paint_pages_to_device(
+        self, device: Any, pages: list[Page], *, fit_to_device: bool
+    ) -> None:
+        """Render *pages* onto any paged paint device — PDF writer or printer.
+
+        A printer owns its paper size, so there each page is scaled to fit the
+        paintable area; a PDF instead takes its page size *from* the note page,
+        which is what keeps an A5 sheet exporting as A5.
+        """
+        export_scene = self._build_export_scene()
         painter = QPainter()
         started = False
         try:
             for page_index, page in enumerate(pages):
-                if not page.is_loaded and self.current_workspace_path:
-                    page.load_content(self.current_workspace_path)
-
-                export_scene.load_page(page)
-                export_scene.prepare_media_for_export()
-                export_rect = self._pdf_export_rect(export_scene, page)
-                self._apply_pdf_page_layout(writer, export_rect)
+                export_rect = self._load_page_into(export_scene, page)
+                if not fit_to_device:
+                    self._apply_pdf_page_layout(device, export_rect)
 
                 if not started:
-                    if not painter.begin(writer):
-                        raise RuntimeError("Could not initialize PDF painter.")
+                    if not painter.begin(device):
+                        raise RuntimeError("Could not initialize the page painter.")
                     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
                     painter.setRenderHint(
                         QPainter.RenderHint.SmoothPixmapTransform, True
                     )
                     started = True
-                elif not writer.newPage():
-                    raise RuntimeError(f"Could not create PDF page {page_index + 1}.")
+                elif not device.newPage():
+                    raise RuntimeError(f"Could not create page {page_index + 1}.")
 
-                target = QRectF(0.0, 0.0, export_rect.width(), export_rect.height())
+                if fit_to_device:
+                    target = self._fitted_target(device, export_rect)
+                else:
+                    target = QRectF(0.0, 0.0, export_rect.width(), export_rect.height())
                 export_scene.render(painter, target, export_rect)
         finally:
             if started:
                 painter.end()
             export_scene.clear_active_page()
+
+    @staticmethod
+    def _fitted_target(device: Any, export_rect: QRectF) -> QRectF:
+        """Centre *export_rect* inside the device's paintable area, aspect kept."""
+        paint_rect = device.pageLayout().paintRectPixels(device.resolution())
+        avail_w = float(max(1, paint_rect.width()))
+        avail_h = float(max(1, paint_rect.height()))
+        if export_rect.width() <= 0.0 or export_rect.height() <= 0.0:
+            return QRectF(0.0, 0.0, avail_w, avail_h)
+        scale = min(avail_w / export_rect.width(), avail_h / export_rect.height())
+        width = export_rect.width() * scale
+        height = export_rect.height() * scale
+        return QRectF(
+            (avail_w - width) * 0.5, (avail_h - height) * 0.5, width, height
+        )
+
+    def _write_pages_pdf(self, output_path: Path, pages: list[Page]) -> None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        writer = QPdfWriter(str(output_path))
+        writer.setCreator("penultimate")
+        writer.setTitle(self._notebook.title)
+        writer.setResolution(96)
+        self._paint_pages_to_device(writer, pages, fit_to_device=False)
 
     @staticmethod
     def _apply_pdf_page_layout(writer: QPdfWriter, export_rect: QRectF) -> None:
@@ -4130,6 +4381,8 @@ class MainWindow(QMainWindow):
                 self._trash_panel.set_theme(dark, palette)
             if self._history_panel is not None:
                 self._history_panel.set_theme(dark, palette)
+            if self._history_settings_panel is not None:
+                self._history_settings_panel.set_theme(dark, palette)
 
             if self._tour is not None:
                 self._tour.set_theme(dark, palette)
@@ -4702,14 +4955,6 @@ class MainWindow(QMainWindow):
             return
 
         popup.set_autosave_interval(self._autosave_interval_ms)
-        popup.set_history_options(
-            interval_min=self._history_interval_min(),
-            retention_days=int(get_pref("history_retention_days")),
-            budget_mb=int(get_pref("history_max_mb")),
-            external=self._history_external(),
-            trash_retention_days=self._trash_retention_days(),
-        )
-        self._refresh_history_status()
         popup.set_theme_mode(self._theme_mode)
         popup.set_accent(self._accent)
         popup.set_sidebar_side(self._sidebar_side)
