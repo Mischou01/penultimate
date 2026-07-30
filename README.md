@@ -5,7 +5,7 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
 native interactive equation editor, and fully local `.note` files — no account,
 no cloud, no telemetry.
 
-> Status: actively developed (v0.8.1). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.8.2). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -18,7 +18,10 @@ no cloud, no telemetry.
   scripts, sums/integrals, matrices, accents, Greek. Select part of a formula
   and copy it out as latex. Vector drawn, so crisp at any zoom.
 - **Graph plotter** — functions, polar and parametric curves, and
-  (experimental) 3D surfaces, dropped straight onto the page.
+  (experimental) 3D surfaces, dropped straight onto the page. Pan with a drag or
+  a two-finger scroll, zoom by pinching, and hover to trace a curve: maxima,
+  minima, roots and intersections are marked, and the tracer snaps to them and
+  reads out the coordinates and the slope.
 - **Linked notes** — `[[wiki-links]]`, `#tags` and a connections row under every
   page title, all mapped as a force-directed graph (`Ctrl+G`). Links are stored
   by id, so renaming a page never breaks them.
@@ -33,6 +36,9 @@ no cloud, no telemetry.
   markdown-style autoformatting, plus images and multi-page PDFs you can move,
   scale, rotate and copy text out of.
 - **Daily notes** — an optional planning page (`Ctrl+D`) in a hidden section.
+- **Out of the way by default** — the notebook sidebar starts collapsed behind
+  a strip at the window edge; click it to bring the sections and pages in, and
+  it stays however you leave it.
 - **Made to sit still with** — light/dark/auto theming with a pickable accent,
   five page backgrounds, fluid zoom and pan, stylus side-button tools, undo
   history that survives page switches, rebindable shortcuts and autosave.

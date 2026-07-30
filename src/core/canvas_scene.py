@@ -35,7 +35,7 @@ from PyQt6.QtGui import (
     QPainterPath,
 )
 from PyQt6 import sip
-from PyQt6.QtWidgets import QApplication, QGraphicsScene
+from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
 from . import paint_stats
 
@@ -770,12 +770,22 @@ class CanvasScene(QGraphicsScene):
         PDF cards normally rasterise lazily and async — an export would
         otherwise embed loading placeholders (or screen-res cached pixmaps).
 
+        Every item is also pinned to NoCache, because a DeviceCoordinateCache
+        item reaches the output device as a pixmap sized boundingRect × the
+        *device* scale rather than as the vectors it drew.  On a printer that
+        scale is dpi/96 — at QPrinter's 1200 dpi HighResolution each stroke
+        asked for a ~12x pixmap, which is what made a whole-notebook print
+        preview allocate ~240 MB per page and get the app OOM-killed.  It also
+        cost quality everywhere else: an SVG export came out as one embedded
+        raster with no <path> in it at all.
+
         Calling this is also what marks the scene an offscreen render target:
         nothing will ever repaint it, so a card must not queue async work whose
         result arrives after the render is over. The live canvas never calls it.
         """
         self._is_offscreen_render_target = True
         for item in self.items():
+            item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
             if isinstance(item, MediaGraphicsItem):
                 item.ensure_export_render()
 

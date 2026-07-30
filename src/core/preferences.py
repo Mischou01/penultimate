@@ -33,6 +33,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
     "accent": ("clay", str),
     "sidebar_side": ("left", str),
+    # The notebook tree is a navigation aid, not the workspace, so it starts
+    # folded away behind its hover strip and remembers what you last chose.
+    "sidebar_collapsed": (True, bool),
     "antialiasing": (True, bool),
     "smooth_images": (True, bool),
     # "buffered" | "compatibility". Both repaint the whole viewport every frame

@@ -16,6 +16,7 @@ from PyQt6.QtCore import (
     QRectF,
     QSignalBlocker,
     Qt,
+    QTimer,
     QVariantAnimation,
     pyqtSignal,
 )
@@ -182,6 +183,14 @@ class SettingsPopup(QFrame):
         self._tint = QColor(38, 38, 36, 208)
         self._backdrop: QPixmap | None = None
         self._backdrop_mean: QColor | None = None
+        # A theme switch restyles this card before it restyles the window behind
+        # it, and the canvas repaints later still, so a backdrop grabbed inline
+        # is a snapshot of the outgoing theme — which is what put a light-mode
+        # blur under the dark card. One turn of the event loop covers both.
+        # Owned by the popup, so a teardown mid-flight cancels it.
+        self._backdrop_timer = QTimer(self)
+        self._backdrop_timer.setSingleShot(True)
+        self._backdrop_timer.timeout.connect(self._settle_backdrop)
         self._pills: list[SlidingPill] = []
 
         self._autosave_buttons: dict[int, QPushButton] = {}
@@ -315,7 +324,7 @@ class SettingsPopup(QFrame):
         grid.addWidget(export_copy_btn, 2, 1)
 
         print_btn = self._chip("Print…")
-        print_btn.setToolTip("Preview and send the notebook to a printer")
+        print_btn.setToolTip("Choose a page, a section or the notebook, then preview it")
         print_btn.clicked.connect(self.print_requested.emit)
         grid.addWidget(print_btn, 3, 0, 1, 2)
 
@@ -779,6 +788,12 @@ class SettingsPopup(QFrame):
         self._backdrop = capture_backdrop(self, self._glass_area())
         self._backdrop_mean = mean_color(self._backdrop)
 
+    def _settle_backdrop(self) -> None:
+        if not self.isVisible():
+            return
+        self._refresh_backdrop()
+        self.update()
+
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self._refresh_backdrop()  # geometry is already final by now
         # windowOpacity/pos animations don't work for popup windows on
@@ -1085,5 +1100,5 @@ class SettingsPopup(QFrame):
             }}
         """)
         if self.isVisible():
-            self._refresh_backdrop()  # the window behind just restyled too
+            self._backdrop_timer.start(0)  # the window behind restyles after us
         self.update()

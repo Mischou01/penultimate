@@ -7,6 +7,155 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.9.0] — 2026-07-30
+
+### Added
+- **The graph plotter traces curves.** Hovering the plot now puts a point on the
+  curve under the cursor and reads out its coordinates — in a bubble at the
+  point itself and on the status line, together with the slope there. For
+  `y = f(x)` the point slides *along* the curve at the cursor's x rather than
+  hopping between samples, so reading a value off the graph is a matter of
+  pointing at it. The overlay is blitted against a cached background instead of
+  redrawing the figure, so it tracks the mouse without re-rendering the curves.
+
+- **Points of interest are marked and snap the tracer.** Local maxima and
+  minima, roots, y-intercepts and the intersections between curves are drawn as
+  hollow rings, and the tracer snaps to one when it rides near it, naming what
+  it found. Roots are bisected against the real function rather than read off
+  the sample grid, so they are exact to the last digit shown; a pole is not
+  mistaken for a root. Replaces the old extrema-only markers.
+
+- **Keyboard navigation.** With the plot focused: arrows pan (Shift for a bigger
+  step), `+`/`−` zoom, `F` fits the curves in view and `0` resets the window.
+
+### Changed
+- **The notebook sidebar starts collapsed.** It is a navigation aid rather than
+  the workspace, so the canvas gets the room until you ask for it; click the
+  strip at the edge of the window to bring it in, and it remembers what you
+  chose. The guided tour reveals it for the steps that explain it.
+
+- **Panning and zooming the plot no longer redraws the figure.** A matplotlib
+  render costs 80 ms here — the grid, the ticks and the layout solver all redo
+  themselves — so driving one per input event meant the view kept moving after
+  you stopped. A gesture now blits the last rendered frame with the pan or zoom
+  baked into a transform, the same frozen-frame trick the note canvas uses, and
+  only renders for real when the blit can no longer honestly cover the window.
+  A one-second trackpad pan went from 12.9 seconds of work to 0.3, and a pinch
+  from 93 ms per step to 1.7. Also:
+
+  - Constrained layout is re-solved only when the tick labels change width,
+    rather than on every draw — half the cost of the draws that remain.
+  - The scan for turning points is vectorised, which was the largest single
+    cost of a pan settling (14 ms → 1 ms with three curves plotted).
+  - Curves are sampled well past the window edges (1.25 view-widths each side,
+    up from 0.5), since the draw costs the same whether it is handed 600 points
+    or 6000 and it is what a pan reveals.
+
+- **Navigation is no longer restricted.** The 2D plot now owns an explicit
+  viewport that pan and zoom move freely in both axes, and it speaks the same
+  input vocabulary as the note canvas: drag or two-finger scroll to pan, pinch
+  or Ctrl+scroll to zoom, scroll-wheel to zoom about the cursor. Previously a
+  trackpad could only zoom, and the default scale mode panned x alone.
+
+  Curves are also sampled well past each edge, so panning and zooming out
+  reveal real curve instead of a stump waiting for the resample.
+
+- **The three scale modes are two controls.** `1:1`/`Auto`/`Manual` became a
+  **Square** toggle (equal units on both axes — on by default for polar and
+  parametric, where the shape is the answer) and a **Fit** button that frames
+  the plotted data. The window still auto-frames a new function until you
+  navigate, and then leaves the view alone. Square mode is now exact rather than
+  approximate: the aspect is re-derived once the axes box has settled, since
+  constrained layout only knows the real plot rectangle at draw time.
+
+- **The plotter panel was rebuilt in the app's own material.** Segmented
+  controls wear the sliding selection lozenge the toolbar and settings use,
+  sliders are the glass lens sliders, and navigation buttons sit in a floating
+  glass island over the plot. The rail is down to four sections — Functions,
+  View, Display and a docked action bar — with the rest behind collapsible
+  headers, and the info bar and hint line merged into one status line that
+  carries the trace read-out while you hover and the navigation hint otherwise.
+  Function rows lead with a colour dot rather than a swatch button.
+
+- Minor gridlines under the major ones, so the plot reads as graph paper.
+
+## [0.8.2] — 2026-07-29
+
+### Fixed
+- **Printing killed the app.** Ctrl+Alt+P died with a bare `Killed` and no
+  traceback — the kernel's out-of-memory killer, not a crash in the print code.
+  Strokes and text carry a device-coordinate cache, which is what makes panning
+  and zooming cheap: the item is kept as a pixmap rendered at the size it
+  occupies on screen. Sent to a printer, that pixmap is instead sized for the
+  *printer's* device scale, and a print preview asks for 1200 dpi — roughly
+  12.5x the canvas — so every stroke on the page requested a pixmap 156 times
+  the area of the one it uses on screen. That came to 240 MB per page: a
+  five-page preview held 1.2 GB, and the shortcut, which previewed the entire
+  notebook, needed about 17 GB before it had drawn anything. Exports now switch
+  the cache off before rendering, which is also the only correct setting for
+  them — a cached item hands the output device a bitmap rather than the shapes
+  it drew. The five-page preview is now 156 MB, and a 71-page notebook peaks at
+  2.2 GB where it previously could not finish.
+
+- **SVG exports were a picture of the page, not a drawing of it.** Same cause:
+  ink came out as a single embedded raster with no vector paths in the file at
+  all, so an exported note pixelated as soon as it was scaled. Strokes are now
+  written as paths.
+
+- **Each print leaked its preview.** The preview window is owned by the main
+  window, so it — and every page it had rendered — stayed in memory after it
+  closed, and printing repeatedly accumulated them for the rest of the session.
+  It is now released when it closes.
+
+- **The pen cursor lied about the colour it would draw in.** Ink stored as pure
+  black or white is the *default* pen colour and follows the theme, so a stroke
+  drawn in dark mode comes out white whatever the pen says. The cursor was built
+  from the pen's raw colour and so kept showing a black dot leading white ink —
+  after switching to dark mode, and permanently for anyone who picked Black from
+  the colour list rather than leaving it on Automatic. Both now resolve the same
+  way, and the cursor is rebuilt when the theme changes.
+
+- **The tool cursor could go missing, or stop changing entirely.** Two separate
+  causes. The canvas shows its cursor application-wide (the stylus doesn't move
+  the X pointer, so setting it on the widget never shows), and it tracked
+  whether one was up with a flag of its own. Anything else that popped Qt's
+  cursor stack left that flag lying, and from then on every update edited an
+  entry that was no longer there — a silent no-op, so the cursor stayed on
+  whatever it happened to be. It now re-reads Qt's actual state and recovers.
+  Separately, returning to the canvas re-armed the cursor but nothing pushed it
+  back until the pointer next *moved*, which for a stylus hovering still is
+  never — so the tool cursor could simply be absent after a toolbar click or a
+  menu. Re-entering the canvas now restores it.
+
+- **Panels kept the old theme's glass after a switch.** The settings popup and
+  the find/history/trash panels are frosted glass over a snapshot of what's
+  behind them, and they took that snapshot before the window and canvas had
+  restyled — so a dark-mode settings card sat on a blurred light-mode window,
+  showing through as a pale grey wash with a bright rim. The snapshot now waits
+  for the restyle to reach the pixels, and open panels get a fresh one.
+
+### Changed
+- **Snapped rectangles keep the angle they were drawn at.** Hold-to-snap read a
+  box off its axis-aligned bounding rectangle, so a rectangle drawn on a tilt
+  stood bolt upright the moment it snapped — and a diamond came back an upright
+  square of twice the area, which is exactly what a bounding box around one is.
+  Ellipses and triangles had always kept their orientation; rectangles now do
+  too, fitted to the tightest box around the ink rather than the upright one. A
+  box drawn within 7° of straight is still pulled square to the canvas: at that
+  scale the tilt is hand wobble rather than an angle anyone meant. Holding and
+  turning a tilted box still latches it onto a quarter turn — the latch counts
+  from the angle the box was drawn at, so "on an axis" means the canvas's axes
+  and not the box's own.
+
+- **Ctrl+Alt+P asks what to print.** It went straight to a preview of the whole
+  notebook, which is rarely what you want from a keyboard shortcut and, on a
+  notebook of any size, is the expensive thing to do by accident. It now offers
+  the current page, its section, or the whole notebook, with the page count on
+  each so the size of the job is visible before you commit to it; the question
+  is skipped when there is nothing to choose between. *Settings → Print…* asks
+  the same. The sidebar's *Print Page…* and *Print Section…* are unchanged, and
+  still go straight to the preview.
+
 ## [0.8.1] — 2026-07-28
 
 ### Added

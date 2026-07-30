@@ -34,7 +34,7 @@ from .media_item_graphics import MediaGraphicsItem
 from .text_box_item import TextBoxItem
 from .page_header_item import PageHeaderItem
 from ..model.stroke import Point, Stroke
-from .stroke_item import StrokeItem
+from .stroke_item import StrokeItem, theme_ink
 from .undo import MEDIA, STROKE, TEXT, AddItems, ChangeItems, Entry, Patch, RemoveItems
 
 if TYPE_CHECKING:
@@ -364,6 +364,10 @@ class PenTool(CanvasTool):
     _ROTATION_SNAP_TOLERANCE_DEG = 3.0
     _ROTATION_SNAP_RELEASE_DEG = 7.0
     _ROTATION_SNAP_DWELL_MS = 550.0
+    # A recognised rectangle keeps the angle it was drawn at, except this close
+    # to a quarter turn: nobody draws a "straight" box within a couple of
+    # degrees by hand, so that residual tilt is a wobble, not an intent.
+    _ORIENTATION_SNAP_DEG = 7.0
     # Cap live preview rebuild+repaint at ~60 fps regardless of tablet rate.
     _PREVIEW_INTERVAL_MS = 16
 
@@ -453,8 +457,22 @@ class PenTool(CanvasTool):
         self._discard_charge_ring()
         self._discard_axis_guide()
 
+    def _ink_color(self) -> str:
+        """What the next stroke will look like, not what the pen is set to.
+
+        Default ink (pure black/white) follows the theme at draw time, so the
+        two part company the moment the theme flips: a cursor built from
+        self.color shows a black dot over ink that lands white.
+        """
+        return theme_ink(self.color, self.scene.theme_is_dark)
+
     def _cursor_key(self, dpr: float) -> tuple | None:
-        return (type(self).__name__, round(float(self.width), 2), self.color, dpr)
+        return (
+            type(self).__name__,
+            round(float(self.width), 2),
+            self._ink_color(),
+            dpr,
+        )
 
     def _build_cursor(self, dpr: float) -> QCursor:
         from PyQt6.QtGui import QPixmap, QCursor
@@ -468,7 +486,7 @@ class PenTool(CanvasTool):
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(self.color))
+        painter.setBrush(QColor(self._ink_color()))
         painter.drawEllipse(1, 1, size, size)
         painter.end()
         hot = pm_size // 2
@@ -781,6 +799,83 @@ class PenTool(CanvasTool):
         ]
 
     @staticmethod
+    def _min_area_rect(
+        samples: list[tuple[float, float]],
+    ) -> tuple[float, float, float, float, float, float] | None:
+        """Tightest enclosing box as ``(cx, cy, ux, uy, half_u, half_v)``.
+
+        Rotating calipers over the convex hull: a minimum-area rectangle always
+        shares a side with a hull edge, so trying each edge in turn is exact.
+        PCA is no substitute here — on a square the covariance is isotropic and
+        its principal axis is whichever way the sampling noise leans.
+
+        The frame is canonical: ``u`` is whichever of the box's four side
+        directions lies within 45° of the canvas +x axis, so a box's angle is
+        stable to read (and an upright one reports 0) rather than depending on
+        which hull edge happened to win the tie.
+
+        ``None`` when the samples are degenerate (collinear or coincident),
+        which leaves the caller its axis-aligned fallback.
+        """
+        pts = sorted(set(samples))
+        if len(pts) < 3:
+            return None
+
+        def hull_half(seq: list[tuple[float, float]]) -> list[tuple[float, float]]:
+            out: list[tuple[float, float]] = []
+            for px, py in seq:
+                while len(out) >= 2:
+                    (ax, ay), (bx, by) = out[-2], out[-1]
+                    if (bx - ax) * (py - ay) - (by - ay) * (px - ax) > 0.0:
+                        break
+                    out.pop()
+                out.append((px, py))
+            return out
+
+        hull = hull_half(pts)[:-1] + hull_half(pts[::-1])[:-1]
+        if len(hull) < 3:
+            return None
+
+        best: tuple[float, float, float, float, float, float] | None = None
+        best_area = float("inf")
+        for idx, (ax, ay) in enumerate(hull):
+            bx, by = hull[(idx + 1) % len(hull)]
+            ex = bx - ax
+            ey = by - ay
+            edge_len = math.hypot(ex, ey)
+            if edge_len <= 1e-9:
+                continue
+            ex /= edge_len
+            ey /= edge_len
+            us = [x * ex + y * ey for x, y in hull]
+            vs = [y * ex - x * ey for x, y in hull]
+            u_min, u_max = min(us), max(us)
+            v_min, v_max = min(vs), max(vs)
+            area = (u_max - u_min) * (v_max - v_min)
+            if area < best_area:
+                best_area = area
+                cu = (u_min + u_max) * 0.5
+                cv = (v_min + v_max) * 0.5
+                best = (
+                    cu * ex - cv * ey,
+                    cu * ey + cv * ex,
+                    ex,
+                    ey,
+                    (u_max - u_min) * 0.5,
+                    (v_max - v_min) * 0.5,
+                )
+        if best is None:
+            return None
+
+        cx, cy, ux, uy, half_u, half_v = best
+        angle = math.atan2(uy, ux)
+        quarter = round(angle / (math.pi * 0.5))
+        if quarter % 2:  # u and v traded places
+            half_u, half_v = half_v, half_u
+        angle -= quarter * math.pi * 0.5
+        return (cx, cy, math.cos(angle), math.sin(angle), half_u, half_v)
+
+    @staticmethod
     def _simplify_points_for_recognition(points: list[Point]) -> list[Point]:
         if len(points) <= 3:
             return points
@@ -1078,8 +1173,7 @@ class PenTool(CanvasTool):
             )
         return transformed
 
-    # Shapes the recogniser leaves pointing the way they were drawn.  The rest
-    # come out axis-aligned, so their own orientation is already 0.
+    # Open shapes: the angle is the one their two ends make.
     _DIRECTIONAL_SHAPES = {"line", "arrow", "double_arrow", "curved_arrow", "curve"}
 
     @classmethod
@@ -1090,12 +1184,24 @@ class PenTool(CanvasTool):
         axis-aligned; a line snapped at 37° would go to 127°, not upright.
         Adding this in makes "on an axis" mean the canvas's axes for
         everything.
+
+        A triangle is deliberately absent: its vertices are ordered by angle
+        about the centroid, so "vertex 0" is one of three arbitrary choices and
+        a quarter-turn latch on it would land somewhere unrelated to its base.
         """
-        if shape not in cls._DIRECTIONAL_SHAPES or len(points) < 2:
+        if len(points) < 2:
             return 0.0
-        return math.degrees(
-            math.atan2(points[-1].y - points[0].y, points[-1].x - points[0].x)
-        )
+        if shape in cls._DIRECTIONAL_SHAPES:
+            tail, head = points[0], points[-1]
+        elif shape == "rectangle":
+            tail, head = points[0], points[1]  # one side of the box
+        elif shape == "ellipse":
+            # Vertex 0 sits on one end of the major axis and the opposite
+            # vertex on the other; the ring's closing duplicate is not a vertex.
+            tail, head = points[(len(points) - 1) // 2], points[0]
+        else:
+            return 0.0
+        return math.degrees(math.atan2(head.y - tail.y, head.x - tail.x))
 
     def _hold_turn_degrees(self, to_vector: QPointF) -> float:
         ref = self._hold_reference_vector
@@ -1718,24 +1824,46 @@ class PenTool(CanvasTool):
             out.append(Point(first_x, first_y, avg_pressure, t1))
             return out
 
-        def make_rectangle_vertices() -> list[tuple[float, float]]:
-            # Snap a near-square bounding box to a perfect square, mirroring the
-            # ellipse→circle snap below.
-            rx_min, rx_max, ry_min, ry_max = x_min, x_max, y_min, y_max
-            rw = rx_max - rx_min
-            rh = ry_max - ry_min
-            longer = max(rw, rh)
-            if longer > 0 and (longer - min(rw, rh)) / longer <= 0.18:
-                half = (rw + rh) / 4.0
-                cx = (rx_min + rx_max) / 2.0
-                cy = (ry_min + ry_max) / 2.0
-                rx_min, rx_max = cx - half, cx + half
-                ry_min, ry_max = cy - half, cy + half
+        def make_rectangle_vertices(
+            samples: list[tuple[float, float]],
+        ) -> list[tuple[float, float]]:
+            # Built on the tightest enclosing box rather than the axis-aligned
+            # one, which used to stand every tilted rectangle upright.  The
+            # ellipse branch below has always kept its drawn angle (it rides the
+            # principal axes); this is the same promise for corners.
+            fit = self._min_area_rect(samples)
+            if fit is None:
+                fit = (
+                    (x_min + x_max) / 2.0,
+                    (y_min + y_max) / 2.0,
+                    1.0,
+                    0.0,
+                    w / 2.0,
+                    h / 2.0,
+                )
+            cx, cy, ux, uy, half_u, half_v = fit
+
+            angle = math.degrees(math.atan2(uy, ux))
+            residual = angle - round(angle / 90.0) * 90.0
+            if abs(residual) <= self._ORIENTATION_SNAP_DEG:
+                angle -= residual
+            ux = math.cos(math.radians(angle))
+            uy = math.sin(math.radians(angle))
+            vx, vy = -uy, ux
+
+            # Snap a near-square box to a perfect square, mirroring the
+            # ellipse→circle snap below.  Measured along the box's own sides,
+            # so a tilted square reads as square.
+            longer = max(half_u, half_v)
+            if longer > 0 and (longer - min(half_u, half_v)) / longer <= 0.18:
+                half_u = half_v = (half_u + half_v) / 2.0
+
             return [
-                (rx_min, ry_min),
-                (rx_max, ry_min),
-                (rx_max, ry_max),
-                (rx_min, ry_max),
+                (
+                    cx + su * half_u * ux + sv * half_v * vx,
+                    cy + su * half_u * uy + sv * half_v * vy,
+                )
+                for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))
             ]
 
         closed_path_len = path_len + close_dist
@@ -1933,7 +2061,10 @@ class PenTool(CanvasTool):
                 peak_gap_cv = std_gap / mean_gap
 
         if len(peak_indices) == 4 and amplitude >= 0.2 and turn_complexity <= 1.9:
-            return ("rectangle", build_closed_shape_points(make_rectangle_vertices()))
+            return (
+                "rectangle",
+                build_closed_shape_points(make_rectangle_vertices(resampled_world)),
+            )
 
         if (
             len(peak_indices) == 3
@@ -1944,7 +2075,10 @@ class PenTool(CanvasTool):
             and peak_gap_cv is not None
             and peak_gap_cv >= 0.20
         ):
-            return ("rectangle", build_closed_shape_points(make_rectangle_vertices()))
+            return (
+                "rectangle",
+                build_closed_shape_points(make_rectangle_vertices(resampled_world)),
+            )
 
         if (
             len(peak_indices) == 3
@@ -2266,7 +2400,7 @@ class HighlighterTool(PenTool):
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
-        c = QColor(self.color)
+        c = QColor(self._ink_color())
         c.setAlpha(150)
         painter.setBrush(c)
         painter.drawRect(0, 0, size, size)

@@ -1,4 +1,12 @@
-"""Math function graph plotter — Desmos-inspired, 2D/3D, mouse pan/zoom."""
+"""Math function graph plotter — a Desmos-style 2D grapher (+ experimental 3D).
+
+The 2D grapher owns an explicit viewport ``(x0, x1, y0, y1)`` that pan/zoom
+mutate directly, so navigation is unrestricted in both axes and matches the
+note canvas' input vocabulary: drag or two-finger scroll to pan, pinch or
+Ctrl+scroll to zoom. Hovering traces the curve under the cursor and reads out
+its coordinates; turning points, roots and intersections are marked and snap
+the tracer, so a maximum can be read straight off the graph.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +15,35 @@ import logging
 import os
 import re
 import tempfile
-from typing import Callable, Optional
+import time
+from typing import Callable, NamedTuple, Optional
 
 import numpy as np
-from PyQt6.QtCore import Qt, QSize, QSettings, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
+from PyQt6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSettings,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QColor,
+    QCursor,
+    QImage,
+    QNativeGestureEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRegion,
+    QTransform,
+)
 from PyQt6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QButtonGroup,
     QColorDialog,
@@ -25,7 +56,6 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +63,10 @@ from PyQt6.QtWidgets import (
 from ..core.accent import accent as accent_color
 from ..core.emoji_font import font_stack_css
 from ..core.glass_dialog import glass_warn
+from ..core.glass_slider import GlassSlider
+from ..core.island import paint_island
+from ..core.sliding_pill import SlidingPill, hover_colors, paint_pill
+from ..core.smooth_scroll import attach_smooth_scrolling
 
 try:
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
@@ -95,11 +129,33 @@ _COLORS = [
 _MAX_FUNCTIONS = 8
 
 # Interaction tuning
-_ZOOM_BASE = 1.08          # zoom multiplier per scroll notch (gentle)
+_ZOOM_WHEEL = 1.12         # zoom multiplier per mouse-wheel notch
 _ROT_SENSITIVITY = 0.35    # degrees of 3D rotation per pixel dragged
-_EDIT_DEBOUNCE_MS = 280    # replot delay after typing / control changes
-_INTERACT_DEBOUNCE_MS = 130  # replot delay after a pan/zoom settles
+_EDIT_DEBOUNCE_MS = 260    # replot delay after typing / control changes
+_INTERACT_DEBOUNCE_MS = 140  # resample delay after a pan/zoom settles
+# How far a gesture may ride the frozen frame before it is redrawn for real.
+# A blit cannot invent what was never rendered: panning trails bare paper
+# behind it and zooming out bares a border, while zooming *in* only softens
+# what is already there — hence the asymmetry. The clock bounds how long the
+# tick labels may sit out of date while moving too slowly to trip the rest.
+_PREVIEW_MAX_DRIFT = 0.12    # pan: bare band as a fraction of the plot box
+_PREVIEW_MAX_SHRINK = 1.25   # zoom out: bares the same fraction as a border
+_PREVIEW_MAX_BLUR = 1.6      # zoom in: scale past which the blit reads as mush
+_PREVIEW_MAX_MS = 260
 _BOX_FILL_ZOOM = 0.92      # 3D cube fill factor (leaves room for axis labels)
+_DEFAULT_HALF = 10.0       # the reset viewport is x ∈ [-10, 10]
+_MIN_SPAN = 1e-9           # refuse to zoom past float resolution
+_MAX_SPAN = 1e9
+
+# Curves are sampled over a window wider than the one on screen so a pan or a
+# zoom-out shows real curve instead of a stump until the resample lands. The
+# resolution *inside* the window is held constant, and the draw costs the same
+# whether it is handed 600 points or 6000, so this is nearly free.
+_SAMPLE_OVERSCAN = 1.25    # view-widths of extra data on each side
+
+# Hover catch radii, as squared distances normalised by the view span.
+_CATCH_CURVE = 0.0022   # how near a curve the cursor must be to trace it
+_CATCH_POI = 0.0012     # how near a marked point the *traced point* must be to snap
 
 
 class _AspectLogFilter(logging.Filter):
@@ -114,6 +170,8 @@ class _AspectLogFilter(logging.Filter):
 # apply_aspect logs through this module-level logger; filter it once at import.
 logging.getLogger("matplotlib.axes._base").addFilter(_AspectLogFilter())
 
+
+# ── Parsing ───────────────────────────────────────────────────────────────────
 
 def _preprocess(s: str) -> str:
     s = re.sub(r"\^", "**", s)
@@ -141,29 +199,49 @@ def _tex(sym) -> str:
         return ""
 
 
-def _parse_2d(
-    expr_str: str,
-) -> tuple[Optional[Callable], Optional[str], Optional[str], Optional[str]]:
+def _vectorized(raw: Callable) -> Callable:
+    """Wrap a lambdified callable so it always hands back a float array shaped
+    like its input — constant expressions otherwise return a bare scalar."""
+
+    def f(*args):
+        r = raw(*args)
+        if np.isscalar(r) or np.ndim(r) == 0:
+            return np.full_like(np.asarray(args[0], dtype=float), float(r))
+        return np.asarray(r, dtype=float)
+
+    return f
+
+
+class Parsed2D(NamedTuple):
+    """A compiled ``y = f(x)`` expression and everything derived from it."""
+
+    f: Optional[Callable]
+    df: Optional[Callable]       # numeric derivative, for the hover read-out
+    deriv_text: str              # symbolic derivative, for the info line
+    tex: str
+    error: Optional[str]
+
+
+def _parse_2d(expr_str: str) -> Parsed2D:
     if not _HAS_SYMPY:
-        return None, None, None, "sympy not available"
+        return Parsed2D(None, None, "", "", "sympy not available")
     s = _preprocess(expr_str.strip())
     if not s:
-        return None, None, None, None
+        return Parsed2D(None, None, "", "", None)
     try:
         sym = parse_expr(s, local_dict=_SYMPY_LOCALS, transformations=_TRANSFORMS)
-        raw = lambdify(_X, sym, modules=["numpy", _NP_EXTRAS])
-
-        def f(x: np.ndarray) -> np.ndarray:
-            r = raw(x)
-            return np.full_like(x, float(r), dtype=float) if np.isscalar(r) else np.asarray(r, dtype=float)
-
+        f = _vectorized(lambdify(_X, sym, modules=["numpy", _NP_EXTRAS]))
+        df: Optional[Callable] = None
+        dstr = ""
         try:
-            dstr = str(diff(sym, _X)).replace("**", "^")
+            d = diff(sym, _X)
+            dstr = str(d).replace("**", "^")
+            df = _vectorized(lambdify(_X, d, modules=["numpy", _NP_EXTRAS]))
         except Exception:
-            dstr = ""
-        return f, dstr, _tex(sym), None
+            pass
+        return Parsed2D(f, df, dstr, _tex(sym), None)
     except Exception as exc:
-        return None, None, None, str(exc)
+        return Parsed2D(None, None, "", "", str(exc))
 
 
 def _parse_3d(expr_str: str) -> tuple[Optional[Callable], Optional[str]]:
@@ -174,13 +252,7 @@ def _parse_3d(expr_str: str) -> tuple[Optional[Callable], Optional[str]]:
         return None, None
     try:
         sym = parse_expr(s, local_dict=_SYMPY_LOCALS, transformations=_TRANSFORMS)
-        raw = lambdify((_X, _Y), sym, modules=["numpy", _NP_EXTRAS])
-
-        def f(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-            r = raw(x, y)
-            return np.full_like(x, float(r), dtype=float) if np.isscalar(r) else np.asarray(r, dtype=float)
-
-        return f, None
+        return _vectorized(lambdify((_X, _Y), sym, modules=["numpy", _NP_EXTRAS])), None
     except Exception as exc:
         return None, str(exc)
 
@@ -196,17 +268,7 @@ def _parse_param_expr(
         return None, None, None
     try:
         sym = parse_expr(s, local_dict=_SYMPY_LOCALS, transformations=_TRANSFORMS)
-        raw = lambdify(_T, sym, modules=["numpy", _NP_EXTRAS])
-
-        def f(t: np.ndarray) -> np.ndarray:
-            r = raw(t)
-            return (
-                np.full_like(t, float(r), dtype=float)
-                if np.isscalar(r)
-                else np.asarray(r, dtype=float)
-            )
-
-        return f, _tex(sym), None
+        return _vectorized(lambdify(_T, sym, modules=["numpy", _NP_EXTRAS])), _tex(sym), None
     except Exception as exc:
         return None, None, str(exc)
 
@@ -259,6 +321,8 @@ def _parse_parametric(expr_str: str):
     return sample, label, None
 
 
+# ── Curve analysis ────────────────────────────────────────────────────────────
+
 def _break_discontinuities(ys: np.ndarray) -> np.ndarray:
     """Insert NaN where a sampled curve makes a huge vertical jump, so a pole /
     asymptote (``tan(x)``, ``1/x``) is drawn as separate branches instead of a
@@ -288,7 +352,8 @@ def _nearest_point(curves, px, py, xspan, yspan):
     sample exists.
     """
     best = None
-    for label, xs, ys in curves:
+    for entry in curves:
+        label, xs, ys = entry[0], entry[1], entry[2]
         dx = (np.asarray(xs, dtype=float) - px) / xspan
         dy = (np.asarray(ys, dtype=float) - py) / yspan
         d2 = dx * dx + dy * dy
@@ -300,7 +365,7 @@ def _nearest_point(curves, px, py, xspan, yspan):
     return best
 
 
-def _local_extrema(xs, ys, *, cap: int = 48):
+def _local_extrema(xs, ys, *, cap: int = 64):
     """Local maxima/minima of a sampled curve, ``(x, y, kind)`` each.
 
     ``xs`` is assumed evenly spaced and ascending. The turning point is refined
@@ -311,35 +376,193 @@ def _local_extrema(xs, ys, *, cap: int = 48):
     """
     xs = np.asarray(xs, dtype=float)
     ys = np.asarray(ys, dtype=float)
-    n = ys.size
-    if n < 3:
+    if ys.size < 3:
         return []
-    out: list[tuple[float, float, str]] = []
-    for i in range(1, n - 1):
-        y0, y1, y2 = ys[i - 1], ys[i], ys[i + 1]
-        if not (np.isfinite(y0) and np.isfinite(y1) and np.isfinite(y2)):
-            continue
-        is_max = y1 > y0 and y1 >= y2
-        is_min = y1 < y0 and y1 <= y2
-        if not (is_max or is_min):
-            continue
-        denom = y0 - 2.0 * y1 + y2  # parabola curvature (index units)
-        if denom != 0.0:
-            delta = 0.5 * (y0 - y2) / denom  # vertex offset in index units
-            if abs(delta) <= 1.0:
-                xv = float(xs[i] + delta * (xs[i + 1] - xs[i]))
-                yv = float(y1 - (y2 - y0) ** 2 / (8.0 * denom))
-            else:
-                xv, yv = float(xs[i]), float(y1)
-        else:
-            xv, yv = float(xs[i]), float(y1)
-        out.append((xv, yv, "max" if is_max else "min"))
-        if len(out) >= cap:
-            break
+    # Vectorised over the whole sample: this runs on every resample, and a
+    # Python loop over a few thousand points was the largest single cost of a
+    # pan settling.
+    y0, y1, y2 = ys[:-2], ys[1:-1], ys[2:]
+    finite = np.isfinite(y0) & np.isfinite(y1) & np.isfinite(y2)
+    peaks = finite & (y1 > y0) & (y1 >= y2)
+    dips = finite & (y1 < y0) & (y1 <= y2)
+    hits = np.flatnonzero(peaks | dips)[:cap]
+    if hits.size == 0:
+        return []
+
+    i = hits + 1  # index of the turning sample in the untrimmed array
+    a, b, c = ys[i - 1], ys[i], ys[i + 1]
+    denom = a - 2.0 * b + c  # parabola curvature (index units)
+    safe = denom != 0.0
+    guard = np.where(safe, denom, 1.0)
+    delta = np.where(safe, 0.5 * (a - c) / guard, 0.0)  # vertex, in index units
+    refine = safe & (np.abs(delta) <= 1.0)
+    xv = np.where(refine, xs[i] + delta * (xs[i + 1] - xs[i]), xs[i])
+    yv = np.where(refine, b - (c - a) ** 2 / (8.0 * guard), b)
+    kinds = np.where(peaks[hits], "max", "min")
+    return [(float(x), float(y), str(k)) for x, y, k in zip(xv, yv, kinds)]
+
+
+def _crossing_brackets(ys: np.ndarray) -> np.ndarray:
+    """Indices ``i`` where the sampled values straddle zero between ``i``/``i+1``.
+
+    A NaN on either side (the marker :func:`_break_discontinuities` leaves at a
+    pole) disqualifies the bracket, so ``1/x`` reports no root at its asymptote.
+    """
+    a = np.asarray(ys, dtype=float)
+    if a.size < 2:
+        return np.empty(0, dtype=int)
+    lo, hi = a[:-1], a[1:]
+    ok = np.isfinite(lo) & np.isfinite(hi)
+    straddles = ((lo <= 0) & (hi > 0)) | ((lo >= 0) & (hi < 0))
+    return np.flatnonzero(ok & straddles)
+
+
+def _refine_roots(f: Callable, lo: np.ndarray, hi: np.ndarray, iters: int = 30):
+    """Bisect every bracket at once to sharpen linearly-interpolated roots.
+
+    Vectorised deliberately: one array call per iteration costs the same as a
+    single scalar evaluation, so precision here is essentially free.
+    """
+    lo = np.asarray(lo, dtype=float).copy()
+    hi = np.asarray(hi, dtype=float).copy()
+    try:
+        f_lo = np.asarray(f(lo), dtype=float)
+        for _ in range(iters):
+            mid = 0.5 * (lo + hi)
+            f_mid = np.asarray(f(mid), dtype=float)
+            same = np.sign(f_mid) == np.sign(f_lo)
+            lo = np.where(same, mid, lo)
+            f_lo = np.where(same, f_mid, f_lo)
+            hi = np.where(same, hi, mid)
+    except Exception:
+        return None
+    out = 0.5 * (lo + hi)
+    return out if np.all(np.isfinite(out)) else None
+
+
+def _roots(xs, ys, f: Optional[Callable] = None, *, cap: int = 40) -> list[float]:
+    """x-intercepts of a sampled curve, bisection-refined when ``f`` is given."""
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    idx = _crossing_brackets(ys)[:cap]
+    if idx.size == 0:
+        return []
+    x_lo, x_hi = xs[idx], xs[idx + 1]
+    y_lo, y_hi = ys[idx], ys[idx + 1]
+    denom = y_lo - y_hi
+    frac = np.where(denom != 0, y_lo / np.where(denom != 0, denom, 1.0), 0.0)
+    linear = x_lo + np.clip(frac, 0.0, 1.0) * (x_hi - x_lo)
+    if f is not None:
+        refined = _refine_roots(f, x_lo, x_hi)
+        if refined is not None:
+            return [float(v) for v in refined]
+    return [float(v) for v in linear]
+
+
+def _intersections(xs, ya, yb, *, cap: int = 40) -> list[tuple[float, float]]:
+    """Points where two curves sampled on the same grid cross."""
+    xs = np.asarray(xs, dtype=float)
+    ya = np.asarray(ya, dtype=float)
+    yb = np.asarray(yb, dtype=float)
+    if ya.shape != yb.shape or ya.size < 2:
+        return []
+    d = ya - yb
+    idx = _crossing_brackets(d)[:cap]
+    out: list[tuple[float, float]] = []
+    for i in idx:
+        d0, d1 = d[i], d[i + 1]
+        t = 0.0 if d0 == d1 else float(d0 / (d0 - d1))
+        t = min(1.0, max(0.0, t))
+        x = float(xs[i] + t * (xs[i + 1] - xs[i]))
+        y = float(ya[i] + t * (ya[i + 1] - ya[i]))
+        out.append((x, y))
     return out
 
 
-# ── FunctionRow ────────────────────────────────────────────────────────────────
+def _fmt(value: float, span: float) -> str:
+    """A compact coordinate string, with near-zero snapped to a clean 0."""
+    if not np.isfinite(value):
+        return "—"
+    if abs(value) < span * 1e-6:
+        value = 0.0
+    text = f"{value:.4g}"
+    return "0" if text in ("-0", "-0.0") else text
+
+
+def _readable_on(fill: str) -> str:
+    """Black or white, whichever stays legible on *fill* — the trace bubble
+    wears the curve's own colour, and those run light to dark."""
+    c = QColor(fill)
+    luma = (0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) / 255.0
+    return "#1c1c1a" if luma > 0.6 else "#ffffff"
+
+
+def _robust_bounds(values: np.ndarray) -> Optional[tuple[float, float]]:
+    """Bounds framing the bulk of ``values``, ignoring pole excursions."""
+    a = np.asarray(values, dtype=float)
+    a = a[np.isfinite(a)]
+    if a.size == 0:
+        return None
+    lo, hi = float(a.min()), float(a.max())
+    p_lo, p_hi = (float(v) for v in np.percentile(a, [2, 98]))
+    spread = p_hi - p_lo
+    if spread > 0 and (hi - lo) > spread * 8:
+        lo, hi = p_lo, p_hi
+    if hi <= lo:
+        pad = max(abs(hi), 1.0) * 0.5
+        return lo - pad, hi + pad
+    return lo, hi
+
+
+# ── Function rows ─────────────────────────────────────────────────────────────
+
+class _ColorDot(QAbstractButton):
+    """The curve's colour, shown as the colour itself — the same idiom the
+    settings panel's accent swatches use."""
+
+    SIZE = 20
+    DOT = 13
+
+    def __init__(self, colour: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._colour = colour
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Change colour")
+
+    def set_colour(self, colour: str) -> None:
+        self._colour = colour
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(a0)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        dot = QRectF(0.0, 0.0, float(self.DOT), float(self.DOT))
+        dot.moveCenter(QRectF(self.rect()).center())
+        colour = QColor(self._colour)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(colour)
+        p.drawEllipse(dot)
+        # A light curve colour on a light rail would otherwise float without an edge.
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 45), 1.0))
+        p.drawEllipse(dot.adjusted(0.5, 0.5, -0.5, -0.5))
+        if self.underMouse():
+            ring = QColor(colour)
+            ring.setAlpha(120)
+            p.setPen(QPen(ring, 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0))
+        p.end()
+
 
 class FunctionRow(QWidget):
     changed = pyqtSignal()
@@ -348,47 +571,42 @@ class FunctionRow(QWidget):
     def __init__(self, color: str, index: int, parent: QWidget | None = None):
         super().__init__(parent)
         self._color = color
+        self._visible = True
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(6)
+
+        self._dot = _ColorDot(color, self)
+        self._dot.clicked.connect(self._pick_color)
+        lay.addWidget(self._dot)
 
         self._edit = QLineEdit()
         self._edit.setPlaceholderText(f"f{index}(x)  e.g. x^2, sin(x)")
         self._edit.textChanged.connect(self.changed)
         lay.addWidget(self._edit, 1)
 
-        self._clr_btn = QPushButton()
-        self._clr_btn.setFixedSize(24, 24)
-        self._clr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._clr_btn.setToolTip("Change colour")
-        self._clr_btn.clicked.connect(self._pick_color)
-        self._refresh_clr()
-        lay.addWidget(self._clr_btn)
-
         self._del_btn = QPushButton("×")
-        self._del_btn.setFixedSize(24, 24)
+        self._del_btn.setFixedSize(22, 22)
         self._del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._del_btn.setObjectName("funcRowDel")
+        self._del_btn.setToolTip("Remove")
         self._del_btn.clicked.connect(lambda: self.remove_requested.emit(self))
         lay.addWidget(self._del_btn)
-
-    def set_mode(self, mode: str, idx: int) -> None:
-        ph = (
-            f"f{idx}(x,y)  e.g. sin(x)*cos(y)"
-            if mode == "3d"
-            else f"f{idx}(x)  e.g. x^2, sin(x)"
-        )
-        self._edit.setPlaceholderText(ph)
 
     def set_plot_type(self, ptype: str, idx: int) -> None:
         if ptype == "polar":
             ph = f"r{idx}(θ)  e.g. sin(3θ), 1+cos(θ)"
         elif ptype == "parametric":
             ph = f"x{idx}(t), y{idx}(t)  e.g. cos(t), sin(t)"
+        elif ptype == "surface":
+            ph = f"f{idx}(x,y)  e.g. sin(x)*cos(y)"
         else:
             ph = f"f{idx}(x)  e.g. x^2, sin(x)"
         self._edit.setPlaceholderText(ph)
+
+    def focus_expression(self) -> None:
+        self._edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     @property
     def expression(self) -> str:
@@ -398,11 +616,14 @@ class FunctionRow(QWidget):
     def color(self) -> str:
         return self._color
 
-    def mark_error(self, has_error: bool) -> None:
+    def clear_expression(self) -> None:
+        self._edit.clear()
+
+    def mark_error(self, has_error: bool, message: str = "") -> None:
         self._edit.setProperty("hasError", has_error)
         self._edit.style().unpolish(self._edit)
         self._edit.style().polish(self._edit)
-        self._edit.setToolTip("Invalid expression" if has_error else "")
+        self._edit.setToolTip(message if has_error else "")
 
     def apply_palette(self, dark: bool, p: dict) -> None:
         text = p.get("text", "#e8e5dc" if dark else "#3d3929")
@@ -411,38 +632,30 @@ class FunctionRow(QWidget):
         hov = p.get("hover", "#383836" if dark else "#f1ede2")
         self._edit.setStyleSheet(
             f"QLineEdit{{color:{text};background:{ctrl};border:1px solid {bdr};"
-            f"border-radius:6px;padding:4px 8px;}}"
+            f"border-radius:8px;padding:5px 8px;selection-background-color:"
+            f"{accent_color('border')};}}"
+            f"QLineEdit:focus{{border-color:{accent_color('border')};}}"
             f"QLineEdit[hasError=true]{{border-color:#EF4444;}}"
         )
         self._del_btn.setStyleSheet(
             f"QPushButton#funcRowDel{{background:transparent;"
             f"color:{'#b7b5a9' if dark else '#83827d'};"
-            f"border:none;border-radius:4px;font-size:16px;font-weight:bold;}}"
+            f"border:none;border-radius:11px;font-size:15px;font-weight:bold;}}"
             f"QPushButton#funcRowDel:hover{{background:{hov};color:#EF4444;}}"
-        )
-        self._clr_btn.setStyleSheet(
-            f"QPushButton{{border:1px solid {bdr};border-radius:5px;padding:0;}}"
-            f"QPushButton:hover{{border-color:{accent_color('border')};}}"
         )
 
     def _pick_color(self) -> None:
         c = QColorDialog.getColor(QColor(self._color), self, "Function colour")
         if c.isValid():
             self._color = c.name()
-            self._refresh_clr()
+            self._dot.set_colour(self._color)
             self.changed.emit()
 
-    def _refresh_clr(self) -> None:
-        pix = QPixmap(14, 14)
-        pix.fill(QColor(self._color))
-        self._clr_btn.setIcon(QIcon(pix))
-        self._clr_btn.setIconSize(QSize(14, 14))
 
-
-# ── CollapsibleSection ──────────────────────────────────────────────────────
+# ── Collapsible section ───────────────────────────────────────────────────────
 
 class _CollapsibleSection(QWidget):
-    """A titled header that shows/hides its body — for advanced controls."""
+    """A titled header that shows/hides its body — for secondary controls."""
 
     def __init__(self, title: str, parent: QWidget | None = None, *, expanded: bool = False):
         super().__init__(parent)
@@ -462,7 +675,7 @@ class _CollapsibleSection(QWidget):
 
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
-        self._body_lay.setContentsMargins(2, 0, 0, 2)
+        self._body_lay.setContentsMargins(2, 0, 0, 4)
         self._body_lay.setSpacing(8)
         lay.addWidget(self._body)
 
@@ -484,18 +697,349 @@ class _CollapsibleSection(QWidget):
         self._body_lay.addWidget(widget)
 
 
+# ── Canvas chrome ─────────────────────────────────────────────────────────────
+
+class _OverlayButton(QAbstractButton):
+    """A square glyph button for the canvas' floating control island.
+
+    The glyphs are stroked rather than typed: a font would have to actually
+    carry ``＋``/``⌂`` at this weight, and the app paints the rest of its chrome
+    the same way.
+    """
+
+    SIZE = 30
+
+    def __init__(self, kind: str, tooltip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._kind = kind
+        self._fg = QColor("#e8e5dc")
+        self._dark = True
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+
+    def set_theme(self, fg: QColor, dark: bool) -> None:
+        self._fg = QColor(fg)
+        self._dark = dark
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(a0)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self.underMouse() or self.isDown():
+            fill, edge = hover_colors(self._dark)
+            paint_pill(
+                p, QRectF(self.rect()).adjusted(2.5, 2.5, -2.5, -2.5), 8.0, fill, edge
+            )
+        pen = QPen(self._fg, 1.7)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        c = QRectF(self.rect()).center()
+        r = 5.5
+        if self._kind in ("plus", "minus"):
+            p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
+            if self._kind == "plus":
+                p.drawLine(QPointF(c.x(), c.y() - r), QPointF(c.x(), c.y() + r))
+        elif self._kind == "fit":
+            # Four corner brackets — "frame the data".
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    x, y = c.x() + sx * r, c.y() + sy * r
+                    path = QPainterPath(QPointF(x - sx * r * 0.55, y))
+                    path.lineTo(QPointF(x, y))
+                    path.lineTo(QPointF(x, y - sy * r * 0.55))
+                    p.drawPath(path)
+        else:  # "reset" — a pair of axes through the origin
+            p.drawLine(QPointF(c.x() - r, c.y() + r * 0.55), QPointF(c.x() + r, c.y() + r * 0.55))
+            p.drawLine(QPointF(c.x() - r * 0.55, c.y() - r), QPointF(c.x() - r * 0.55, c.y() + r))
+            p.setBrush(self._fg)
+            p.drawEllipse(QPointF(c.x() - r * 0.55, c.y() + r * 0.55), 1.5, 1.5)
+        p.end()
+
+
+class _CanvasCard(QWidget):
+    """The rounded plot card; keeps the floating overlay pinned to its corner."""
+
+    INSET_RIGHT = 22
+    INSET_BOTTOM = 48  # clears the x tick labels, so the island floats on the plot
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.overlay: QWidget | None = None
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        if self.overlay is not None:
+            size = self.overlay.size()
+            # Bottom-right: matplotlib's "best" legend placement overwhelmingly
+            # lands in an upper corner, so the island stays clear of it.
+            self.overlay.move(
+                QPoint(
+                    self.width() - size.width() - self.INSET_RIGHT,
+                    self.height() - size.height() - self.INSET_BOTTOM,
+                )
+            )
+            self.overlay.raise_()
+
+
+class _CanvasOverlay(QWidget):
+    """The floating glass island of navigation buttons over the plot."""
+
+    PAD = 5
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._dark = True
+        self._tint = QColor(28, 28, 26, 170)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(self.PAD, self.PAD, self.PAD, self.PAD)
+        lay.setSpacing(1)
+        self.buttons: dict[str, _OverlayButton] = {}
+        for kind, tip in (
+            ("plus", "Zoom in"),
+            ("minus", "Zoom out"),
+            ("fit", "Fit the curves in view"),
+            ("reset", "Reset to the default window"),
+        ):
+            btn = _OverlayButton(kind, tip, self)
+            lay.addWidget(btn)
+            self.buttons[kind] = btn
+        self.setFixedSize(self.sizeHint())
+
+    def set_theme(self, dark: bool, fg: QColor) -> None:
+        self._dark = dark
+        # A light island on a light plot has only its shadow to define it, which
+        # isn't enough — it needs real contrast against the paper.
+        self._tint = QColor(46, 46, 43, 190) if dark else QColor(238, 234, 224, 235)
+        for btn in self.buttons.values():
+            btn.set_theme(fg, dark)
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        paint_island(
+            p,
+            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+            self._tint,
+            self._dark,
+            radius=13.0,
+        )
+        p.end()
+
+
+if _HAS_MPL:
+
+    class _PlotCanvas(FigureCanvas):
+        """The matplotlib canvas, wired to the app's navigation vocabulary.
+
+        matplotlib's own wheel handling only emits a coarse ``scroll_event``, so
+        trackpad panning and pinch-zoom are taken over here and reported in
+        widget pixels — the same gestures, and the same directions, the note
+        canvas uses.
+        """
+
+        zoom_requested = pyqtSignal(float, float, float)  # factor, x_px, y_px
+        pan_requested = pyqtSignal(float, float)          # dx_px, dy_px
+
+        def __init__(self, figure):
+            super().__init__(figure)
+            self.grabGesture(Qt.GestureType.PinchGesture)
+            self._pinch_last: float | None = None
+            self._frozen: QPixmap | None = None
+            self._frozen_plot = QRectF()
+            self._frozen_bg = QColor(0, 0, 0)
+            self._pinned: list[QRectF] = []
+            self._xform = QTransform()
+
+        # ── Frozen-frame preview ──────────────────────────────────────
+        # A matplotlib render of this figure costs tens of milliseconds — the
+        # grid, the ticks and the layout solver all redo themselves — so driving
+        # one per input event is what made panning crawl. During a gesture the
+        # last rendered frame is blitted back with the pan/zoom baked into a
+        # QTransform instead, the same frozen-frame trick the note canvas uses.
+
+        @property
+        def frozen(self) -> bool:
+            return self._frozen is not None
+
+        def freeze(
+            self,
+            plot_rect: QRectF,
+            background: QColor,
+            pinned: list[QRectF] | None = None,
+        ) -> bool:
+            """Snapshot the rendered frame. ``plot_rect`` is the axes box in
+            widget pixels — only what is inside it moves with the viewport, and
+            ``pinned`` names the chrome inside it that must stay put anyway."""
+            if self._frozen is not None:
+                return True
+            if self.width() <= 0 or self.height() <= 0:
+                return False
+            self._frozen = self.grab()
+            self._frozen_plot = QRectF(plot_rect)
+            self._frozen_bg = QColor(background)
+            self._pinned = list(pinned or ())
+            self._xform = QTransform()
+            return True
+
+        def preview(self, xform: QTransform) -> None:
+            if self._frozen is None:
+                return
+            self._xform = xform
+            self.update()
+
+        def unfreeze(self) -> None:
+            if self._frozen is None:
+                return
+            self._frozen = None
+            self._xform = QTransform()
+            self.update()
+
+        def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+            if self._frozen is None:
+                super().paintEvent(event)
+                return
+            painter = QPainter(self)
+            # Outside the plot box — tick labels, the legend, margins — the
+            # frame is left where it was; the redraw that ends the gesture
+            # corrects it. The inset keeps the original spines, so the box
+            # itself never flickers.
+            painter.drawPixmap(0, 0, self._frozen)
+            painter.setClipRect(self._frozen_plot.adjusted(1, 1, -1, -1))
+            painter.fillRect(self._frozen_plot, self._frozen_bg)
+            if self._xform.m11() != 1.0 or self._xform.m22() != 1.0:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.setTransform(self._xform)
+            # Clipping again under the transform restricts the *source* to the
+            # plot box too. Without it, panning would drag the tick-label strip
+            # in from the margin instead of leaving bare paper behind.
+            # The legend sits inside the plot box but is not part of the data.
+            # Cutting it out of the *source* stops a second copy riding along
+            # with the curves; it is stamped back at its own place below.
+            source = QRegion(self._frozen_plot.toRect())
+            for rect in self._pinned:
+                source = source.subtracted(QRegion(rect.toRect()))
+            painter.setClipRegion(source, Qt.ClipOperation.IntersectClip)
+            painter.drawPixmap(0, 0, self._frozen)
+            painter.resetTransform()
+            for rect in self._pinned:
+                painter.setClipRect(rect)
+                painter.drawPixmap(0, 0, self._frozen)
+            painter.end()
+
+        def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+            # A snapshot of the old size would be stretched over the new one.
+            self._frozen = None
+            super().resizeEvent(event)
+
+        def wheelEvent(self, event) -> None:  # noqa: N802 (Qt override)
+            if event is None:
+                return
+            pixel = event.pixelDelta()
+            angle = event.angleDelta()
+            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            pos = event.position()
+
+            if ctrl or pixel.isNull():
+                # A mouse wheel (coarse, no pixelDelta) zooms, matching every
+                # other grapher; Ctrl+scroll zooms from a trackpad too.
+                steps = (pixel.y() / 53.0) if (ctrl and not pixel.isNull()) else (
+                    angle.y() / 120.0
+                )
+                if steps:
+                    # Clamped so a flicked wheel or a fast trackpad swipe can't
+                    # jump several octaves in one event.
+                    factor = _ZOOM_WHEEL ** (-max(-2.0, min(2.0, steps)))
+                    self.zoom_requested.emit(factor, pos.x(), pos.y())
+                event.accept()
+                return
+
+            # High-resolution trackpad scroll: pan by the exact pixel delta.
+            self.pan_requested.emit(float(pixel.x()), float(pixel.y()))
+            event.accept()
+
+        def _gesture_anchor(self, event, gesture=None) -> QPointF:
+            getter = getattr(event, "position", None)
+            if callable(getter):
+                pos = getter()
+                if isinstance(pos, QPointF):
+                    return pos
+            if gesture is not None:
+                centre = getattr(gesture, "centerPoint", None)
+                if callable(centre):
+                    return QPointF(self.mapFromGlobal(centre().toPoint()))
+            return QPointF(self.mapFromGlobal(QCursor.pos()))
+
+        def event(self, event) -> bool:
+            if isinstance(event, QNativeGestureEvent):
+                if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+                    anchor = self._gesture_anchor(event)
+                    # value() is the incremental scale change for this event.
+                    factor = 1.0 / max(0.2, 1.0 + float(event.value()))
+                    self.zoom_requested.emit(factor, anchor.x(), anchor.y())
+                # Two-finger panning also emits Pan/Rotate native gestures; the
+                # wheel already handles that motion, so swallow them or the view
+                # gets moved twice.
+                event.accept()
+                return True
+
+            if event is not None and event.type() == QEvent.Type.Gesture:
+                getter = getattr(event, "gesture", None)
+                gesture = getter(Qt.GestureType.PinchGesture) if callable(getter) else None
+                scale_getter = getattr(gesture, "scaleFactor", None) if gesture else None
+                if callable(scale_getter):
+                    scale = float(scale_getter())
+                    state_getter = getattr(gesture, "state", None)
+                    state = state_getter() if callable(state_getter) else None
+                    previous = 1.0 if state == Qt.GestureState.GestureStarted else (
+                        self._pinch_last if self._pinch_last else 1.0
+                    )
+                    step = scale / previous if abs(previous) > 1e-6 else 1.0
+                    self._pinch_last = scale
+                    if state in (
+                        Qt.GestureState.GestureFinished,
+                        Qt.GestureState.GestureCanceled,
+                    ):
+                        self._pinch_last = None
+                    if step > 0:
+                        anchor = self._gesture_anchor(event, gesture)
+                        self.zoom_requested.emit(1.0 / step, anchor.x(), anchor.y())
+                    event.accept()
+                    return True
+
+            return super().event(event)
+
+
 # ── GraphPlotterWindow ────────────────────────────────────────────────────────
 
 class GraphPlotterWindow(QWidget):
     insert_image_requested = pyqtSignal(str)
 
     _HINT_2D = (
-        "Scroll: zoom  •  Drag: pan  •  Right-click: reset"
-        "  •  Hover near a peak for its coordinates"
+        "Drag or two-finger scroll to pan  ·  pinch or scroll-wheel to zoom  "
+        "·  hover to trace  ·  right-click resets"
     )
-    _HINT_3D = (
-        "Drag: rotate  •  Middle-drag: pan  •  Scroll: zoom  •  Right-click: reset"
-    )
+    _HINT_3D = "Drag to rotate  ·  middle-drag to pan  ·  scroll to zoom  ·  right-click resets"
+
+    _POI_NAMES = {
+        "max": "maximum",
+        "min": "minimum",
+        "root": "root",
+        "yint": "y-intercept",
+        "cross": "intersection",
+    }
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -510,14 +1054,25 @@ class GraphPlotterWindow(QWidget):
 
         self._dark = True
         self._palette: dict = {}
+        self._pills: list[SlidingPill] = []
+        self._sliders: list[GlassSlider] = []
         self._func_rows: list[FunctionRow] = []
-        self._deriv_info: list[str] = []
         self._current_plot_theme = "Default"
-        self._mode = "2d"
-        self._plot_type = "cartesian"  # 2D interpretation: cartesian/polar/parametric
-        self._scale_mode = "auto"  # 2D y-scaling: equal (1:1) / auto / manual
-        self._hover_curves: list[tuple] = []  # (label, xdata, ydata) for hover readout
-        self._extrema: list[tuple] = []  # (label, x, y, kind, color) for hover/markers
+        self._plot_type = "cartesian"  # cartesian / polar / parametric / surface
+        # Equal data units per pixel. Off for y = f(x) (the vertical window is
+        # better spent framing the curve) and on for polar/parametric, where the
+        # shape *is* the answer and an ellipse-shaped circle is simply wrong.
+        self._square = False
+
+        # The 2D viewport is the single source of truth for what's on screen;
+        # the Window spin-boxes are a view of it, not the other way round.
+        self._view: list[float] = [-_DEFAULT_HALF, _DEFAULT_HALF, -_DEFAULT_HALF, _DEFAULT_HALF]
+        self._view_touched = False  # until navigated, y keeps auto-framing the data
+
+        self._curves: list[dict] = []   # per plotted curve: label/xs/ys/color/df
+        self._poi: list[dict] = []      # points of interest, for markers + hover
+        self._deriv_info: list[str] = []
+        self._hover_active = False
 
         # 3D is gated behind an experimental opt-in (it's heavy for a notes app).
         self._exp_3d = QSettings("Penultimate", "NoteTaking").value(
@@ -525,9 +1080,7 @@ class GraphPlotterWindow(QWidget):
         )
 
         self._pan_start_px: Optional[tuple[float, float]] = None
-        self._pan_xlim: Optional[tuple[float, float]] = None
-        self._pan_ylim: Optional[tuple[float, float]] = None
-        self._pan_x_only = False  # Auto mode pans x only; y re-fits on release
+        self._pan_view: Optional[list[float]] = None
 
         # 3D rotation drag state
         self._rot_start: Optional[tuple[float, float]] = None
@@ -535,7 +1088,7 @@ class GraphPlotterWindow(QWidget):
         self._pan3d_active = False
 
         # Compiled-expression caches (avoid re-parsing on view/style changes)
-        self._cache_2d: dict[str, tuple] = {}
+        self._cache_2d: dict[str, Parsed2D] = {}
         self._cache_3d: dict[str, tuple] = {}
         self._cache_polar: dict[str, tuple] = {}
         self._cache_param: dict[str, tuple] = {}
@@ -548,18 +1101,37 @@ class GraphPlotterWindow(QWidget):
         self._replot_timer.setSingleShot(True)
         self._replot_timer.timeout.connect(self._replot)
 
+        self._bg_cache = None      # blit background for the hover overlay
+        self._hover_artists: list = []
+        self._square_passes = 0    # corrective re-squarings since the last draw
+
+        # Frozen-frame navigation: the viewport the last real render actually
+        # drew, and the one/box/instant the current snapshot was taken with.
+        self._drawn_view: list[float] = list(self._view)
+        self._frozen_view: list[float] = list(self._view)
+        self._frozen_plot = QRectF()
+        self._frozen_at = 0.0
+        self._layout_key: tuple | None = None  # tick widths the box was fitted to
+        self._sampled_x = (float("-inf"), float("inf"))  # x range the curves cover
+
         if _HAS_MPL:
             # constrained layout recomputes margins on every draw, so the plot
             # re-fits the canvas when the window/panel is resized (2D). 3D opts
             # out in _switch_mode (constrained_layout doesn't support 3D axes).
             self._fig = Figure(dpi=100, layout="constrained")
             self._ax = self._fig.add_subplot(111)
-            self._canvas = FigureCanvas(self._fig)
+            self._canvas = _PlotCanvas(self._fig)
             self._canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            self._canvas.setMouseTracking(True)
             self._canvas.mpl_connect("button_press_event", self._on_mpl_press)
             self._canvas.mpl_connect("button_release_event", self._on_mpl_release)
             self._canvas.mpl_connect("motion_notify_event", self._on_mpl_motion)
-            self._canvas.mpl_connect("scroll_event", self._on_mpl_scroll)
+            self._canvas.mpl_connect("figure_leave_event", self._on_mpl_leave)
+            self._canvas.mpl_connect("draw_event", self._on_mpl_draw)
+            self._canvas.mpl_connect("resize_event", self._on_mpl_resize)
+            self._canvas.mpl_connect("key_press_event", self._on_mpl_key)
+            self._canvas.zoom_requested.connect(self._on_zoom_gesture)
+            self._canvas.pan_requested.connect(self._on_pan_gesture)
 
         self._build_ui()
         self._add_function_row()
@@ -572,95 +1144,124 @@ class GraphPlotterWindow(QWidget):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setFixedWidth(318)
-        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        left_scroll.setObjectName("plotterLeftScroll")
-
-        left_content = QWidget()
-        left_content.setObjectName("plotterLeftContent")
-        self._left = QVBoxLayout(left_content)
-        self._left.setContentsMargins(16, 16, 16, 16)
-        self._left.setSpacing(8)
-        left_scroll.setWidget(left_content)
-
-        # 2D / 3D mode toggle — only shown once 3D is enabled in Experimental.
-        self._mode_row = QWidget()
-        mode_row = QHBoxLayout(self._mode_row)
-        mode_row.setContentsMargins(0, 0, 0, 0)
-        mode_row.setSpacing(4)
-        mode_grp = QButtonGroup(self)
-        mode_grp.setExclusive(True)
-        self._btn_2d = self._chip("2D", checkable=True)
-        self._btn_2d.setChecked(True)
-        self._btn_2d.clicked.connect(lambda: self._switch_mode("2d"))
-        self._btn_3d = self._chip("3D", checkable=True)
-        self._btn_3d.clicked.connect(lambda: self._switch_mode("3d"))
-        if not _HAS_MPL3D:
-            self._btn_3d.setEnabled(False)
-            self._btn_3d.setToolTip("mpl_toolkits.mplot3d not available")
-        mode_grp.addButton(self._btn_2d)
-        mode_grp.addButton(self._btn_3d)
-        mode_row.addWidget(self._btn_2d, 1)
-        mode_row.addWidget(self._btn_3d, 1)
-        self._mode_row.setVisible(self._exp_3d)
-        self._left.addWidget(self._mode_row)
-
-        self._build_functions_section()
-        self._build_domain_section()
-        self._build_style_section()
-        self._build_insert_section()
-        self._left.addStretch()
-
-        root.addWidget(left_scroll)
+        root.addWidget(self._build_left_rail())
 
         divider = QFrame()
         divider.setFixedWidth(1)
         divider.setObjectName("plotterDivider")
         root.addWidget(divider)
 
+        root.addWidget(self._build_plot_pane(), 1)
+
+    def _build_left_rail(self) -> QWidget:
+        rail = QWidget()
+        rail.setObjectName("plotterRail")
+        rail.setFixedWidth(304)
+        outer = QVBoxLayout(rail)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setObjectName("plotterLeftScroll")
+        attach_smooth_scrolling(scroll)
+
+        content = QWidget()
+        content.setObjectName("plotterLeftContent")
+        self._left_content = content
+        self._left = QVBoxLayout(content)
+        self._left.setContentsMargins(16, 14, 16, 14)
+        self._left.setSpacing(10)
+        scroll.setWidget(content)
+
+        self._build_type_selector()
+        self._build_functions_section()
+        self._build_view_section()
+        self._build_display_section()
+        self._left.addStretch()
+
+        outer.addWidget(scroll, 1)
+        outer.addWidget(self._build_action_bar())
+        return rail
+
+    def _build_plot_pane(self) -> QWidget:
         right = QWidget()
         right.setObjectName("plotterRight")
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(12, 12, 12, 10)
+        rl.setContentsMargins(14, 14, 14, 10)
         rl.setSpacing(8)
 
-        if _HAS_MPL:
-            # The raster canvas can't antialias its own rounded corners, so we
-            # nest it (with a small inset) inside a rounded card painted in the
-            # same colour as the figure: the card supplies the rounded outline,
-            # the canvas' square corners sit inside it in a matching colour and
-            # read as invisible. _apply_plot_style keeps the two colours in sync.
-            self._canvas_card = QWidget()
-            self._canvas_card.setObjectName("plotterCanvasCard")
-            card_lay = QVBoxLayout(self._canvas_card)
-            card_lay.setContentsMargins(10, 10, 10, 10)
-            card_lay.setSpacing(0)
-            card_lay.addWidget(self._canvas)
-            rl.addWidget(self._canvas_card, 1)
-            self._card_bg = ""  # last colour applied (avoids redundant restyle)
-
-            self._info_bar = QLabel("")
-            self._info_bar.setObjectName("plotterInfoBar")
-            self._info_bar.setWordWrap(True)
-            self._info_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            rl.addWidget(self._info_bar)
-            self._hint_label = QLabel(self._HINT_2D)
-            self._hint_label.setObjectName("plotterHint")
-            self._hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            rl.addWidget(self._hint_label)
-        else:
+        if not _HAS_MPL:
             msg = QLabel(
                 "matplotlib is not installed.\n\nInstall it with:  pip install matplotlib"
             )
             msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
             msg.setStyleSheet("color: #EF4444; font-size: 14px;")
             rl.addWidget(msg, 1)
+            return right
 
-        root.addWidget(right, 1)
+        # The raster canvas can't antialias its own rounded corners, so we nest
+        # it (with a small inset) inside a rounded card painted in the same
+        # colour as the figure: the card supplies the rounded outline, the
+        # canvas' square corners sit inside it in a matching colour and read as
+        # invisible. _apply_plot_style keeps the two colours in sync.
+        self._canvas_card = _CanvasCard()
+        self._canvas_card.setObjectName("plotterCanvasCard")
+        card_lay = QVBoxLayout(self._canvas_card)
+        card_lay.setContentsMargins(10, 10, 10, 10)
+        card_lay.setSpacing(0)
+        card_lay.addWidget(self._canvas)
+        self._card_bg = ""  # last colour applied (avoids redundant restyle)
+
+        self._overlay = _CanvasOverlay(self._canvas_card)
+        self._overlay.buttons["plus"].clicked.connect(lambda: self._zoom_by(1 / 1.35))
+        self._overlay.buttons["minus"].clicked.connect(lambda: self._zoom_by(1.35))
+        self._overlay.buttons["fit"].clicked.connect(self._fit_to_data)
+        self._overlay.buttons["reset"].clicked.connect(self._reset_view)
+        self._canvas_card.overlay = self._overlay
+        rl.addWidget(self._canvas_card, 1)
+
+        # One status line, not two: it carries the trace read-out while the
+        # cursor is over a curve and the navigation hint the rest of the time.
+        self._status = QLabel(self._HINT_2D)
+        self._status.setObjectName("plotterStatus")
+        self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._status.setMinimumHeight(20)
+        self._status.setToolTip(
+            "With the plot focused:\n"
+            "  arrows — pan (hold Shift for a bigger step)\n"
+            "  + / −  — zoom\n"
+            "  F      — fit the curves in view\n"
+            "  0      — reset the window"
+        )
+        rl.addWidget(self._status)
+        return right
+
+    def _build_action_bar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("plotterActionBar")
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(16, 10, 16, 12)
+        lay.setSpacing(6)
+
+        insert = self._cta("Insert into Notes")
+        insert.clicked.connect(lambda: self._export_and_insert())
+        lay.addWidget(insert)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        copy_btn = self._chip("Copy")
+        copy_btn.clicked.connect(self._copy_to_clipboard)
+        row.addWidget(copy_btn, 1)
+        save_btn = self._chip("Save…")
+        save_btn.clicked.connect(self._export_to_file)
+        row.addWidget(save_btn, 1)
+        lay.addLayout(row)
+        return bar
+
+    # ── small builders ────────────────────────────────────────────────
 
     def _section_title(self, text: str) -> QLabel:
         lbl = QLabel(text)
@@ -686,365 +1287,378 @@ class GraphPlotterWindow(QWidget):
         """The one filled accent button — the panel's primary action."""
         btn = QPushButton(text)
         btn.setProperty("cta", True)
-        btn.setMinimumHeight(30)
+        btn.setMinimumHeight(32)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         return btn
+
+    def _segmented(self, items, current: str, on_pick) -> tuple[QWidget, dict]:
+        """An exclusive chip row wearing the app's sliding selection lozenge.
+
+        QSS keeps the checked background transparent (see _apply_stylesheet) —
+        the pill behind the row is what shows the selection, so it slides
+        between segments instead of blinking on, like the toolbar's.
+        """
+        holder = QWidget()
+        lay = QHBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        group = QButtonGroup(holder)
+        group.setExclusive(True)
+        buttons: dict[str, QPushButton] = {}
+        for label, key, tip in items:
+            btn = self._chip(label, checkable=True)
+            if tip:
+                btn.setToolTip(tip)
+            btn.setChecked(key == current)
+            btn.clicked.connect(lambda _checked, k=key: on_pick(k))
+            group.addButton(btn)
+            lay.addWidget(btn, 1)
+            buttons[key] = btn
+
+        def checked_rect() -> QRect | None:
+            btn = group.checkedButton()
+            return btn.geometry() if btn is not None else None
+
+        pill = SlidingPill(holder, checked_rect, radius=8.0)
+        group.buttonToggled.connect(lambda _b, _c: pill.sync())
+        self._pills.append(pill)
+        return holder, buttons
+
+    def _slider(self, lo: int, hi: int, value: int, fmt, on_change) -> tuple[QWidget, GlassSlider, QLabel]:
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        slider = GlassSlider(Qt.Orientation.Horizontal)
+        slider.setRange(lo, hi)
+        slider.setValue(value)
+        readout = QLabel(fmt(value))
+        readout.setObjectName("plotterSliderValue")
+        readout.setFixedWidth(34)
+        readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        slider.valueChanged.connect(lambda v: (readout.setText(fmt(v)), on_change(v)))
+        lay.addWidget(slider, 1)
+        lay.addWidget(readout)
+        self._sliders.append(slider)
+        return row, slider, readout
+
+    def _labelled_pair(self, text: str, widget: QWidget) -> tuple[QWidget, QLabel]:
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lbl = QLabel(text)
+        lbl.setObjectName("plotterFieldLabel")
+        lbl.setFixedWidth(46)
+        lay.addWidget(lbl)
+        lay.addWidget(widget, 1)
+        return row, lbl
+
+    def _labelled(self, text: str, widget: QWidget) -> QWidget:
+        return self._labelled_pair(text, widget)[0]
+
+    # ── sections ──────────────────────────────────────────────────────
+
+    def _build_type_selector(self) -> None:
+        # The 3D segment is always built and merely hidden, so flipping the
+        # experimental opt-in never has to rebuild the row (and strand the
+        # sliding pill parented to it).
+        self._type_row, self._type_btns = self._segmented(
+            [
+                ("y = f(x)", "cartesian", "Plot y as a function of x"),
+                ("Polar", "polar", "Plot r as a function of θ"),
+                ("Param", "parametric", "Plot x(t), y(t)"),
+                ("3D", "surface", "Plot a surface z = f(x, y)"),
+            ],
+            self._plot_type,
+            self._set_plot_type,
+        )
+        self._type_btns["surface"].setVisible(self._exp_3d and _HAS_MPL3D)
+        self._left.addWidget(self._type_row)
 
     def _build_functions_section(self) -> None:
         self._left.addWidget(self._section_title("Functions"))
         self._func_container = QWidget()
         self._func_layout = QVBoxLayout(self._func_container)
         self._func_layout.setContentsMargins(0, 0, 0, 0)
-        self._func_layout.setSpacing(4)
+        self._func_layout.setSpacing(5)
         self._left.addWidget(self._func_container)
 
-        add_btn = self._chip("+ Add Function")
-        add_btn.clicked.connect(self._add_function_row)
-        self._left.addWidget(add_btn)
+        self._add_btn = self._chip("+  Add function")
+        self._add_btn.clicked.connect(self._add_function_row)
+        self._left.addWidget(self._add_btn)
 
-    def _build_domain_section(self) -> None:
+    def _build_view_section(self) -> None:
         self._left.addWidget(self._section_title("View"))
 
-        # 2D plot-type selector (Cartesian / Polar / Parametric).
-        self._plot_type_row = QWidget()
-        pt_lay = QHBoxLayout(self._plot_type_row)
-        pt_lay.setContentsMargins(0, 0, 0, 0)
-        pt_lay.setSpacing(4)
-        pt_grp = QButtonGroup(self)
-        pt_grp.setExclusive(True)
-        self._pt_btns: dict[str, QPushButton] = {}
-        for label, ptype in (
-            ("y=f(x)", "cartesian"),
-            ("Polar", "polar"),
-            ("Param", "parametric"),
-        ):
-            btn = self._chip(label, checkable=True)
-            btn.clicked.connect(lambda _, p=ptype: self._set_plot_type(p))
-            pt_grp.addButton(btn)
-            pt_lay.addWidget(btn, 1)
-            self._pt_btns[ptype] = btn
-        self._pt_btns["cartesian"].setChecked(True)
-        self._left.addWidget(self._plot_type_row)
+        row = QHBoxLayout()
+        row.setSpacing(5)
+        fit = self._chip("Fit")
+        fit.setToolTip("Frame every plotted curve")
+        fit.clicked.connect(self._fit_to_data)
+        row.addWidget(fit, 1)
+        self._square_btn = self._toggle("Square")
+        self._square_btn.setChecked(self._square)
+        self._square_btn.setToolTip(
+            "Equal units on both axes — circles stay round and slopes read true"
+        )
+        self._square_btn.toggled.connect(self._set_square)
+        row.addWidget(self._square_btn, 1)
+        reset = self._chip("Reset")
+        reset.setToolTip("Back to x, y ∈ [−10, 10]")
+        reset.clicked.connect(self._reset_view)
+        row.addWidget(reset, 1)
+        self._left.addLayout(row)
 
-        def spin(val: float) -> QDoubleSpinBox:
+        window = _CollapsibleSection("Window", expanded=False)
+
+        def spin(val: float, on_change) -> QDoubleSpinBox:
             s = QDoubleSpinBox()
             s.setRange(-1_000_000, 1_000_000)
             s.setValue(val)
             s.setDecimals(2)
             s.setSingleStep(1.0)
             # The wide range gives the spinbox a large natural minimum width;
-            # cap it so two side-by-side boxes can shrink to fit the side panel
-            # instead of forcing the content wider than the viewport (clipping).
+            # cap it so two side-by-side boxes can shrink to fit the rail
+            # instead of forcing the content wider than the viewport.
             s.setMinimumWidth(50)
-            s.valueChanged.connect(self._schedule_replot)
+            s.valueChanged.connect(on_change)
             return s
 
-        def range_row(tag: QLabel, lo: QDoubleSpinBox, hi: QDoubleSpinBox) -> QWidget:
-            tag.setFixedWidth(14)
+        def pair(lo: QDoubleSpinBox, hi: QDoubleSpinBox) -> QWidget:
             w = QWidget()
             lay = QHBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(4)
-            lay.addWidget(tag)
+            lay.setSpacing(5)
             lay.addWidget(lo, 1)
-            lay.addWidget(QLabel("to"))
+            dash = QLabel("to")
+            dash.setObjectName("plotterFieldLabel")
+            lay.addWidget(dash)
             lay.addWidget(hi, 1)
             return w
 
-        self._x_min = spin(-10.0)
-        self._x_max = spin(10.0)
-        self._left.addWidget(range_row(QLabel("x"), self._x_min, self._x_max))
+        self._x_min = spin(-_DEFAULT_HALF, self._on_x_spin_changed)
+        self._x_max = spin(_DEFAULT_HALF, self._on_x_spin_changed)
+        window.add_widget(self._labelled("x", pair(self._x_min, self._x_max)))
+
+        self._y_min = spin(-_DEFAULT_HALF, self._on_y_spin_changed)
+        self._y_max = spin(_DEFAULT_HALF, self._on_y_spin_changed)
+        self._y_output_row = self._labelled("y", pair(self._y_min, self._y_max))
+        window.add_widget(self._y_output_row)
 
         # Parameter range for polar (θ) / parametric (t); hidden for cartesian.
-        self._t_min = spin(0.0)
-        self._t_max = spin(6.28)
-        self._param_label = QLabel("t")
-        self._param_row = range_row(self._param_label, self._t_min, self._t_max)
+        self._t_min = spin(0.0, self._schedule_replot)
+        self._t_max = spin(6.28, self._schedule_replot)
+        self._param_row, self._param_label = self._labelled_pair(
+            "t", pair(self._t_min, self._t_max)
+        )
         self._param_row.setVisible(False)
-        self._left.addWidget(self._param_row)
+        window.add_widget(self._param_row)
 
-        # 3D: y input range.
-        self._y_in_min = spin(-10.0)
-        self._y_in_max = spin(10.0)
-        self._y_input_row = range_row(QLabel("y"), self._y_in_min, self._y_in_max)
+        # 3D: y input range (the surface's second domain axis).
+        self._y_in_min = spin(-_DEFAULT_HALF, self._schedule_replot)
+        self._y_in_max = spin(_DEFAULT_HALF, self._schedule_replot)
+        self._y_input_row = self._labelled("y in", pair(self._y_in_min, self._y_in_max))
         self._y_input_row.setVisible(False)
-        self._left.addWidget(self._y_input_row)
+        window.add_widget(self._y_input_row)
 
-        # 2D: y output range (editable only in Manual scale mode).
-        self._y_min = spin(-10.0)
-        self._y_max = spin(10.0)
-        self._y_output_row = range_row(QLabel("y"), self._y_min, self._y_max)
-        self._left.addWidget(self._y_output_row)
-        self._y_min.setEnabled(False)
-        self._y_max.setEnabled(False)
+        self._window_section = window
+        self._left.addWidget(window)
 
-        # Scale mode (2D): 1:1 equal aspect / auto-fit y / manual y range.
-        self._scale_row = QWidget()
-        sc_lay = QHBoxLayout(self._scale_row)
-        sc_lay.setContentsMargins(0, 0, 0, 0)
-        sc_lay.setSpacing(4)
-        sc_grp = QButtonGroup(self)
-        sc_grp.setExclusive(True)
-        self._scale_btns: dict[str, QPushButton] = {}
-        for label, mode, tip in (
-            ("1:1", "equal", "Equal x/y scale — square grid, undistorted shapes"),
-            ("Auto", "auto", "y-range auto-fits the plotted data"),
-            ("Manual", "manual", "y-range taken from the y boxes above"),
-        ):
-            b = self._chip(label, checkable=True)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _, m=mode: self._set_scale_mode(m))
-            sc_grp.addButton(b)
-            sc_lay.addWidget(b, 1)
-            self._scale_btns[mode] = b
-        self._scale_btns["auto"].setChecked(True)
-        self._left.addWidget(self._scale_row)
+    def _build_display_section(self) -> None:
+        self._left.addWidget(self._section_title("Display"))
 
-        reset_btn = self._chip("Reset View")
-        reset_btn.clicked.connect(self._reset_view)
-        self._left.addWidget(reset_btn)
-
-    def _set_scale_mode(self, mode: str, *, seed_from_view: bool = True) -> None:
-        self._scale_mode = mode
-        for m, btn in self._scale_btns.items():
-            btn.blockSignals(True)
-            btn.setChecked(m == mode)
-            btn.blockSignals(False)
-        manual = mode == "manual"
-        self._y_min.setEnabled(manual)
-        self._y_max.setEnabled(manual)
-        # Entering Manual from a live view: seed the boxes from what's on screen
-        # so the curve doesn't jump to stale defaults.
-        if manual and seed_from_view and _HAS_MPL and self._mode == "2d":
-            y0, y1 = self._ax.get_ylim()
-            for s, val in ((self._y_min, y0), (self._y_max, y1)):
-                s.blockSignals(True)
-                s.setValue(val)
-                s.blockSignals(False)
-        self._schedule_replot()
-
-    def _build_style_section(self) -> None:
-        self._left.addWidget(self._section_title("Style"))
-
-        theme_row = QHBoxLayout()
-        theme_row.setSpacing(4)
-        grp = QButtonGroup(self)
-        grp.setExclusive(True)
-        self._theme_btns: dict[str, QPushButton] = {}
-        for label in ("Default", "Dark", "Minimal"):
-            btn = self._chip(label, checkable=True)
-            btn.clicked.connect(lambda _, lbl=label: self._set_plot_theme(lbl))
-            grp.addButton(btn)
-            theme_row.addWidget(btn, 1)
-            self._theme_btns[label] = btn
-        self._theme_btns["Default"].setChecked(True)
-        self._left.addLayout(theme_row)
-
-        lw_row = QHBoxLayout()
-        lw_row.setSpacing(6)
-        lw_row.addWidget(QLabel("Width"))
-        self._lw_slider = QSlider(Qt.Orientation.Horizontal)
-        self._lw_slider.setRange(5, 50)
-        self._lw_slider.setValue(18)
-        lw_row.addWidget(self._lw_slider, 1)
-        self._lw_label = QLabel("1.8")
-        self._lw_label.setFixedWidth(28)
-        lw_row.addWidget(self._lw_label)
-        self._lw_slider.valueChanged.connect(
-            lambda v: (self._lw_label.setText(f"{v/10:.1f}"), self._schedule_replot())
-        )
-        self._left.addLayout(lw_row)
-
-        # 3D surface opacity (hidden in 2D).
-        self._opacity_row = QWidget()
-        op_lay = QHBoxLayout(self._opacity_row)
-        op_lay.setContentsMargins(0, 0, 0, 0)
-        op_lay.setSpacing(6)
-        op_lay.addWidget(QLabel("Opacity"))
-        self._opacity_slider = QSlider(Qt.Orientation.Horizontal)
-        self._opacity_slider.setRange(10, 100)
-        self._opacity_slider.setValue(80)
-        op_lay.addWidget(self._opacity_slider, 1)
-        self._opacity_label = QLabel("0.80")
-        self._opacity_label.setFixedWidth(34)
-        op_lay.addWidget(self._opacity_label)
-        self._opacity_slider.valueChanged.connect(
-            lambda v: (self._opacity_label.setText(f"{v/100:.2f}"), self._schedule_replot())
-        )
-        self._opacity_row.setVisible(False)
-        self._left.addWidget(self._opacity_row)
-
-        tog_row = QHBoxLayout()
-        tog_row.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(5)
         self._grid_btn = self._toggle("Grid")
         self._grid_btn.setChecked(True)
         self._grid_btn.toggled.connect(lambda _: self._schedule_replot())
-        tog_row.addWidget(self._grid_btn, 1)
+        row.addWidget(self._grid_btn, 1)
 
         self._legend_btn = self._toggle("Legend")
         self._legend_btn.setChecked(True)
         self._legend_btn.toggled.connect(lambda _: self._schedule_replot())
-        tog_row.addWidget(self._legend_btn, 1)
+        row.addWidget(self._legend_btn, 1)
 
-        self._extrema_btn = self._toggle("Extrema")
-        self._extrema_btn.setChecked(True)
-        self._extrema_btn.setToolTip(
-            "Mark local maxima/minima; hover near one for its coordinates "
-            "(2D y=f(x) only)"
+        self._poi_btn = self._toggle("Points")
+        self._poi_btn.setChecked(True)
+        self._poi_btn.setToolTip(
+            "Mark turning points, roots and intersections — hover one to read "
+            "off its coordinates (y = f(x) only)"
         )
-        self._extrema_btn.toggled.connect(lambda _: self._schedule_replot())
-        tog_row.addWidget(self._extrema_btn, 1)
-        self._left.addLayout(tog_row)
+        self._poi_btn.toggled.connect(lambda _: self._schedule_replot())
+        row.addWidget(self._poi_btn, 1)
+        self._left.addLayout(row)
 
-        # Advanced (collapsed): sampling resolution + derivative read-out.
-        adv = _CollapsibleSection("Advanced", expanded=False)
+        appearance = _CollapsibleSection("Appearance", expanded=False)
 
-        res_row = QHBoxLayout()
-        res_row.setSpacing(6)
-        res_row.addWidget(QLabel("Points"))
-        self._res_slider = QSlider(Qt.Orientation.Horizontal)
-        self._res_slider.setRange(100, 3000)
-        self._res_slider.setValue(600)
+        holder, self._theme_btns = self._segmented(
+            [(name, name, "") for name in ("Default", "Dark", "Minimal")],
+            self._current_plot_theme,
+            self._set_plot_theme,
+        )
+        appearance.add_widget(holder)
+
+        lw_row, self._lw_slider, _ = self._slider(
+            5, 50, 18, lambda v: f"{v / 10:.1f}", lambda _v: self._schedule_replot()
+        )
+        appearance.add_widget(self._labelled("Width", lw_row))
+
+        res_row, self._res_slider, _ = self._slider(
+            100, 3000, 600, str, lambda _v: self._schedule_replot()
+        )
         self._res_slider.setSingleStep(100)
-        res_row.addWidget(self._res_slider, 1)
-        self._res_label = QLabel("600")
-        self._res_label.setFixedWidth(34)
-        res_row.addWidget(self._res_label)
-        self._res_slider.valueChanged.connect(
-            lambda v: (self._res_label.setText(str(v)), self._schedule_replot())
+        appearance.add_widget(self._labelled("Points", res_row))
+
+        op_row, self._opacity_slider, _ = self._slider(
+            10, 100, 80, lambda v: f"{v / 100:.2f}", lambda _v: self._schedule_replot()
         )
-        adv.add_layout(res_row)
+        self._opacity_row = self._labelled("Opacity", op_row)
+        self._opacity_row.setVisible(False)
+        appearance.add_widget(self._opacity_row)
 
         deriv_row = QHBoxLayout()
         deriv_row.setSpacing(6)
-        self._deriv_btn = self._toggle("f′(x)")
-        self._deriv_btn.setChecked(True)
-        self._deriv_btn.setToolTip("Show derivative in the info bar (2D Cartesian)")
-        self._deriv_btn.toggled.connect(lambda _: self._update_info_bar())
+        # Off by default: the status line's job when idle is to teach the
+        # navigation, and the numeric slope at the traced point (always shown)
+        # is the more useful half of this anyway.
+        self._deriv_btn = self._toggle("Show f′(x)")
+        self._deriv_btn.setToolTip(
+            "Keep the symbolic derivative on the status line (y = f(x) only)"
+        )
+        self._deriv_btn.toggled.connect(lambda _: self._update_status())
         deriv_row.addWidget(self._deriv_btn)
         deriv_row.addStretch()
-        adv.add_layout(deriv_row)
+        appearance.add_layout(deriv_row)
 
-        # Experimental opt-ins (nested, collapsed): 3D surface plotting is heavy
-        # for a note-taking app, so it's hidden behind this toggle by default.
-        exp = _CollapsibleSection("Experimental", expanded=self._exp_3d)
         exp_row = QHBoxLayout()
         exp_row.setSpacing(6)
         self._exp3d_btn = self._toggle("3D surfaces")
         self._exp3d_btn.setChecked(self._exp_3d)
-        self._exp3d_btn.setToolTip("Reveal the 3D mode toggle (surface plots)")
+        self._exp3d_btn.setToolTip("Experimental — adds a 3D surface plot type")
         if not _HAS_MPL3D:
             self._exp3d_btn.setEnabled(False)
             self._exp3d_btn.setToolTip("mpl_toolkits.mplot3d not available")
         self._exp3d_btn.toggled.connect(self._set_experimental_3d)
         exp_row.addWidget(self._exp3d_btn)
         exp_row.addStretch()
-        exp.add_layout(exp_row)
-        adv.add_widget(exp)
+        appearance.add_layout(exp_row)
 
-        self._left.addWidget(adv)
-
-    def _build_insert_section(self) -> None:
-        self._left.addWidget(self._section_title("Export"))
-
-        full_btn = self._cta("Insert into Notes")
-        full_btn.clicked.connect(lambda: self._export_and_insert())
-        self._left.addWidget(full_btn)
-
-        util_row = QHBoxLayout()
-        util_row.setSpacing(6)
-        copy_btn = self._chip("Copy")
-        copy_btn.clicked.connect(self._copy_to_clipboard)
-        util_row.addWidget(copy_btn, 1)
-        export_btn = self._chip("Save…")
-        export_btn.clicked.connect(self._export_to_file)
-        util_row.addWidget(export_btn, 1)
-        self._left.addLayout(util_row)
+        self._left.addWidget(appearance)
 
         # Insert only a sub-interval of x (collapsed by default).
         itvl = _CollapsibleSection("Insert a range", expanded=False)
-
-        itvl_row = QHBoxLayout()
-        itvl_row.setSpacing(4)
-        tag = QLabel("x")
-        tag.setFixedWidth(14)
-        itvl_row.addWidget(tag)
+        itvl_row = QWidget()
+        il = QHBoxLayout(itvl_row)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(5)
         self._itvl_x1 = QDoubleSpinBox()
-        self._itvl_x1.setRange(-1_000_000, 1_000_000)
-        self._itvl_x1.setValue(-5.0)
-        self._itvl_x1.setDecimals(1)
-        self._itvl_x1.setMinimumWidth(50)
-        itvl_row.addWidget(self._itvl_x1, 1)
-        itvl_row.addWidget(QLabel("to"))
         self._itvl_x2 = QDoubleSpinBox()
-        self._itvl_x2.setRange(-1_000_000, 1_000_000)
-        self._itvl_x2.setValue(5.0)
-        self._itvl_x2.setDecimals(1)
-        self._itvl_x2.setMinimumWidth(50)
-        itvl_row.addWidget(self._itvl_x2, 1)
-        itvl.add_layout(itvl_row)
+        for spin_box, val in ((self._itvl_x1, -5.0), (self._itvl_x2, 5.0)):
+            spin_box.setRange(-1_000_000, 1_000_000)
+            spin_box.setValue(val)
+            spin_box.setDecimals(1)
+            spin_box.setMinimumWidth(50)
+        il.addWidget(self._itvl_x1, 1)
+        dash = QLabel("to")
+        dash.setObjectName("plotterFieldLabel")
+        il.addWidget(dash)
+        il.addWidget(self._itvl_x2, 1)
+        itvl.add_widget(self._labelled("x", itvl_row))
 
-        itvl_btn = self._chip("Insert Interval")
+        itvl_btn = self._chip("Insert this interval")
         itvl_btn.clicked.connect(
             lambda: self._export_and_insert(
                 x_override=(self._itvl_x1.value(), self._itvl_x2.value())
             )
         )
         itvl.add_widget(itvl_btn)
-
         self._left.addWidget(itvl)
 
-    # ── Mode switching ─────────────────────────────────────────────────
+    # ── Mode / plot type ──────────────────────────────────────────────
+
+    @property
+    def _mode(self) -> str:
+        return "3d" if self._plot_type == "surface" else "2d"
 
     def _set_experimental_3d(self, enabled: bool) -> None:
         self._exp_3d = enabled
         QSettings("Penultimate", "NoteTaking").setValue(
             "plotter/experimental_3d", enabled
         )
-        self._mode_row.setVisible(enabled)
-        if not enabled and self._mode == "3d":
-            # Disabling while in 3D: drop back to 2D so the view stays valid.
-            self._btn_2d.setChecked(True)
-            self._switch_mode("2d")
+        if not enabled and self._plot_type == "surface":
+            self._set_plot_type("cartesian")
+        self._type_btns["surface"].setVisible(enabled and _HAS_MPL3D)
 
-    def _switch_mode(self, mode: str) -> None:
-        if mode == self._mode:
+    def _set_plot_type(self, ptype: str) -> None:
+        if ptype == self._plot_type:
             return
-        self._mode = mode
-        is_3d = mode == "3d"
+        was_3d = self._mode == "3d"
+        self._plot_type = ptype
+        is_3d = self._mode == "3d"
+
+        btn = self._type_btns.get(ptype)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+
+        parametric = ptype in ("polar", "parametric")
+        self._param_row.setVisible(parametric)
+        if parametric:
+            self._param_label.setText("θ" if ptype == "polar" else "t")
+            for spin_box, val in ((self._t_min, 0.0), (self._t_max, 6.28)):
+                spin_box.blockSignals(True)
+                spin_box.setValue(val)
+                spin_box.blockSignals(False)
+            # A rose or a circle drawn on unequal axes is just wrong, so these
+            # types arrive square; the toggle flips visibly and stays overridable.
+            if not self._square:
+                self._square_btn.setChecked(True)
+            self._view_touched = False  # let the new curve frame itself
 
         self._y_input_row.setVisible(is_3d)
         self._y_output_row.setVisible(not is_3d)
-        self._deriv_btn.setVisible(not is_3d and self._plot_type == "cartesian")
         self._opacity_row.setVisible(is_3d)
-        self._plot_type_row.setVisible(not is_3d)
-        self._scale_row.setVisible(not is_3d)  # 3D always uses a cube box
-        self._extrema_btn.setEnabled(not is_3d and self._plot_type == "cartesian")
-        if hasattr(self, "_hint_label"):
-            self._hint_label.setText(self._HINT_3D if is_3d else self._HINT_2D)
-        self._sync_param_row_visibility()
+        self._square_btn.setEnabled(not is_3d)
+        self._deriv_btn.setEnabled(ptype == "cartesian")
+        self._poi_btn.setEnabled(ptype == "cartesian")
+        if hasattr(self, "_status"):
+            self._status.setText(self._HINT_3D if is_3d else self._HINT_2D)
+        if hasattr(self, "_overlay"):
+            self._overlay.setVisible(not is_3d)
         self._refresh_row_placeholders()
 
-        if _HAS_MPL:
-            # Disconnect Axes3D mouse handlers before destroying the axes
-            if hasattr(self._ax, "mouse_clear"):
-                try:
-                    self._ax.mouse_clear()
-                except Exception:
-                    pass
-            self._fig.clear()
-            if is_3d and _HAS_MPL3D:
-                self._fig.set_layout_engine("none")
-                self._ax = self._fig.add_subplot(111, projection="3d")
-                # Use our damped rotation handler instead of the built-in one.
-                if hasattr(self._ax, "disable_mouse_rotation"):
-                    self._ax.disable_mouse_rotation()
-            else:
-                self._fig.set_layout_engine("constrained")
-                self._ax = self._fig.add_subplot(111)
-            self._canvas.draw_idle()
-
+        if _HAS_MPL and was_3d != is_3d:
+            self._swap_axes(is_3d)
         self._schedule_replot()
+
+    def _swap_axes(self, is_3d: bool) -> None:
+        # Disconnect Axes3D mouse handlers before destroying the axes.
+        if hasattr(self._ax, "mouse_clear"):
+            try:
+                self._ax.mouse_clear()
+            except Exception:
+                pass
+        # The old axes is about to be destroyed; anything hover still points at
+        # belongs to it, and a motion event in the replot debounce would reach
+        # for artists that are no longer in the figure.
+        self._bg_cache = None
+        self._hover_artists = []
+        self._hover_active = False
+        self._curves = []
+        self._poi = []
+        self._layout_key = None  # a fresh axes has to be laid out from scratch
+        self._canvas.unfreeze()
+        self._fig.clear()
+        if is_3d and _HAS_MPL3D:
+            self._fig.set_layout_engine("none")
+            self._ax = self._fig.add_subplot(111, projection="3d")
+            # Use our damped rotation handler instead of the built-in one.
+            if hasattr(self._ax, "disable_mouse_rotation"):
+                self._ax.disable_mouse_rotation()
+        else:
+            self._fig.set_layout_engine("constrained")
+            self._ax = self._fig.add_subplot(111)
+        self._canvas.draw_idle()
 
     # ── Function rows ──────────────────────────────────────────────────
 
@@ -1053,27 +1667,445 @@ class GraphPlotterWindow(QWidget):
             return
         idx = len(self._func_rows)
         row = FunctionRow(_COLORS[idx % len(_COLORS)], idx + 1, self._func_container)
-        if self._mode == "3d":
-            row.set_mode("3d", idx + 1)
-        else:
-            row.set_plot_type(self._plot_type, idx + 1)
+        row.set_plot_type(self._plot_type, idx + 1)
         row.changed.connect(self._schedule_replot)
         row.remove_requested.connect(self._remove_function_row)
         row.apply_palette(self._dark, self._palette)
         self._func_layout.addWidget(row)
         self._func_rows.append(row)
+        self._add_btn.setEnabled(len(self._func_rows) < _MAX_FUNCTIONS)
+        if idx:
+            row.focus_expression()
 
     def _remove_function_row(self, row: FunctionRow) -> None:
         if len(self._func_rows) <= 1:
-            row._edit.clear()
+            row.clear_expression()
             return
         self._func_rows.remove(row)
         self._func_layout.removeWidget(row)
         row.setParent(None)
         row.deleteLater()
+        self._add_btn.setEnabled(True)
         self._schedule_replot()
 
-    # ── Mouse interaction ──────────────────────────────────────────────
+    def _refresh_row_placeholders(self) -> None:
+        for i, row in enumerate(self._func_rows):
+            row.set_plot_type(self._plot_type, i + 1)
+
+    # ── Viewport ───────────────────────────────────────────────────────
+
+    def _axes_pixel_size(self) -> tuple[float, float]:
+        if not _HAS_MPL:
+            return 1.0, 1.0
+        try:
+            bbox = self._ax.get_window_extent()
+            if bbox.width > 1 and bbox.height > 1:
+                return float(bbox.width), float(bbox.height)
+        except Exception:
+            pass
+        size = self._canvas.size()
+        return max(1.0, float(size.width())), max(1.0, float(size.height()))
+
+    def _plot_widget_rect(self) -> QRectF:
+        """The axes box in widget pixels — matplotlib reports it in display
+        pixels measured from the bottom left."""
+        try:
+            box = self._ax.get_window_extent()
+            dpr = self._canvas.devicePixelRatioF() or 1.0
+            return QRectF(
+                box.x0 / dpr,
+                (self._fig.bbox.height - box.y1) / dpr,
+                box.width / dpr,
+                box.height / dpr,
+            )
+        except Exception:
+            return QRectF()
+
+    def _pinned_rects(self) -> list[QRectF]:
+        """Chrome drawn inside the plot box that is not part of the data."""
+        legend = self._ax.get_legend()
+        if legend is None:
+            return []
+        try:
+            box = legend.get_window_extent()
+            dpr = self._canvas.devicePixelRatioF() or 1.0
+            return [
+                QRectF(
+                    box.x0 / dpr,
+                    (self._fig.bbox.height - box.y1) / dpr,
+                    box.width / dpr,
+                    box.height / dpr,
+                ).adjusted(-2, -2, 2, 2)  # room for the rounded frame
+            ]
+        except Exception:
+            return []
+
+    # ── Frozen-frame navigation ───────────────────────────────────────
+
+    def _begin_preview(self) -> bool:
+        """Freeze the rendered frame so this gesture can blit rather than draw."""
+        if self._mode != "2d" or not _HAS_MPL:
+            return False
+        if self._canvas.frozen:
+            return True
+        rect = self._plot_widget_rect()
+        if rect.width() < 8 or rect.height() < 8:
+            return False
+        # The tracer lives in the frame we are about to snapshot; leaving it in
+        # would smear a stale read-out across the pan.
+        self._clear_hover()
+        if not self._canvas.freeze(rect, QColor(self._axis_bg), self._pinned_rects()):
+            return False
+        # _view has already moved to where the gesture wants it; the pixels just
+        # captured are of wherever the last real render left off. Reading
+        # _drawn_view *after* the grab is deliberate — grabbing flushes a
+        # pending draw, and that draw would have caught the two up.
+        self._frozen_view = list(self._drawn_view)
+        self._frozen_plot = rect
+        self._frozen_at = time.monotonic()
+        return True
+
+    def _preview_is_stale(self) -> bool:
+        """Has the gesture carried the frozen frame past what it can honestly
+        show — a bare edge, visible blur, or labels too long out of date?"""
+        if time.monotonic() - self._frozen_at > _PREVIEW_MAX_MS / 1000.0:
+            return True
+        fx0, fx1, fy0, fy1 = self._frozen_view
+        x0, x1, y0, y1 = self._view
+        span_x, span_y = (x1 - x0) or 1.0, (y1 - y0) or 1.0
+        zoom = (fx1 - fx0) / span_x  # > 1 magnifies the frame, < 1 shrinks it
+        if not 1.0 / _PREVIEW_MAX_SHRINK < zoom < _PREVIEW_MAX_BLUR:
+            return True
+        drift = max(
+            abs((x0 + x1) - (fx0 + fx1)) / (2.0 * span_x),
+            abs((y0 + y1) - (fy0 + fy1)) / (2.0 * span_y),
+        )
+        return drift > _PREVIEW_MAX_DRIFT
+
+    def _preview_transform(self) -> QTransform:
+        """Map the frozen frame's plot box onto the current viewport."""
+        fx0, fx1, fy0, fy1 = self._frozen_view
+        x0, x1, y0, y1 = self._view
+        rect = self._frozen_plot
+        sx = (fx1 - fx0) / (x1 - x0)
+        sy = (fy1 - fy0) / (y1 - y0)
+        # Screen y runs downward, so the frozen top edge is what anchors it.
+        dx = (fx0 - x0) / (x1 - x0) * rect.width()
+        dy = (y1 - fy1) / (y1 - y0) * rect.height()
+        xform = QTransform()
+        xform.translate(rect.left() + dx, rect.top() + dy)
+        xform.scale(sx, sy)
+        xform.translate(-rect.left(), -rect.top())
+        return xform
+
+    def _flush_draw(self) -> None:
+        """Render for real, releasing any frozen frame in the same repaint —
+        unfreezing first would flash the pre-gesture frame in between."""
+        if self._canvas.frozen:
+            self._canvas.draw()
+            self._canvas.unfreeze()
+        else:
+            self._canvas.draw_idle()
+
+    def _tick_extent_key(self) -> tuple:
+        """A cheap proxy for how much room the tick labels want.
+
+        Constrained layout exists to re-fit the axes box when that changes, and
+        every digit is one width in the default face, so the longest label on
+        each axis is enough to know whether it can have.
+        """
+        key: list[int] = []
+        for axis in (self._ax.xaxis, self._ax.yaxis):
+            try:
+                labels = axis.get_major_formatter().format_ticks(
+                    list(axis.get_majorticklocs())
+                )
+            except Exception:
+                return ()
+            key.append(max((len(str(text)) for text in labels), default=0))
+        return tuple(key)
+
+    def _sync_layout_engine(self) -> None:
+        """Run constrained layout only when the axes box could actually move.
+
+        It re-solves on *every* draw otherwise, which was half the cost of a
+        frame; panning almost never changes the margins it is solving for.
+        """
+        if not _HAS_MPL or self._mode == "3d":
+            return
+        key = self._tick_extent_key()
+        active = (not key) or key != self._layout_key
+        if active:
+            self._layout_key = key
+        self._fig.set_layout_engine("constrained" if active else "none")
+
+    def _set_view(self, x0, x1, y0, y1, *, keep: str = "x", touched: bool = True) -> None:
+        """Install a viewport, squaring it about the axis named by ``keep``."""
+        if not all(np.isfinite(v) for v in (x0, x1, y0, y1)):
+            return
+        if x1 - x0 < _MIN_SPAN or y1 - y0 < _MIN_SPAN:
+            return
+        if x1 - x0 > _MAX_SPAN or y1 - y0 > _MAX_SPAN:
+            return
+        if self._square and self._mode == "2d":
+            w, h = self._axes_pixel_size()
+            if keep == "fit":
+                # Grow whichever axis would otherwise clip: squaring from x
+                # gives a y-span of xspan·h/w, which has to cover the requested
+                # one, i.e. xspan/w ≥ yspan/h.
+                keep = "x" if (x1 - x0) / w >= (y1 - y0) / h else "y"
+            if keep == "y":
+                cx = (x0 + x1) / 2.0
+                half = (y1 - y0) * (w / h) / 2.0
+                x0, x1 = cx - half, cx + half
+            else:
+                cy = (y0 + y1) / 2.0
+                half = (x1 - x0) * (h / w) / 2.0
+                y0, y1 = cy - half, cy + half
+        self._view = [float(x0), float(x1), float(y0), float(y1)]
+        if touched:
+            self._view_touched = True
+        self._write_view_to_spins()
+
+    def _apply_view_to_axes(self) -> None:
+        self._ax.set_xlim(self._view[0], self._view[1])
+        self._ax.set_ylim(self._view[2], self._view[3])
+
+    def _write_view_to_spins(self) -> None:
+        for spin_box, val in (
+            (self._x_min, self._view[0]),
+            (self._x_max, self._view[1]),
+            (self._y_min, self._view[2]),
+            (self._y_max, self._view[3]),
+        ):
+            spin_box.blockSignals(True)
+            spin_box.setValue(val)
+            spin_box.blockSignals(False)
+
+    def _on_x_spin_changed(self, _value: float = 0.0) -> None:
+        if self._mode == "3d":
+            self._schedule_replot()
+            return
+        x0, x1 = self._x_min.value(), self._x_max.value()
+        if x1 <= x0:
+            return
+        self._set_view(x0, x1, self._view[2], self._view[3], keep="x")
+        self._refresh_view()
+
+    def _on_y_spin_changed(self, _value: float = 0.0) -> None:
+        y0, y1 = self._y_min.value(), self._y_max.value()
+        if y1 <= y0:
+            return
+        self._set_view(self._view[0], self._view[1], y0, y1, keep="y")
+        self._refresh_view()
+
+    def _refresh_view(self, *, resample: bool = True, live: bool = False) -> None:
+        """Show the current viewport now; resample the curves once it settles.
+
+        ``live`` marks a frame of an ongoing gesture, which is blitted off the
+        frozen frame rather than rendered — until the frame has been carried far
+        enough that the labels and the sampled overscan want catching up.
+        """
+        if not _HAS_MPL or self._mode == "3d":
+            self._schedule_replot()
+            return
+        self._apply_view_to_axes()
+        # Staleness is judged after freezing, not before: a single large step —
+        # a coarse pinch, a keyboard zoom — can outrun the frame it is being
+        # measured against on the very first frame of a gesture.
+        if live and self._begin_preview() and not self._preview_is_stale():
+            self._canvas.preview(self._preview_transform())
+        elif live:
+            # Re-anchor: render for real, and let the next frame freeze afresh.
+            # The curves are only resampled if the view has left the window they
+            # were sampled over — and the layout is held either way, since
+            # re-solving the axes box is half the cost of a frame and a pan
+            # does not move it.
+            lo, hi = self._sampled_x
+            if self._view[0] < lo or self._view[1] > hi:
+                self._replot_timer.stop()
+                self._replot()
+                return
+            self._fig.set_layout_engine("none")
+            self._flush_draw()
+        else:
+            self._sync_layout_engine()
+            self._flush_draw()
+        if resample:
+            self._replot_timer.start(_INTERACT_DEBOUNCE_MS)
+
+    def _zoom_about(self, factor: float, cx: float, cy: float, *, live: bool = False) -> None:
+        x0, x1, y0, y1 = self._view
+        self._set_view(
+            cx + (x0 - cx) * factor,
+            cx + (x1 - cx) * factor,
+            cy + (y0 - cy) * factor,
+            cy + (y1 - cy) * factor,
+        )
+        self._refresh_view(live=live)
+
+    def _zoom_by(self, factor: float, *, live: bool = False) -> None:
+        """Zoom about the centre of the view (the overlay's ± buttons)."""
+        if self._mode == "3d":
+            self._zoom_3d(factor)
+            return
+        x0, x1, y0, y1 = self._view
+        self._zoom_about(factor, (x0 + x1) / 2.0, (y0 + y1) / 2.0, live=live)
+
+    def _set_square(self, enabled: bool) -> None:
+        self._square = enabled
+        if enabled:
+            self._set_view(*self._view, keep="x", touched=False)
+        self._refresh_view()
+
+    def _reset_view(self) -> None:
+        if self._mode == "3d":
+            for spin_box, val in (
+                (self._x_min, -_DEFAULT_HALF), (self._x_max, _DEFAULT_HALF),
+                (self._y_in_min, -_DEFAULT_HALF), (self._y_in_max, _DEFAULT_HALF),
+            ):
+                spin_box.blockSignals(True)
+                spin_box.setValue(val)
+                spin_box.blockSignals(False)
+            if _HAS_MPL:
+                self._ax.view_init(elev=30, azim=-60)  # type: ignore[attr-defined]
+                self._canvas.draw_idle()  # reflect the angle reset instantly
+            self._schedule_replot()
+            return
+        self._set_view(
+            -_DEFAULT_HALF, _DEFAULT_HALF, -_DEFAULT_HALF, _DEFAULT_HALF, touched=False
+        )
+        self._view_touched = False  # let y re-frame the data again
+        self._refresh_view()
+
+    def _data_bounds(self) -> Optional[tuple[float, float, float, float]]:
+        xs_all, ys_all = [], []
+        for curve in self._curves:
+            xs = np.asarray(curve["xs"], dtype=float)
+            ys = np.asarray(curve["ys"], dtype=float)
+            ok = np.isfinite(xs) & np.isfinite(ys)
+            if np.any(ok):
+                xs_all.append(xs[ok])
+                ys_all.append(ys[ok])
+        if not xs_all:
+            return None
+        xb = _robust_bounds(np.concatenate(xs_all))
+        yb = _robust_bounds(np.concatenate(ys_all))
+        if xb is None or yb is None:
+            return None
+        return xb[0], xb[1], yb[0], yb[1]
+
+    def _frame_bounds(self, *, touched: bool) -> bool:
+        """Put every plotted curve inside the window. Returns whether it could."""
+        bounds = self._data_bounds()
+        if bounds is None:
+            return False
+        x0, x1, y0, y1 = bounds
+        px = (x1 - x0) * 0.06 or 1.0
+        py = (y1 - y0) * 0.10 or 1.0
+        self._set_view(x0 - px, x1 + px, y0 - py, y1 + py, keep="fit", touched=touched)
+        return True
+
+    def _fit_to_data(self) -> None:
+        """Frame every plotted curve — the grapher's 'zoom to fit'."""
+        if self._mode == "3d":
+            self._reset_view()
+            return
+        if self._plot_type == "cartesian":
+            # A cartesian curve is sampled *from* the window, so fitting x would
+            # be a no-op that only ever widens it: fit the vertical only.
+            if not self._fit_y(touched=True):
+                self._reset_view()
+                return
+        elif not self._frame_bounds(touched=True):
+            self._reset_view()
+            return
+        self._refresh_view()
+
+    def _fit_y(self, *, touched: bool) -> bool:
+        """Frame the visible data vertically, leaving the x window alone."""
+        ys_all = []
+        for curve in self._curves:
+            xs = np.asarray(curve["xs"], dtype=float)
+            ys = np.asarray(curve["ys"], dtype=float)
+            inside = (xs >= self._view[0]) & (xs <= self._view[1]) & np.isfinite(ys)
+            if np.any(inside):
+                ys_all.append(ys[inside])
+        if not ys_all:
+            return False
+        bounds = _robust_bounds(np.concatenate(ys_all))
+        if bounds is None:
+            return False
+        y0, y1 = bounds
+        pad = (y1 - y0) * 0.10 or 1.0
+        squared, self._square = self._square, False  # y only; x must not move
+        try:
+            self._set_view(
+                self._view[0], self._view[1], y0 - pad, y1 + pad, keep="y",
+                touched=touched,
+            )
+        finally:
+            self._square = squared
+        return True
+
+    def _auto_frame(self) -> None:
+        """Until the view is navigated, keep it framing whatever is plotted.
+
+        Square mode is skipped for y = f(x): squaring derives one span from the
+        other, so re-fitting y would drag x with it and the next resample would
+        fit a wider y — a viewport that walks away on its own.
+        """
+        if self._plot_type == "cartesian":
+            if not self._square:
+                self._fit_y(touched=False)
+                self._apply_view_to_axes()
+        elif self._frame_bounds(touched=False):
+            self._apply_view_to_axes()
+
+    # ── Gestures / mouse ───────────────────────────────────────────────
+
+    def _display_coords(self, x_px: float, y_px: float) -> tuple[float, float]:
+        """Widget pixels -> matplotlib display coordinates (origin bottom-left)."""
+        dpr = self._canvas.devicePixelRatioF() or 1.0
+        return x_px * dpr, self._fig.bbox.height - y_px * dpr
+
+    def _data_at_widget_pos(self, x_px: float, y_px: float) -> Optional[tuple[float, float]]:
+        try:
+            point = self._ax.transData.inverted().transform(
+                self._display_coords(x_px, y_px)
+            )
+        except Exception:
+            return None
+        if not np.all(np.isfinite(point)):
+            return None
+        return float(point[0]), float(point[1])
+
+    def _on_zoom_gesture(self, factor: float, x_px: float, y_px: float) -> None:
+        if self._mode == "3d":
+            self._zoom_3d(factor)
+            return
+        anchor = self._data_at_widget_pos(x_px, y_px)
+        if anchor is None:
+            self._zoom_by(factor, live=True)
+            return
+        self._zoom_about(factor, anchor[0], anchor[1], live=True)
+
+    def _on_pan_gesture(self, dx_px: float, dy_px: float) -> None:
+        if self._mode == "3d" or not _HAS_MPL:
+            return
+        w, h = self._axes_pixel_size()
+        x0, x1, y0, y1 = self._view
+        # The axes extent is in matplotlib display pixels (already scaled by the
+        # device ratio); the wheel delta is in Qt logical pixels. Panning would
+        # run at half speed on a HiDPI screen without this.
+        dpr = self._canvas.devicePixelRatioF() or 1.0
+        dx_px, dy_px = dx_px * dpr, dy_px * dpr
+        # Same directions as the note canvas' trackpad pan: a positive delta
+        # moves the viewport up / left.
+        dx = -dx_px * (x1 - x0) / w
+        dy = dy_px * (y1 - y0) / h
+        self._set_view(x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+        self._refresh_view(live=True)
 
     def _on_mpl_press(self, event) -> None:
         if event.button == 3:
@@ -1090,18 +2122,16 @@ class GraphPlotterWindow(QWidget):
                 except Exception:
                     self._pan3d_active = False
             elif event.button == 1:
-                # Damped manual rotation (built-in handler is disabled in _switch_mode).
+                # Damped manual rotation (built-in handler is disabled in _swap_axes).
                 self._rot_start = (float(event.x), float(event.y))
                 self._rot_view = (float(self._ax.elev), float(self._ax.azim))  # type: ignore[attr-defined]
             return
-        if event.button != 1:
+        if event.button not in (1, 2):
             return
-        # 2D pan. In Auto mode y re-fits the data, so we slide only x and let the
-        # vertical range settle on release; Equal/Manual pan both axes.
-        self._pan_x_only = self._scale_mode == "auto"
+        self._clear_hover()
         self._pan_start_px = (float(event.x), float(event.y))
-        self._pan_xlim = tuple(self._ax.get_xlim())  # type: ignore[assignment]
-        self._pan_ylim = tuple(self._ax.get_ylim())  # type: ignore[assignment]
+        self._pan_view = list(self._view)
+        self._canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def _on_mpl_release(self, event) -> None:
         if self._mode == "3d":
@@ -1116,94 +2146,127 @@ class GraphPlotterWindow(QWidget):
             return
         if self._pan_start_px is not None:
             self._pan_start_px = None
-            self._write_view_to_spins(self._ax.get_xlim(), self._ax.get_ylim())
+            self._pan_view = None
+            self._canvas.unsetCursor()
             self._replot_timer.start(_INTERACT_DEBOUNCE_MS)
 
     def _on_mpl_motion(self, event) -> None:
         if self._mode == "3d":
-            if self._pan3d_active:
-                if event.x is None or event.y is None:
-                    return
-                try:
-                    self._ax.drag_pan(2, getattr(event, "key", None), event.x, event.y)
-                    self._canvas.draw_idle()
-                except Exception:
-                    pass
-                return
-            if self._rot_start is None or self._rot_view is None:
-                return
-            if event.x is None or event.y is None:
-                return
-            dx = float(event.x) - self._rot_start[0]
-            dy = float(event.y) - self._rot_start[1]
-            elev0, azim0 = self._rot_view
-            self._ax.view_init(  # type: ignore[attr-defined]
-                elev=elev0 + dy * _ROT_SENSITIVITY,
-                azim=azim0 - dx * _ROT_SENSITIVITY,
-            )
-            self._canvas.draw_idle()
+            self._motion_3d(event)
             return
         if self._pan_start_px is None:
-            # Not dragging: show the nearest sample's coordinates.
             self._update_hover(event)
             return
-        if self._pan_xlim is None or self._pan_ylim is None:
+        if self._pan_view is None or event.x is None or event.y is None:
+            return
+        w, h = self._axes_pixel_size()
+        x0, x1, y0, y1 = self._pan_view
+        dx = (self._pan_start_px[0] - event.x) * (x1 - x0) / w
+        dy = (self._pan_start_px[1] - event.y) * (y1 - y0) / h
+        self._set_view(x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+        # The release starts the resample; until then this rides the blit.
+        self._refresh_view(resample=False, live=True)
+
+    def _motion_3d(self, event) -> None:
+        if self._pan3d_active:
+            if event.x is None or event.y is None:
+                return
+            try:
+                self._ax.drag_pan(2, getattr(event, "key", None), event.x, event.y)
+                self._canvas.draw_idle()
+            except Exception:
+                pass
+            return
+        if self._rot_start is None or self._rot_view is None:
             return
         if event.x is None or event.y is None:
             return
-        bbox = self._ax.get_position()
-        fw = self._fig.get_figwidth() * self._fig.dpi
-        fh = self._fig.get_figheight() * self._fig.dpi
-        ax_w = bbox.width * fw
-        ax_h = bbox.height * fh
-        if ax_w <= 0 or ax_h <= 0:
-            return
-        xl, xr = self._pan_xlim
-        yl, yr = self._pan_ylim
-        dx = (self._pan_start_px[0] - event.x) * (xr - xl) / ax_w
-        self._ax.set_xlim(xl + dx, xr + dx)
-        if not getattr(self, "_pan_x_only", False):
-            dy = (self._pan_start_px[1] - event.y) * (yr - yl) / ax_h
-            self._ax.set_ylim(yl + dy, yr + dy)
-        self._canvas.draw_idle()
-
-    def _on_mpl_scroll(self, event) -> None:
-        raw = float(event.step) if getattr(event, "step", 0) else (
-            1.0 if event.button == "up" else -1.0
+        dx = float(event.x) - self._rot_start[0]
+        dy = float(event.y) - self._rot_start[1]
+        elev0, azim0 = self._rot_view
+        self._ax.view_init(  # type: ignore[attr-defined]
+            elev=elev0 + dy * _ROT_SENSITIVITY,
+            azim=azim0 - dx * _ROT_SENSITIVITY,
         )
-        # Clamp the per-event step so a high-resolution trackpad can't zoom in big
-        # leaps; combined with the gentle base this keeps zooming controllable.
-        step = max(-1.0, min(1.0, raw))
-        factor = _ZOOM_BASE ** (-step)  # scroll up → zoom in → range shrinks
-        if self._mode == "3d":
-            if event.inaxes == self._ax:
-                self._zoom_3d(factor)
-            return
-        if event.inaxes != self._ax:
-            return
-        xlim = self._ax.get_xlim()
-        cx = event.xdata if event.xdata is not None else (xlim[0] + xlim[1]) / 2
-        new_xlim = (cx + (xlim[0] - cx) * factor, cx + (xlim[1] - cx) * factor)
-
-        if self._scale_mode == "auto":
-            # Auto means "y frames the data": zoom only the x-window and let the
-            # vertical range re-fit on replot, so the curve never ends up a sliver
-            # in an over-tall view.
-            self._ax.set_xlim(*new_xlim)
-            self._write_view_to_spins(new_xlim, None)
-            self._canvas.draw_idle()
-            self._replot_timer.start(_INTERACT_DEBOUNCE_MS)
-            return
-
-        # Equal / Manual: the user controls y, so zoom both axes about the cursor.
-        ylim = self._ax.get_ylim()
-        cy = event.ydata if event.ydata is not None else (ylim[0] + ylim[1]) / 2
-        new_ylim = (cy + (ylim[0] - cy) * factor, cy + (ylim[1] - cy) * factor)
-        self._ax.set_xlim(*new_xlim)
-        self._ax.set_ylim(*new_ylim)
-        self._write_view_to_spins(new_xlim, new_ylim)
         self._canvas.draw_idle()
-        self._replot_timer.start(_INTERACT_DEBOUNCE_MS)
+
+    def _on_mpl_leave(self, _event) -> None:
+        self._clear_hover()
+
+    # Arrow/zoom keys reach the plot only while it holds focus, so typing an
+    # expression never moves the view out from under you.
+    _PAN_KEYS = {"left": (-1, 0), "right": (1, 0), "up": (0, 1), "down": (0, -1)}
+
+    def _on_mpl_key(self, event) -> None:
+        key = (event.key or "").lower()
+        if key in ("0", "escape"):
+            self._reset_view()
+            return
+        if key == "f":
+            self._fit_to_data()
+            return
+        if key in ("+", "="):
+            self._zoom_by(1 / 1.35, live=True)
+            return
+        if key == "-":
+            self._zoom_by(1.35, live=True)
+            return
+        step = self._PAN_KEYS.get(key) or self._PAN_KEYS.get(key.removeprefix("shift+"))
+        if step is None or self._mode == "3d":
+            return
+        frac = 0.5 if key.startswith("shift+") else 0.12
+        x0, x1, y0, y1 = self._view
+        dx = step[0] * (x1 - x0) * frac
+        dy = step[1] * (y1 - y0) * frac
+        self._set_view(x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+        self._refresh_view(live=True)
+
+    def _on_mpl_draw(self, _event) -> None:
+        # What the pixels on screen now show — the anchor a frozen-frame preview
+        # transforms away from.
+        self._drawn_view = [*self._ax.get_xlim(), *self._ax.get_ylim()]
+        if self._resquare_if_needed():
+            return  # a corrected draw is on its way; cache the background then
+        self._square_passes = 0
+        # The hover artists are `animated`, so a full draw leaves them out —
+        # which is exactly what makes this snapshot a clean background to blit
+        # the tracer against.
+        try:
+            self._bg_cache = self._canvas.copy_from_bbox(self._fig.bbox)
+        except Exception:
+            self._bg_cache = None
+
+    def _resquare_if_needed(self) -> bool:
+        """Re-derive the y-span once the axes box has settled.
+
+        Constrained layout only knows the real plot rectangle at draw time (tick
+        labels change the margins), so the aspect squaring was done against was
+        one layout out of date. Correcting from the draw converges in a pass or
+        two; the budget makes a label-width feedback loop impossible.
+        """
+        if self._mode != "2d" or not self._square or self._square_passes >= 3:
+            return False
+        w, h = self._axes_pixel_size()
+        x0, x1, y0, y1 = self._view
+        per_px_x, per_px_y = (x1 - x0) / w, (y1 - y0) / h
+        if abs(per_px_x - per_px_y) <= per_px_x * 1e-6:
+            return False
+        self._square_passes += 1
+        self._set_view(x0, x1, y0, y1, keep="x", touched=False)
+        self._apply_view_to_axes()
+        self._canvas.draw_idle()
+        return True
+
+    def _on_mpl_resize(self, _event) -> None:
+        self._bg_cache = None
+        self._square_passes = 0
+        self._layout_key = None  # the box has to be re-solved for the new size
+        self._canvas.unfreeze()
+        if self._mode == "2d" and self._square:
+            # Squaring is a function of the axes' pixel aspect, so a resize
+            # changes what "equal units" means.
+            self._set_view(*self._view, keep="x", touched=False)
+            self._apply_view_to_axes()
 
     def _zoom_3d(self, factor: float) -> None:
         # Zoom by widening/narrowing the actual input domain (like 2D) so the
@@ -1215,38 +2278,14 @@ class GraphPlotterWindow(QWidget):
         ):
             lo, hi = lo_spin.value(), hi_spin.value()
             c = (lo + hi) / 2.0
-            new = ((lo_spin, c + (lo - c) * factor), (hi_spin, c + (hi - c) * factor))
-            for spin, val in new:
-                spin.blockSignals(True)
-                spin.setValue(val)
-                spin.blockSignals(False)
+            for spin_box, val in (
+                (lo_spin, c + (lo - c) * factor),
+                (hi_spin, c + (hi - c) * factor),
+            ):
+                spin_box.blockSignals(True)
+                spin_box.setValue(val)
+                spin_box.blockSignals(False)
         self._replot_timer.start(_INTERACT_DEBOUNCE_MS)
-
-    def _write_view_to_spins(self, xlim, ylim) -> None:
-        for spin, val in ((self._x_min, xlim[0]), (self._x_max, xlim[1])):
-            spin.blockSignals(True)
-            spin.setValue(val)
-            spin.blockSignals(False)
-        if self._scale_mode != "auto":
-            for spin, val in ((self._y_min, ylim[0]), (self._y_max, ylim[1])):
-                spin.blockSignals(True)
-                spin.setValue(val)
-                spin.blockSignals(False)
-
-    def _reset_view(self) -> None:
-        self._x_min.setValue(-10.0)
-        self._x_max.setValue(10.0)
-        if self._mode == "3d":
-            self._y_in_min.setValue(-10.0)
-            self._y_in_max.setValue(10.0)
-            if _HAS_MPL:
-                self._ax.view_init(elev=30, azim=-60)  # type: ignore[attr-defined]
-                self._canvas.draw_idle()  # reflect the angle reset instantly
-        elif self._scale_mode != "auto":
-            # Equal/Manual seed y from the boxes; reset them to a symmetric span.
-            self._y_min.setValue(-10.0)
-            self._y_max.setValue(10.0)
-        self._schedule_replot()
 
     # ── Plotting ───────────────────────────────────────────────────────
 
@@ -1254,73 +2293,18 @@ class GraphPlotterWindow(QWidget):
         self._current_plot_theme = theme
         self._schedule_replot()
 
-    def _set_plot_type(self, ptype: str) -> None:
-        if ptype == self._plot_type:
-            return
-        self._plot_type = ptype
-        self._sync_param_row_visibility()
-        if ptype in ("polar", "parametric"):
-            self._param_label.setText("θ" if ptype == "polar" else "t")
-            for spin, val in ((self._t_min, 0.0), (self._t_max, 6.28)):
-                spin.blockSignals(True)
-                spin.setValue(val)
-                spin.blockSignals(False)
-        # Derivative readout and extrema markers are cartesian-only.
-        self._deriv_btn.setVisible(ptype == "cartesian")
-        self._extrema_btn.setEnabled(ptype == "cartesian")
-        self._refresh_row_placeholders()
-        self._schedule_replot()
-
-    def _sync_param_row_visibility(self) -> None:
-        show = self._mode == "2d" and self._plot_type in ("polar", "parametric")
-        self._param_row.setVisible(show)
-
-    def _refresh_row_placeholders(self) -> None:
-        for i, row in enumerate(self._func_rows):
-            if self._mode == "3d":
-                row.set_mode("3d", i + 1)
-            else:
-                row.set_plot_type(self._plot_type, i + 1)
-
-    def _schedule_replot(self) -> None:
+    def _schedule_replot(self, *_args) -> None:
         if _HAS_MPL:
             self._replot_timer.start(_EDIT_DEBOUNCE_MS)
 
-    def _compile_2d(self, expr: str) -> tuple:
-        cached = self._cache_2d.get(expr)
-        if cached is None:
-            if len(self._cache_2d) > 64:
-                self._cache_2d.clear()
-            cached = _parse_2d(expr)
-            self._cache_2d[expr] = cached
-        return cached
-
-    def _compile_3d(self, expr: str) -> tuple:
-        cached = self._cache_3d.get(expr)
-        if cached is None:
-            if len(self._cache_3d) > 64:
-                self._cache_3d.clear()
-            cached = _parse_3d(expr)
-            self._cache_3d[expr] = cached
-        return cached
-
-    def _compile_polar(self, expr: str) -> tuple:
-        cached = self._cache_polar.get(expr)
-        if cached is None:
-            if len(self._cache_polar) > 64:
-                self._cache_polar.clear()
-            cached = _parse_polar(expr)
-            self._cache_polar[expr] = cached
-        return cached
-
-    def _compile_param(self, expr: str) -> tuple:
-        cached = self._cache_param.get(expr)
-        if cached is None:
-            if len(self._cache_param) > 64:
-                self._cache_param.clear()
-            cached = _parse_parametric(expr)
-            self._cache_param[expr] = cached
-        return cached
+    def _cached(self, cache: dict, expr: str, parse):
+        entry = cache.get(expr)
+        if entry is None:
+            if len(cache) > 64:
+                cache.clear()
+            entry = parse(expr)
+            cache[expr] = entry
+        return entry
 
     def _replot(self) -> None:
         if self._mode == "3d":
@@ -1328,46 +2312,74 @@ class GraphPlotterWindow(QWidget):
         else:
             self._replot_2d()
 
-    def _mark_extrema(self, xs, ys, label: str, color: str) -> None:
-        """Draw hollow rings at a curve's local maxima/minima and record them so
-        hovering near one can read out its coordinates."""
-        pts = _local_extrema(xs, ys)
-        if not pts:
-            return
-        self._ax.plot(
-            [p[0] for p in pts], [p[1] for p in pts],
-            linestyle="none", marker="o", markersize=5,
-            markerfacecolor=self._axis_bg, markeredgecolor=color,
-            markeredgewidth=1.4, zorder=6,
-        )
-        for x, y, kind in pts:
-            self._extrema.append((label, x, y, kind, color))
+    def _sample_grid(self) -> np.ndarray:
+        """The x samples for a cartesian plot: the window plus an overscan on
+        each side, so a pan or zoom-out shows real curve rather than a stump
+        until the resample lands."""
+        x0, x1 = self._view[0], self._view[1]
+        span = max(x1 - x0, _MIN_SPAN)
+        n = int(self._res_slider.value())
+        total = int(n * (1 + 2 * _SAMPLE_OVERSCAN))
+        return np.linspace(x0 - span * _SAMPLE_OVERSCAN, x1 + span * _SAMPLE_OVERSCAN, total)
 
     def _replot_2d(self) -> None:
         if not _HAS_MPL:
             return
-        x_min = self._x_min.value()
-        x_max = self._x_max.value()
-        if x_min >= x_max:
-            x_max = x_min + 1.0
-        n = self._res_slider.value()
-        lw = self._lw_slider.value() / 10.0
-        x_vals = np.linspace(x_min, x_max, n)
-        ptype = self._plot_type
-        param = np.linspace(self._t_min.value(), self._t_max.value(), n)
-
         self._ax.cla()
+        self._bg_cache = None
+        self._hover_artists = []
         self._apply_plot_style()
 
         # Bold zero-axes so the origin stays visible when panned away from.
-        self._ax.axhline(0, color=self._axis_fg, linewidth=1.1, alpha=0.5, zorder=0.5)
-        self._ax.axvline(0, color=self._axis_fg, linewidth=1.1, alpha=0.5, zorder=0.5)
+        self._ax.axhline(0, color=self._axis_fg, linewidth=1.1, alpha=0.55, zorder=0.5)
+        self._ax.axvline(0, color=self._axis_fg, linewidth=1.1, alpha=0.55, zorder=0.5)
 
-        has_data = False
+        self._curves = []
         derivs: list[str] = []
-        self._hover_curves = []
-        self._extrema = []
-        mark_ext = self._plot_type == "cartesian" and self._extrema_btn.isChecked()
+
+        # Poles and out-of-domain samples are normal here — 1/x at 0, log of a
+        # negative — and are handled by the NaN masking below, so numpy's
+        # per-sample warnings are pure console noise.
+        with np.errstate(all="ignore"):
+            self._sample_curves(derivs)
+
+        self._draw_grid()
+        if self._legend_btn.isChecked() and self._curves:
+            legend = self._ax.legend(
+                fontsize=8, loc="best", fancybox=True, framealpha=0.9, borderpad=0.7
+            )
+            self._style_legend(legend)
+
+        # Until the user navigates, the window keeps framing the data — after
+        # that the viewport is theirs and nothing moves it unasked.
+        if not self._view_touched and self._curves:
+            self._auto_frame()
+        self._ax.set_aspect("auto")  # squaring is ours, not matplotlib's
+        self._apply_view_to_axes()
+
+        with np.errstate(all="ignore"):
+            self._collect_poi()
+        self._draw_poi()
+        self._build_hover_artists()
+
+        self._deriv_info = derivs
+        self._sync_layout_engine()
+        self._flush_draw()
+        self._update_status()
+
+    def _sample_curves(self, derivs: list[str]) -> None:
+        lw = self._lw_slider.value() / 10.0
+        x_vals = self._sample_grid()
+        ptype = self._plot_type
+        # How far a pan can travel before the curves need sampling again. Polar
+        # and parametric curves are sampled over their parameter, not the
+        # window, so moving the window never invalidates them.
+        self._sampled_x = (
+            (float(x_vals[0]), float(x_vals[-1])) if ptype == "cartesian"
+            else (float("-inf"), float("inf"))
+        )
+        n = int(self._res_slider.value())
+        param = np.linspace(self._t_min.value(), self._t_max.value(), n)
 
         for row in self._func_rows:
             expr = row.expression
@@ -1375,103 +2387,330 @@ class GraphPlotterWindow(QWidget):
                 row.mark_error(False)
                 continue
             try:
+                df = None
                 if ptype == "polar":
-                    sampler, tex, err = self._compile_polar(expr)
+                    sampler, tex, err = self._cached(self._cache_polar, expr, _parse_polar)
                     if sampler is None:
-                        row.mark_error(bool(err))
+                        row.mark_error(bool(err), err or "")
                         continue
                     xs, ys = sampler(param)
                 elif ptype == "parametric":
-                    sampler, tex, err = self._compile_param(expr)
+                    sampler, tex, err = self._cached(self._cache_param, expr, _parse_parametric)
                     if sampler is None:
-                        row.mark_error(bool(err))
+                        row.mark_error(bool(err), err or "")
                         continue
                     xs, ys = sampler(param)
                 else:
-                    f, dstr, tex, err = self._compile_2d(expr)
-                    if f is None:
-                        row.mark_error(bool(err))
+                    parsed = self._cached(self._cache_2d, expr, _parse_2d)
+                    if parsed.f is None:
+                        row.mark_error(bool(parsed.error), parsed.error or "")
                         continue
+                    tex, df = parsed.tex, parsed.df
                     xs = x_vals
-                    ys = f(x_vals)
-                    if dstr:
-                        derivs.append(f"f′ = {dstr}")
+                    ys = parsed.f(x_vals)
+                    if parsed.deriv_text:
+                        derivs.append(parsed.deriv_text)
                 row.mark_error(False)
                 xs = np.asarray(xs, dtype=float)
-                ys = np.where(np.isfinite(np.asarray(ys, dtype=float)), ys, np.nan)
+                ys = np.asarray(ys, dtype=float)
+                ys = np.where(np.isfinite(ys), ys, np.nan)
                 if ptype == "cartesian":
                     ys = _break_discontinuities(ys)  # split poles/asymptotes
                 label = (tex or expr) if self._legend_btn.isChecked() else None
-                self._ax.plot(xs, ys, color=row.color, linewidth=lw, label=label)
-                self._hover_curves.append((expr, xs, ys))
-                if mark_ext:
-                    self._mark_extrema(xs, ys, expr, row.color)
-                has_data = True
-            except Exception:
-                row.mark_error(True)
+                self._ax.plot(xs, ys, color=row.color, linewidth=lw, label=label,
+                              solid_capstyle="round", zorder=3)
+                self._curves.append(
+                    {"label": expr, "xs": xs, "ys": ys, "color": row.color, "df": df}
+                )
+            except Exception as exc:
+                row.mark_error(True, str(exc))
 
-        if self._grid_btn.isChecked():
-            self._ax.grid(True, alpha=0.2, linestyle="--", linewidth=0.6)
+    def _draw_grid(self) -> None:
+        if not self._grid_btn.isChecked():
+            return
+        # A minor grid under the major one is what makes a grapher read as
+        # graph paper rather than as a chart.
+        self._ax.minorticks_on()
+        self._ax.grid(True, which="major", alpha=0.22, linestyle="-", linewidth=0.6)
+        self._ax.grid(True, which="minor", alpha=0.08, linestyle="-", linewidth=0.5)
+        self._ax.tick_params(which="minor", length=0)
 
-        if self._legend_btn.isChecked() and has_data:
-            legend = self._ax.legend(
-                fontsize=8, loc="best", fancybox=True, framealpha=0.9, borderpad=0.7
+    # ── Points of interest ────────────────────────────────────────────
+
+    def _collect_poi(self) -> None:
+        """Turning points, roots, y-intercepts and crossings of the plotted
+        curves, restricted to what's actually on screen."""
+        self._poi = []
+        if self._plot_type != "cartesian" or not self._poi_btn.isChecked():
+            return
+        x0, x1, y0, y1 = self._view
+        # A small margin keeps a marker from popping in and out right at the edge.
+        mx, my = (x1 - x0) * 0.02, (y1 - y0) * 0.02
+
+        def inside(x: float, y: float) -> bool:
+            return x0 - mx <= x <= x1 + mx and y0 - my <= y <= y1 + my
+
+        def add(kind, x, y, colour, label, owners):
+            self._poi.append(
+                {"kind": kind, "x": float(x), "y": float(y), "color": colour,
+                 "label": label, "owners": owners}
             )
-            self._style_legend(legend)
 
-        # Pin x range exactly (prevents matplotlib from adding auto-margins).
-        self._ax.set_xlim(x_min, x_max)
+        for curve in self._curves:
+            xs, ys, colour = curve["xs"], curve["ys"], curve["color"]
+            label = curve["label"]
+            owners = (label,)
+            for x, y, kind in _local_extrema(xs, ys):
+                if inside(x, y):
+                    add(kind, x, y, colour, label, owners)
+            parsed = self._cache_2d.get(label)
+            f = parsed.f if parsed is not None else None
+            for x in _roots(xs, ys, f):
+                if inside(x, 0.0):
+                    add("root", x, 0.0, colour, label, owners)
+            if x0 <= 0.0 <= x1 and f is not None:
+                try:
+                    y_at_zero = float(np.asarray(f(np.array([0.0])))[0])
+                except Exception:
+                    y_at_zero = float("nan")
+                if np.isfinite(y_at_zero) and inside(0.0, y_at_zero):
+                    add("yint", 0.0, y_at_zero, colour, label, owners)
 
-        if self._scale_mode == "equal":
-            # Equal data-unit scale: matplotlib grows whichever range is needed
-            # to fill the box at 1:1, so circles look round and a bounded curve
-            # isn't squashed flat. The y boxes seed the range; a synchronous
-            # draw settles the aspect-adjusted limits, which we read back into
-            # the spinboxes so pan/zoom stay consistent.
-            self._ax.set_aspect("equal", adjustable="datalim")
-            self._ax.set_ylim(self._y_min.value(), self._y_max.value())
-            # Equal aspect can satisfy only one fixed axis; mpl expands the other
-            # to fill the canvas (its log line is silenced by _AspectLogFilter).
-            # A synchronous draw settles the limits so we can read them back.
-            self._canvas.draw()
-            self._write_view_to_spins(self._ax.get_xlim(), self._ax.get_ylim())
-        else:
-            self._ax.set_aspect("auto")
-            if self._scale_mode == "manual":
-                self._ax.set_ylim(self._y_min.value(), self._y_max.value())
-            else:  # auto: y frames the data; clamp to it so poles don't blow it up
-                self._ax.autoscale(enable=True, axis="y")
-                yl = self._robust_ylim()
-                if yl is not None:
-                    self._ax.set_ylim(*yl)
+        for i in range(len(self._curves)):
+            for j in range(i + 1, len(self._curves)):
+                a, b = self._curves[i], self._curves[j]
+                if a["xs"].shape != b["xs"].shape:
+                    continue
+                for x, y in _intersections(a["xs"], a["ys"], b["ys"]):
+                    if inside(x, y):
+                        add("cross", x, y, self._axis_fg,
+                            f"{a['label']}  ∩  {b['label']}", (a["label"], b["label"]))
+
+    def _draw_poi(self) -> None:
+        if not self._poi:
+            return
+        by_colour: dict[str, list[tuple[float, float]]] = {}
+        for poi in self._poi:
+            by_colour.setdefault(poi["color"], []).append((poi["x"], poi["y"]))
+        for colour, points in by_colour.items():
+            self._ax.plot(
+                [p[0] for p in points], [p[1] for p in points],
+                linestyle="none", marker="o", markersize=5.5,
+                markerfacecolor=self._axis_bg, markeredgecolor=colour,
+                markeredgewidth=1.4, zorder=6,
+            )
+
+    # ── Hover / trace ─────────────────────────────────────────────────
+
+    def _build_hover_artists(self) -> None:
+        """Create the tracer's artists once per replot.
+
+        They're `animated`, so ordinary draws skip them; the motion handler
+        restores the cached background, draws just these, and blits — which is
+        what keeps tracing smooth instead of re-rendering every curve per pixel
+        of mouse movement.
+        """
+        guide_kw = dict(
+            color=self._axis_fg, linewidth=0.8, linestyle=(0, (3, 3)),
+            alpha=0.45, animated=True, visible=False, zorder=18,
+        )
+        self._h_vline = self._ax.axvline(0.0, **guide_kw)
+        self._h_hline = self._ax.axhline(0.0, **guide_kw)
+        (self._h_dot,) = self._ax.plot(
+            [], [], marker="o", markersize=7.5, linestyle="none",
+            markerfacecolor=self._axis_fg, markeredgecolor=self._axis_bg,
+            markeredgewidth=1.6, animated=True, visible=False, zorder=20,
+        )
+        self._h_text = self._ax.annotate(
+            "", xy=(0.0, 0.0), xytext=(10, 10), textcoords="offset points",
+            fontsize=8.5, color=self._axis_bg, animated=True, visible=False,
+            zorder=21, annotation_clip=False,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor=self._axis_fg,
+                      edgecolor="none", alpha=0.95),
+        )
+        self._hover_artists = [self._h_vline, self._h_hline, self._h_dot, self._h_text]
+
+    def _clear_hover(self) -> None:
+        if not self._hover_active:
+            return
+        self._hover_active = False
+        for artist in self._hover_artists:
+            artist.set_visible(False)
+        if self._bg_cache is not None:
+            try:
+                self._canvas.restore_region(self._bg_cache)
+                self._canvas.blit(self._fig.bbox)
+            except Exception:
+                self._canvas.draw_idle()
+        self._update_status()
+
+    def _update_hover(self, event) -> None:
+        # Mid-gesture the visible pixels are a transformed snapshot, so a tracer
+        # blitted into the figure would neither show nor line up. The settle
+        # redraw a moment later puts the plot back under the cursor.
+        if self._canvas.frozen:
+            return
+        if (
+            self._mode == "3d"
+            or event.inaxes != self._ax
+            or event.xdata is None
+            or event.ydata is None
+            or not self._curves
+        ):
+            self._clear_hover()
+            return
+        hit = self._pick_trace(float(event.xdata), float(event.ydata))
+        if hit is None:
+            self._clear_hover()
+            return
+        self._show_trace(hit)
+
+    def _pick_trace(self, px: float, py: float) -> Optional[dict]:
+        """What the cursor is pointing at.
+
+        The tracer rides the curve under the cursor; a point of interest wins
+        only when it is near the *traced point*, not merely near the cursor.
+        Measuring from the cursor let a root two curves away outrank the curve
+        the cursor was sitting on.
+        """
+        x0, x1, y0, y1 = self._view
+        xspan = (x1 - x0) or 1.0
+        yspan = (y1 - y0) or 1.0
+
+        best = _nearest_point(
+            [(c["label"], c["xs"], c["ys"]) for c in self._curves], px, py, xspan, yspan
+        )
+        if best is None or best[0] > _CATCH_CURVE:
+            return None
+        _, label, x, y = best
+        curve = next((c for c in self._curves if c["label"] == label), None)
+        if curve is None:
+            return None
+        # For y = f(x) the tracer slides *along* the curve under the cursor
+        # rather than snapping between samples.
+        if self._plot_type == "cartesian":
+            parsed = self._cache_2d.get(label)
+            if parsed is not None and parsed.f is not None:
+                try:
+                    y_exact = float(np.asarray(parsed.f(np.array([px])))[0])
+                except Exception:
+                    y_exact = float("nan")
+                if np.isfinite(y_exact) and abs((y_exact - py) / yspan) < 0.06:
+                    x, y = px, y_exact
+
+        hit = {
+            "x": x, "y": y, "color": curve["color"], "label": label,
+            "kind": None, "df": curve.get("df"),
+        }
+        poi = self._poi_near(label, x, y, xspan, yspan)
+        if poi is not None:
+            hit.update(x=poi["x"], y=poi["y"], kind=poi["kind"], label=poi["label"])
+            if poi["kind"] == "cross":
+                hit["color"] = poi["color"]
+        return hit
+
+    # Which label wins when two points of interest sit on top of each other —
+    # the vertex of x²−4 is also its y-intercept, and "minimum" says more.
+    _POI_RANK = {"max": 0, "min": 0, "cross": 1, "root": 2, "yint": 3}
+
+    def _poi_near(self, label: str, x: float, y: float, xspan: float, yspan: float):
+        """The nearest point of interest *on this curve* to the traced point."""
+        best = None
+        for poi in self._poi:
+            if label not in poi["owners"]:
+                continue
+            dx = (poi["x"] - x) / xspan
+            dy = (poi["y"] - y) / yspan
+            d2 = dx * dx + dy * dy
+            # Rounding first means coincident points are separated by kind
+            # rather than by whichever the sample grid happened to place a
+            # last bit nearer.
+            key = (round(d2, 12), self._POI_RANK.get(poi["kind"], 9))
+            if best is None or key < best[0]:
+                best = (key, d2, poi)
+        return best[2] if best is not None and best[1] <= _CATCH_POI else None
+
+    def _show_trace(self, hit: dict) -> None:
+        x0, x1, y0, y1 = self._view
+        xspan, yspan = (x1 - x0) or 1.0, (y1 - y0) or 1.0
+        x, y = hit["x"], hit["y"]
+
+        self._h_dot.set_data([x], [y])
+        self._h_dot.set_markerfacecolor(hit["color"])
+        self._h_vline.set_xdata([x, x])
+        self._h_hline.set_ydata([y, y])
+
+        text = f"({_fmt(x, xspan)}, {_fmt(y, yspan)})"
+        kind = hit.get("kind")
+        if kind:
+            text = f"{self._POI_NAMES.get(kind, kind)}  {text}"
+        self._h_text.set_text(text)
+        self._h_text.xy = (x, y)
+        # Flip the bubble toward the middle so it never hangs off an edge.
+        right_half = (x - x0) / xspan > 0.62
+        top_half = (y - y0) / yspan > 0.75
+        self._h_text.set_position((-12 if right_half else 12, -18 if top_half else 12))
+        self._h_text.set_ha("right" if right_half else "left")
+        patch = self._h_text.get_bbox_patch()
+        if patch is not None:
+            patch.set_facecolor(hit["color"])
+        self._h_text.set_color(_readable_on(hit["color"]))
+
+        for artist in self._hover_artists:
+            artist.set_visible(True)
+        self._hover_active = True
+        self._blit_hover()
+        self._update_status(hit)
+
+    def _blit_hover(self) -> None:
+        if self._bg_cache is None:
+            self._canvas.draw_idle()
+            return
+        try:
+            self._canvas.restore_region(self._bg_cache)
+            for artist in self._hover_artists:
+                self._ax.draw_artist(artist)
+            self._canvas.blit(self._fig.bbox)
+        except Exception:
             self._canvas.draw_idle()
 
-        self._deriv_info = derivs
-        self._update_info_bar()
+    def _update_status(self, hit: Optional[dict] = None) -> None:
+        if not hasattr(self, "_status"):
+            return
+        if hit is None:
+            if self._mode == "3d":
+                self._status.setText(self._HINT_3D)
+            elif self._deriv_btn.isChecked() and self._deriv_info and self._plot_type == "cartesian":
+                self._status.setText(
+                    "   ·   ".join(f"f′ = {d}" for d in self._deriv_info[:3])
+                )
+            else:
+                self._status.setText(self._HINT_2D)
+            return
 
-    def _robust_ylim(self):
-        """A y-range that frames the bulk of the plotted data, used only when a
-        pole makes the raw min/max far larger than the data's central spread
-        (otherwise ``None`` → matplotlib's normal autoscale). Keeps ``tan``/``1/x``
-        readable instead of crushing the curve into a sliver."""
-        vals = []
-        for _, _, ys in self._hover_curves:
-            a = np.asarray(ys, dtype=float)
-            a = a[np.isfinite(a)]
-            if a.size:
-                vals.append(a)
-        if not vals:
-            return None
-        y = np.concatenate(vals)
-        ymin, ymax = float(y.min()), float(y.max())
-        if ymax <= ymin:
-            return None
-        p_lo, p_hi = np.percentile(y, [2, 98])
-        robust = float(p_hi - p_lo)
-        if robust > 0 and (ymax - ymin) > robust * 8:
-            pad = robust * 0.1
-            return (float(p_lo) - pad, float(p_hi) + pad)
-        return None
+        x0, x1, y0, y1 = self._view
+        parts = [f"{hit['label']}"]
+        kind = hit.get("kind")
+        if kind:
+            parts.append(self._POI_NAMES.get(kind, kind))
+        parts.append(
+            f"({_fmt(hit['x'], (x1 - x0) or 1.0)}, {_fmt(hit['y'], (y1 - y0) or 1.0)})"
+        )
+        df = hit.get("df")
+        if df is not None:
+            try:
+                with np.errstate(all="ignore"):
+                    slope = float(np.asarray(df(np.array([hit["x"]])))[0])
+            except Exception:
+                slope = float("nan")
+            if np.isfinite(slope):
+                # A turning point's slope comes back as 1e-6, not 0, because the
+                # x is itself a numerical refinement — round it against the
+                # slope's natural scale so a maximum reads f′ = 0.
+                parts.append(f"f′ = {_fmt(slope, ((y1 - y0) or 1.0) / ((x1 - x0) or 1.0))}")
+        self._status.setText("   ·   ".join(parts))
+
+    # ── 3D ─────────────────────────────────────────────────────────────
 
     def _replot_3d(self) -> None:
         if not _HAS_MPL or not _HAS_MPL3D:
@@ -1497,24 +2736,20 @@ class GraphPlotterWindow(QWidget):
             if not expr:
                 row.mark_error(False)
                 continue
-            f, err = self._compile_3d(expr)
+            f, err = self._cached(self._cache_3d, expr, _parse_3d)
             if f is None:
-                row.mark_error(bool(err))
+                row.mark_error(bool(err), err or "")
                 continue
             row.mark_error(False)
             try:
                 Z = f(X, Y)
                 Z = np.where(np.isfinite(Z), Z, np.nan)
                 self._ax.plot_surface(
-                    X, Y, Z,
-                    color=row.color,
-                    alpha=alpha,
-                    linewidth=0,
-                    antialiased=True,
+                    X, Y, Z, color=row.color, alpha=alpha, linewidth=0, antialiased=True
                 )
                 has_data = True
-            except Exception:
-                row.mark_error(True)
+            except Exception as exc:
+                row.mark_error(True, str(exc))
 
         # Pin the horizontal domain to the requested input range; leave z to
         # autoscale to the data (default it when there's nothing to plot).
@@ -1530,8 +2765,6 @@ class GraphPlotterWindow(QWidget):
         # Render as a cube: every axis gets the same visual length regardless of
         # its data range, so a shallow surface (sin(x): z∈[-1,1]) fills the full
         # height instead of collapsing into a flat sheet with crammed z-ticks.
-        # (True 1:1:1 *data* scaling — box sized to each data range — is what
-        # flattened it before.) `zoom` trims matplotlib's 3D dead space.
         try:
             self._ax.set_box_aspect((1, 1, 1), zoom=_BOX_FILL_ZOOM)  # type: ignore[attr-defined]
         except Exception:
@@ -1544,17 +2777,17 @@ class GraphPlotterWindow(QWidget):
                 pass
 
         self._draw_3d_axes()
-
         try:
             self._canvas.draw_idle()
         except Exception:
             pass
+        self._update_status()
 
     def _draw_3d_axes(self) -> None:
         """Draw coloured basis axes through the origin plus a 0,0,0 marker.
 
         Orientation is easy to lose in 3D as the view rotates; fixed red/green/
-        blue x/y/z lines (Desmos-style) keep the frame and origin legible.
+        blue x/y/z lines keep the frame and origin legible.
         """
         ax = self._ax
         try:
@@ -1584,6 +2817,8 @@ class GraphPlotterWindow(QWidget):
         ax.set_ylim3d(yl)  # type: ignore[attr-defined]
         ax.set_zlim3d(zl)  # type: ignore[attr-defined]
 
+    # ── Plot styling ───────────────────────────────────────────────────
+
     def _apply_plot_style(self) -> None:
         theme = self._current_plot_theme
         use_dark = theme == "Dark" or (theme == "Default" and self._dark)
@@ -1601,6 +2836,8 @@ class GraphPlotterWindow(QWidget):
         self._ax.set_facecolor(bg)
         self._canvas.setStyleSheet(f"background: {bg};")
         self._sync_card_bg(bg, spine)
+        if hasattr(self, "_overlay"):
+            self._overlay.set_theme(use_dark, QColor(fg))
 
         if self._mode == "3d":
             try:
@@ -1632,7 +2869,7 @@ class GraphPlotterWindow(QWidget):
 
     def _sync_card_bg(self, bg: str, border: str) -> None:
         """Paint the rounded canvas card the same colour as the figure so the
-        plot reads as a single rounded surface (see _build_ui)."""
+        plot reads as a single rounded surface (see _build_plot_pane)."""
         card = getattr(self, "_canvas_card", None)
         if card is None or getattr(self, "_card_bg", None) == bg:
             return
@@ -1659,75 +2896,10 @@ class GraphPlotterWindow(QWidget):
             for t in legend.get_texts():
                 t.set_color("#3d3929")
 
-    def _update_info_bar(self) -> None:
-        if not hasattr(self, "_info_bar"):
-            return
-        if (
-            self._mode == "2d"
-            and self._plot_type == "cartesian"
-            and self._deriv_btn.isChecked()
-            and self._deriv_info
-        ):
-            self._info_bar.setText("   |   ".join(self._deriv_info[:4]))
-        else:
-            self._info_bar.setText("")
-
-    def _update_hover(self, event) -> None:
-        """Show the nearest plotted sample's coordinates in the info bar."""
-        if not hasattr(self, "_info_bar"):
-            return
-        if (
-            self._mode == "3d"
-            or event.inaxes != self._ax
-            or event.xdata is None
-            or event.ydata is None
-            or not self._hover_curves
-        ):
-            self._update_info_bar()
-            return
-        xl = self._ax.get_xlim()
-        yl = self._ax.get_ylim()
-        xspan = (xl[1] - xl[0]) or 1.0
-        yspan = (yl[1] - yl[0]) or 1.0
-
-        # Extrema take priority: snap to a nearby peak/trough (slightly larger
-        # catch radius) and label it, so reading a maximum off the graph is easy.
-        ext = self._nearest_extremum(event.xdata, event.ydata, xspan, yspan)
-        if ext is not None:
-            label, x, y, kind = ext
-            # Snap refinement noise near the axes to a clean 0 (vertex at origin).
-            xs = 0.0 if abs(x) < 1e-4 * xspan else x
-            ys = 0.0 if abs(y) < 1e-4 * yspan else y
-            self._info_bar.setText(f"{kind}  {label} = ({xs:.4g}, {ys:.4g})")
-            return
-
-        best = _nearest_point(self._hover_curves, event.xdata, event.ydata, xspan, yspan)
-        # Only show when the cursor is within ~5% of the view diagonal of a curve.
-        if best is None or best[0] > 0.0025:
-            self._update_info_bar()
-            return
-        _, label, x, y = best
-        self._info_bar.setText(f"{label}:   ({x:.4g}, {y:.4g})")
-
-    def _nearest_extremum(self, px, py, xspan, yspan):
-        """Closest recorded extremum to (px, py) within a small catch radius, or
-        ``None``. Returns ``(label, x, y, kind)``."""
-        best = None
-        for label, x, y, kind, _color in self._extrema:
-            dx = (x - px) / xspan
-            dy = (y - py) / yspan
-            d2 = dx * dx + dy * dy
-            if best is None or d2 < best[0]:
-                best = (d2, label, x, y, kind)
-        # ~7% of the view diagonal — a touch larger than the curve catch radius
-        # so peaks are easy to land on.
-        if best is None or best[0] > 0.005:
-            return None
-        return best[1], best[2], best[3], best[4]
-
     # ── Export ────────────────────────────────────────────────────────
 
     def _render_png(self, x_override: tuple[float, float] | None = None) -> bytes:
+        self._prepare_for_export()
         orig_xlim = self._ax.get_xlim()
         if x_override is not None and self._mode == "2d":
             x1, x2 = x_override
@@ -1741,6 +2913,14 @@ class GraphPlotterWindow(QWidget):
             self._ax.set_xlim(*orig_xlim)
             self._canvas.draw_idle()
         return data
+
+    def _prepare_for_export(self) -> None:
+        """A saved figure is laid out at its own size, so the solver has to run
+        for it even if the on-screen box is being held still."""
+        self._canvas.unfreeze()
+        if _HAS_MPL and self._mode == "2d":
+            self._layout_key = None
+            self._fig.set_layout_engine("constrained")
 
     def _export_and_insert(self, x_override: tuple[float, float] | None = None) -> None:
         if not _HAS_MPL:
@@ -1775,6 +2955,7 @@ class GraphPlotterWindow(QWidget):
         if not path:
             return
         try:
+            self._prepare_for_export()
             self._fig.savefig(path, dpi=150, bbox_inches="tight")
         except Exception as exc:
             glass_warn(self, "Export Plot", f"Failed to export:\n{exc}")
@@ -1785,6 +2966,7 @@ class GraphPlotterWindow(QWidget):
         self._dark = dark
         self._palette = palette
         self._apply_stylesheet()
+        self._style_pills()
         for row in self._func_rows:
             row.apply_palette(dark, palette)
         # Paint canvas background immediately so there's no white flash before replot.
@@ -1793,13 +2975,29 @@ class GraphPlotterWindow(QWidget):
                 self._current_plot_theme == "Default" and dark
             )
             bg = "#262624" if use_dark else "#fbfaf4"
+            fg = "#e8e5dc" if use_dark else "#3d3929"
             self._canvas.setStyleSheet(f"background: {bg};")
             self._fig.patch.set_facecolor(bg)
             if hasattr(self, "_ax"):
                 self._ax.set_facecolor(bg)
             self._sync_card_bg(bg, "#3e3e38" if use_dark else "#dad9d4")
+            if hasattr(self, "_overlay"):
+                self._overlay.set_theme(use_dark, QColor(fg))
             self._canvas.draw_idle()
         self._schedule_replot()
+
+    def _style_pills(self) -> None:
+        dark = self._dark
+        p = self._palette
+        fill = QColor(p.get("checked", "#3a302b" if dark else "#f5ddd0"))
+        fill.setAlpha(165 if dark else 150)
+        edge = QColor(255, 255, 255, 70 if dark else 130)
+        for pill in self._pills:
+            pill.set_colors(fill, edge)
+        track = QColor(p.get("slider", "#3e3e38" if dark else "#dad9d4"))
+        knob = QColor(accent_color("border"))
+        for slider in getattr(self, "_sliders", []):
+            slider.set_theme(track, knob, dark)
 
     def _apply_stylesheet(self) -> None:
         dark = self._dark
@@ -1812,12 +3010,8 @@ class GraphPlotterWindow(QWidget):
         bdr = p.get("group_border", "#3e3e38" if dark else "#dad9d4")
         cbdr = p.get("control_border", "#52514a" if dark else "#cbc9bf")
         hov = p.get("hover", "#383836" if dark else "#eae6db")
-        chk = p.get("checked", "#3a302b" if dark else "#f5ddd0")
-        chk_bdr = p.get("checked_border", "#d97757" if dark else "#c96442")
-        chk_txt = p.get("checked_text", "#f0b79c" if dark else "#9a4a2c")
         chip = p.get("chip", "#30302e" if dark else "#f1eee4")
-        sl = p.get("slider", "#3e3e38" if dark else "#dad9d4")
-        slh = p.get("slider_handle", "#d97757" if dark else "#c96442")
+        chk_txt = p.get("checked_text", "#f0b79c" if dark else "#9a4a2c")
         accent = accent_color("border")
         accent_hov = QColor(accent).darker(115).name()
         cta_txt = "#fdf6f2"
@@ -1837,8 +3031,12 @@ class GraphPlotterWindow(QWidget):
             #plotterRoot, #plotterRight {{
                 background-color: {win};
             }}
-            #plotterLeftScroll, #plotterLeftContent {{
+            #plotterRail, #plotterLeftScroll, #plotterLeftContent,
+            #plotterActionBar {{
                 background-color: {panel};
+            }}
+            #plotterActionBar {{
+                border-top: 1px solid {bdr};
             }}
             QScrollBar:vertical {{
                 background: transparent; width: 8px; margin: 3px 2px;
@@ -1859,7 +3057,10 @@ class GraphPlotterWindow(QWidget):
                 font-weight: 700; font-size: 11px;
                 color: {accent};
                 text-transform: uppercase; letter-spacing: 0.5px;
-                padding-top: 6px;
+                padding-top: 4px;
+            }}
+            #plotterFieldLabel, #plotterSliderValue {{
+                color: {muted}; font-size: 11px;
             }}
             #plotterCollapseHeader {{
                 background: transparent; border: none;
@@ -1881,17 +3082,20 @@ class GraphPlotterWindow(QWidget):
                 font-size: 12px;
             }}
             QPushButton[chip="true"]:hover {{
-                background-color: {hov}; border-color: {chk_bdr};
+                background-color: {hov}; border-color: {accent};
             }}
+            /* Exclusive groups wear the sliding pill, so the checked chip must
+               stay transparent — a filled background would sit on top of it. */
             QPushButton[chip="true"]:checked {{
-                background-color: {chk}; border-color: {chk_bdr};
+                background-color: transparent; border-color: transparent;
                 color: {chk_txt}; font-weight: 600;
             }}
             QPushButton[chip="true"]:disabled {{
                 color: {muted}; border-color: {bdr};
             }}
-            /* Quiet on/off toggles: accent outline when active, no warm fill, so
-               several can be enabled at once without the panel reading as loud. */
+            /* Standalone on/off toggles have no pill to wear: accent outline
+               when active, no warm fill, so several can be on at once without
+               the panel reading as loud. */
             QPushButton[chip="true"][toggle="true"]:checked {{
                 background-color: {chip}; border-color: {accent};
                 color: {accent}; font-weight: 600;
@@ -1902,7 +3106,7 @@ class GraphPlotterWindow(QWidget):
             /* The single filled primary action. */
             QPushButton[cta="true"] {{
                 background-color: {accent}; border: 1px solid {accent};
-                border-radius: 8px; color: {cta_txt};
+                border-radius: 9px; color: {cta_txt};
                 padding: 6px 12px; font-size: 12px; font-weight: 600;
             }}
             QPushButton[cta="true"]:hover {{
@@ -1913,30 +3117,18 @@ class GraphPlotterWindow(QWidget):
             }}
             QDoubleSpinBox, QSpinBox {{
                 background: {ctrl}; color: {text};
-                border: 1px solid {cbdr}; border-radius: 6px; padding: 3px 5px;
+                border: 1px solid {cbdr}; border-radius: 7px; padding: 3px 5px;
             }}
+            QDoubleSpinBox:focus, QSpinBox:focus {{ border-color: {accent}; }}
             QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
-                width: 16px; background: transparent;
+                width: 14px; background: transparent;
             }}
             QLabel {{ color: {text}; background: transparent; }}
-            QSlider::groove:horizontal {{
-                height: 4px; background: {sl}; border-radius: 2px;
-            }}
-            QSlider::handle:horizontal {{
-                background: {slh}; width: 14px;
-                margin: -5px 0; border-radius: 7px;
-            }}
-            #plotterInfoBar {{
+            #plotterStatus {{
                 background: transparent;
                 color: {muted};
                 font-size: 11px;
-                font-family: 'Courier New', 'JetBrains Mono', monospace;
-                min-height: 16px;
-            }}
-            #plotterHint {{
-                background: transparent;
-                color: {muted};
-                font-size: 10px;
+                font-family: {font_stack_css("'JetBrains Mono', 'Courier New', monospace")};
             }}
         """)
 

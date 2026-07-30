@@ -335,6 +335,7 @@ class MainWindow(QMainWindow):
         self._body = body
         self._sidebar_side = get_pref("sidebar_side")
         self._apply_sidebar_side()
+        self._set_sidebar_visible(not get_pref("sidebar_collapsed"), persist=False)
         root_layout.addLayout(body)
 
         self.setCentralWidget(central)
@@ -505,6 +506,11 @@ class MainWindow(QMainWindow):
         self._theme_is_dark = False
         self._palette: dict = {}
         self._applying_style = False
+        # Fires once the restyle has actually reached the pixels — see the tail
+        # of _apply_style. Owned by the window so teardown cancels it.
+        self._restyle_settled = QTimer(self)
+        self._restyle_settled.setSingleShot(True)
+        self._restyle_settled.timeout.connect(self._on_restyle_settled)
 
         # ── Daily notes ──────────────────────────────────────────────
         self._daily_pages_enabled = get_pref("daily_pages_enabled")
@@ -725,6 +731,10 @@ class MainWindow(QMainWindow):
             return
         self._dismiss_settings_popup()
         self._show_canvas()
+        # Steps spotlight the sidebar, so it has to be on screen — but only for
+        # the tour; the collapsed default is still what the next launch gets.
+        if not self._sidebar.isVisible():
+            self._set_sidebar_visible(True, persist=False)
         self._ensure_tour().start(chapter)
 
     def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
@@ -1586,6 +1596,32 @@ class MainWindow(QMainWindow):
         painter.end()
         panel.set_backdrop(blur_pixmap(snap, radius=22.0))
 
+    def _on_restyle_settled(self) -> None:
+        self._refresh_open_overlay_backdrops()
+        # The tool cursor is drawn from theme-dependent ink, and nothing pushes
+        # it while the pointer sits on the settings popup that triggered this.
+        self._view.refresh_cursor()
+
+    def _refresh_open_overlay_backdrops(self) -> None:
+        """Re-blur the canvas under every open glass panel.
+
+        Each one holds a snapshot of the canvas rather than reading it live, so
+        after a theme change they keep showing the outgoing palette through
+        their glass until something reopens them.
+        """
+        for panel in (
+            self._search_panel,
+            self._shortcuts_panel,
+            self._trash_panel,
+            self._history_panel,
+            self._history_settings_panel,
+            self._presentation_panel,
+            self._presentation_minimap,
+            self._save_panel,
+        ):
+            if panel is not None:
+                self._refresh_overlay_backdrop(panel)
+
     def _on_search_query(self, query: str) -> None:
         if not self._search_panel.isVisible():
             return
@@ -2058,9 +2094,13 @@ class MainWindow(QMainWindow):
             )
 
     def _on_sidebar_toggled(self) -> None:
-        is_visible = not self._sidebar.isVisible()
-        self._sidebar.setVisible(is_visible)
-        self._hover_strip.set_sidebar_visible(is_visible)
+        self._set_sidebar_visible(not self._sidebar.isVisible())
+
+    def _set_sidebar_visible(self, visible: bool, *, persist: bool = True) -> None:
+        self._sidebar.setVisible(visible)
+        self._hover_strip.set_sidebar_visible(visible)
+        if persist:
+            set_pref("sidebar_collapsed", not visible)
 
     # ── Fullscreen / floating dock ───────────────────────────────────
 
@@ -3934,9 +3974,46 @@ class MainWindow(QMainWindow):
     # ── printing ──────────────────────────────────────────────────────
 
     def _print_notebook(self) -> None:
+        """Ask what to print before building a preview of it.
+
+        The preview holds every page it renders in memory at once, so sending
+        the whole notebook is a deliberate choice rather than what a shortcut
+        does by default — and the counts are on the buttons to make it one.
+        """
         self._scene.sync_text_items_to_model()
-        pages = [page for section in self._notebook.sections for page in section.pages]
-        self._print_pages(pages, "Print")
+
+        page = self._scene.current_page
+        location = self._find_page_location(page.uid) if page is not None else None
+        section = self._find_section(location[0]) if location is not None else None
+        all_pages = [p for s in self._notebook.sections for p in s.pages]
+
+        choices: list[tuple[str, str]] = []
+        if page is not None:
+            choices.append(("This page", "page"))
+        if section is not None and len(section.pages) > 1:
+            choices.append((f"This section ({len(section.pages)})", "section"))
+        choices.append((f"Whole notebook ({len(all_pages)})", "notebook"))
+
+        # Nothing to ask when every option would print the same sheet.
+        if len(choices) == 1 or len(all_pages) <= 1:
+            scope = choices[0][1]
+        else:
+            scope = glass_choose(
+                self,
+                "Print",
+                "What would you like to print?",
+                choices,
+                cancel_value=None,
+            )
+        if scope is None:
+            return
+
+        if scope == "page" and page is not None:
+            self._print_pages([page], "Print Page")
+        elif scope == "section" and section is not None:
+            self._print_pages(list(section.pages), "Print Section")
+        else:
+            self._print_pages(all_pages, "Print")
 
     def _on_print_page_requested(self, section_uid: str, page_uid: str) -> None:
         page = self._find_page(section_uid, page_uid)
@@ -3976,6 +4053,10 @@ class MainWindow(QMainWindow):
 
         preview.paintRequested.connect(render)
         preview.exec()
+        # Parented to the window, so Qt keeps it — and the rendered page
+        # pictures it holds — alive past this call unless we say otherwise.
+        preview.setParent(None)
+        preview.deleteLater()
 
         if failure:
             glass_warn(self, dialog_title, f"Failed to print:\n{failure[0]}")
@@ -4912,6 +4993,11 @@ class MainWindow(QMainWindow):
             }}
                 """
             )
+            # Not inline: the canvas repaints in the new theme on the next turn
+            # of the event loop (QGraphicsScene defers its changed signal, and
+            # the render buffer only drops on that), so a snapshot taken here
+            # would still be of the outgoing one.
+            self._restyle_settled.start(0)
         finally:
             self._applying_style = False
 

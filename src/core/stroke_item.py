@@ -34,58 +34,80 @@ if TYPE_CHECKING:
 # produces; the centripetal knot spacing eliminates that, matching Xournal/Rnote.
 _CR_ALPHA = 0.5
 
+# Ink stored as pure black or white is the *default* pen colour, which follows
+# the theme; anything else is a deliberate pick and is left alone.
+_DEFAULT_INK = {"#000000", "#ffffff"}
 
-def _catmull_rom(
-    p0: QPointF, p1: QPointF, p2: QPointF, p3: QPointF, t: float
-) -> QPointF:
-    """Evaluate a centripetal Catmull-Rom spline on the p1→p2 span.
 
-    *t* ∈ [0, 1] is the local parameter across that span.  Knots are spaced by
-    ``|Δp|**alpha`` so the curve passes smoothly through unevenly-spaced control
-    points without the bulges/loops uniform Catmull-Rom shows there.
+def theme_ink(color: str, dark: bool) -> str:
+    """The colour ink stored as *color* actually comes out as under *dark*.
+
+    Anything that has to agree with drawn ink — the pen cursor above all — must
+    resolve through here rather than reading the raw pen colour, or it ends up
+    promising black while the stroke lands white.
     """
-    t0 = 0.0
-    t1 = t0 + max(math.hypot(p1.x() - p0.x(), p1.y() - p0.y()) ** _CR_ALPHA, 1e-9)
-    t2 = t1 + max(math.hypot(p2.x() - p1.x(), p2.y() - p1.y()) ** _CR_ALPHA, 1e-9)
-    t3 = t2 + max(math.hypot(p3.x() - p2.x(), p3.y() - p2.y()) ** _CR_ALPHA, 1e-9)
-    tt = t1 + (t2 - t1) * t
-
-    def _lin(ta: float, tb: float, a: QPointF, b: QPointF) -> QPointF:
-        denom = tb - ta
-        if denom <= 1e-12:
-            return QPointF(b)
-        w = (tt - ta) / denom
-        return QPointF(a.x() + (b.x() - a.x()) * w, a.y() + (b.y() - a.y()) * w)
-
-    a1 = _lin(t0, t1, p0, p1)
-    a2 = _lin(t1, t2, p1, p2)
-    a3 = _lin(t2, t3, p2, p3)
-    b1 = _lin(t0, t2, a1, a2)
-    b2 = _lin(t1, t3, a2, a3)
-    return _lin(t1, t2, b1, b2)
+    if QColor(color).name().lower() in _DEFAULT_INK:
+        return "#ffffff" if dark else "#000000"
+    return color
 
 
-def _catmull_rom_cubic(
-    p0: QPointF, p1: QPointF, p2: QPointF, p3: QPointF
-) -> tuple[QPointF, QPointF]:
-    """Cubic-Bézier control points for the centripetal Catmull-Rom span p1→p2.
+# This is the hottest arithmetic in the app — every rebuilt stroke runs it once
+# per input point, and it dominated page-open time (81%) when it was written
+# against QPointF: ~14 QPointF allocations and ~70 binding crossings per point,
+# ~30x the cost of the arithmetic itself.  Hence plain floats end to end, with
+# QPointF built only for the two control points that actually leave the loop.
+# Any edit here must keep tests/test_stroke_bezier_equivalence.py passing — it
+# pins the output bit-for-bit against the original QPointF implementation.
+def _cr_controls(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    x3: float,
+    y3: float,
+    t1: float,
+    t2: float,
+    t3: float,
+) -> tuple[float, float, float, float]:
+    """Cubic-Bézier control points (b1, b2) for the centripetal CR span p1→p2.
 
-    The span is sampled at t=1/3 and 2/3 via _catmull_rom; the unique cubic that
-    interpolates (p1, c⅓, c⅔, p2) at those equally-spaced parameters has the
-    closed-form control points below.  Reusing _catmull_rom keeps the exact
-    centripetal shape we already validated — no separate spline math to get wrong.
+    *t1/t2/t3* are the span's knot times (t0 is 0), i.e. the running sum of the
+    ``|Δp|**alpha`` chord lengths — the caller shares those between neighbouring
+    spans.  The span is sampled at t=1/3 and 2/3 by the usual three-stage
+    Barry-Goldman lerp pyramid; the unique cubic interpolating (p1, c⅓, c⅔, p2)
+    at those equally-spaced parameters has the closed-form controls below.
+
+    No zero-denominator guard: every chord length is clamped to >= 1e-9 by the
+    caller, so each lerp denominator is a sum of one or two of them.
     """
-    c1 = _catmull_rom(p0, p1, p2, p3, 1.0 / 3.0)
-    c2 = _catmull_rom(p0, p1, p2, p3, 2.0 / 3.0)
-    b1 = QPointF(
-        (-5.0 * p1.x() + 18.0 * c1.x() - 9.0 * c2.x() + 2.0 * p2.x()) / 6.0,
-        (-5.0 * p1.y() + 18.0 * c1.y() - 9.0 * c2.y() + 2.0 * p2.y()) / 6.0,
+    dx01, dy01 = x1 - x0, y1 - y0
+    dx12, dy12 = x2 - x1, y2 - y1
+    dx23, dy23 = x3 - x2, y3 - y2
+    span = t2 - t1
+    samples = []
+    for t in (1.0 / 3.0, 2.0 / 3.0):
+        tt = t1 + span * t
+        w1 = tt / t1
+        w2 = (tt - t1) / span
+        w3 = (tt - t2) / (t3 - t2)
+        w4 = tt / t2
+        w5 = (tt - t1) / (t3 - t1)
+        a1x, a1y = x0 + dx01 * w1, y0 + dy01 * w1
+        a2x, a2y = x1 + dx12 * w2, y1 + dy12 * w2
+        a3x, a3y = x2 + dx23 * w3, y2 + dy23 * w3
+        b1x, b1y = a1x + (a2x - a1x) * w4, a1y + (a2y - a1y) * w4
+        b2x, b2y = a2x + (a3x - a2x) * w5, a2y + (a3y - a2y) * w5
+        # The final lerp's weight is (tt - t1) / (t2 - t1), which is w2 again.
+        samples.append((b1x + (b2x - b1x) * w2, b1y + (b2y - b1y) * w2))
+    (c1x, c1y), (c2x, c2y) = samples
+    return (
+        (-5.0 * x1 + 18.0 * c1x - 9.0 * c2x + 2.0 * x2) / 6.0,
+        (-5.0 * y1 + 18.0 * c1y - 9.0 * c2y + 2.0 * y2) / 6.0,
+        (2.0 * x1 - 9.0 * c1x + 18.0 * c2x - 5.0 * x2) / 6.0,
+        (2.0 * y1 - 9.0 * c1y + 18.0 * c2y - 5.0 * y2) / 6.0,
     )
-    b2 = QPointF(
-        (2.0 * p1.x() - 9.0 * c1.x() + 18.0 * c2.x() - 5.0 * p2.x()) / 6.0,
-        (2.0 * p1.y() - 9.0 * c1.y() + 18.0 * c2.y() - 5.0 * p2.y()) / 6.0,
-    )
-    return b1, b2
 
 
 # A smoothed centerline is kept as cubic Bézier *spans* (one per input segment)
@@ -105,23 +127,46 @@ def _bezier_spans(
     n = len(qpts)
     if n < 2:
         return (qpts[0] if n else QPointF()), [], list(pressures)
-    use_cr = smooth and n >= 3
+    # Cross the PyQt binding once per point, then stay in floats (see _cr_controls).
+    xs = [p.x() for p in qpts]
+    ys = [p.y() for p in qpts]
     spans: list[tuple[QPointF, QPointF, QPointF]] = []
     node_pr: list[float] = [pressures[0]]
-    for i in range(n - 1):
-        p1 = qpts[i]
-        p2 = qpts[i + 1]
-        if use_cr:
-            p0 = qpts[max(i - 1, 0)]
-            p3 = qpts[min(i + 2, n - 1)]
-            b1, b2 = _catmull_rom_cubic(p0, p1, p2, p3)
-        else:
-            dx = (p2.x() - p1.x()) / 3.0
-            dy = (p2.y() - p1.y()) / 3.0
-            b1 = QPointF(p1.x() + dx, p1.y() + dy)
-            b2 = QPointF(p2.x() - dx, p2.y() - dy)
-        spans.append((b1, b2, p2))
-        node_pr.append(pressures[i + 1])
+    last = n - 2
+    if smooth and n >= 3:
+        # Span i is defined by points i-1..i+2, so it needs chord lengths
+        # i-1..i+1 — neighbouring spans share two of every three.  Computing the
+        # whole run up front drops two thirds of the hypot/pow work.
+        chord = [
+            max(math.hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]) ** _CR_ALPHA, 1e-9)
+            for i in range(n - 1)
+        ]
+        for i in range(n - 1):
+            # The first and last spans clamp p0 onto p1 (resp. p3 onto p2), so
+            # that outer chord is zero-length and floors at the same 1e-9.
+            j0 = i - 1 if i else 0
+            j3 = i + 2 if i < last else n - 1
+            t1 = chord[i - 1] if i else 1e-9
+            t2 = t1 + chord[i]
+            t3 = t2 + (chord[i + 1] if i < last else 1e-9)
+            b1x, b1y, b2x, b2y = _cr_controls(
+                xs[j0], ys[j0],
+                xs[i], ys[i],
+                xs[i + 1], ys[i + 1],
+                xs[j3], ys[j3],
+                t1, t2, t3,
+            )
+            spans.append((QPointF(b1x, b1y), QPointF(b2x, b2y), qpts[i + 1]))
+            node_pr.append(pressures[i + 1])
+    else:
+        for i in range(n - 1):
+            x1, y1, x2, y2 = xs[i], ys[i], xs[i + 1], ys[i + 1]
+            dx = (x2 - x1) / 3.0
+            dy = (y2 - y1) / 3.0
+            spans.append(
+                (QPointF(x1 + dx, y1 + dy), QPointF(x2 - dx, y2 - dy), qpts[i + 1])
+            )
+            node_pr.append(pressures[i + 1])
     return qpts[0], spans, node_pr
 
 
@@ -985,15 +1030,8 @@ class StrokeItem(QGraphicsItem):
         self._brush = QBrush(self._color)
         self.update()
 
-    # Strokes drawn with the default pen colour (pure black/white) follow the
-    # theme; explicitly coloured strokes are left untouched.
-    _DEFAULT_INK = {"#000000", "#ffffff"}
-
     def set_theme_mode(self, dark: bool) -> None:
-        base = QColor(self.stroke.color)
-        if base.name().lower() in self._DEFAULT_INK:
-            base = QColor("#ffffff" if dark else "#000000")
-        self._color = base
+        self._color = QColor(theme_ink(self.stroke.color, dark))
         if self.stroke.tool == "highlighter":
             self._color.setAlpha(90)
         self._brush = QBrush(self._color)

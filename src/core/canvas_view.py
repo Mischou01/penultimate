@@ -138,7 +138,13 @@ class _PointerTargetWatch(QObject):
                 # pointer of its own — only widgets say where the pointer is.
                 pass
             elif obj is view.viewport() or obj is view:
-                view._pointer_over_canvas = True
+                if event.type() == QEvent.Type.Enter:
+                    view._pointer_entered_canvas()
+                else:
+                    # A tablet event carries the pen's own position, and the
+                    # view's tabletEvent re-applies the cursor from it — reading
+                    # QCursor.pos() here would fight it with the mouse's.
+                    view._pointer_over_canvas = True
             else:
                 view._pointer_left_canvas()
         except (AttributeError, RuntimeError):
@@ -469,6 +475,7 @@ class CanvasView(QGraphicsView):
             # where it last was.
             self._clear_override_cursor()
             return
+        self._sync_override_state()
         # get_cursor() returns a cached instance and CursorShape values are enum
         # singletons, so identity is stable while the tool/width/colour are
         # unchanged — skip the churn of re-pushing the same cursor every hover.
@@ -493,6 +500,22 @@ class CanvasView(QGraphicsView):
             self._override_active = True
         self._last_override_cursor = cursor
 
+    def _sync_override_state(self) -> None:
+        """Re-read Qt's override stack; ``_override_active`` only mirrors it.
+
+        The mirror is what decides between pushing a cursor and editing the one
+        already on the stack, and it goes stale whenever something else pops the
+        stack from under us (a modal, a drag, teardown). From then on every call
+        edits an entry that isn't there — changeOverrideCursor on an empty stack
+        is a silent no-op — and the canvas cursor stops changing for good. This
+        is the only way back, so it runs on every push.
+        """
+        from PyQt6.QtWidgets import QApplication
+
+        if self._override_active and QApplication.overrideCursor() is None:
+            self._override_active = False
+            self._last_override_cursor = None
+
     def _clear_override_cursor(self) -> None:
         if not self._override_active:
             return
@@ -501,6 +524,11 @@ class CanvasView(QGraphicsView):
         QApplication.restoreOverrideCursor()
         self._override_active = False
         self._last_override_cursor = None
+
+    def refresh_cursor(self) -> None:
+        """Rebuild and re-push the tool cursor (theme change, tool restyle)."""
+        self._last_override_cursor = None
+        self._apply_tool_cursor()
 
     def _set_viewport_cursor(self, cursor: QCursor | Qt.CursorShape | None) -> None:
         """setCursor the viewport, but only when the cursor actually changed.
@@ -519,6 +547,25 @@ class CanvasView(QGraphicsView):
         if vp.testAttribute(Qt.WidgetAttribute.WA_SetCursor) and vp.cursor() == cursor:
             return
         vp.setCursor(cursor)
+
+    def _pointer_entered_canvas(self) -> None:
+        """The pointer is back on the canvas: re-arm the gate and the cursor.
+
+        Enter re-opens the gate but carries no movement, so on its own it leaves
+        the override cursor down until the pointer next moves — which is why the
+        tool cursor could come back missing after a toolbar click or a menu, and
+        stay missing for a stylus that hovers without moving.
+        """
+        if self._pointer_over_canvas:
+            return
+        self._pointer_over_canvas = True
+        viewport = self.viewport()
+        if viewport is None:
+            return
+        # Enter is a mouse event, so the global pointer position is live here;
+        # _last_cursor_view_pos is wherever we were before leaving.
+        self._last_cursor_view_pos = viewport.mapFromGlobal(QCursor.pos())
+        self._apply_tool_cursor(self._last_cursor_view_pos)
 
     def _pointer_left_canvas(self) -> None:
         """The pointer is over another widget: hand the cursor back to it."""
