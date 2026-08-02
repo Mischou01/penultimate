@@ -3,7 +3,7 @@
 A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
 built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and is fully local.
 
-> Status: actively developed (v0.10.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.10.1). Built and tested on Linux (X11 / XWayland).
 
 ---
 

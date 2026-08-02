@@ -172,6 +172,8 @@ class TextBoxItem(QGraphicsTextItem):
         # (see begin_transform_preview).
         self._transform_preview = False
         self._auto_fitting = False
+        # See set_overlay_outlined.
+        self._overlay_outlined = False
         # Auto-width fast path: see _auto_fit_width_inner.
         self._auto_at_cap = False
         self._auto_last_chars = 0
@@ -2195,6 +2197,20 @@ class TextBoxItem(QGraphicsTextItem):
         if not self.is_editing():
             self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
 
+    def set_overlay_outlined(self, outlined: bool) -> None:
+        """Tell the box the selection overlay is drawing an outline around it.
+
+        Both were drawing one — the overlay's dashed rect on the text edge and
+        ours two pixels outside it, which reads as a doubled border rather than
+        as one selection. Ours stands down while the overlay is up, and comes
+        back if it goes away with the box still selected (switching to the text
+        tool leaves exactly that state).
+        """
+        if self._overlay_outlined == outlined:
+            return
+        self._overlay_outlined = outlined
+        self.update()
+
     def content_rect(self) -> QRectF:
         """The text's own rect, without the indicator padding boundingRect adds.
 
@@ -2298,6 +2314,16 @@ class TextBoxItem(QGraphicsTextItem):
             -self._INDICATOR_PAD,
             self._INDICATOR_PAD,
             self._INDICATOR_PAD,
+        )
+
+    def draws_own_outline(self) -> bool:
+        """Whether this box marks its own bounds, rather than the overlay doing it.
+
+        Editing always does — there is no overlay then, and the caret needs the
+        edit region shown. Selection only does when no overlay has claimed it.
+        """
+        return self.is_editing() or (
+            self.isSelected() and not self._overlay_outlined
         )
 
     def _paint_active_indicator(self, painter: QPainter) -> None:
@@ -2409,7 +2435,7 @@ class TextBoxItem(QGraphicsTextItem):
 
         self._paint_search_flash(painter)
 
-        if self.is_editing() or self.isSelected():
+        if self.draws_own_outline():
             self._paint_active_indicator(painter)
 
         rect = self._get_table_dropdown_rect()

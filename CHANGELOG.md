@@ -7,6 +7,18 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.10.1] — 2026-08-02
+
+### Fixed
+- **A selected text box wore two outlines.** The box drew one to show its
+  bounds and the selection overlay drew another two pixels outside it, which
+  reads as a doubled border rather than as one selection. The overlay's is the
+  one that stays, since it is what a selected stroke or image wears too and it
+  is what the handles attach to. The box's own outline is not gone: it still
+  marks the edit region while you are typing, and it comes back if the overlay
+  goes away with the box still selected — which is exactly what switching to
+  the text tool leaves behind.
+
 ## [0.10.0] — 2026-08-02
 
 ### Added

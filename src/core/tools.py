@@ -3080,8 +3080,47 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def set_targets(
         self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
     ) -> None:
+        self._sync_text_outline_claim(release_all=True)
         self._targets = targets
         self._rebuild_geometry()
+        self._sync_text_outline_claim()
+
+    def _sync_text_outline_claim(self, *, release_all: bool = False) -> None:
+        """Own the outline around a lone text box, which draws one of its own.
+
+        Claimed only while this overlay is really on screen, and given back
+        whenever it isn't — hidden, re-targeted, or taken out of the scene — so
+        a box left selected without an overlay still shows that it is.
+        """
+        # itemChange can fire while the base class is still constructing us.
+        targets = getattr(self, "_targets", None)
+        if not targets:
+            return
+        claim = (
+            not release_all
+            and self.isVisible()
+            and self.scene() is not None
+            and self._is_lone_text_box()
+        )
+        for target in targets:
+            if not isinstance(target, TextBoxItem):
+                continue
+            try:
+                target.set_overlay_outlined(claim)
+            except RuntimeError:
+                pass  # the box went away; nothing left to tell
+
+    def itemChange(self, change: Any, value: Any) -> Any:
+        if change in (
+            QGraphicsItem.GraphicsItemChange.ItemVisibleHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged,
+        ):
+            # An exception escaping a Qt override aborts the process.
+            try:
+                self._sync_text_outline_claim()
+            except RuntimeError:
+                pass
+        return super().itemChange(change, value)
 
     def _extract_scene_rotation(self, item: QGraphicsItem) -> float:
         t = item.sceneTransform()
