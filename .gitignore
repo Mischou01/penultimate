@@ -24,6 +24,7 @@ venv/
 /tests/
 /test.pdf
 /plan.md
+/perf_backlog.md
 
 # Logs
 *.log
