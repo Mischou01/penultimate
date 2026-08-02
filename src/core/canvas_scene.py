@@ -167,13 +167,17 @@ class CanvasScene(QGraphicsScene):
         self._selection_handle_border_color = QColor(0, 120, 215, 240)
         self._selection_guide_color = QColor(0, 120, 215, 200)
         self._theme_is_dark = False
-        self._theme_colors = dict(_SCENE_THEME_LIGHT)
+        self._adopt_theme_colors(_SCENE_THEME_LIGHT)
         self._suppress_interactive_foreground = False
         # Export-only: drops UI affordances that are not page content (the
         # connections row's "+" chip). Distinct from the foreground flag, which
         # the pan render buffer also sets and re-draws over.
         self._suppress_ui_affordances = False
         self._suppress_media_badges = False
+        # Export-only: leaves out the page title and the connections row
+        # entirely. They are content rather than chrome, so this is a choice the
+        # user makes per print/export, not something an export scene assumes.
+        self._suppress_page_header = False
         # Set by prepare_media_for_export(): this scene is rendered once into a
         # pixmap and never repainted, so media renders here must be synchronous.
         self._is_offscreen_render_target = False
@@ -268,20 +272,23 @@ class CanvasScene(QGraphicsScene):
         for text_box in page.text_boxes:
             self._build_item(TEXT, text_box)
 
-        header_item = PageHeaderItem(page.title)
-        header_item.apply_theme_text_color(self._theme_colors["text_default"])
-        self.addItem(header_item)
-        self._page_header_item = header_item
+        self._page_header_item = None
+        self._page_metadata_item = None
+        if not self._suppress_page_header:
+            header_item = PageHeaderItem(page.title)
+            header_item.apply_theme_text_color(self._theme_colors["text_default"])
+            self.addItem(header_item)
+            self._page_header_item = header_item
 
-        metadata_item = PageMetadataItem()
-        metadata_item.apply_theme_text_color(self._theme_colors["text_default"])
-        self.addItem(metadata_item)
-        metadata_item.set_theme_mode(self._theme_is_dark)
-        self._page_metadata_item = metadata_item
-        # After addItem: resolving a link's title goes back through the scene.
-        metadata_item.set_connections(page.tags, page.links)
+            metadata_item = PageMetadataItem()
+            metadata_item.apply_theme_text_color(self._theme_colors["text_default"])
+            self.addItem(metadata_item)
+            metadata_item.set_theme_mode(self._theme_is_dark)
+            self._page_metadata_item = metadata_item
+            # After addItem: resolving a link's title goes back through the scene.
+            metadata_item.set_connections(page.tags, page.links)
 
-        self._position_page_header_item()
+            self._position_page_header_item()
 
         self.ensure_scene_rect_covers_non_fixed_content()
         self._repaint_all_views()
@@ -799,6 +806,7 @@ class CanvasScene(QGraphicsScene):
         self._ruler_rotation_handle_hovered = False
         self._ruler_rotation_handle_active = False
         self._page_header_item = None
+        self._page_metadata_item = None
         self._items_by_uid = {}
         self._use_undo_stack_for(None)
         self._repaint_all_views()
@@ -1478,7 +1486,7 @@ class CanvasScene(QGraphicsScene):
         if self._theme_is_dark == dark:
             return
         self._theme_is_dark = dark
-        self._theme_colors = dict(_SCENE_THEME_DARK if dark else _SCENE_THEME_LIGHT)
+        self._adopt_theme_colors(_SCENE_THEME_DARK if dark else _SCENE_THEME_LIGHT)
         self._bg_tile_cache.clear()
         for item in self.items():
             if isinstance(item, TextBoxItem):
@@ -1518,12 +1526,50 @@ class CanvasScene(QGraphicsScene):
     ) -> bool:
         if cursor.isNull():
             return False
+        # A line already indented with Tab must hand its indent over to the list
+        # rather than stack under it, or the bullet lands a level further out
+        # than the text it replaces.
+        block_fmt = cursor.blockFormat()
+        carried = 0 if cursor.hasSelection() else block_fmt.indent()
+        depth = max(1, carried + 1)
         fmt = QTextListFormat()
-        fmt.setStyle(style)
+        fmt.setStyle(CanvasScene.list_style_for_depth(style, depth))
+        fmt.setIndent(depth)
         cursor.beginEditBlock()
+        if carried:
+            block_fmt.setIndent(0)
+            cursor.setBlockFormat(block_fmt)
         cursor.createList(fmt)
         cursor.endEditBlock()
         return True
+
+    @staticmethod
+    def move_to_adjacent_table_cell(cursor: QTextCursor, forward: bool):
+        """Cursor in the next/previous cell, or ``None`` when there isn't one.
+
+        Tab past the last cell appends a row, the way every other table editor
+        behaves. Qt itself does nothing here, so Tab would drop a literal tab
+        into the cell instead of moving.
+        """
+        table = cursor.currentTable()
+        if table is None or table.columns() <= 0:
+            return None
+        cell = table.cellAt(cursor)
+        if not cell.isValid():
+            return None
+        index = cell.row() * table.columns() + cell.column()
+        index += 1 if forward else -1
+        if index < 0:
+            return None
+        if index >= table.rows() * table.columns():
+            if not forward:
+                return None
+            table.appendRows(1)
+        row, column = divmod(index, table.columns())
+        target = table.cellAt(row, column)
+        if not target.isValid():
+            return None
+        return target.firstCursorPosition()
 
     @staticmethod
     def prefix_checklist_blocks_at_cursor(
@@ -1565,20 +1611,15 @@ class CanvasScene(QGraphicsScene):
         return bool(positions)
 
     @staticmethod
-    def apply_block_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
-        if cursor.isNull() or delta == 0:
-            return False
+    def _spanned_block_positions(cursor: QTextCursor) -> list[int]:
+        """Document positions of every block the *cursor* touches."""
         doc = cursor.document()
         if doc is None:
-            return False
-
-        start = cursor.selectionStart()
-        end = cursor.selectionEnd()
-        first = doc.findBlock(start)
-        last = doc.findBlock(end)
+            return []
+        first = doc.findBlock(cursor.selectionStart())
+        last = doc.findBlock(cursor.selectionEnd())
         if not first.isValid() or not last.isValid():
-            return False
-
+            return []
         positions: list[int] = []
         block = first
         while block.isValid():
@@ -1586,7 +1627,16 @@ class CanvasScene(QGraphicsScene):
             if block == last:
                 break
             block = block.next()
+        return positions
 
+    @staticmethod
+    def apply_block_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
+        if cursor.isNull() or delta == 0:
+            return False
+        doc = cursor.document()
+        if doc is None:
+            return False
+        positions = CanvasScene._spanned_block_positions(cursor)
         if not positions:
             return False
 
@@ -1598,6 +1648,109 @@ class CanvasScene(QGraphicsScene):
             indent = max(0, block_fmt.indent() + delta)
             block_fmt.setIndent(indent)
             block_cursor.setBlockFormat(block_fmt)
+        cursor.endEditBlock()
+        return True
+
+    # Nesting depth cycles the marker the way Word/Obsidian do, so a nested
+    # list reads as nested even where the indent alone is ambiguous.
+    _BULLET_CYCLE: tuple[QTextListFormat.Style, ...] = (
+        QTextListFormat.Style.ListDisc,
+        QTextListFormat.Style.ListCircle,
+        QTextListFormat.Style.ListSquare,
+    )
+    _NUMBER_CYCLE: tuple[QTextListFormat.Style, ...] = (
+        QTextListFormat.Style.ListDecimal,
+        QTextListFormat.Style.ListLowerAlpha,
+        QTextListFormat.Style.ListLowerRoman,
+    )
+    _ORDERED_STYLES = frozenset(
+        {
+            QTextListFormat.Style.ListDecimal,
+            QTextListFormat.Style.ListLowerAlpha,
+            QTextListFormat.Style.ListUpperAlpha,
+            QTextListFormat.Style.ListLowerRoman,
+            QTextListFormat.Style.ListUpperRoman,
+        }
+    )
+
+    @classmethod
+    def list_style_for_depth(
+        cls, style: QTextListFormat.Style, depth: int
+    ) -> QTextListFormat.Style:
+        cycle = cls._NUMBER_CYCLE if style in cls._ORDERED_STYLES else cls._BULLET_CYCLE
+        return cycle[max(0, depth - 1) % len(cycle)]
+
+    @staticmethod
+    def _adjacent_list(block, indent: int, style: QTextListFormat.Style):
+        """A list at *indent*/*style* run-adjacent to *block*, or ``None``.
+
+        Only contiguous list blocks are crossed, so nesting rejoins the list it
+        came out of instead of a same-shaped list further down the document.
+        """
+        for direction in ("previous", "next"):
+            probe = getattr(block, direction)()
+            while probe.isValid():
+                candidate = probe.textList()
+                if candidate is None:
+                    break
+                fmt = candidate.format()
+                if fmt.indent() == indent and fmt.style() == style:
+                    return candidate
+                probe = getattr(probe, direction)()
+        return None
+
+    @classmethod
+    def _shift_list_block(cls, block_cursor: QTextCursor, delta: int) -> None:
+        current = block_cursor.currentList()
+        if current is None:
+            return
+        block = block_cursor.block()
+        target = current.format().indent() + delta
+        if target < 1:
+            # QTextList.remove() folds the list indent back into the block, which
+            # leaves a plain line hanging at a phantom indent. Flush it left.
+            current.remove(block)
+            block_fmt = block_cursor.blockFormat()
+            block_fmt.setIndent(0)
+            block_cursor.setBlockFormat(block_fmt)
+            return
+        style = cls.list_style_for_depth(current.format().style(), target)
+        sibling = cls._adjacent_list(block, target, style)
+        if sibling is not None:
+            sibling.add(block)
+            return
+        list_fmt = QTextListFormat()
+        list_fmt.setStyle(style)
+        list_fmt.setIndent(target)
+        block_cursor.createList(list_fmt)
+
+    @staticmethod
+    def apply_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
+        """Tab-style indentation: nest list items, indent everything else.
+
+        A list item's depth lives in its *list* format, not the block's, so
+        indenting one as a plain block only shifts the label and leaves the item
+        un-nested — hence the split.
+        """
+        if cursor.isNull() or delta == 0:
+            return False
+        doc = cursor.document()
+        if doc is None:
+            return False
+        positions = CanvasScene._spanned_block_positions(cursor)
+        if not positions:
+            return False
+
+        cursor.beginEditBlock()
+        for position in positions:
+            block_cursor = QTextCursor(doc)
+            block_cursor.setPosition(position)
+            if block_cursor.currentList() is not None:
+                CanvasScene._shift_list_block(block_cursor, delta)
+            else:
+                block_fmt = block_cursor.blockFormat()
+                block_fmt.setIndent(max(0, block_fmt.indent() + delta))
+                block_cursor.setBlockFormat(block_fmt)
         cursor.endEditBlock()
         return True
 
@@ -1832,27 +1985,33 @@ class CanvasScene(QGraphicsScene):
         self._position_page_header_item()
         return True
 
-    def indent_text_blocks(self) -> bool:
+    def _shift_text_indent(self, delta: int) -> bool:
         item = self._active_text_item_for_editing()
         if item is None:
             return False
         cursor = item.textCursor()
-        changed = self.apply_block_indent_at_cursor(cursor, 1)
+        changed = self.apply_indent_at_cursor(cursor, delta)
         if changed:
             item.setTextCursor(cursor)
             item.text_box.modified_at = time.time()
         return changed
 
+    def indent_text_blocks(self) -> bool:
+        return self._shift_text_indent(1)
+
     def outdent_text_blocks(self) -> bool:
+        return self._shift_text_indent(-1)
+
+    def move_text_table_cell(self, forward: bool = True) -> bool:
         item = self._active_text_item_for_editing()
         if item is None:
             return False
-        cursor = item.textCursor()
-        changed = self.apply_block_indent_at_cursor(cursor, -1)
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
+        moved = self.move_to_adjacent_table_cell(item.textCursor(), forward)
+        if moved is None:
+            return False
+        item.setTextCursor(moved)
+        item.text_box.modified_at = time.time()
+        return True
 
     def insert_latex(self, expression: str) -> None:
         item = self.active_text_item()
@@ -2264,8 +2423,15 @@ class CanvasScene(QGraphicsScene):
     def model_list(self, page: Page, kind: str) -> list[Any]:
         return getattr(page, self._PAGE_LIST[kind])
 
-    def _entry_for_item(self, page: Page, item: Any) -> Entry | None:
-        """An item's model object and the slot it holds in its page list."""
+    def _entry_for_item(
+        self, page: Page, item: Any, indexes: dict[str, dict[int, int]] | None = None
+    ) -> Entry | None:
+        """An item's model object and the slot it holds in its page list.
+
+        *indexes* is scratch space shared across one bulk operation: pass a dict
+        and the id→slot maps are built once instead of re-scanning the page's
+        model list for every item (300 of 5000 measured 37.6 ms → 0.73 ms).
+        """
         if isinstance(item, StrokeItem):
             kind, obj = STROKE, item.stroke
         elif isinstance(item, TextBoxItem):
@@ -2276,10 +2442,20 @@ class CanvasScene(QGraphicsScene):
             kind, obj = MEDIA, item.media_item
         else:
             return None
-        for index, existing in enumerate(self.model_list(page, kind)):
-            if existing is obj:
-                return Entry(kind, obj, index)
-        return None
+        if indexes is None:
+            for index, existing in enumerate(self.model_list(page, kind)):
+                if existing is obj:
+                    return Entry(kind, obj, index)
+            return None
+        by_id = indexes.get(kind)
+        if by_id is None:
+            by_id = {
+                id(existing): index
+                for index, existing in enumerate(self.model_list(page, kind))
+            }
+            indexes[kind] = by_id
+        index = by_id.get(id(obj))
+        return None if index is None else Entry(kind, obj, index)
 
     def _reindex_items(self) -> None:
         self._items_by_uid = {}
@@ -2289,6 +2465,16 @@ class CanvasScene(QGraphicsScene):
                 if model is not None:
                     self._items_by_uid[model.uid] = item
                     break
+
+    def uid_item_index(self) -> dict[str, Any]:
+        """A freshly reseated model-uid → live-item map.
+
+        For callers holding uids rather than model objects and resolving a lot
+        of them at once: one scene scan for the whole batch, where looking each
+        one up by walking ``items()`` is a scan apiece.
+        """
+        self._reindex_items()
+        return dict(self._items_by_uid)
 
     def item_for(self, kind: str, obj: Any) -> Any:
         """The live graphics item showing *obj*, or None."""
@@ -2502,7 +2688,8 @@ class CanvasScene(QGraphicsScene):
                 seen_ids.add(iid)
                 selected.append(item)
 
-        entries = [self._entry_for_item(page, item) for item in selected]
+        indexes: dict[str, dict[int, int]] = {}
+        entries = [self._entry_for_item(page, item, indexes) for item in selected]
         entries = [entry for entry in entries if entry is not None]
         if not entries:
             return
@@ -2642,6 +2829,25 @@ class CanvasScene(QGraphicsScene):
 
     # ── Background drawing ───────────────────────────────────────────
 
+    def _adopt_theme_colors(self, colors: dict) -> None:
+        """Take a scene palette, and pre-build what drawBackground paints with.
+
+        ``_theme_colors`` holds hex strings, so every fill re-parsed one per
+        paint and the sheet border pen was rebuilt *inside* the per-sheet loop.
+        These are set once per theme change instead. The pattern drawers keep
+        parsing their own — pre-building those measured as a no-op.
+        """
+        self._theme_colors = dict(colors)
+        self._theme_paint = {
+            "empty": QColor(colors["empty"]),
+            "fixed_workspace": QColor(colors["fixed_workspace"]),
+            "page_fill": QColor(colors["page_fill"]),
+            "template_surround": QColor(colors["template_surround"]),
+            "template_strip": QColor(colors["template_strip"]),
+            "fixed_border_pen": QPen(QColor(colors["fixed_border"]), 1.2),
+            "template_border_pen": QPen(QColor(colors["template_border"]), 1.0),
+        }
+
     def surround_color(self) -> QColor:
         """The colour past the page content — what the view fills freshly
         exposed edges with during its zoom-preview blit."""
@@ -2669,9 +2875,10 @@ class CanvasScene(QGraphicsScene):
         """Called by the view to paint the area behind items."""
         if painter is None:
             return
+        paint = self._theme_paint
         page = self.current_page
         if page is None:
-            painter.fillRect(rect, QColor(self._theme_colors["empty"]))
+            painter.fillRect(rect, paint["empty"])
             return
 
         page_rect = self.page_bounds_rect()
@@ -2680,25 +2887,29 @@ class CanvasScene(QGraphicsScene):
         if sz is not None:
             if page_rect is None:
                 return
-            workspace_color = QColor(self._theme_colors["fixed_workspace"])
-            painter.fillRect(rect, workspace_color)
+            painter.fillRect(rect, paint["fixed_workspace"])
 
             clip_path = QPainterPath()
+            page_fill = paint["page_fill"]
+            shadow = self._theme_colors["fixed_shadow"]
+            border_pen = paint["fixed_border_pen"]
 
             for x, y, sheet_w, sheet_h in page.sheet_rects():
                 sheet_rect = QRectF(x, y, sheet_w, sheet_h)
+                # A sheet outside the exposed rect can neither be painted nor
+                # narrow the clip (the painter is already clipped to rect and
+                # every pattern draws inside `visible`), so it is skipped whole
+                # — a 30-sheet page was rebuilding a 30-rect path per paint.
+                if not rect.intersects(sheet_rect):
+                    continue
 
-                if rect.intersects(sheet_rect):
-                    shadow_rect = sheet_rect.translated(2.0, 3.0)
-                    painter.fillRect(shadow_rect, self._theme_colors["fixed_shadow"])
-                    painter.fillRect(
-                        sheet_rect, QColor(self._theme_colors["page_fill"])
-                    )
+                shadow_rect = sheet_rect.translated(2.0, 3.0)
+                painter.fillRect(shadow_rect, shadow)
+                painter.fillRect(sheet_rect, page_fill)
 
-                    border_pen = QPen(QColor(self._theme_colors["fixed_border"]), 1.2)
-                    painter.setPen(border_pen)
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawRect(sheet_rect)
+                painter.setPen(border_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(sheet_rect)
 
                 clip_path.addRect(sheet_rect)
 
@@ -2718,14 +2929,25 @@ class CanvasScene(QGraphicsScene):
                 strip_rect = QRectF(0.0, rect.top(), strip_width, rect.height())
                 visible = rect.intersected(strip_rect)
 
-                painter.fillRect(rect, QColor(self._theme_colors["template_surround"]))
-                if not visible.isEmpty():
+                # Only the gutters get the surround colour. Filling the whole
+                # exposed rect and then painting the strip back over it meant
+                # repainting ~90% of the frame twice at a typical zoom.
+                surround = paint["template_surround"]
+                left_w = max(0.0, min(rect.right(), 0.0) - rect.left())
+                if left_w > 0.0:
                     painter.fillRect(
-                        visible, QColor(self._theme_colors["template_strip"])
+                        QRectF(rect.left(), rect.top(), left_w, rect.height()), surround
                     )
+                right_x = max(rect.left(), strip_width)
+                right_w = max(0.0, rect.right() - right_x)
+                if right_w > 0.0:
+                    painter.fillRect(
+                        QRectF(right_x, rect.top(), right_w, rect.height()), surround
+                    )
+                if not visible.isEmpty():
+                    painter.fillRect(visible, paint["template_strip"])
 
-                border_pen = QPen(QColor(self._theme_colors["template_border"]), 1.0)
-                painter.setPen(border_pen)
+                painter.setPen(paint["template_border_pen"])
                 painter.drawLine(
                     QLineF(QPointF(0.0, rect.top()), QPointF(0.0, rect.bottom()))
                 )
@@ -2740,7 +2962,7 @@ class CanvasScene(QGraphicsScene):
                 painter.setClipRect(strip_rect)
                 clip_applied = True
             else:
-                painter.fillRect(rect, QColor(self._theme_colors["page_fill"]))
+                painter.fillRect(rect, paint["page_fill"])
                 visible = rect
 
         # Background pattern

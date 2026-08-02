@@ -60,7 +60,7 @@ def _search_page(section, page, needle: str) -> SearchHit | None:
     first: tuple[str, str, int, int] | None = None  # text, tb_uid, start, len
     total = 0
     for tb in page.text_boxes:
-        text = html_to_text(tb.html)
+        text = tb.plain_text()
         low = text.lower()
         idx = low.find(needle)
         if idx == -1:

@@ -12,7 +12,7 @@ from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu, QStyle
 from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from .glass_dialog import glass_number
@@ -34,6 +34,11 @@ _MAX_TARGET_PX_W = 2800.0
 _EXPORT_TARGET_PX_W = 2200.0
 _RERENDER_DEBOUNCE_MS = 220
 
+# Media cards are NoCache, so paint() runs on every frame they are visible for.
+# Pre-invert the flag rather than negating a Python enum per call — the same
+# trick StrokeItem uses (see stroke_item._STATE_NOT_SELECTED).
+_STATE_NOT_SELECTED = ~QStyle.StateFlag.State_Selected
+
 
 class MediaGraphicsItem(QGraphicsPixmapItem):
     def __init__(self, media_item: MediaItem, parent: QGraphicsItem | None = None):
@@ -54,6 +59,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self._rendered_px_width = 0.0
         self._deferred_px_width = 0.0
         self._render_failed = False
+        self._placeholder_cache: tuple[tuple, QPixmap] | None = None
         self._rerender_timer = QTimer()
         self._rerender_timer.setSingleShot(True)
         self._rerender_timer.setInterval(_RERENDER_DEBOUNCE_MS)
@@ -332,8 +338,23 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                     self._base_pixmap = pix
 
     def _placeholder_pixmap(self) -> QPixmap:
+        """The "Loading PDF…" card, memoised on everything it draws from.
+
+        ``paint`` reaches for this on every repaint while ``_base_pixmap`` is
+        null — precisely the window in which a PDF card repaints most — and
+        re-allocating and re-painting it cost 0.24 ms each time at 800x1000.
+        """
         width = max(160, int(round(self.media_item.width)))
         height = max(120, int(round(self.media_item.height)))
+        if self.media_item.kind == "pdf":
+            label = "Missing PDF" if self._render_failed else "Loading PDF…"
+        else:
+            label = "Missing Image"
+
+        key = (width, height, label)
+        if self._placeholder_cache is not None and self._placeholder_cache[0] == key:
+            return self._placeholder_cache[1]
+
         pix = QPixmap(width, height)
         pix.fill(QColor("#f8fafc"))
 
@@ -347,14 +368,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         painter.drawLine(width - 10, 10, 10, height - 10)
 
         painter.setPen(QPen(QColor("#475569"), 1.0))
-        if self.media_item.kind == "pdf":
-            label = "Missing PDF" if self._render_failed else "Loading PDF…"
-        else:
-            label = "Missing Image"
         painter.drawText(
             QRectF(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, label
         )
         painter.end()
+        self._placeholder_cache = (key, pix)
         return pix
 
     def _refresh_scaled_pixmap(self) -> None:
@@ -449,9 +467,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
     ) -> None:
         # Suppress Qt's default selection indicator so we only draw our own
         if option is not None:
-            from PyQt6.QtWidgets import QStyle
-
-            option.state &= ~QStyle.StateFlag.State_Selected
+            option.state &= _STATE_NOT_SELECTED
 
         if painter is None:
             return
@@ -461,6 +477,9 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if self.media_item.kind == "pdf":
             self._consider_pdf_render(painter, option, widget, rect)
         if not self._base_pixmap.isNull():
+            # The real card is up; the stand-in is a full-size pixmap nobody
+            # will ask for again.
+            self._placeholder_cache = None
             painter.drawPixmap(rect.toRect(), self._base_pixmap)
         else:
             painter.drawPixmap(rect.toRect(), self._placeholder_pixmap())

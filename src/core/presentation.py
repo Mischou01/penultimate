@@ -351,28 +351,27 @@ class PresentationController(QObject):
             self._gained.setdefault(self._index, set()).update(gained)
         self._seen_uids = now
 
-    def _resolve(self, uids: set[str]) -> list:
-        """Map tracked uids back to the live graphics items."""
+    def _annotation_items(self) -> dict[int, list]:
+        """{frame index: [item, …]} for everything this run added.
+
+        The scene's uid index is taken once for the whole harvest: resolving
+        each frame's uids by walking ``scene.items()`` made this O(frames x
+        items). Nothing downstream depends on the order — the save panel counts
+        them, and the discard path addresses models by identity.
+        """
         from .stroke_item import StrokeItem
         from .text_box_item import TextBoxItem
 
-        found = []
-        for item in self._scene.items():
-            if isinstance(item, StrokeItem):
-                if item.stroke.uid in uids:
-                    found.append(item)
-            elif isinstance(item, TextBoxItem):
-                if item.text_box.uid in uids:
-                    found.append(item)
-        return found
-
-    def _annotation_items(self) -> dict[int, list]:
-        """{frame index: [item, …]} for everything this run added."""
+        index = self._scene.uid_item_index()
         by_frame: dict[int, list] = {}
-        for index, uids in sorted(self._gained.items()):
-            items = self._resolve(uids)
+        for frame_index, uids in sorted(self._gained.items()):
+            items = [
+                item
+                for item in (index.get(uid) for uid in uids)
+                if isinstance(item, StrokeItem | TextBoxItem)
+            ]
             if items:
-                by_frame[index] = items
+                by_frame[frame_index] = items
         return by_frame
 
     # ── replay ───────────────────────────────────────────────────────

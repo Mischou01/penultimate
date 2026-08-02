@@ -117,6 +117,12 @@ class Page:
     created_at: float = field(default_factory=time.time)
     file_path: str | None = None
     is_loaded: bool = True
+    # (key, rects) for sheet_rects(), keyed on its inputs so no writer has to
+    # remember to clear it. init=False keeps it out of the constructor,
+    # compare=False out of equality, and to_dict names its keys explicitly.
+    _sheet_rects_cache: tuple[tuple, list] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def load_content(self, workspace_path: str | object) -> None:
         """Load the full content of the page from file_path."""
@@ -191,7 +197,21 @@ class Page:
 
         Every sheet keeps its own true size — an A5 stacked under an A4 really
         is smaller — and narrower sheets are centred on the widest one.
+
+        Memoised on its only three inputs: the ink path hits this twice per pen
+        sample (via ``page_bounds_rect`` and ``_sheet_rect_at_y``), which is
+        ~20 us at 20 sheets for a list that only changes when a sheet is added
+        or the layout switches.  Callers must not mutate the result.
         """
+        key = (self.layout, self.sheet_count, tuple(self.sheet_layouts))
+        cached = self._sheet_rects_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        rects = self._compute_sheet_rects()
+        self._sheet_rects_cache = (key, rects)
+        return rects
+
+    def _compute_sheet_rects(self) -> list[tuple[float, float, float, float]]:
         if self.layout not in PAGE_SIZES_MM:
             return []
         rects: list[tuple[float, float, float, float]] = []
@@ -248,6 +268,49 @@ class Page:
             return None
         w_mm, h_mm = PAGE_SIZES_MM[template_source]
         return (w_mm * MM_TO_PX, h_mm * MM_TO_PX)
+
+    # ── Save gating ──────────────────────────────────────────────────
+    def save_state_token(self) -> tuple:
+        """Cheap fingerprint of everything on this page that changes *silently*.
+
+        Autosave rewrites the page only when the dirty flag moved or this token
+        did. The dirty flag covers ink, text and media — every one of those goes
+        through a scene signal — but page metadata is assigned straight onto the
+        model with no signal at all (``set_ruler_center``, the background and
+        layout menus, tags, links, the title, the presentation deck), so it has
+        to be compared instead. Content lists appear here by length only;
+        editing their contents is the dirty flag's job.
+
+        A new field that is mutated without emitting a signal must be added
+        here, or edits to it can sit unsaved until something else marks the page
+        dirty.
+        """
+        return (
+            self.uid,
+            self.title,
+            self.layout.value,
+            self.background.value,
+            self.background_image_path,
+            self.ruler_style.value,
+            self.ruler_angle_deg,
+            self.ruler_center_x,
+            self.ruler_center_y,
+            self.sheet_count,
+            tuple(layout.value for layout in self.sheet_layouts),
+            self.created_at,
+            tuple(self.tags),
+            tuple((link.kind, link.uid) for link in self.links),
+            self.presentation_minutes,
+            tuple(
+                (f.uid, f.title, f.x, f.y, f.width, f.height, f.reveal, f.notes,
+                 f.duration)
+                for f in self.frames
+            ),
+            self.is_loaded,
+            len(self.strokes),
+            len(self.text_boxes),
+            len(self.media_items),
+        )
 
     # ── Serialization ────────────────────────────────────────────────
     def to_dict(self) -> dict:

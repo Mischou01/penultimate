@@ -7,6 +7,276 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.10.0] — 2026-08-02
+
+### Added
+- **Printing has a window of its own.** Ctrl+Alt+P used to hand off to
+  `QPrintPreviewDialog` — a platform window dropped into the middle of a program
+  that is otherwise one continuous material, offering the settings Qt happens to
+  expose rather than the ones a page of notes needs. It is now a glass card over
+  the window: the sheet on the left, the settings on the right, and every one of
+  them redraws the preview through the layout the print itself will use, so what
+  you see is the paper rather than an approximation of it. Printer, copies, page
+  range, paper size, orientation, margins, two-sided, collation, greyscale,
+  scale and whether the page's title comes along are all there; *Save as PDF*
+  writes the file instead of sending it anywhere. The title choice is shared
+  with the file exports, since the same row is either page content or it isn't,
+  whichever door you left through.
+
+- **A page prints as the sheets it is made of.** A page can be more than one
+  piece of paper — sheets stacked with the `+` under a fixed page, or a layout
+  that just keeps growing downward — and all of it used to be shrunk onto a
+  single sheet, which for a three-deep stack meant three A4 pages at a third of
+  their size. **Sheets → Separate** now gives each its own paper: a stack comes
+  out as its sheets, each at its own true size, and an endless page is cut into
+  bands the height of its own format, every band full height so all the sheets
+  come out at one scale. **Together** keeps the old behaviour for when the whole
+  page is the point. The preview's arrows walk through every sheet that will
+  come out, naming which page and which sheet of it you are looking at, and the
+  sheet count at the bottom is what the printer will actually consume.
+
+- **The preview zooms.** A whole A4 sheet inside a dialog is about the size of a
+  postcard, which is enough to check a margin and not enough to check anything
+  else. `+`/`−`, the scroll wheel or a double-click magnify up to 5x and the
+  sheet can be dragged around under the window. Magnifying re-renders the sheet
+  at its new size rather than scaling the fitted image up, so it shows more
+  detail rather than bigger pixels — capped so one preview cannot cost more than
+  about 64 MB.
+
+- **The printer list says when it is empty.** With no printers set up, the only
+  entry was *Save as PDF*, which reads like the feature is missing rather than
+  like the computer has no printers — it now says so in as many words. The list
+  comes from CUPS and is asked for once per session, so *Look for printers
+  again* at the bottom of it picks up a printer switched on since launch.
+
+- **A text box grows to fit what you type.** Every new box was born 220px wide
+  and wrapped there, so a four-word note came out as two lines in a box three
+  times longer than it needed and a long one wrapped early for no reason. A box
+  now starts small and widens with the text, up to 520px or the right edge of
+  the page, whichever comes first; past that it wraps and grows downwards as
+  before. Drag either side handle and it stops: a width you chose is yours, and
+  the box goes back to tracking the text only if you undo that drag. Boxes
+  already saved keep the width they were given.
+
+### Changed
+- **The print card is near-solid.** It was made of the same glass as the
+  toolbars and the settings popup, which is right for something you look past
+  and wrong for the one window whose entire job is a sheet of paper: the note
+  page showing through it competed with the preview. The card is now almost
+  opaque, the scrim behind it darker, and it takes as much of the window as it
+  can without stopping being a card — on a 1500px window the preview is roughly
+  twice the area it was.
+
+- **The settings popup is nine sections instead of nineteen.** It had grown one
+  header per control — *Theme*, *Accent Colour* and *Sidebar Side* were three
+  titles for "how the app looks", *Rendering* and *Canvas Rendering* were two
+  adjacent titles for one topic, and *Equations* and *Keyboard* were a title
+  each for a single switch. Reading it meant scrolling past more headings than
+  settings. Everything that answers the same question now shares a section and
+  wears a caption instead: **Notebook**, **Saving**, **Appearance**, **Page**,
+  **Pen & Stylus**, **Canvas**, **Behaviour**, **Tools**, **Help**. Nothing was
+  taken away except *Quick Zoom*, whose three buttons were the `Ctrl` `+` /
+  `−` / `0` shortcuts wearing a second face. The rule from here on: a new
+  setting joins a section, it does not bring its own header.
+
+- **Autosave moved in with version history.** They answer the same question —
+  when does the work reach the disk — and both are ranges rather than modes, so
+  the row of interval chips became another slider in the panel behind
+  **Saving → Autosave & History…**, next to snapshot interval and retention.
+  They used to sit under separate headers a scroll apart, which invited setting
+  one and forgetting the other.
+
+- **Page layout is a dropdown.** Eight chips wrapped over three rows of a grid,
+  and the wrap split the scrolling family (*Infinite*, *Semi-Infinite*, *A4
+  Infinite*, *A5 Infinite*) across them. One line saying **Paper: A4 ▾** reads
+  faster, and matches the background picker it sits next to in the toolbar.
+
+### Fixed
+- **A text box no longer flickers or crawls while you resize it.** Setting the
+  width wrote the box back to its model, and part of that write is the rule that
+  keeps items on the page — so every frame of a resize near an edge shoved the
+  box a little further from under the pointer (74px over seven frames, measured)
+  while re-rendering its cached pixmap from scratch, glyph by glyph. Resizing
+  and rotating now ride the drag the way ink already did: no cache, no model
+  write, and one page-fitting pass on release. The width also tracks the pointer
+  one pixel for one, and the edge you are not dragging holds still.
+
+- **A text box offers the two handles that do something.** It had all eight, and
+  six of them could not resize it — a box is as tall as its text needs, so
+  dragging the top edge slid the whole box upwards and dragging a corner moved
+  it diagonally while changing the width. Only the left and right handles remain,
+  and they sit clear of the text instead of on top of the first and last
+  character. Strokes and images are unchanged.
+
+- **Tab indents instead of typing a tab.** Inside a bullet, Tab dropped a literal
+  tab character into the line: the text slid right, so it looked like the item
+  had been nested, but the bullet itself never moved and the list had no idea
+  anything had happened — an indent that survived nothing, not even reopening
+  the page. Tab now nests the item and Shift+Tab lifts it back out, rejoining
+  the list it came from rather than starting a new one beside it. Each level
+  takes its own marker (● ○ ■, and 1. a. i. for numbered lists) so the depth is
+  readable without counting pixels. On a line that is not a list, Tab moves the
+  block's indent; in a table, it walks to the next cell and past the last one
+  adds a row. The indent/outdent operations existed in the code all along and
+  had simply never been wired to a key.
+
+- **Backspace at the front of a list item steps out one level.** It used to drop
+  the item out of the list from however deep it was nested, and Qt folds the
+  list's indent into the line on the way out — leaving a plain paragraph
+  stranded at an indent with no bullet to explain it and nothing in the UI to
+  clear it. It now outdents a level at a time, and the line that finally leaves
+  the list leaves it flush.
+
+- **`- ` and `# ` work in front of text that is already there.** Both triggers
+  compared the whole line against the prefix, so they only ever fired on an
+  empty one. Putting the caret at the start of a written line and typing `- `
+  left the characters sitting there literally. They now read what has been typed
+  up to the caret, and a heading restyles the words already on the line rather
+  than just the ones typed after it. `- ` in the middle of a line is still
+  ignored.
+
+- **A bullet on an indented line does not indent twice.** Indenting a line and
+  then bulleting it added the list's own indent on top of the block's, putting
+  the item a level further out than the text it replaced. The block hands its
+  indent to the list instead.
+
+- **Two quick Tabs only makes a table on a blank line.** The Tab-Tab shortcut for
+  a 2-column table fired anywhere outside a table, so Tab-Tab meaning "nest two
+  levels" produced a table in the middle of a list. It is now limited to blank
+  lines that are not list items, and the indent the first Tab applied is rolled
+  back rather than left under the table.
+
+- **Two fingers keep panning even once they have pinched.** Panning and
+  zooming were treated as modes: the first frame in which the gap between the
+  fingers changed by 8 px — which a hand simply resting two fingers on the glass
+  produces by accident — latched the gesture into zoom-only until every finger
+  came off. The canvas would stop following the hand mid-drag and start zooming
+  in and out instead. They now run together, which is what the fingers were
+  asking for: the view goes where they go, and the pinch, when there is one,
+  rides on top of it.
+
+- **A pan no longer zooms a little on the way.** With pan and pinch running
+  together, the zoom was still being read one frame at a time — and two
+  fingertips never hold a fixed separation, because the digitiser wanders and a
+  travelling hand splays. That noise went straight into the scale as a random
+  walk: a plain two-finger drag measured 0.96x by the end of it, in a direction
+  that changed from gesture to gesture. Separation is now smoothed and held
+  against a reference that creeps along with slow drift, so only a deliberate
+  break away from it counts as a pinch, and changes below the noise floor are
+  banked rather than applied. The same change fixes the opposite complaint:
+  because a pinch is measured against that reference instead of the previous
+  frame, a *slow* spread now zooms — before, fingers could travel from 100 px
+  apart to 180 px without the canvas changing size at all, since no single frame
+  moved the required 8 px. Crossing into a pinch costs no scale of its own, so
+  it opens where the fingers are rather than jumping.
+
+- **A slow two-finger drag moves the canvas.** Travel under the 2.5 px deadzone
+  was discarded outright, so a deliberate, careful pan moved the fingers and not
+  the page. It now accumulates until it is worth spending.
+
+- **The eraser navigates by touch like the pen does.** A finger panned and two
+  pinched under the pen and the highlighter, and did neither under the eraser —
+  which had nothing to do with the eraser and everything to do with it not being
+  a *subclass* of the pen. Touch events fell straight through to Qt's pinch
+  recogniser, which can zoom and cannot pan, so switching to the eraser quietly
+  cost you panning until you switched back.
+
+- **Palm rejection no longer leaves two things steering the canvas.** The
+  stylus coming near mid-gesture drops the touch state, and the flag that keeps
+  Qt's own pinch recogniser off those fingers was only ever set when they first
+  landed — so it stayed off for the rest of the gesture and the recogniser
+  zoomed alongside the pan.
+
+- **Escape puts a selection down.** It cleared the selection on the items and
+  left the outline and handles on screen, which is the half the user can see.
+
+- **The hold-to-snap countdown is visible in a dark theme.** The ring at the pen
+  tip was drawn in the *stored* pen colour, and default ink is stored black and
+  comes out white under a dark theme — so the countdown was being drawn in black
+  on a dark canvas. It now resolves the same way the ink and the pen cursor do.
+
+- **Hiding the page title no longer shifts the print down a title's worth.**
+  Content on a page that grows downward is inserted below the title band, so on
+  a page cut into sheets that band's height is empty space at the top of the
+  first one — and empty space at the top pushes the bottom of every sheet onto
+  the next sheet's paper. Four pages of notes came out as five, each cut across
+  the fold, and turning the title off did nothing about it because the space was
+  in the layout rather than in the title. Dropping the title now drops the space
+  it occupied: the sheets start at the first thing actually on the page.
+
+- **An inserted PDF prints as the PDF.** Its pages arrive as a column of linked
+  cards, and cards are already pages of paper — but the fold was still being
+  taken at the note format's own height, which is not theirs, so a four-page PDF
+  came back as three or five sheets of halves. A page holding one inserted PDF
+  is now cut *between* its cards, down the middle of each gap, so every card
+  gets a sheet to itself. The cuts still tile the whole page, so a note written
+  beside or between the cards goes with the card it is nearest rather than being
+  dropped.
+
+- **Ink a few pixels past the last fold no longer earns a near-blank sheet.**
+  The 2% of slack that already kept a single-sheet page from becoming two now
+  applies at every fold, not just the first.
+
+### Performance
+A measured pass over the paths that run while you are drawing, saving or
+searching. Everything here was verified to produce identical output — the
+background and laser-trail rewrites were compared against the old code
+pixel-by-pixel, the ink smoothing element-by-element, and the save gating with a
+real write-and-reload round trip — so none of it should be visible except as
+time not spent.
+
+- **An idle app stops rewriting the page it is showing.** Autosave serialised
+  and wrote the open page on every tick whether or not anything had changed:
+  31 ms on a 200-stroke page, 452 ms on a 3000-stroke one, on the UI thread,
+  including while the pen was down. It now writes only when the page is dirty
+  **or** its state token has moved — a fingerprint of the fields that are
+  assigned straight onto the model with no signal behind them (title, layout,
+  background, ruler, sheets, tags, links, presentation frames). An idle tick
+  costs 1.5 µs and touches no file. The workspace checkpoint is gated the same
+  way, against a token that mirrors what it writes field for field.
+
+- **Saving no longer walks every section folder.** Mapping a section to its
+  directory opened and parsed every `section.json` on disk, once per page save
+  *and* once per section in the checkpoint — one tick was roughly S² file reads.
+  A uid→folder hint is kept and re-checked against the file before it is
+  trusted, so a folder renamed or deleted behind it falls back to the scan:
+  32.4 ms → 1.5 ms per tick at 50 sections.
+
+- **Media is not re-hashed on every save.** A page's assets were SHA-256'd from
+  memory each time the page was written; a 40 MB PDF cost 43 ms a save for a
+  digest that was already known. 0.011 ms now.
+
+- **Deleting a large selection is instant.** Finding each selected item's model
+  entry was a linear scan of the page's list, per item — deleting 300 items on a
+  5000-stroke page was 1.5 M identity comparisons. One index built up front:
+  21 ms → 0.8 ms.
+
+- **Search stops re-parsing every text box.** Whole-notebook search re-derived
+  the plain text of every box of every page on every settled keystroke; each box
+  is four regex passes and an unescape. Memoised against the html it came from,
+  so an edit anywhere still invalidates it: 15.5 ms → 0.7 ms per keystroke on a
+  200-page notebook.
+
+- **Drawing.** The stroke smoother runs off prefix sums rather than re-adding
+  each overlapping window (2.5–2.75×, centreline bit-identical); a dashed or
+  dotted stroke caches the outline used for hit-testing instead of re-building
+  the stroker on every query (129×–2105×); the page's sheet geometry, which the
+  ink path asks for twice per pen sample, is memoised on the three things it
+  depends on (4.3× at one sheet, 25× at thirty).
+
+- **Painting.** Offscreen sheets are skipped entirely when the background is
+  drawn, the A4/A5-infinite backgrounds fill only their two gutters, theme
+  colours are parsed once instead of per paint, a loading PDF's placeholder is
+  built once instead of every frame (0.24 ms a paint), and the laser trail
+  builds its segments and fades once per pass rather than per segment (1.32×,
+  pixel-identical).
+
+- **Launch and input.** Preferences share one lazily-built settings store rather
+  than constructing one per read (67 reads on the launch path: 1.18 ms →
+  0.05 ms), presentation frames resolve their annotations through one index
+  instead of a scene scan each, and the cursor-debug log lines no longer build
+  their f-strings when debugging is off (~1.6 µs per tablet event, at ~200 Hz).
+
 ## [0.9.0] — 2026-07-30
 
 ### Added

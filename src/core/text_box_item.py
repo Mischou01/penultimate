@@ -168,6 +168,13 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_btn_pressed = False
         self.text_box = text_box
         self._sync_in_progress = False
+        # True while a selection resize/rotate drag is previewing on this item
+        # (see begin_transform_preview).
+        self._transform_preview = False
+        self._auto_fitting = False
+        # Auto-width fast path: see _auto_fit_width_inner.
+        self._auto_at_cap = False
+        self._auto_last_chars = 0
         # Coalesce per-keystroke model sync: toHtml()/equation-rescan/layout-size
         # are costly, so debounce them and flush immediately at structural points
         # (blur, paste, table ops) via direct sync_to_model() calls. Created early
@@ -223,6 +230,8 @@ class TextBoxItem(QGraphicsTextItem):
         text_option.setTabStopDistance(_TAB_STOP_PX)
         doc.setDefaultTextOption(text_option)
         doc.contentsChanged.connect(self._schedule_sync)
+        doc.contentsChanged.connect(self._auto_fit_width)
+        self._auto_fit_width()
 
         # Initialize spell checker (disabled by default)
         self._spell_highlighter = MultiLanguageSpellChecker(doc, language="en")
@@ -402,11 +411,21 @@ class TextBoxItem(QGraphicsTextItem):
             return bool(method(columns=3)) if callable(method) else False
         return False
 
+    def _block_text_before_cursor(self, cursor: QTextCursor) -> str:
+        """The current block's text up to the caret.
+
+        The markdown triggers are defined on what has been typed so far, so
+        feeding them the whole block stops `- ` from bulleting a line that
+        already has words on it.
+        """
+        block = cursor.block()
+        return block.text()[: cursor.position() - block.position()]
+
     def _handle_auto_list_trigger_space(self) -> bool:
         cursor = self.textCursor()
         if cursor.hasSelection():
             return False
-        block_text = cursor.block().text()
+        block_text = self._block_text_before_cursor(cursor)
         trigger = self.detect_auto_list_trigger(block_text, " ")
         if trigger is None:
             return False
@@ -425,6 +444,79 @@ class TextBoxItem(QGraphicsTextItem):
         if changed:
             self.sync_to_model()
         return changed
+
+    @staticmethod
+    def _is_indent_event(event: QKeyEvent) -> bool:
+        """True for a bare Tab / Shift+Tab, whichever key code the platform sends."""
+        if event.key() not in {Qt.Key.Key_Tab, Qt.Key.Key_Backtab}:
+            return False
+        blocked = (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        return not (event.modifiers() & blocked)
+
+    def _handle_tab_indent(self, *, forward: bool) -> bool:
+        """Tab nests the current list item / indents the block; Shift+Tab reverses.
+
+        Falling through to Qt inserts a literal tab, which in a bullet reads as
+        an extra indent level while the item itself stays put — so every context
+        Tab can land in, tables included, is answered here.
+        """
+        cursor = self.textCursor()
+        scene_obj: Any = self.scene()
+        if scene_obj is None:
+            return False
+        if cursor.currentTable() is not None:
+            move_cell = getattr(scene_obj, "move_text_table_cell", None)
+            return bool(move_cell(forward)) if callable(move_cell) else False
+
+        now = time.monotonic()
+        quick_repeat = (now - self._last_tab_keypress_monotonic) <= 0.45
+        self._last_tab_keypress_monotonic = now if forward else 0.0
+        if forward and quick_repeat and self._tab_table_gesture(scene_obj, cursor):
+            self._last_tab_keypress_monotonic = 0.0
+            return True
+
+        action = "indent_text_blocks" if forward else "outdent_text_blocks"
+        method = getattr(scene_obj, action, None)
+        if not callable(method):
+            return False
+        return bool(method())
+
+    def _tab_table_gesture(self, scene_obj: Any, cursor: QTextCursor) -> bool:
+        """Tab-Tab on a blank plain line drops in a 2-column table.
+
+        Confined to blank non-list lines so it can't hijack Tab-Tab meaning
+        "nest two levels"; the indent the first Tab applied is rolled back.
+        """
+        block = cursor.block()
+        if block.text() or block.textList() is not None:
+            return False
+        insert_table = getattr(scene_obj, "insert_text_table", None)
+        if not callable(insert_table):
+            return False
+        outdent = getattr(scene_obj, "outdent_text_blocks", None)
+        if callable(outdent):
+            outdent()
+        return bool(insert_table(columns=2))
+
+    def _handle_list_backspace(self) -> bool:
+        """Backspace at the head of a list item outdents it one level.
+
+        Qt's own handling drops the block out of the list however deep it was
+        nested, and folds the list indent into the block format — leaving a
+        plain line stranded at an indent nothing in the UI can clear.
+        """
+        cursor = self.textCursor()
+        if cursor.hasSelection() or not cursor.atBlockStart():
+            return False
+        if cursor.block().textList() is None:
+            return False
+        scene_obj: Any = self.scene()
+        outdent = getattr(scene_obj, "outdent_text_blocks", None) if scene_obj else None
+        return bool(outdent()) if callable(outdent) else False
 
     # ── Markdown autoformat ──────────────────────────────────────────
     def _base_point_size(self, cursor: QTextCursor) -> float:
@@ -504,27 +596,53 @@ class TextBoxItem(QGraphicsTextItem):
         cursor = self.textCursor()
         if cursor.hasSelection():
             return False
-        kind = detect_block_trigger(cursor.block().text())
+        prefix = self._block_text_before_cursor(cursor)
+        kind = detect_block_trigger(prefix)
         if kind is None:
             return False
         if kind == "quote":
-            self._apply_quote_block()
+            self._apply_quote_block(len(prefix))
         else:
-            self._apply_heading_block({"h1": 1, "h2": 2, "h3": 3}[kind])
+            self._apply_heading_block({"h1": 1, "h2": 2, "h3": 3}[kind], len(prefix))
         return True
 
-    def _strip_block_prefix(self, cursor: QTextCursor) -> None:
+    def _strip_block_prefix(
+        self, cursor: QTextCursor, length: int | None = None
+    ) -> None:
+        """Drop the first *length* characters of the block (all of it by default)."""
         cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        cursor.movePosition(
-            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-        )
+        if length is None:
+            cursor.movePosition(
+                QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+            )
+        else:
+            cursor.movePosition(
+                QTextCursor.MoveOperation.NextCharacter,
+                QTextCursor.MoveMode.KeepAnchor,
+                length,
+            )
         cursor.removeSelectedText()
 
-    def _apply_heading_block(self, level: int) -> None:
+    @staticmethod
+    def _restyle_block_body(cursor: QTextCursor, fmt: QTextCharFormat) -> None:
+        """Apply *fmt* to text already on the line, not just to what comes next.
+
+        A prefix typed in front of existing words has to restyle them too, or the
+        line ends up a heading whose body is still body-sized.
+        """
+        body = QTextCursor(cursor)
+        body.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        body.movePosition(
+            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+        )
+        if body.hasSelection():
+            body.mergeCharFormat(fmt)
+
+    def _apply_heading_block(self, level: int, prefix_len: int | None = None) -> None:
         cursor = self.textCursor()
         base = self._base_point_size(cursor)
         cursor.beginEditBlock()
-        self._strip_block_prefix(cursor)
+        self._strip_block_prefix(cursor, prefix_len)
         bfmt = QTextBlockFormat(cursor.blockFormat())
         bfmt.setHeadingLevel(level)
         cursor.setBlockFormat(bfmt)
@@ -532,15 +650,16 @@ class TextBoxItem(QGraphicsTextItem):
         cfmt.setFontWeight(700)
         cfmt.setFontPointSize(base * HEADING_SCALE[level])
         cursor.mergeBlockCharFormat(cfmt)
+        self._restyle_block_body(cursor, cfmt)
         cursor.mergeCharFormat(cfmt)
         cursor.endEditBlock()
         self.setTextCursor(cursor)
         self.sync_to_model()
 
-    def _apply_quote_block(self) -> None:
+    def _apply_quote_block(self, prefix_len: int | None = None) -> None:
         cursor = self.textCursor()
         cursor.beginEditBlock()
-        self._strip_block_prefix(cursor)
+        self._strip_block_prefix(cursor, prefix_len)
         bfmt = QTextBlockFormat(cursor.blockFormat())
         bfmt.setLeftMargin(18.0)
         bfmt.setProperty(self._QUOTE_PROPERTY, True)
@@ -548,6 +667,7 @@ class TextBoxItem(QGraphicsTextItem):
         cfmt = QTextCharFormat()
         cfmt.setFontItalic(True)
         cursor.mergeBlockCharFormat(cfmt)
+        self._restyle_block_body(cursor, cfmt)
         cursor.mergeCharFormat(cfmt)
         cursor.endEditBlock()
         self.setTextCursor(cursor)
@@ -1664,29 +1784,19 @@ class TextBoxItem(QGraphicsTextItem):
             if self._handle_block_markdown_space():
                 event.accept()
                 return
-        if (
-            event.key() == Qt.Key.Key_Tab
-            and event.modifiers() == Qt.KeyboardModifier.NoModifier
-        ):
-            cursor = self.textCursor()
-            in_table = cursor.currentTable() is not None
-            now = time.monotonic()
-            quick_repeat = (now - self._last_tab_keypress_monotonic) <= 0.45
-            self._last_tab_keypress_monotonic = now
-            if quick_repeat and not in_table:
-                handled = False
-                scene_obj: Any = self.scene()
-                if scene_obj is not None:
-                    cursor.deletePreviousChar()
-                    self.setTextCursor(cursor)
-                    insert_table = getattr(scene_obj, "insert_text_table", None)
-                    if callable(insert_table):
-                        handled = bool(insert_table(columns=2))
-                if handled:
-                    event.accept()
-                    return
+        if self._is_indent_event(event):
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            forward = event.key() == Qt.Key.Key_Tab and not shift
+            if not self._handle_tab_indent(forward=forward):
+                super().keyPressEvent(event)
             # Always accept Tab to prevent focus switching in CanvasView
-            super().keyPressEvent(event)
+            event.accept()
+            return
+        if (
+            event.key() == Qt.Key.Key_Backspace
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self._handle_list_backspace()
+        ):
             event.accept()
             return
         if self.is_backslash_input_event(event):
@@ -2061,7 +2171,115 @@ class TextBoxItem(QGraphicsTextItem):
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
         self.text_box.width = width
+        if self._transform_preview:
+            # A resize drag calls this every frame; syncing there costs a
+            # toHtml() and an equation rescan per frame, and the page clamp
+            # inside it would shove the box out from under the pointer. The
+            # release path (clamp_selection_items_to_page_bounds) syncs once.
+            return
         self.sync_to_model()
+
+    def begin_transform_preview(self) -> None:
+        """Enter a selection resize/rotate drag, as StrokeItem does.
+
+        DeviceCoordinateCache keys its pixmap on the device transform, so a drag
+        that changes the transform every frame re-renders the whole box every
+        frame — glyph rasterisation included — which is what makes a rotating or
+        resizing box flicker.
+        """
+        self._transform_preview = True
+        self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+
+    def end_transform_preview(self) -> None:
+        self._transform_preview = False
+        if not self.is_editing():
+            self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+
+    def content_rect(self) -> QRectF:
+        """The text's own rect, without the indicator padding boundingRect adds.
+
+        A resize has to be measured against this: the padding is a fixed number
+        of units that the text width doesn't scale with, so anchoring a drag to
+        the padded edge slides the opposite edge by the pad as the box grows.
+        """
+        return QGraphicsTextItem.boundingRect(self)
+
+    # ── Auto-width ───────────────────────────────────────────────────
+    #
+    # A fresh box widens to fit what is typed rather than wrapping at a fixed
+    # width, up to _AUTO_MAX_WIDTH (or the page edge, whichever comes first);
+    # past that it wraps and grows downwards as before. Dragging a side handle
+    # clears text_box.auto_width, so a width the user picked is never touched.
+    _AUTO_MIN_WIDTH = 60.0
+    _AUTO_MAX_WIDTH = 520.0
+    # Measuring an unwrapped layout is only cheap on a short document.
+    _AUTO_MAX_BLOCKS = 40
+
+    def _auto_width_cap(self) -> float:
+        """How wide this box may grow: the cap, or the page edge if nearer."""
+        cap = self._AUTO_MAX_WIDTH
+        # An offset box measures its own edge against the page along a rotated
+        # axis, which this simple subtraction can't express; leave it to the cap.
+        if abs(self.rotation()) > 0.01 or self.parentItem() is not None:
+            return cap
+        scene_obj: Any = self.scene()
+        bounds_fn = getattr(scene_obj, "page_bounds_rect", None) if scene_obj else None
+        if callable(bounds_fn):
+            bounds = bounds_fn()
+            if bounds is not None:
+                # Less the pad, or growing to the edge would leave the page
+                # clamp with a nudge to make.
+                cap = min(
+                    cap, bounds.right() - self.scenePos().x() - self._INDICATOR_PAD
+                )
+        return max(self._AUTO_MIN_WIDTH, cap)
+
+    def _auto_fit_width(self) -> None:
+        if not self.text_box.auto_width or self._transform_preview:
+            return
+        if self._auto_fitting:
+            return
+        self._auto_fitting = True
+        try:
+            self._auto_fit_width_inner()
+        finally:
+            self._auto_fitting = False
+
+    def _auto_fit_width_inner(self) -> None:
+        doc = cast(QTextDocument, self.document())
+        if doc.blockCount() > self._AUTO_MAX_BLOCKS or doc.rootFrame().childFrames():
+            # Long text, or a table that sizes itself: stop auto-fitting.
+            self.text_box.auto_width = False
+            return
+
+        cap = self._auto_width_cap()
+        current = doc.textWidth()
+
+        # The unwrapped measurement below costs a whole extra layout, which is
+        # worth skipping once the box is pinned at its cap and the text is only
+        # getting longer: the natural width can only be growing, so the answer
+        # is the cap either way. Anything that isn't pure growth — a deletion, a
+        # replacement, a format change, a cap that moved — re-measures.
+        chars = doc.characterCount()
+        grew = chars > self._auto_last_chars
+        self._auto_last_chars = chars
+        if self._auto_at_cap and grew and abs(current - cap) < 0.5:
+            return
+
+        # idealWidth() reports the widest laid-out line, which under a set
+        # textWidth is the wrapped width; drop the wrap to read the real one.
+        doc.setTextWidth(-1)
+        natural = doc.idealWidth()
+        target = max(self._AUTO_MIN_WIDTH, min(natural + 1.0, cap))
+        self._auto_at_cap = natural + 1.0 >= cap
+        if abs(target - current) < 0.5:
+            doc.setTextWidth(current)
+            return
+        # Deliberately not self.setTextWidth(): that syncs the model, and a
+        # toHtml() per keystroke is exactly what _sync_timer exists to avoid.
+        # The same contentsChanged that got us here already armed that timer.
+        QGraphicsTextItem.setTextWidth(self, target)
+        self.text_box.width = target
 
     # Padding reserved around the text so the active-state indicator (drawn in
     # paint) has room without ever painting outside boundingRect. Kept constant

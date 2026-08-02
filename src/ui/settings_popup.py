@@ -20,7 +20,16 @@ from PyQt6.QtCore import (
     QVariantAnimation,
     pyqtSignal,
 )
-from PyQt6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPixmap
+from PyQt6.QtGui import (
+    QAction,
+    QActionGroup,
+    QBrush,
+    QColor,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
@@ -37,7 +46,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.accent import DEFAULT, PRESETS, seed_for
-from ..core.glass_menu import RevealEffect, capture_backdrop
+from ..core.glass_menu import GlassMenu, RevealEffect, capture_backdrop, popup_below
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import mean_color, paint_glass, tinted
 from ..core.emoji_font import font_stack_css
@@ -138,16 +147,12 @@ class SettingsPopup(QFrame):
     save_as_notebook_requested = pyqtSignal()
     export_pdf_requested = pyqtSignal()
     print_requested = pyqtSignal()
-    autosave_interval_changed = pyqtSignal(int)
     export_copy_requested = pyqtSignal()
     history_settings_requested = pyqtSignal()
     antialiasing_toggled = pyqtSignal(bool)
     smooth_images_toggled = pyqtSignal(bool)
     render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
     page_layout_changed = pyqtSignal(PageLayout)
-    zoom_out_requested = pyqtSignal()
-    zoom_reset_requested = pyqtSignal()
-    zoom_in_requested = pyqtSignal()
     theme_mode_changed = pyqtSignal(str)
     accent_changed = pyqtSignal(str)  # preset id or "#rrggbb"
     sidebar_side_changed = pyqtSignal(str)
@@ -162,7 +167,6 @@ class SettingsPopup(QFrame):
     tour_requested = pyqtSignal(str)  # chapter uid
     math_suggestions_toggled = pyqtSignal(bool)
     daily_pages_toggled = pyqtSignal(bool)
-    daily_schedule_changed = pyqtSignal(int, int)  # start_hour, end_hour
 
     PAD = 11  # shadow slack around the glass card (see glass_menu.SHADOW_PAD)
     RADIUS = 16.0
@@ -193,12 +197,11 @@ class SettingsPopup(QFrame):
         self._backdrop_timer.timeout.connect(self._settle_backdrop)
         self._pills: list[SlidingPill] = []
 
-        self._autosave_buttons: dict[int, QPushButton] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
-        self._layout_buttons: dict[PageLayout, QPushButton] = {}
+        self._layout_actions: dict[PageLayout, QAction] = {}
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
@@ -258,25 +261,17 @@ class SettingsPopup(QFrame):
         header_row.addWidget(close_btn)
         content_layout.addLayout(header_row)
 
+        # One header per topic, not one per control: every setting that answers
+        # the same question shares a section and wears a caption instead.
         self._add_notebook_actions_section(content_layout)
-        self._add_daily_section(content_layout)
-        self._add_autosave_section(content_layout)
-        self._add_history_section(content_layout)
-        self._add_theme_section(content_layout)
-        self._add_accent_section(content_layout)
-        self._add_sidebar_side_section(content_layout)
-        self._add_render_section(content_layout)
-        self._add_view_section(content_layout)
-        self._add_layout_section(content_layout)
-        self._add_pen_stabilization_section(content_layout)
-        self._add_pressure_smoothing_section(content_layout)
-        self._add_palm_rejection_section(content_layout)
-        self._add_stroke_recognition_section(content_layout)
-        self._add_zoom_section(content_layout)
+        self._add_saving_section(content_layout)
+        self._add_appearance_section(content_layout)
+        self._add_page_section(content_layout)
+        self._add_pen_section(content_layout)
+        self._add_canvas_section(content_layout)
+        self._add_behaviour_section(content_layout)
         self._add_tools_section(content_layout)
-        self._add_equations_section(content_layout)
-        self._add_keyboard_section(content_layout)
-        self._add_tour_section(content_layout)
+        self._add_help_section(content_layout)
 
     def _add_section_title(self, layout: QVBoxLayout, text: str) -> None:
         label = QLabel(text)
@@ -284,7 +279,7 @@ class SettingsPopup(QFrame):
         layout.addWidget(label)
 
     def _add_notebook_actions_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Notebook Actions")
+        self._add_section_title(root, "Notebook")
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
@@ -330,56 +325,20 @@ class SettingsPopup(QFrame):
 
         root.addLayout(grid)
 
-    def _add_daily_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Daily Notes")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self._daily_btn = self._toggle_chip("Open on launch")
-        self._daily_btn.setToolTip(
-            "Always open today's daily page when the app starts."
-        )
-        self._daily_btn.toggled.connect(self.daily_pages_toggled.emit)
-        row.addWidget(self._daily_btn)
-        row.addStretch()
-        root.addLayout(row)
+    def _add_saving_section(self, root: QVBoxLayout) -> None:
+        """One door, not a row of intervals plus a row of numbers.
 
-    def _add_autosave_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Autosave")
+        Autosave and version history answer the same question — when does the
+        work reach the disk — and both are ranges rather than modes, so they
+        live together as sliders in :class:`HistorySettingsPanel`.
+        """
+        self._add_section_title(root, "Saving")
         row = QHBoxLayout()
         row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, interval in [
-            ("Off", 0),
-            ("15s", 15_000),
-            ("30s", 30_000),
-            ("60s", 60_000),
-            ("120s", 120_000),
-        ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, ms=interval: self.autosave_interval_changed.emit(ms)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._autosave_buttons[interval] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
-    def _add_history_section(self, root: QVBoxLayout) -> None:
-        """One door, not four rows of numbers — the settings live in their own
-        panel (see :class:`HistorySettingsPanel`), which has room for sliders."""
-        self._add_section_title(root, "Version History")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        button = self._chip("History & Backups…")
+        button = self._chip("Autosave & History…")
         button.setToolTip(
-            "How often versions are stored, how long they and deleted pages "
-            "are kept, and where they live"
+            "How often the notebook is saved and versioned, how long versions "
+            "and deleted pages are kept, and where they live"
         )
         button.clicked.connect(self.history_settings_requested.emit)
         row.addWidget(button)
@@ -390,15 +349,18 @@ class SettingsPopup(QFrame):
         self,
         root: QVBoxLayout,
         label: str,
-        options: list[tuple[str, int]],
-        registry: dict[int, QPushButton],
+        options: list[tuple[str, object]],
+        registry: dict,
         signal,
+        tooltip: str = "",
     ) -> None:
         """A captioned row of mutually exclusive chips wearing the sliding pill."""
         row = QHBoxLayout()
         row.setSpacing(6)
         caption = QLabel(label)
         caption.setProperty("hint", True)
+        if tooltip:
+            caption.setToolTip(tooltip)
         row.addWidget(caption)
 
         group = QButtonGroup(self)
@@ -406,6 +368,8 @@ class SettingsPopup(QFrame):
         for text, value in options:
             button = self._chip(text)
             button.setCheckable(True)
+            if tooltip:
+                button.setToolTip(tooltip)
             button.clicked.connect(lambda _checked, v=value: signal.emit(v))
             group.addButton(button)
             row.addWidget(button)
@@ -414,50 +378,39 @@ class SettingsPopup(QFrame):
         root.addLayout(row)
         self._attach_pill(group)
 
-    def _add_render_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Rendering")
+    def _add_appearance_section(self, root: QVBoxLayout) -> None:
+        """Theme, accent and sidebar side — three captioned rows, one header.
+
+        Each was its own section, which turned "how the app looks" into three
+        scroll-lengths of title.
+        """
+        self._add_section_title(root, "Appearance")
+        self._add_chip_row(
+            root,
+            "Theme",
+            [("Light", "light"), ("Dark", "dark"), ("Auto", "auto")],
+            self._theme_mode_buttons,
+            self.theme_mode_changed,
+        )
+        self._add_accent_row(root)
+        self._add_chip_row(
+            root,
+            "Sidebar",
+            [("Left", "left"), ("Right", "right")],
+            self._sidebar_side_buttons,
+            self.sidebar_side_changed,
+            "Which edge the notebook sidebar opens from",
+        )
+
+    def _add_accent_row(self, root: QVBoxLayout) -> None:
         row = QHBoxLayout()
         row.setSpacing(8)
+        caption = QLabel("Accent")
+        caption.setProperty("hint", True)
+        row.addWidget(caption)
 
-        self._antialias_btn = self._toggle_chip("Antialiasing")
-        self._antialias_btn.toggled.connect(self.antialiasing_toggled.emit)
-        row.addWidget(self._antialias_btn)
-
-        self._smooth_btn = self._toggle_chip("Smooth Images")
-        self._smooth_btn.toggled.connect(self.smooth_images_toggled.emit)
-        row.addWidget(self._smooth_btn)
-        row.addStretch()
-
-        root.addLayout(row)
-
-    def _add_theme_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Theme")
-        row = QHBoxLayout()
-        row.setSpacing(6)
         group = QButtonGroup(self)
         group.setExclusive(True)
-
-        for label, mode in [("Light", "light"), ("Dark", "dark"), ("Auto", "auto")]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, m=mode: self.theme_mode_changed.emit(m)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._theme_mode_buttons[mode] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
-    def _add_accent_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Accent Colour")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
         entries = list(PRESETS.items()) + [("custom", ("Custom…", ""))]
         for key, (label, seed) in entries:
             swatch = _AccentSwatch(seed, label, self)
@@ -481,38 +434,23 @@ class SettingsPopup(QFrame):
         else:
             self.set_accent(self._accent)  # cancelled — put the check back
 
-    def _add_sidebar_side_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Sidebar Side")
+    def _add_canvas_section(self, root: QVBoxLayout) -> None:
+        """"Rendering" and "Canvas Rendering" were two adjacent headers for one
+        topic; the mode is a choice, the two hints are switches."""
+        self._add_section_title(root, "Canvas")
+
+        # Both modes repaint the whole viewport every frame, so both are immune
+        # to the display-stack artifacts (see CanvasView) — this only picks how
+        # the frame is composed. Compatibility exists because the buffer is the
+        # part that could go wrong on an unusual display scale.
         row = QHBoxLayout()
         row.setSpacing(6)
+        caption = QLabel("Panning")
+        caption.setProperty("hint", True)
+        row.addWidget(caption)
+
         group = QButtonGroup(self)
         group.setExclusive(True)
-
-        for label, side in [("Left", "left"), ("Right", "right")]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda _checked, s=side: self.sidebar_side_changed.emit(s)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._sidebar_side_buttons[side] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
-    def _add_view_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Canvas Rendering")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        # Both repaint the whole viewport every frame, so both are immune to the
-        # display-stack artifacts (see CanvasView) — this only picks how the
-        # frame is composed. Compatibility exists because the buffer is the part
-        # that could go wrong on an unusual display scale.
         self._render_mode_buttons = {}
         for mode, label, tip in (
             (
@@ -536,20 +474,46 @@ class SettingsPopup(QFrame):
             group.addButton(button)
             row.addWidget(button)
             self._render_mode_buttons[mode] = button
-
         row.addStretch()
         root.addLayout(row)
         self._attach_pill(group)
 
-    def _add_layout_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Page Layout")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
+        toggles = QHBoxLayout()
+        toggles.setSpacing(8)
+        self._antialias_btn = self._toggle_chip("Antialiasing")
+        self._antialias_btn.setToolTip("Smooth the edges of ink and shapes")
+        self._antialias_btn.toggled.connect(self.antialiasing_toggled.emit)
+        toggles.addWidget(self._antialias_btn)
 
-        layouts = [
+        self._smooth_btn = self._toggle_chip("Smooth images")
+        self._smooth_btn.setToolTip("Interpolate images and PDFs when scaled")
+        self._smooth_btn.toggled.connect(self.smooth_images_toggled.emit)
+        toggles.addWidget(self._smooth_btn)
+        toggles.addStretch()
+        root.addLayout(toggles)
+
+    def _add_page_section(self, root: QVBoxLayout) -> None:
+        """The paper of the page you are on — a per-page property, so it says so.
+
+        Eight chips wrapped over three grid rows, and the wrap split the
+        scrolling family across them; one dropdown says the same thing in a
+        line, and matches the toolbar's background picker next to it.
+        """
+        self._add_section_title(root, "Page")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        caption = QLabel("Paper")
+        caption.setProperty("hint", True)
+        row.addWidget(caption)
+
+        self._layout_btn = self._chip("Infinite  ▾")
+        self._layout_btn.setToolTip(
+            "Paper size and scrolling for the page you're on"
+        )
+        menu = GlassMenu(self._layout_btn)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for label, layout in [
             ("Infinite", PageLayout.INFINITE),
             ("Semi-Infinite", PageLayout.SEMI_INFINITE),
             ("A4 Infinite", PageLayout.A4_INFINITE),
@@ -558,99 +522,60 @@ class SettingsPopup(QFrame):
             ("A5", PageLayout.A5),
             ("Letter", PageLayout.LETTER),
             ("Legal", PageLayout.LEGAL),
-        ]
-        for idx, (label, layout) in enumerate(layouts):
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, l=layout: self.page_layout_changed.emit(l)
-            )
-            group.addButton(button)
-            grid.addWidget(button, idx // 3, idx % 3)
-            self._layout_buttons[layout] = button
-        root.addLayout(grid)
-        self._attach_pill(group)
-
-    def _add_stroke_recognition_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Stroke Recognition")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, mode in [("Off", "off"), ("Shift", "shift"), ("Auto", "auto")]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, m=mode: self.stroke_recognition_mode_changed.emit(m)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._stroke_recognition_mode_buttons[mode] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
-    def _add_pen_stabilization_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Pen Stabilization")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
-
-        for label, strength in [
-            ("Off", 0.0),
-            ("Low", 0.2),
-            ("Medium", 0.35),
-            ("High", 0.5),
         ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=strength: self.pen_stabilization_changed.emit(s)
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, l=layout: self.page_layout_changed.emit(l)
             )
-            group.addButton(button)
-            row.addWidget(button)
-            self._pen_stabilization_buttons[strength] = button
-
+            group.addAction(action)
+            menu.addAction(action)
+            self._layout_actions[layout] = action
+        self._layout_menu = menu
+        self._layout_btn.clicked.connect(
+            lambda: popup_below(self._layout_menu, self._layout_btn)
+        )
+        row.addWidget(self._layout_btn)
         row.addStretch()
         root.addLayout(row)
-        self._attach_pill(group)
 
-    def _add_pressure_smoothing_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Pressure Smoothing")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        group = QButtonGroup(self)
-        group.setExclusive(True)
+    def _add_pen_section(self, root: QVBoxLayout) -> None:
+        """Everything the stylus does, under one header instead of four."""
+        self._add_section_title(root, "Pen & Stylus")
+        strengths = [("Off", 0.0), ("Low", 0.2), ("Medium", 0.35), ("High", 0.5)]
+        self._add_chip_row(
+            root,
+            "Stabilization",
+            strengths,
+            self._pen_stabilization_buttons,
+            self.pen_stabilization_changed,
+            "Damp shake in the line as you draw",
+        )
+        self._add_chip_row(
+            root,
+            "Pressure",
+            strengths,
+            self._pressure_smoothing_buttons,
+            self.pressure_smoothing_changed,
+            "Even out how fast the stroke changes width",
+        )
+        self._add_chip_row(
+            root,
+            "Shape snapping",
+            [("Off", "off"), ("Shift", "shift"), ("Auto", "auto")],
+            self._stroke_recognition_mode_buttons,
+            self.stroke_recognition_mode_changed,
+            "Turn a held stroke into a clean line, box, circle or arrow",
+        )
 
-        for label, strength in [
-            ("Off", 0.0),
-            ("Low", 0.2),
-            ("Medium", 0.35),
-            ("High", 0.5),
-        ]:
-            button = self._chip(label)
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, s=strength: self.pressure_smoothing_changed.emit(s)
-            )
-            group.addButton(button)
-            row.addWidget(button)
-            self._pressure_smoothing_buttons[strength] = button
-
-        row.addStretch()
-        root.addLayout(row)
-        self._attach_pill(group)
-
-    def _add_palm_rejection_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Palm Rejection")
         row = QHBoxLayout()
         row.setSpacing(8)
-
         self._ignore_touch_while_pen_active_btn = self._toggle_chip(
             "Ignore touch while pen active"
+        )
+        self._ignore_touch_while_pen_active_btn.setToolTip(
+            "Palm rejection: while the stylus is near the screen, touch does "
+            "nothing"
         )
         self._ignore_touch_while_pen_active_btn.toggled.connect(
             self.ignore_touch_while_pen_active_toggled.emit
@@ -659,28 +584,31 @@ class SettingsPopup(QFrame):
         row.addStretch()
         root.addLayout(row)
 
-    def _add_zoom_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Quick Zoom")
+    def _add_behaviour_section(self, root: QVBoxLayout) -> None:
+        """Two lone switches that each used to cost a header of their own."""
+        self._add_section_title(root, "Behaviour")
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(8)
 
-        zoom_out = self._chip("−")
-        zoom_out.clicked.connect(self.zoom_out_requested.emit)
-        row.addWidget(zoom_out)
+        self._daily_btn = self._toggle_chip("Daily page on launch")
+        self._daily_btn.setToolTip(
+            "Always open today's daily page when the app starts."
+        )
+        self._daily_btn.toggled.connect(self.daily_pages_toggled.emit)
+        row.addWidget(self._daily_btn)
 
-        zoom_reset = self._chip("100%")
-        zoom_reset.clicked.connect(self.zoom_reset_requested.emit)
-        row.addWidget(zoom_reset)
-
-        zoom_in = self._chip("+")
-        zoom_in.clicked.connect(self.zoom_in_requested.emit)
-        row.addWidget(zoom_in)
-
+        self._math_suggest_btn = self._toggle_chip("Equation suggestions")
+        self._math_suggest_btn.setToolTip(
+            "Show a see-through list of matching commands while typing \\… in an "
+            "equation (e.g. \\inf → \\infty). Tab/Enter accepts."
+        )
+        self._math_suggest_btn.toggled.connect(self.math_suggestions_toggled.emit)
+        row.addWidget(self._math_suggest_btn)
         row.addStretch()
         root.addLayout(row)
 
     def _add_tools_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Extended Tools")
+        self._add_section_title(root, "Tools")
         row = QHBoxLayout()
         row.setSpacing(6)
 
@@ -705,10 +633,23 @@ class SettingsPopup(QFrame):
         row.addStretch()
         root.addLayout(row)
 
-    def _add_tour_section(self, root: QVBoxLayout) -> None:
+    def _add_help_section(self, root: QVBoxLayout) -> None:
+        """The two "show me how" doors: the key map and the tour chapters."""
         from .tour_content import ALL_CHAPTERS
 
-        self._add_section_title(root, "Guided Tour")
+        self._add_section_title(root, "Help")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        shortcuts_btn = self._chip("Customize Shortcuts…")
+        shortcuts_btn.setToolTip("Rebind keyboard shortcuts")
+        shortcuts_btn.clicked.connect(self.shortcuts_requested.emit)
+        row.addWidget(shortcuts_btn)
+        row.addStretch()
+        root.addLayout(row)
+
+        caption = QLabel("Guided tour")
+        caption.setProperty("hint", True)
+        root.addWidget(caption)
         # Wrapped, not one row: five chips side by side set the popup's
         # sizeHint and dragged every other section out with them.
         grid = QGridLayout()
@@ -722,33 +663,6 @@ class SettingsPopup(QFrame):
             )
             grid.addWidget(chip, index // 3, index % 3)
         root.addLayout(grid)
-
-    def _add_equations_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Equations")
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self._math_suggest_btn = self._toggle_chip("Suggestion popup")
-        self._math_suggest_btn.setToolTip(
-            "Show a see-through list of matching commands while typing \\… in an "
-            "equation (e.g. \\inf → \\infty). Tab/Enter accepts."
-        )
-        self._math_suggest_btn.toggled.connect(self.math_suggestions_toggled.emit)
-        row.addWidget(self._math_suggest_btn)
-        row.addStretch()
-        root.addLayout(row)
-
-    def _add_keyboard_section(self, root: QVBoxLayout) -> None:
-        self._add_section_title(root, "Keyboard")
-        row = QHBoxLayout()
-        row.setSpacing(6)
-
-        shortcuts_btn = self._chip("Customize Shortcuts…")
-        shortcuts_btn.setToolTip("Rebind keyboard shortcuts")
-        shortcuts_btn.clicked.connect(self.shortcuts_requested.emit)
-        row.addWidget(shortcuts_btn)
-
-        row.addStretch()
-        root.addLayout(row)
 
     def _chip(self, text: str) -> QPushButton:
         # No chip carries a keyboard mnemonic, so an "&" in a label is always a
@@ -870,13 +784,6 @@ class SettingsPopup(QFrame):
             scrollbar.setValue(0)
         self.show()  # showEvent grabs the backdrop and runs the reveal
 
-    def set_autosave_interval(self, interval_ms: int) -> None:
-        button = self._autosave_buttons.get(interval_ms)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-
     def set_theme_mode(self, mode: str) -> None:
         button = self._theme_mode_buttons.get(mode)
         if button is not None:
@@ -922,11 +829,15 @@ class SettingsPopup(QFrame):
         del blocker
 
     def set_page_layout(self, layout: PageLayout) -> None:
-        button = self._layout_buttons.get(layout)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
+        action = self._layout_actions.get(layout)
+        if action is None:
+            return
+        # No QSignalBlocker here, unlike every chip setter below: the exclusive
+        # QActionGroup unchecks the siblings by *watching* the action, so muting
+        # it leaves the old tick in place and the menu grows a second one.
+        # setChecked emits toggled, not triggered — nothing round-trips.
+        action.setChecked(True)
+        self._layout_btn.setText(f"{action.text()}  ▾")
 
     def set_stroke_recognition_mode(self, mode: str) -> None:
         button = self._stroke_recognition_mode_buttons.get(mode)
@@ -967,18 +878,6 @@ class SettingsPopup(QFrame):
         if hasattr(self, "_daily_btn"):
             blocker = QSignalBlocker(self._daily_btn)
             self._daily_btn.setChecked(enabled)
-            del blocker
-
-    def set_daily_schedule(self, start: int, end: int) -> None:
-        if hasattr(self, "_daily_start_buttons") and start in self._daily_start_buttons:
-            btn = self._daily_start_buttons[start]
-            blocker = QSignalBlocker(btn)
-            btn.setChecked(True)
-            del blocker
-        if hasattr(self, "_daily_end_buttons") and end in self._daily_end_buttons:
-            btn = self._daily_end_buttons[end]
-            blocker = QSignalBlocker(btn)
-            btn.setChecked(True)
             del blocker
 
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:

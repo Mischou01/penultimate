@@ -1,11 +1,9 @@
 # Penultimate
 
 A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
-built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking, a
-native interactive equation editor, and fully local `.note` files — no account,
-no cloud, no telemetry.
+built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and is fully local.
 
-> Status: actively developed (v0.8.2). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.10.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -51,7 +49,7 @@ no cloud, no telemetry.
 
 Penultimate targets **Python 3.12+**.
 
-### Recommended: installer script (Ubuntu, Mint, Arch, Fedora)
+### Recommended: installer script
 
 `install.sh` detects your distro, hardware, session (X11/Wayland), and
 stylus/tablet locally, then installs the system Qt runtime libraries and the app
@@ -150,9 +148,10 @@ notebook conversion.
 | Present | `F5` from the start, `Shift+F5` from the selected frame |
 | While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
 | Zoom / pan | `Ctrl` + wheel or pinch; middle-mouse drag or hold `Space` |
-| Settings | Top-right hamburger (theme, autosave, equation popup, plotter, shortcuts) |
+| Settings | Top-right hamburger — Notebook, Saving, Appearance, Page, Pen & Stylus, Canvas, Behaviour, Tools, Help |
 
-Keyboard shortcuts are rebindable from **Settings → Shortcuts**.
+Keyboard shortcuts are rebindable from **Settings → Help → Customize
+Shortcuts…**.
 
 ---
 
@@ -176,7 +175,10 @@ embedded media under `assets/`. The model is a straightforward dataclass tree:
 Older notebooks are migrated automatically on load; missing optional fields are
 defaulted safely. Autosave writes the current page straight into the workspace
 folder, atomically (temp file + replace), so an interrupted save cannot leave a
-half-written page behind.
+half-written page behind — and only when something actually moved, so leaving
+the app open costs no disk writes at all. How often it runs is a slider in
+**Settings → Saving → Autosave & History…**; *Off* saves only when you ask
+(Ctrl+S).
 
 Deleted pages and sections are not unlinked — they move to `.trash/` inside the
 workspace, listed under **Recently Deleted** at the bottom of the sidebar, and
@@ -190,15 +192,41 @@ page costs nothing and a day's editing costs a few hundred KB. Right-click a
 page → **Page History…** to see its stored versions with thumbnails and restore
 one; the current state is snapshotted first, so a restore is itself undoable.
 Interval, retention (7 days by default), disk budget and whether history lives
-outside the notebook folder are all in **Settings → Version History**, next to
-**Export Copy**, which zips the whole workspace.
+outside the notebook folder are all in **Settings → Saving → Autosave &
+History…**, alongside the autosave interval. **Settings → Notebook → Export
+Copy** zips the whole workspace.
 
 ### Printing and export
 
-**Ctrl+Alt+P** opens a print preview (Ctrl+P was already the graph plotter;
-every shortcut is rebindable in **Settings → Shortcuts**) — paper rarely matches a note page's
-proportions, so each page is scaled to fit and centred, and the preview is where
-you check that before spending ink. **Settings → Export…** (Ctrl+E) writes PDF,
+**Ctrl+Alt+P** asks whether you mean this page, this section or the notebook,
+then opens the print window (Ctrl+P was already the graph plotter; every
+shortcut is rebindable under **Settings → Help**). It previews the sheet as
+the printer will lay it out — printer, copies, page range, paper, orientation,
+margins, two-sided and greyscale all redraw it — and paper rarely matches a note
+page's proportions, so **Fit** scales each page to the sheet while **Actual
+size** prints it as large as it was drawn. Set **Margins → None** and an A4 page
+comes out A4. **Title** decides whether the page's heading and its tag/link row
+are printed at all; a form going to someone else usually wants them hidden, and
+the choice carries over to the file exports below. Hiding the title also gives
+back the space it took, so the printed sheets start at the first thing actually
+on the page rather than a title's height below it.
+
+A note page is not always one piece of paper: sheets stacked with the `+` under
+a fixed page, pages that just keep growing downward, and an inserted PDF are all
+more. **Sheets → Separate** gives each of those its own paper — a stack comes
+out as its sheets, an endless page is cut into bands of its own format, and a
+page holding a PDF is cut between its cards so each of its pages gets a sheet —
+while **Together** shrinks the whole page onto one. The arrows under the preview
+walk through every sheet that will come out, and `+`/`−` (or the scroll wheel,
+or a double-click) magnify one to check the ink before spending any; a magnified
+sheet is re-rendered rather than blown up, and can be dragged around.
+
+The printer list is whatever CUPS knows about, so a machine with none set up
+offers only **Save as PDF**, which writes the file instead of sending it
+anywhere; *Look for printers again* at the bottom of the list picks up one that
+was switched on after the app started.
+
+**Settings → Notebook → Export…** (Ctrl+E) writes PDF,
 PNG or SVG; the format is the save dialog's file-type list, so naming the file
 and choosing the format are one step. PNG renders at 2x so ink stays crisp when
 it is zoomed or dropped into a document, and since neither image format has

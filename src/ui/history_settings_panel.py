@@ -1,10 +1,14 @@
-"""Floating glass panel holding every version-history setting.
+"""Floating glass panel holding every "when does this reach the disk" setting.
 
-These four settings used to be four rows of chips inside the settings popup,
-which made the popup read as a wall of numbers. They are ranges, not modes, so
-they are sliders here: one card, one topic, and the same open/close contract as
+These settings used to be rows of chips inside the settings popup, which made
+the popup read as a wall of numbers. They are ranges, not modes, so they are
+sliders here: one card, one topic, and the same open/close contract as
 :class:`~src.ui.history_panel.HistoryPanel` and :class:`TrashPanel` so the host
 positions and dismisses it with machinery that already exists.
+
+Autosave joins them because it answers the same question as the snapshot
+interval — the two used to sit under separate headers a scroll apart, which
+invited setting one and forgetting the other.
 
 A slider commits on release rather than on every step: dragging retention from
 30 days down to 1 would otherwise prune the whole store on the way past.
@@ -62,6 +66,13 @@ _DEFAULTS = {
 
 # (label, stored value). "Off"/"Forever" are the zero sentinels the preferences
 # already use; they sit at the end of the ramp they belong to.
+AUTOSAVE_STOPS = [
+    ("Off", 0),
+    ("15 sec", 15_000),
+    ("30 sec", 30_000),
+    ("60 sec", 60_000),
+    ("2 min", 120_000),
+]
 INTERVAL_STOPS = [
     ("Off", 0),
     ("5 min", 5),
@@ -170,6 +181,7 @@ class HistorySettingsPanel(QWidget):
     """Frosted card of version-history and recently-deleted settings."""
 
     closed = pyqtSignal()
+    autosave_changed = pyqtSignal(int)  # milliseconds; 0 is off
     interval_changed = pyqtSignal(int)  # minutes; 0 is off
     retention_changed = pyqtSignal(int)  # days
     budget_changed = pyqtSignal(int)  # megabytes
@@ -223,7 +235,7 @@ class HistorySettingsPanel(QWidget):
         root.setSpacing(10)
 
         header = QHBoxLayout()
-        title = QLabel("Version History", self)
+        title = QLabel("Autosave & History", self)
         title.setObjectName("hsTitle")
         header.addWidget(title)
         header.addStretch()
@@ -235,6 +247,18 @@ class HistorySettingsPanel(QWidget):
         close_btn.clicked.connect(self.close_animated)
         header.addWidget(close_btn)
         root.addLayout(header)
+
+        self._autosave = self._slider_row(
+            root, "Save changes every", AUTOSAVE_STOPS, self.autosave_changed
+        )
+        self._autosave.setToolTip(
+            "How long unsaved work can sit before it is written to the notebook "
+            "folder. Off saves only when you ask (Ctrl+S)."
+        )
+
+        section = QLabel("Version History", self)
+        section.setObjectName("hsSection")
+        root.addWidget(section)
 
         intro = QLabel(
             "Snapshots are copies of the whole notebook, taken while you work. "
@@ -268,9 +292,9 @@ class HistorySettingsPanel(QWidget):
         self._status.setWordWrap(True)
         root.addWidget(self._status)
 
-        section = QLabel("Recently Deleted", self)
-        section.setObjectName("hsSection")
-        root.addWidget(section)
+        trash_section = QLabel("Recently Deleted", self)
+        trash_section.setObjectName("hsSection")
+        root.addWidget(trash_section)
         self._trash = self._slider_row(
             root,
             "Keep deleted pages for",
@@ -313,12 +337,14 @@ class HistorySettingsPanel(QWidget):
     def set_options(
         self,
         *,
+        autosave_ms: int,
         interval_min: int,
         retention_days: int,
         budget_mb: int,
         external: bool,
         trash_retention_days: int,
     ) -> None:
+        self._autosave.set_value(autosave_ms)
         self._interval.set_value(interval_min)
         self._retention.set_value(retention_days)
         self._budget.set_value(budget_mb)
@@ -428,7 +454,13 @@ class HistorySettingsPanel(QWidget):
         accent = p("checked_border", d["accent"])
         checked = p("checked", d["accent"])
 
-        for row in (self._interval, self._retention, self._budget, self._trash):
+        for row in (
+            self._autosave,
+            self._interval,
+            self._retention,
+            self._budget,
+            self._trash,
+        ):
             row.set_slider_theme(
                 QColor(p("slider", d["track"])),
                 QColor(p("slider_handle", d["handle"])),

@@ -62,6 +62,13 @@ def section_dir_name(
     return _resolve_section_dir_name(Path(workspace_path), title, section_uid)
 
 
+# Last directory name seen for a section uid, per workspace. Only ever a hint:
+# every hit is re-read off disk before it is trusted, so a stale entry costs one
+# wasted open and then falls through to the full scan. Without it an autosave
+# tick opened and parsed every section.json once *per section* — S² reads.
+_section_dir_hints: dict[str, dict[str, str]] = {}
+
+
 def _resolve_section_dir_name(
     workspace_path: Path, title: str, section_uid: str | None = None
 ) -> str:
@@ -76,10 +83,18 @@ def _resolve_section_dir_name(
     """
     base = _sanitize_dir_name(title)
     if section_uid is not None and workspace_path.is_dir():
+        hints = _section_dir_hints.setdefault(str(workspace_path), {})
+        hinted = hints.get(section_uid)
+        if hinted is not None:
+            hinted_dir = workspace_path / hinted
+            if _is_section_dir(hinted_dir) and _read_section_uid(hinted_dir) == section_uid:
+                return hinted
+            del hints[section_uid]
         for child in workspace_path.iterdir():
             if not _is_section_dir(child):
                 continue
             if _read_section_uid(child) == section_uid:
+                hints[section_uid] = child.name
                 return child.name
 
     candidate = base
@@ -153,15 +168,21 @@ def _save_page_assets(assets_dir: Path, page: Page) -> None:
         if data is None:
             continue
 
-        asset_sha256 = hashlib.sha256(data).hexdigest()
         asset_ext = _infer_asset_extension(media)
-        asset_filename = f"{asset_sha256}{asset_ext}"
-        asset_path = assets_dir / asset_filename
-
-        if not asset_path.exists():
-            asset_path.write_bytes(data)
-
-        media.asset_sha256 = asset_sha256
+        # A known digest whose file is already stored is the answer: re-hashing
+        # tens of MB of resident PDF on every save only ever reproduced it.
+        # Rests on the invariant that nothing swaps asset_bytes for different
+        # content while keeping asset_sha256 — the only writers either build a
+        # fresh MediaItem (no digest yet) or copy the bytes the digest names.
+        known = getattr(media, "asset_sha256", None)
+        asset_filename = f"{known}{asset_ext}" if known else None
+        if asset_filename is None or not (assets_dir / asset_filename).exists():
+            asset_sha256 = hashlib.sha256(data).hexdigest()
+            asset_filename = f"{asset_sha256}{asset_ext}"
+            asset_path = assets_dir / asset_filename
+            if not asset_path.exists():
+                asset_path.write_bytes(data)
+            media.asset_sha256 = asset_sha256
         media.asset_path = f"assets/{asset_filename}"
 
 

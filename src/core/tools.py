@@ -599,7 +599,10 @@ class PenTool(CanvasTool):
             if ring is None:
                 return
             ring.setPos(anchor)
-            ring.set_state(progress, self._hold_searching, QColor(self.color))
+            # Through _ink_color, not self.color: default ink is stored black
+            # and flips to white under a dark theme, so the raw pen colour
+            # paints the ring black-on-dark and the countdown goes invisible.
+            ring.set_state(progress, self._hold_searching, QColor(self._ink_color()))
         except RuntimeError:
             # An exception escaping a Qt slot aborts the process, and the ring
             # is decoration: drop it and let the hold carry on.
@@ -2978,6 +2981,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
     # the finger — at 40% as at 400%.  Scaling with the canvas instead left the
     # grips as specks when zoomed out and as slabs covering the ink when in.
     _HANDLE_SIZE = 10.0
+    # Clearance between a text box's outline and its two width handles.
+    _TEXT_HANDLE_GAP = 3.0
     _ROTATE_OFFSET = 26.0
     _DELETE_SIZE = 16.0
     _DELETE_OFFSET = 8.0
@@ -3083,6 +3088,19 @@ class SelectionOverlayItem(QGraphicsPathItem):
         m11, m12 = t.m11(), t.m12()
         return math.degrees(math.atan2(m12, m11))
 
+    @staticmethod
+    def _target_bounds(target: QGraphicsItem) -> QRectF:
+        """The rect the chrome sits on: an item's own bounds, bar one exception.
+
+        A text box pads its boundingRect to make room for the outline it draws
+        while it is being edited.  That pad is a fixed size the text width
+        doesn't scale with, so hanging the handles off it made a resize miss the
+        pointer by the pad and drift the anchored edge with it.  Hug the text.
+        """
+        if isinstance(target, TextBoxItem):
+            return target.content_rect()
+        return target.boundingRect()
+
     def _rebuild_geometry(self) -> None:
         if self._interacting:
             return
@@ -3105,7 +3123,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self.setPos(target.scenePos())
             self.setRotation(self._extract_scene_rotation(target))
             self.setTransformOriginPoint(0, 0)
-            self._bounds = target.boundingRect()
+            self._bounds = self._target_bounds(target)
         else:
             self.setPos(0, 0)
             self.setRotation(0)
@@ -3116,6 +3134,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._bounds = bounds
 
         self._update_path_from_bounds()
+
+    def _is_lone_text_box(self) -> bool:
+        """A single text box, whose only meaningful resize is its wrap width."""
+        return len(self._targets) == 1 and isinstance(self._targets[0], TextBoxItem)
 
     def _update_path_from_bounds(self) -> None:
         bounds = self._bounds
@@ -3133,6 +3155,17 @@ class SelectionOverlayItem(QGraphicsPathItem):
             "sw": QRectF(bounds.left() - hs / 2, bounds.bottom() - hs / 2, hs, hs),
             "w": QRectF(bounds.left() - hs / 2, cy - hs / 2, hs, hs),
         }
+        if self._is_lone_text_box():
+            # A text box's height is whatever its text needs, so the six handles
+            # with a vertical component had nothing to resize: dragging one only
+            # slid the box sideways or up. Offer the two that do something — and
+            # set them outside the outline rather than astride it, where they
+            # covered the first and last character.
+            gap = (self._HANDLE_SIZE / 2 + self._TEXT_HANDLE_GAP) * scale
+            self._handles = {
+                "w": QRectF(bounds.left() - gap - hs / 2, cy - hs / 2, hs, hs),
+                "e": QRectF(bounds.right() + gap - hs / 2, cy - hs / 2, hs, hs),
+            }
         self._rotation_handle = QRectF(
             cx - hs / 2, bounds.top() - self._ROTATE_OFFSET * scale - hs / 2, hs, hs
         )
@@ -3456,36 +3489,27 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return False
 
         self._start_pos = pos
-        self._start_bounds = QRectF(self._bounds)
+        ref = self._start_bounds = QRectF(self._bounds)
 
         # Set pivot to the opposite handle for directional resizing
         if self._mode == "nw":
-            self._pivot = self._start_bounds.bottomRight()
+            self._pivot = ref.bottomRight()
         elif self._mode == "n":
-            self._pivot = QPointF(
-                self._start_bounds.center().x(), self._start_bounds.bottom()
-            )
+            self._pivot = QPointF(ref.center().x(), ref.bottom())
         elif self._mode == "ne":
-            self._pivot = self._start_bounds.bottomLeft()
+            self._pivot = ref.bottomLeft()
         elif self._mode == "e":
-            self._pivot = self._start_bounds.left()
-            self._pivot = QPointF(
-                self._start_bounds.left(), self._start_bounds.center().y()
-            )
+            self._pivot = QPointF(ref.left(), ref.center().y())
         elif self._mode == "se":
-            self._pivot = self._start_bounds.topLeft()
+            self._pivot = ref.topLeft()
         elif self._mode == "s":
-            self._pivot = QPointF(
-                self._start_bounds.center().x(), self._start_bounds.top()
-            )
+            self._pivot = QPointF(ref.center().x(), ref.top())
         elif self._mode == "sw":
-            self._pivot = self._start_bounds.topRight()
+            self._pivot = ref.topRight()
         elif self._mode == "w":
-            self._pivot = QPointF(
-                self._start_bounds.right(), self._start_bounds.center().y()
-            )
+            self._pivot = QPointF(ref.right(), ref.center().y())
         else:
-            self._pivot = self._start_bounds.center()
+            self._pivot = ref.center()
         self._local_pivot = QPointF(self._pivot)
 
         # CAPTURE START STATE
@@ -3496,7 +3520,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         # A drag that never saw its release (overlay torn down mid-gesture) left
         # its targets uncached; nothing else clears that, so do it here.
         for item, _data in self._start_data:
-            if isinstance(item, StrokeItem):
+            if isinstance(item, (StrokeItem, TextBoxItem)):
                 item.end_transform_preview()
 
         self._before = self._capture_geometry()
@@ -3510,6 +3534,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
         if want_points:
             targets = set(self._targets)
             for item in self._targets:
+                if isinstance(item, TextBoxItem):
+                    # Same reason as strokes below — plus it suppresses the
+                    # per-frame model sync behind setTextWidth, whose page clamp
+                    # walked the box out from under the pointer near an edge.
+                    item.begin_transform_preview()
+                    continue
                 if not isinstance(item, StrokeItem):
                     continue
                 # Rotate and scale both change every stroke's transform or
@@ -3753,6 +3783,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._bake_stroke_geometry()
             if was == "rotate":
                 self._bake_rotation()
+        # Before the clamp, so its sync_to_model() isn't suppressed as a preview.
+        for item, _data in self._start_data:
+            if isinstance(item, TextBoxItem):
+                item.end_transform_preview()
         self._clamp_targets_to_scene_bounds()  # also syncs text/media to model
         # After the geometry is final, so the size guard sees the rect it will
         # actually have to cache.
@@ -3794,18 +3828,19 @@ class SelectionOverlayItem(QGraphicsPathItem):
             model = item.media_item
         else:
             return None
-        kind = TEXT if isinstance(item, TextBoxItem) else MEDIA
-        return (
-            kind,
-            model,
-            {
-                "x": model.x,
-                "y": model.y,
-                "width": model.width,
-                "height": model.height,
-                "rotation": model.rotation,
-            },
-        )
+        state = {
+            "x": model.x,
+            "y": model.y,
+            "width": model.width,
+            "height": model.height,
+            "rotation": model.rotation,
+        }
+        if isinstance(item, TextBoxItem):
+            # Resizing a box turns auto-width off; undoing that resize has to
+            # turn it back on, or the restored width stops tracking the text.
+            state["auto_width"] = model.auto_width
+            return (TEXT, model, state)
+        return (MEDIA, model, state)
 
     def _capture_geometry(self) -> list[tuple[str, Any, dict[str, Any]]]:
         states = [self._geometry_state(item) for item in self._targets]
@@ -3853,27 +3888,37 @@ class SelectionOverlayItem(QGraphicsPathItem):
             event.accept()
 
     def _scale_factors(self, local_pos: QPointF) -> tuple[float, float]:
+        """How far the drag has stretched the selection, per axis.
+
+        Measured from where the pointer *grabbed* rather than from the handle's
+        centre, so the size never snaps on the first frame: a grip taken a few
+        pixels off-centre used to jump the edge to the pointer, and the handles
+        beside a text box deliberately sit clear of the glyphs, which under the
+        old absolute form would have jumped the width by that whole gap.
+        """
         start = self._start_bounds
         px, py = self._local_pivot.x(), self._local_pivot.y()
+        dx = local_pos.x() - self._start_pos.x()
+        dy = local_pos.y() - self._start_pos.y()
         sx = 1.0
         sy = 1.0
         if "e" in (self._mode or ""):
             denom = start.right() - px
             if abs(denom) > 1e-6:
-                sx = (local_pos.x() - px) / denom
+                sx = (denom + dx) / denom
         elif "w" in (self._mode or ""):
             denom = start.left() - px
             if abs(denom) > 1e-6:
-                sx = (local_pos.x() - px) / denom
+                sx = (denom + dx) / denom
 
         if "s" in (self._mode or ""):
             denom = start.bottom() - py
             if abs(denom) > 1e-6:
-                sy = (local_pos.y() - py) / denom
+                sy = (denom + dy) / denom
         elif "n" in (self._mode or ""):
             denom = start.top() - py
             if abs(denom) > 1e-6:
-                sy = (local_pos.y() - py) / denom
+                sy = (denom + dy) / denom
 
         sx = max(0.1, sx)
         sy = max(0.1, sy)
@@ -3979,6 +4024,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 # Special handling for internal item dimensions
                 if len(self._targets) == 1:
                     if isinstance(item, TextBoxItem):
+                        if self._mode != "rotate":
+                            # A width the user dragged out is theirs to keep;
+                            # stop growing the box to fit what's typed.
+                            item.text_box.auto_width = False
                         item.setTextWidth(max(40.0, data["width"] * scale_x))
                     elif isinstance(item, MediaGraphicsItem):
                         item.set_display_size(
@@ -3993,7 +4042,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             # Match target exactly to avoid jitter/rubber-banding
             self.setPos(target.scenePos())
             self.setRotation(self._extract_scene_rotation(target))
-            self._bounds = target.boundingRect()
+            self._bounds = self._target_bounds(target)
             self._update_path_from_bounds()
         elif self._mode == "rotate":
             # Group rotation: rotate around pivot

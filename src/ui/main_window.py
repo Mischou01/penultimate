@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from math import ceil
+from typing import TYPE_CHECKING, Any, cast
 import hashlib
 import shutil
 import time
@@ -33,7 +34,7 @@ from PyQt6.QtGui import (
     QPdfWriter,
     QPixmap,
 )
-from PyQt6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+from PyQt6.QtPrintSupport import QPrinter
 from PyQt6.QtSvg import QSvgGenerator
 from PyQt6.QtWidgets import (
     QApplication,
@@ -269,6 +270,10 @@ class MainWindow(QMainWindow):
         self.current_workspace_path: str | None = None
         self._notebook = None  # Will be initialized in _init_workspace
         self._dirty = False  # Unsaved-changes flag driving the save indicator
+        # What the last autosave actually put on disk, so a tick that would
+        # rewrite the same bytes can skip the work entirely (see _autosave).
+        self._saved_page_token: tuple | None = None
+        self._saved_checkpoint_token: tuple | None = None
         self._init_workspace()
 
         # ── Core ─────────────────────────────────────────────────────
@@ -577,6 +582,10 @@ class MainWindow(QMainWindow):
 
     def _attach_dirty_callback(self) -> None:
         self._notebook.set_dirty_callback(self._mark_dirty)
+        # A different notebook is in play, so what autosave last wrote says
+        # nothing about what is on disk now.
+        self._saved_page_token = None
+        self._saved_checkpoint_token = None
 
     def _mark_dirty(self) -> None:
         if not self._dirty:
@@ -2391,6 +2400,7 @@ class MainWindow(QMainWindow):
     def _daily_template_textbox(self, today_iso: str) -> TextBox:
         return TextBox(
             x=_DAILY_TEXTBOX_X, y=_DAILY_TEXTBOX_Y, width=660.0, height=720.0,
+            auto_width=False,  # the template's width is deliberate
             html=self._daily_template_html(
                 self._daily_schedule_start, self._daily_schedule_end
             ),
@@ -2434,12 +2444,6 @@ class MainWindow(QMainWindow):
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
         set_pref("math_suggestions", self._math_suggestions_enabled)
-
-    def _on_daily_schedule_changed(self, start: int, end: int) -> None:
-        self._daily_schedule_start = max(0, min(start, 23))
-        self._daily_schedule_end = max(self._daily_schedule_start + 1, min(end, 23))
-        set_pref("daily_schedule_start", self._daily_schedule_start)
-        set_pref("daily_schedule_end", self._daily_schedule_end)
 
     def _restore_window_geometry(self) -> None:
         """Reopen where the window was left, or at a size the screen can hold.
@@ -3109,7 +3113,6 @@ class MainWindow(QMainWindow):
         popup.export_pdf_requested.connect(self._export_pdf)
         popup.print_requested.connect(self._print_notebook)
         popup.export_copy_requested.connect(self._export_workspace_copy)
-        popup.autosave_interval_changed.connect(self._set_autosave_interval)
         popup.history_settings_requested.connect(self._open_history_settings_panel)
         popup.antialiasing_toggled.connect(self._on_antialiasing_toggled)
         popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
@@ -3123,13 +3126,6 @@ class MainWindow(QMainWindow):
         popup.ignore_touch_while_pen_active_toggled.connect(
             self._on_ignore_touch_while_pen_active_toggled
         )
-        popup.zoom_out_requested.connect(
-            lambda: self._view.zoom_to(self._view.zoom_level / 1.2)
-        )
-        popup.zoom_reset_requested.connect(lambda: self._view.zoom_to(1.0))
-        popup.zoom_in_requested.connect(
-            lambda: self._view.zoom_to(self._view.zoom_level * 1.2)
-        )
         popup.theme_mode_changed.connect(self._on_theme_mode_changed)
         popup.accent_changed.connect(self._on_accent_changed)
         popup.sidebar_side_changed.connect(self._on_sidebar_side_changed)
@@ -3139,7 +3135,6 @@ class MainWindow(QMainWindow):
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.tour_requested.connect(self.start_tour_chapter)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
-        popup.daily_schedule_changed.connect(self._on_daily_schedule_changed)
         popup.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         self._settings_popup = popup
         popup.update_theme(self._palette, self._theme_is_dark)
@@ -3148,8 +3143,6 @@ class MainWindow(QMainWindow):
     def _set_autosave_interval(self, interval_ms: int) -> None:
         self._autosave_interval_ms = interval_ms
         set_pref("autosave_interval_ms", interval_ms)
-        if self._settings_popup is not None:
-            self._settings_popup.set_autosave_interval(interval_ms)
         if interval_ms <= 0:
             self._autosave_timer.stop()
             return
@@ -3165,6 +3158,7 @@ class MainWindow(QMainWindow):
             panel = HistorySettingsPanel(self._view.viewport())
             panel.hide()
             panel.closed.connect(self._on_history_settings_closed)
+            panel.autosave_changed.connect(self._set_autosave_interval)
             panel.interval_changed.connect(self._on_history_interval_changed)
             panel.retention_changed.connect(
                 lambda days: self._set_history_pref("history_retention_days", days)
@@ -3181,6 +3175,7 @@ class MainWindow(QMainWindow):
         already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
         panel.set_options(
+            autosave_ms=self._autosave_interval_ms,
             interval_min=self._history_interval_min(),
             retention_days=int(get_pref("history_retention_days")),
             budget_mb=int(get_pref("history_max_mb")),
@@ -4034,32 +4029,219 @@ class MainWindow(QMainWindow):
             glass_info(self, dialog_title, "There are no pages to print.")
             return
 
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setDocName(self._safe_export_filename(self._notebook.title))
+        from ..ui.print_dialog import PrintDialog, PrintOptions
 
-        # Preview rather than a bare print dialog: paper rarely matches a note
-        # page's aspect, so seeing the fit before spending ink matters.
-        preview = QPrintPreviewDialog(printer, self)
-        preview.setWindowTitle(dialog_title)
-        failure: list[str] = []
+        # One scene for the whole session: every preview reloads the page into
+        # it, and building a CanvasScene per repaint is the expensive half.
+        preview_scene = self._build_export_scene()
+        # Which page that scene is currently holding, and how big it came out.
+        # The dialog asks for a sheet count and then for a render of the same
+        # page; without this each of those is a fresh load of its content.
+        held: dict[str, object] = {"key": None, "rect": QRectF()}
 
-        def render(target_printer: QPrinter) -> None:
-            try:
-                self._paint_pages_to_device(
-                    target_printer, pages, fit_to_device=True
-                )
-            except Exception as exc:  # surfaced after the dialog closes
-                failure.append(str(exc))
+        def export_rect_for(page: Page, include_header: bool) -> QRectF:
+            key = (id(page), include_header)
+            if held["key"] != key:
+                preview_scene._suppress_page_header = not include_header
+                held["rect"] = self._load_page_into(preview_scene, page)
+                held["key"] = key
+            return cast(QRectF, held["rect"])
 
-        preview.paintRequested.connect(render)
-        preview.exec()
-        # Parented to the window, so Qt keeps it — and the rendered page
-        # pictures it holds — alive past this call unless we say otherwise.
-        preview.setParent(None)
-        preview.deleteLater()
+        def sheets_of(page: Page, options: PrintOptions) -> list[QRectF]:
+            rect = export_rect_for(page, options.include_header)
+            return self._print_sheet_rects(page, rect) if options.split else [rect]
 
-        if failure:
-            glass_warn(self, dialog_title, f"Failed to print:\n{failure[0]}")
+        def sheet_count(index: int, options: PrintOptions) -> int:
+            page = pages[index]
+            # A fixed page knows its stack without its content being read.
+            rects = page.sheet_rects()
+            if rects:
+                return len(rects)
+            return len(sheets_of(page, options))
+
+        def render(
+            index: int, sheet: int, printer: QPrinter, size: QSize,
+            options: PrintOptions,
+        ) -> QPixmap | None:
+            rects = sheets_of(pages[index], options)
+            source = rects[min(max(0, sheet), len(rects) - 1)]
+            return self._render_print_preview(
+                preview_scene, source, printer, size, options
+            )
+
+        try:
+            request = PrintDialog(
+                self,
+                title=dialog_title,
+                page_count=len(pages),
+                render=render,
+                sheet_count=sheet_count,
+                can_split=any(self._page_splits(page) for page in pages),
+                doc_name=self._safe_export_filename(self._notebook.title),
+                start_dir=self._notebook_dialog_dir(ensure_notebooks_dir=False),
+            ).exec()
+        finally:
+            preview_scene.clear_active_page()
+        if request is None:
+            return
+
+        request.printer.setDocName(self._safe_export_filename(self._notebook.title))
+        try:
+            self._paint_pages_to_device(
+                request.printer,
+                [pages[index] for index in request.pages],
+                fit_to_device=True,
+                include_header=request.options.include_header,
+                fit=request.options.fit,
+                split=request.options.split,
+            )
+        except Exception as exc:
+            glass_warn(self, dialog_title, f"Failed to print:\n{exc}")
+            return
+
+        if request.pdf_path:
+            glass_info(self, dialog_title, f"Saved:\n{request.pdf_path}")
+
+    # Layouts with no bottom edge. Printing one means cutting the roll into
+    # pieces of paper, because nothing else says where a sheet ends.
+    _BANDED_LAYOUTS = {
+        PageLayout.SEMI_INFINITE,
+        PageLayout.A4_INFINITE,
+        PageLayout.A5_INFINITE,
+    }
+
+    @classmethod
+    def _page_splits(cls, page: Page) -> bool:
+        """Whether *page* could need more than one sheet — model only, no load."""
+        return page.sheet_count > 1 or page.layout in cls._BANDED_LAYOUTS
+
+    @classmethod
+    def _print_sheet_rects(cls, page: Page, export_rect: QRectF) -> list[QRectF]:
+        """The regions of *page* that each get their own piece of paper.
+
+        A stacked page hands back its sheets — an A5 under an A4 really is
+        smaller, and each goes on paper at its own size. A page holding an
+        inserted PDF is cut between its cards. Anything else that only grows
+        downward is cut into bands the height of its own format, all of them
+        full height so every sheet comes out at the same scale.
+        """
+        rects = page.sheet_rects()
+        if rects:
+            return [QRectF(x, y, w, h) for x, y, w, h in rects]
+        if page.layout not in cls._BANDED_LAYOUTS:
+            return [QRectF(export_rect)]
+
+        cards = cls._pdf_card_sheet_rects(page, export_rect)
+        if cards is not None:
+            return cards
+
+        template = page.layout_template_size_px
+        band = (
+            float(template[1])
+            if template is not None
+            else PAGE_SIZES_MM[PageLayout.A4][1] * MM_TO_PX
+        )
+        # A stroke a few pixels past the fold is not worth a second sheet —
+        # the same 2% of slack whether it is the first fold or the fourth.
+        if band <= 0.0 or export_rect.height() <= band * 1.02:
+            return [QRectF(export_rect)]
+        count = max(1, ceil(export_rect.height() / band - 0.02))
+        return [
+            QRectF(export_rect.x(), export_rect.y() + index * band,
+                   export_rect.width(), band)
+            for index in range(count)
+        ]
+
+    @staticmethod
+    def _pdf_card_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF] | None:
+        """The sheets of a page that is an inserted PDF, or ``None`` if it isn't.
+
+        Inserting a PDF's pages lays them out as a column of linked cards with a
+        gap between each. Those cards are already pages of paper, and they are
+        not the note format's height, so cutting the column at fixed intervals
+        puts a fold through every one of them — a four-page PDF comes back as
+        three or five sheets of halves. Cut it between the cards instead.
+
+        The cuts run down the middle of each gap and tile the whole export rect,
+        so ink written beside or between the cards goes with the card it is
+        nearest rather than being dropped.
+        """
+        cards = [
+            item
+            for item in page.media_items
+            if item.kind == "pdf" and item.pdf_source_uid
+        ]
+        if len(cards) < 2 or len({item.pdf_source_uid for item in cards}) != 1:
+            return None
+
+        cards.sort(key=lambda item: item.y)
+        # A column, not a collage: rotated or side-by-side cards are a layout
+        # the user built, and folding paper along it would be guesswork.
+        if any(item.rotation for item in cards):
+            return None
+        folds: list[float] = []
+        for above, below in zip(cards, cards[1:]):
+            if below.y < above.y + above.height:
+                return None
+            folds.append((above.y + above.height + below.y) / 2.0)
+
+        top = min(export_rect.top(), cards[0].y)
+        bottom = max(export_rect.bottom(), cards[-1].y + cards[-1].height)
+        edges = [top, *folds, bottom]
+        return [
+            QRectF(export_rect.x(), edges[i], export_rect.width(), edges[i + 1] - edges[i])
+            for i in range(len(edges) - 1)
+        ]
+
+    def _render_print_preview(
+        self,
+        export_scene: CanvasScene,
+        export_rect: QRectF,
+        printer: QPrinter,
+        size: QSize,
+        options,
+    ) -> QPixmap | None:
+        """Draw one sheet of the loaded page as the printer's layout will place it.
+
+        The whole paper is drawn, not just the printable area — the margin is
+        the point of the preview, and a sheet with none looks different from a
+        sheet with a centimetre of it.
+        """
+        layout = printer.pageLayout()
+        paper = layout.fullRect(QPageLayout.Unit.Point)
+        printable = layout.paintRect(QPageLayout.Unit.Point)
+        if paper.width() <= 0.0 or paper.height() <= 0.0 or size.isEmpty():
+            return None
+
+        scale = min(size.width() / paper.width(), size.height() / paper.height())
+        width = max(1, round(paper.width() * scale))
+        height = max(1, round(paper.height() * scale))
+
+        dpr = self.devicePixelRatioF()
+        pixmap = QPixmap(round(width * dpr), round(height * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.white)
+
+        painter = QPainter(pixmap)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            area = QRectF(
+                (printable.x() - paper.x()) * scale,
+                (printable.y() - paper.y()) * scale,
+                printable.width() * scale,
+                printable.height() * scale,
+            )
+            painter.setClipRect(area)
+            # Points, not the printer's device pixels: the sheet is drawn at
+            # `scale` px per point, and a note page is 96 px to the inch.
+            target = self._page_target_rect(
+                area.size(), export_rect, scale * 72.0 / 96.0, fit=options.fit
+            )
+            export_scene.render(painter, target.translated(area.topLeft()), export_rect)
+        finally:
+            painter.end()
+        return pixmap
 
     @staticmethod
     def _safe_export_filename(title: str) -> str:
@@ -4073,15 +4255,22 @@ class MainWindow(QMainWindow):
         pages = [page for section in self._notebook.sections for page in section.pages]
         self._write_pages_pdf(output_path, pages)
 
-    def _build_export_scene(self) -> CanvasScene:
-        """A detached scene that paints page content without editor chrome."""
+    def _build_export_scene(self, *, include_header: bool | None = None) -> CanvasScene:
+        """A detached scene that paints page content without editor chrome.
+
+        The title and the tag/link row under it are page content, not chrome, so
+        they are the user's call — kept by default, dropped when the print
+        dialog (or a previous one) says so. The ghost "+" that opens the
+        connection picker is chrome and never comes along either way.
+        """
+        if include_header is None:
+            include_header = bool(get_pref("export_page_header"))
         export_scene = CanvasScene()
         export_scene.set_theme_mode(dark=self._theme_is_dark)
         export_scene._suppress_interactive_foreground = True
         export_scene._suppress_media_badges = True
-        # Tags and links belong in an export the way the title does; the ghost
-        # "+" that opens the picker is chrome and does not.
         export_scene._suppress_ui_affordances = True
+        export_scene._suppress_page_header = not include_header
         return export_scene
 
     def _load_page_into(self, scene: CanvasScene, page: Page) -> QRectF:
@@ -4092,53 +4281,95 @@ class MainWindow(QMainWindow):
         return self._pdf_export_rect(scene, page)
 
     def _paint_pages_to_device(
-        self, device: Any, pages: list[Page], *, fit_to_device: bool
+        self,
+        device: Any,
+        pages: list[Page],
+        *,
+        fit_to_device: bool,
+        include_header: bool | None = None,
+        fit: bool = True,
+        split: bool = False,
     ) -> None:
         """Render *pages* onto any paged paint device — PDF writer or printer.
 
-        A printer owns its paper size, so there each page is scaled to fit the
+        A printer owns its paper size, so there each page is laid out inside the
         paintable area; a PDF instead takes its page size *from* the note page,
-        which is what keeps an A5 sheet exporting as A5.
+        which is what keeps an A5 sheet exporting as A5. *fit* only reaches the
+        first case: fitted to the paper, or printed at the size it was drawn.
+        With *split*, a page that is several sheets tall gets that many pieces
+        of paper rather than being shrunk onto one.
         """
-        export_scene = self._build_export_scene()
+        export_scene = self._build_export_scene(include_header=include_header)
         painter = QPainter()
         started = False
+        printed = 0
         try:
-            for page_index, page in enumerate(pages):
+            for page in pages:
                 export_rect = self._load_page_into(export_scene, page)
-                if not fit_to_device:
-                    self._apply_pdf_page_layout(device, export_rect)
+                sources = (
+                    self._print_sheet_rects(page, export_rect)
+                    if split
+                    else [export_rect]
+                )
+                for source in sources:
+                    if not fit_to_device:
+                        self._apply_pdf_page_layout(device, source)
 
-                if not started:
-                    if not painter.begin(device):
-                        raise RuntimeError("Could not initialize the page painter.")
-                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                    painter.setRenderHint(
-                        QPainter.RenderHint.SmoothPixmapTransform, True
-                    )
-                    started = True
-                elif not device.newPage():
-                    raise RuntimeError(f"Could not create page {page_index + 1}.")
+                    if not started:
+                        if not painter.begin(device):
+                            raise RuntimeError("Could not initialize the page painter.")
+                        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                        painter.setRenderHint(
+                            QPainter.RenderHint.SmoothPixmapTransform, True
+                        )
+                        started = True
+                    elif not device.newPage():
+                        raise RuntimeError(f"Could not create page {printed + 1}.")
+                    printed += 1
 
-                if fit_to_device:
-                    target = self._fitted_target(device, export_rect)
-                else:
-                    target = QRectF(0.0, 0.0, export_rect.width(), export_rect.height())
-                export_scene.render(painter, target, export_rect)
+                    if fit_to_device:
+                        target = self._fitted_target(device, source, fit=fit)
+                    else:
+                        target = QRectF(0.0, 0.0, source.width(), source.height())
+                    export_scene.render(painter, target, source)
         finally:
             if started:
                 painter.end()
             export_scene.clear_active_page()
 
-    @staticmethod
-    def _fitted_target(device: Any, export_rect: QRectF) -> QRectF:
-        """Centre *export_rect* inside the device's paintable area, aspect kept."""
+    @classmethod
+    def _fitted_target(
+        cls, device: Any, export_rect: QRectF, *, fit: bool = True
+    ) -> QRectF:
+        """Place *export_rect* inside the device's paintable area, aspect kept."""
         paint_rect = device.pageLayout().paintRectPixels(device.resolution())
-        avail_w = float(max(1, paint_rect.width()))
-        avail_h = float(max(1, paint_rect.height()))
+        return cls._page_target_rect(
+            QSizeF(paint_rect.size()),
+            export_rect,
+            device.resolution() / 96.0,
+            fit=fit,
+        )
+
+    @staticmethod
+    def _page_target_rect(
+        available: QSizeF, export_rect: QRectF, device_px_per_note_px: float, *,
+        fit: bool,
+    ) -> QRectF:
+        """Where a page lands in *available*, centred and never distorted.
+
+        Fitted, it takes as much of the area as its aspect allows. Unfitted, it
+        is drawn at the size it was made — a note page is 96 px to the inch —
+        and whatever falls outside is the caller's to clip.
+        """
+        avail_w = max(1.0, available.width())
+        avail_h = max(1.0, available.height())
         if export_rect.width() <= 0.0 or export_rect.height() <= 0.0:
             return QRectF(0.0, 0.0, avail_w, avail_h)
-        scale = min(avail_w / export_rect.width(), avail_h / export_rect.height())
+        scale = (
+            min(avail_w / export_rect.width(), avail_h / export_rect.height())
+            if fit
+            else device_px_per_note_px
+        )
         width = export_rect.width() * scale
         height = export_rect.height() * scale
         return QRectF(
@@ -4171,7 +4402,23 @@ class MainWindow(QMainWindow):
         writer.setPageLayout(layout)
 
     @staticmethod
-    def _pdf_export_rect(scene: CanvasScene, page: Page) -> QRectF:
+    def _sheet_origin_y(scene: CanvasScene, content: QRectF) -> float:
+        """Where the first sheet of a downward-growing page starts.
+
+        Normally the page origin, because that is where the title band sits and
+        the sheets are that format's height measured from it. Content on such a
+        page is inserted *below* the band (see ``content_safe_top_y``), so with
+        the title dropped the top of the first sheet is empty space — and empty
+        space at the top pushes the bottom of every sheet onto the next one's
+        paper, which turns four pages of notes into five cut across the fold.
+        Dropping the title has to drop the space it occupied with it, so the
+        sheets start at the topmost content instead.
+        """
+        top = content.top()
+        return top if scene._suppress_page_header else min(0.0, top)
+
+    @classmethod
+    def _pdf_export_rect(cls, scene: CanvasScene, page: Page) -> QRectF:
         fixed_size = page.size_px
         if fixed_size is not None:
             return QRectF(0.0, 0.0, float(fixed_size[0]), float(fixed_size[1]))
@@ -4192,11 +4439,12 @@ class MainWindow(QMainWindow):
 
         if page.layout == PageLayout.SEMI_INFINITE:
             rect = rect.united(fallback)
+            top = cls._sheet_origin_y(scene, content)
             return QRectF(
                 0.0,
-                0.0,
+                top,
                 max(fallback.width(), rect.right()),
-                max(fallback.height(), rect.bottom()),
+                max(fallback.height(), rect.bottom() - top),
             )
 
         template_size = page.layout_template_size_px
@@ -4205,8 +4453,12 @@ class MainWindow(QMainWindow):
             PageLayout.A5_INFINITE,
         }:
             width = float(template_size[0])
-            height = max(float(template_size[1]), rect.bottom() - min(0.0, rect.top()))
-            return QRectF(0.0, min(0.0, rect.top()), width, height)
+            # No padding here: on a page cut into sheets of its own format, the
+            # band is the margin, and 48px of it is enough to spill onto a sheet
+            # of its own.
+            top = cls._sheet_origin_y(scene, content)
+            height = max(float(template_size[1]), content.bottom() - top)
+            return QRectF(0.0, top, width, height)
 
         if rect.width() < fallback.width() or rect.height() < fallback.height():
             rect = rect.united(fallback)
@@ -4334,7 +4586,14 @@ class MainWindow(QMainWindow):
         self._on_workspace_ready()
 
     def _autosave(self) -> None:
-        """Silent autosave of the current page to the workspace."""
+        """Silent autosave of the current page to the workspace.
+
+        Both writes are gated, because serialising a big page costs hundreds of
+        milliseconds on the GUI thread and an idle app was paying it every tick.
+        The page is written when the dirty flag is set *or* its save-state token
+        moved — the flag alone is not enough, since page metadata is assigned
+        with no signal behind it (see ``Page.save_state_token``).
+        """
         try:
             if not self.current_workspace_path:
                 return
@@ -4342,18 +4601,29 @@ class MainWindow(QMainWindow):
             self._scene.sync_text_items_to_model()
             page = self._scene.current_page
             if page is not None:
-                # Find the section for the current page
-                section = None
-                for s in self._notebook.sections:
-                    if any(p.uid == page.uid for p in s.pages):
-                        section = s
-                        break
+                page_token = (self.current_workspace_path, page.save_state_token())
+                if self._dirty or page_token != self._saved_page_token:
+                    # Find the section for the current page
+                    section = None
+                    for s in self._notebook.sections:
+                        if any(p.uid == page.uid for p in s.pages):
+                            section = s
+                            break
 
-                if section is not None:
-                    save_page(self.current_workspace_path, section.title, page, section.uid)
-            save_workspace_metadata_checkpoint(
-                self.current_workspace_path, self._notebook
+                    if section is not None:
+                        save_page(
+                            self.current_workspace_path, section.title, page, section.uid
+                        )
+                        self._saved_page_token = page_token
+            checkpoint_token = (
+                self.current_workspace_path,
+                self._notebook.checkpoint_token(),
             )
+            if checkpoint_token != self._saved_checkpoint_token:
+                save_workspace_metadata_checkpoint(
+                    self.current_workspace_path, self._notebook
+                )
+                self._saved_checkpoint_token = checkpoint_token
             # Snapshot count should track hours of work, not keystrokes: only a
             # dirty tick is a candidate, and the interval floor does the rest.
             if self._dirty:
@@ -5040,7 +5310,6 @@ class MainWindow(QMainWindow):
         if popup is None:
             return
 
-        popup.set_autosave_interval(self._autosave_interval_ms)
         popup.set_theme_mode(self._theme_mode)
         popup.set_accent(self._accent)
         popup.set_sidebar_side(self._sidebar_side)
@@ -5054,7 +5323,6 @@ class MainWindow(QMainWindow):
         popup.set_pressure_smoothing(self._pressure_smoothing_strength)
         popup.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
         popup.set_daily_pages_enabled(self._daily_pages_enabled)
-        popup.set_daily_schedule(self._daily_schedule_start, self._daily_schedule_end)
         popup.set_math_suggestions_enabled(self._math_suggestions_enabled)
 
         page = self._scene.current_page

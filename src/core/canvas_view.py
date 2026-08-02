@@ -22,6 +22,13 @@ _CURSOR_DEBUG = bool(os.environ.get("CURSOR_DEBUG"))
 
 
 def _cdebug(msg: str) -> None:
+    """Print a trace line — but note who has to do the guarding.
+
+    ``msg`` is already a finished string by the time this is called, so every
+    f-string and every PyQt call inside it runs whether the trace is on or not.
+    Call sites on the hover and tablet paths must therefore sit inside
+    ``if _CURSOR_DEBUG:`` themselves; only the cold ones can call directly.
+    """
     if _CURSOR_DEBUG:
         print(f"[cursor] {msg}", flush=True)
 
@@ -74,7 +81,7 @@ from .page_metadata_item import PageMetadataItem
 from .text_box_item import TextBoxItem
 from .stroke_item import StrokeItem
 from .media_item_graphics import MediaGraphicsItem
-from .tools import CanvasTool, PenTool, TextTool, SelectTool
+from .tools import CanvasTool, PenTool, TextTool, SelectTool, ToolType
 from ..model.page import RulerStyle
 
 
@@ -264,9 +271,10 @@ class CanvasView(QGraphicsView):
         self._touch_active = False
         self._touch_last_point_count = 0
         self._touch_last_center_view_pos: QPointF | None = None
-        self._touch_prev_pinch_distance: float | None = None
+        self._touch_pinch_distance: float | None = None
+        self._touch_pinch_reference: float | None = None
+        self._touch_pinch_anchor_distance: float | None = None
         self._touch_pinch_active = False
-        self._touch_block_single_finger_pan = False
         self._touch_ruler_drag = False
         self._gesture_last_scale_factor: float | None = None
         self._tablet_stroke_active = False
@@ -305,7 +313,30 @@ class CanvasView(QGraphicsView):
     _TABLET_TOUCH_SUPPRESS_WINDOW_SEC = 0.38
     _MAX_TOUCH_PINCH_STEP = 1.15
     _MIN_TOUCH_PINCH_STEP = 1 / 1.15
-    _TOUCH_PINCH_ACTIVATION_THRESHOLD_PX = 8.0
+    # Pinch tuning.  Finger separation is a noisy signal — a digitiser reading
+    # two fingertips wanders a couple of pixels while the hand is still, and a
+    # hand that is panning splays a little as it travels.  Feeding that raw into
+    # a frame-to-frame ratio makes the scale random-walk, which reads as "it
+    # zooms a bit whenever I pan".  Every constant below exists to separate a
+    # deliberate pinch from that background.
+    #
+    # Weight of each new separation reading in the smoothed one.
+    _TOUCH_PINCH_SMOOTHING = 0.55
+    # How far separation must break away from its reference before any zoom.
+    _TOUCH_PINCH_ACTIVATION_THRESHOLD_PX = 12.0
+    # How fast that reference creeps toward the fingers while the pinch is
+    # dormant.  Drift slower than roughly threshold x relax per event can never
+    # accumulate into an activation; a real pinch outruns it within a frame or
+    # two.  Measuring against a creeping reference rather than the previous
+    # frame is what lets a *slow* pinch zoom at all.
+    _TOUCH_PINCH_REFERENCE_RELAX = 0.08
+    # Below this a change in separation is indistinguishable from noise, so it
+    # is banked rather than applied — the anchor stays put and the next frame
+    # measures against it, which keeps slow pinches smooth instead of filtered.
+    _TOUCH_PINCH_MIN_STEP_PX = 0.6
+    # A single-frame ratio outside this band means the touch points were
+    # reordered or one was dropped, not that the hand moved that fast.
+    _TOUCH_PINCH_SANE_RATIO = (0.5, 2.0)
     _TOUCH_PAN_DEADZONE_PX = 2.5
     # Upper zoom bound.  Past ~400% the live-drawing repaint area grows fast for
     # little benefit, so it's capped here (clamps both ctrl+scroll and pinch).
@@ -588,20 +619,22 @@ class CanvasView(QGraphicsView):
         scene_pos = self.mapToScene(view_pos)
 
         if not self._scene.is_inside_page_bounds(scene_pos):
-            _cdebug(
-                f"apply_tool_cursor: outside bounds -> Arrow "
-                f"(under_mouse={self.viewport().underMouse()})"
-            )
+            if _CURSOR_DEBUG:  # underMouse() is a live widget query, per hover
+                _cdebug(
+                    f"apply_tool_cursor: outside bounds -> Arrow "
+                    f"(under_mouse={self.viewport().underMouse()})"
+                )
             self._clear_override_cursor()
             self._set_viewport_cursor(Qt.CursorShape.ArrowCursor)
             return
 
         cursor = self._tool.get_cursor()
-        _cdebug(
-            f"apply_tool_cursor: {type(self._tool).__name__} "
-            f"cursor={'custom' if cursor is not None else 'unset'} "
-            f"under_mouse={self.viewport().underMouse()}"
-        )
+        if _CURSOR_DEBUG:
+            _cdebug(
+                f"apply_tool_cursor: {type(self._tool).__name__} "
+                f"cursor={'custom' if cursor is not None else 'unset'} "
+                f"under_mouse={self.viewport().underMouse()}"
+            )
         if cursor is not None:
             self._set_viewport_cursor(cursor)
             # TextTool: don't use the app-wide override cursor so that
@@ -685,8 +718,15 @@ class CanvasView(QGraphicsView):
         if not self._touch_pan_zoom_enabled():
             self._reset_touch_state()
 
+    # Tools under which a bare finger must not touch the canvas, so it navigates
+    # instead.  The eraser belongs here as squarely as the pen — it only ever sat
+    # outside because it is not a PenTool *subclass*, and the cost of that was
+    # that this handler declined every touch event with the eraser selected and
+    # Qt's pinch recogniser picked them up, which zooms and can never pan.
+    _TOUCH_NAVIGATES_UNDER = {ToolType.PEN, ToolType.HIGHLIGHTER, ToolType.ERASER}
+
     def _is_pen_like_tool_active(self) -> bool:
-        return isinstance(self._tool, PenTool)
+        return getattr(self._tool, "tool_type", None) in self._TOUCH_NAVIGATES_UNDER
 
     def _touch_pan_zoom_enabled(self) -> bool:
         return self._is_pen_like_tool_active()
@@ -784,13 +824,94 @@ class CanvasView(QGraphicsView):
         self._touch_active = False
         self._touch_last_point_count = 0
         self._touch_last_center_view_pos = None
-        self._touch_prev_pinch_distance = None
-        self._touch_pinch_active = False
-        self._touch_block_single_finger_pan = False
+        self._reset_pinch_tracking()
         self._gesture_last_scale_factor = None
         if self._touch_ruler_drag:
             self._touch_ruler_drag = False
             self._end_ruler_drag()
+
+    def _reset_pinch_tracking(self) -> None:
+        self._touch_pinch_distance = None
+        self._touch_pinch_reference = None
+        self._touch_pinch_anchor_distance = None
+        self._touch_pinch_active = False
+
+    def _pinch_zoom_step(self, distance: float) -> float | None:
+        """Fold one finger-separation reading into a zoom factor, or ``None``.
+
+        The reading is smoothed, held against a reference that creeps along
+        with slow drift, and only released as scale once it has clearly broken
+        away.  Two fingers that are merely panning never clear that bar, so the
+        canvas follows them without also changing size.
+        """
+        if distance <= 1e-3:
+            self._reset_pinch_tracking()
+            return None
+
+        smoothed = self._touch_pinch_distance
+        if smoothed is None:
+            self._touch_pinch_distance = distance
+            self._touch_pinch_reference = distance
+            return None
+
+        smoothed += (distance - smoothed) * self._TOUCH_PINCH_SMOOTHING
+        self._touch_pinch_distance = smoothed
+
+        if not self._touch_pinch_active:
+            reference = self._touch_pinch_reference
+            if reference is None:
+                self._touch_pinch_reference = smoothed
+                return None
+            if abs(smoothed - reference) < self._TOUCH_PINCH_ACTIVATION_THRESHOLD_PX:
+                self._touch_pinch_reference = reference + (
+                    (smoothed - reference) * self._TOUCH_PINCH_REFERENCE_RELAX
+                )
+                return None
+            # Zooming on the crossing frame would pay out the whole dead band
+            # as one visible jump — and starting from the *smoothed* value pays
+            # out its lag over the frames after, so the canvas keeps zooming
+            # after the fingers have stopped.  Resync to the truth and take the
+            # first factor from here: crossing the bar costs no scale at all.
+            self._touch_pinch_active = True
+            self._touch_pinch_distance = distance
+            self._touch_pinch_anchor_distance = distance
+            return None
+
+        anchor = self._touch_pinch_anchor_distance
+        if anchor is None or anchor <= 1e-3:
+            self._touch_pinch_anchor_distance = smoothed
+            return None
+        if abs(smoothed - anchor) < self._TOUCH_PINCH_MIN_STEP_PX:
+            # Leave the anchor where it is so the next frame measures against
+            # it: a pinch too slow to clear the floor in one frame accumulates
+            # instead of being filtered away a sub-noise step at a time.
+            return None
+
+        ratio = smoothed / anchor
+        low, high = self._TOUCH_PINCH_SANE_RATIO
+        if not low <= ratio <= high:
+            self._touch_pinch_distance = distance
+            self._touch_pinch_anchor_distance = distance
+            return None
+        self._touch_pinch_anchor_distance = smoothed
+        return ratio
+
+    def _pan_to_touch_anchor(self, position: QPointF, *, immediate: bool) -> None:
+        """Pan by the travel since the last anchor, once it clears the deadzone.
+
+        The anchor only advances when the delta is actually spent, so movement
+        under the deadzone banks up and lands later rather than being thrown
+        away — otherwise a slow drag moves the fingers and not the canvas.
+        """
+        last = self._touch_last_center_view_pos
+        if last is None:
+            self._touch_last_center_view_pos = position
+            return
+        delta = position - last
+        if self._touch_distance(QPointF(), delta) < self._TOUCH_PAN_DEADZONE_PX:
+            return
+        self._pan_by_view_delta(delta, immediate=immediate)
+        self._touch_last_center_view_pos = position
 
     def _tablet_recently_active(self) -> bool:
         if self._tablet_stroke_active:
@@ -823,7 +944,6 @@ class CanvasView(QGraphicsView):
             return True
 
         if event_type == QEvent.Type.TouchBegin:
-            self._touch_active = True
             # A finger that lands on a ruler handle drags the ruler; without
             # this the pen tools' single-finger pan swallows the gesture and
             # the handles are reachable by mouse only.
@@ -837,11 +957,18 @@ class CanvasView(QGraphicsView):
             event.accept()
             return True
 
+        # Re-asserted on every event, not just TouchBegin: this flag is what
+        # keeps Qt's pinch recogniser off the same fingers, and anything that
+        # resets touch state mid-gesture (palm rejection engaging as the stylus
+        # comes near, a tool switch) used to clear it for good — leaving the
+        # recogniser free to zoom while this handler was still panning.
+        self._touch_active = True
+
         point_count = len(points)
         if point_count != self._touch_last_point_count:
             self._touch_last_point_count = point_count
             self._touch_last_center_view_pos = None
-            self._touch_prev_pinch_distance = None
+            self._reset_pinch_tracking()
             # A second finger turns the gesture into a pan/pinch: let go of the
             # ruler rather than dragging it from an averaged centre.
             if point_count != 1 and self._touch_ruler_drag:
@@ -864,55 +991,23 @@ class CanvasView(QGraphicsView):
             p0 = points[0].position()
             p1 = points[1].position()
             center = QPointF((p0.x() + p1.x()) * 0.5, (p0.y() + p1.y()) * 0.5)
-            distance = self._touch_distance(p0, p1)
-            prev_distance = self._touch_prev_pinch_distance
+            step = self._pinch_zoom_step(self._touch_distance(p0, p1))
 
-            if not self._touch_pinch_active:
-                if (
-                    prev_distance is not None
-                    and abs(distance - prev_distance)
-                    >= self._TOUCH_PINCH_ACTIVATION_THRESHOLD_PX
-                ):
-                    self._touch_pinch_active = True
-                    self._touch_block_single_finger_pan = True
-                elif self._touch_last_center_view_pos is not None:
-                    delta = center - self._touch_last_center_view_pos
-                    if (
-                        self._touch_distance(QPointF(), delta)
-                        >= self._TOUCH_PAN_DEADZONE_PX
-                    ):
-                        self._pan_by_view_delta(delta)
+            # Pan and pinch run together rather than one excluding the other.
+            # Treating them as modes meant one accidental spread latched the
+            # whole gesture into zoom-only for as long as the fingers stayed
+            # down: the canvas simply stopped following them.  Panning by the
+            # centroid on every frame costs nothing when the fingers really are
+            # pinching (the centroid barely moves) and is exactly right when
+            # they aren't.  A pinch in the same frame anchors its zoom on the
+            # current transform, so the pan has to have landed by then.
+            self._pan_to_touch_anchor(center, immediate=step is not None)
 
-            if (
-                self._touch_pinch_active
-                and prev_distance is not None
-                and prev_distance > 1e-3
-                and distance > 1e-3
-            ):
-                raw_factor = distance / prev_distance
-                if 0.35 <= raw_factor <= 2.8:
-                    factor = max(
-                        self._MIN_TOUCH_PINCH_STEP,
-                        min(raw_factor, self._MAX_TOUCH_PINCH_STEP),
-                    )
-                    self._apply_zoom_factor(factor, anchor_view_pos=center)
-
-            self._touch_last_center_view_pos = center
-            self._touch_prev_pinch_distance = distance
+            if step is not None:
+                self._apply_zoom_factor(step, anchor_view_pos=center)
         else:
-            pos = points[0].position()
-            if (
-                not self._touch_block_single_finger_pan
-                and self._touch_last_center_view_pos is not None
-            ):
-                delta = pos - self._touch_last_center_view_pos
-                if (
-                    self._touch_distance(QPointF(), delta)
-                    >= self._TOUCH_PAN_DEADZONE_PX
-                ):
-                    self._pan_by_view_delta(delta)
-            self._touch_last_center_view_pos = pos
-            self._touch_prev_pinch_distance = None
+            self._pan_to_touch_anchor(points[0].position(), immediate=False)
+            self._reset_pinch_tracking()
 
         if event_type in {QEvent.Type.TouchEnd, QEvent.Type.TouchCancel}:
             self._reset_touch_state()
@@ -1218,11 +1313,12 @@ class CanvasView(QGraphicsView):
         pressure = a0.pressure()
 
         etype = a0.type()
-        _cdebug(
-            f"tabletEvent: {etype.name} drawing={self._is_drawing} "
-            f"button={a0.button()!r} buttons={a0.buttons()!r} "
-            f"pointer={a0.pointerType()!r}"
-        )
+        if _CURSOR_DEBUG:  # ~200 events/s; the enum lookups are not free
+            _cdebug(
+                f"tabletEvent: {etype.name} drawing={self._is_drawing} "
+                f"button={a0.button()!r} buttons={a0.buttons()!r} "
+                f"pointer={a0.pointerType()!r}"
+            )
         self._update_stylus_hold(a0)
         # Side-button presses/releases are tool modifiers, never strokes.
         # That includes the barrel button's phantom zero-pressure left press.
@@ -1298,10 +1394,11 @@ class CanvasView(QGraphicsView):
         if event is None:
             return
         
-        _cdebug(
-            f"mousePress: button={event.button()!r} "
-            f"synthesized={self._is_mouse_synthesized(event)}"
-        )
+        if _CURSOR_DEBUG:
+            _cdebug(
+                f"mousePress: button={event.button()!r} "
+                f"synthesized={self._is_mouse_synthesized(event)}"
+            )
         self._end_zoom_preview()  # ink must never land on a frozen frame
         # Hide any active completers on any click
         self._scene.hide_completers()
@@ -1857,6 +1954,11 @@ class CanvasView(QGraphicsView):
             return
         if event.key() == Qt.Key.Key_Escape and not event.isAutoRepeat():
             self._scene.finalize_active_text_item(clear_selection=True)
+            # clearSelection only unsets the items' flag; the handles the user
+            # is actually looking at live on the tool's overlay, which has to be
+            # told or Escape leaves the selection visibly intact.
+            if isinstance(self._tool, SelectTool):
+                self._tool._sync_overlay()
             event.accept()
             return
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():

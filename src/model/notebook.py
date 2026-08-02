@@ -159,6 +159,33 @@ class Notebook:
         if section is not None:
             section.load_page_content(page_uid, workspace_path)
 
+    # ── Save gating ──────────────────────────────────────────────────
+    def checkpoint_token(self) -> tuple:
+        """Fingerprint of exactly what a metadata checkpoint writes.
+
+        ``save_workspace_metadata_checkpoint`` persists workspace.json and one
+        section.json per section, and nothing else. This mirrors those payloads
+        field for field, so an unchanged token means the checkpoint would write
+        byte-identical files — which is why autosave can skip it outright.
+        """
+        return (
+            self.uid,
+            self.title,
+            self.created_at,
+            self.modified_at,
+            tuple(
+                (
+                    section.uid,
+                    section.title,
+                    section.created_at,
+                    section.modified_at,
+                    section.hidden,
+                    tuple(page.uid for page in section.pages),
+                )
+                for section in self.sections
+            ),
+        )
+
     # ── Serialization ────────────────────────────────────────────────
     def to_dict(self) -> dict:
         return {

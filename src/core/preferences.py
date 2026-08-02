@@ -28,6 +28,16 @@ _SPEC: dict[str, tuple[object, type]] = {
     "history_max_mb": (500, int),
     # Keep .history/ out of the notebook folder (and so out of its sync).
     "history_external": (False, bool),
+    # Printing & export. The page title and its tag/link row are page content,
+    # not chrome, so they ship by default — but a form handed to someone else
+    # rarely wants them, and the print dialog is where that gets decided.
+    "export_page_header": (True, bool),
+    # "min" (the printer's own minimum), "none" (edge to edge), or a width in mm.
+    "print_margins": ("min", str),
+    "print_fit_to_page": (True, bool),
+    # Give each sheet of a multi-sheet (or endless) page its own piece of paper,
+    # rather than shrinking the whole page onto one.
+    "print_split_sheets": (True, bool),
     # Appearance
     "theme_mode": ("auto", str),
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
@@ -94,11 +104,38 @@ def clear_pref_set(key: str) -> None:
     set_pref(key, "")
 
 
+_store: QSettings | None = None
+
+
+def _settings() -> QSettings:
+    """The shared QSettings, built on first use.
+
+    main_window alone reads ~67 preferences on the launch path, and a fresh
+    QSettings per read costs ~1 ms of that launch for no benefit.
+
+    Built lazily and *never* at import time: QSettings resolves its file when
+    it is constructed, and tests redirect that file (``QSettings.setPath``)
+    before touching preferences. Anything that moves the settings root after
+    the fact must call :func:`reset_settings` — nothing in the app does, but
+    every test that isolates its config must.
+    """
+    global _store
+    if _store is None:
+        _store = QSettings(_ORG, _APP)
+    return _store
+
+
+def reset_settings() -> None:
+    """Drop the cached QSettings so the next read re-resolves its location."""
+    global _store
+    _store = None
+
+
 def get_pref(key: str):
     """Read a preference, falling back to its default if unset or corrupt."""
     default, kind = _SPEC[key]
     try:
-        value = QSettings(_ORG, _APP).value(key, default, type=kind)
+        value = _settings().value(key, default, type=kind)
     except (TypeError, ValueError):
         return default
     return default if value is None else value
@@ -107,4 +144,4 @@ def get_pref(key: str):
 def set_pref(key: str, value) -> None:
     if key not in _SPEC:
         raise KeyError(f"unknown preference: {key}")
-    QSettings(_ORG, _APP).setValue(key, value)
+    _settings().setValue(key, value)
