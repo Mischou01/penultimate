@@ -55,7 +55,10 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("tool_select", "Select tool", "Tools", "Ctrl+Shift+4"),
     ShortcutDef("tool_text", "Text tool", "Tools", "Ctrl+Shift+5"),
     ShortcutDef("tool_laser", "Laser pointer tool", "Tools", "Ctrl+Shift+6"),
-    ShortcutDef("voice_orb", "Voice assistant", "Tools", "Ctrl+M"),
+    # Not the mnemonic Ctrl+A: shortcuts are dispatched before the focused
+    # widget sees the key, so it would shadow select-all in every text box and
+    # the equation editor's own (MathEditor.select_all).
+    ShortcutDef("voice_orb", "Voice assistant", "Tools", "Ctrl+Shift+A"),
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"
     ),

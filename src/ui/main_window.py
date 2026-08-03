@@ -797,8 +797,8 @@ class MainWindow(QMainWindow):
     # ── Voice orb ────────────────────────────────────────────────────
 
     def _toggle_voice_orb(self) -> None:
-        if self._voice_orb is not None and self._voice_orb.isVisible():
-            self._voice_orb.hide()
+        if self._voice_orb is not None and self._voice_orb.is_open():
+            self._voice_orb.close_animated()
             return
         self._show_canvas()
         if self._voice_orb is None:
@@ -807,12 +807,11 @@ class MainWindow(QMainWindow):
             self._voice_orb = VoiceOrb(self)
             self._voice_orb.hide()
             self._voice_orb.transcript_ready.connect(self._insert_dictated_text)
-            self._voice_orb.dismissed.connect(self._voice_orb.hide)
         orb = self._voice_orb
         orb.set_theme(self._theme_is_dark, self._palette)
-        orb.show()
+        orb.open_animated()
         self._position_voice_orb()
-        orb.raise_()
+        orb.play_open()
 
     def _position_voice_orb(self) -> None:
         """Sit the orb at the bottom centre of the canvas.
@@ -828,7 +827,7 @@ class MainWindow(QMainWindow):
         viewport = self._view.viewport()
         if home is None or viewport is None:
             return
-        orb.move(
+        orb.move_to(
             viewport.mapTo(
                 home,
                 QPoint(

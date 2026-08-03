@@ -25,7 +25,10 @@ import time
 from enum import Enum
 
 from PyQt6.QtCore import (
+    QAbstractAnimation,
     QEasingCurve,
+    QParallelAnimationGroup,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRect,
@@ -44,7 +47,7 @@ from PyQt6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 from ..core.accent import accent
 from ..core.island import paint_island
@@ -108,11 +111,17 @@ class VoiceOrb(QWidget):
     """The floating capsule. Click the core to talk, the × to send it away."""
 
     transcript_ready = pyqtSignal(str)
-    dismissed = pyqtSignal()
+    closed = pyqtSignal()
 
     CARD_W = 226
     CARD_H = 64
     PAD = 10  # slack around the card for the island's shadow to fall into
+
+    # The find panel's entrance, borrowed whole because it is the one the user
+    # likes — mirrored only in direction, since the orb comes up from the
+    # bottom edge rather than down from the top.
+    FADE_MS = 170
+    RISE = 10
 
     _CORE_D = 42.0
     _CLOSE_D = 24.0
@@ -154,6 +163,85 @@ class VoiceOrb(QWidget):
         self._lift_anim = QPropertyAnimation(self, b"lift", self)
         self._lift_anim.setDuration(220)
         self._lift_anim.setEasingCurve(spring_curve())
+
+        # Kept disabled outside the entrance and the exit: an opacity effect
+        # re-renders the whole widget into a pixmap on every repaint, which for
+        # something that repaints as often as this would be a permanent tax.
+        self._fade_effect = QGraphicsOpacityEffect(self)
+        self._fade_effect.setOpacity(1.0)
+        self._fade_effect.setEnabled(False)
+        self.setGraphicsEffect(self._fade_effect)
+
+        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        self._fade.setDuration(self.FADE_MS)
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(self.FADE_MS)
+        self._transition = QParallelAnimationGroup(self)
+        self._transition.addAnimation(self._fade)
+        self._transition.addAnimation(self._slide)
+        self._transition.finished.connect(self._on_transition_done)
+        self._closing = False
+
+    # ── Coming and going ─────────────────────────────────────────────
+
+    def is_open(self) -> bool:
+        """Visible and not already animating away."""
+        return self.isVisible() and not self._closing
+
+    def move_to(self, pos: QPoint) -> None:
+        """Put the widget's top-left at *pos* in the parent's coordinates."""
+        if self._slide.state() == QAbstractAnimation.State.Running:
+            # Re-aim the flight rather than snapping: a resize mid-entrance
+            # would otherwise cancel the drift and teleport the orb.
+            self._slide.setEndValue(pos)
+            return
+        self.move(pos)
+
+    def open_animated(self) -> None:
+        self._transition.stop()
+        self._closing = False
+        self._fade_effect.setEnabled(True)
+        self._fade_effect.setOpacity(0.0)
+        self.show()
+        self.raise_()
+
+    def play_open(self) -> None:
+        """Run the entrance. Call once the orb has been positioned."""
+        end = self.pos()
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.setStartValue(end + QPoint(0, self.RISE))
+        self._slide.setEndValue(end)
+        self._slide.setEasingCurve(spring_curve())
+        self._transition.start()
+
+    def close_animated(self) -> None:
+        """Sink and fade out, then hide and emit :attr:`closed`."""
+        if not self.isVisible() or self._closing:
+            return
+        self._closing = True
+        # Whatever it was in the middle of hearing is over.
+        self._fake.stop()
+        self.set_state(OrbState.IDLE)
+        self._transition.stop()
+        self._fade_effect.setEnabled(True)
+        start = self.pos()
+        self._fade.setStartValue(self._fade_effect.opacity())
+        self._fade.setEndValue(0.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._slide.setStartValue(start)
+        self._slide.setEndValue(start + QPoint(0, self.RISE))
+        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._transition.start()
+
+    def _on_transition_done(self) -> None:
+        self._fade_effect.setEnabled(False)  # back to painting straight to screen
+        self._fade_effect.setOpacity(1.0)
+        if self._closing:
+            self._closing = False
+            self.hide()
+            self.closed.emit()
 
     # ── Theming ──────────────────────────────────────────────────────
 
@@ -355,7 +443,7 @@ class VoiceOrb(QWidget):
         pos = a0.position()
         if self._close_rect().contains(pos):
             a0.accept()
-            self.dismissed.emit()
+            self.close_animated()
         elif self.card_rect().contains(pos):
             a0.accept()
             self.begin_fake_capture()

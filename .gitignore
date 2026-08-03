@@ -25,6 +25,7 @@ venv/
 /test.pdf
 /plan.md
 /perf_backlog.md
+/voice_orb_*.md
 
 # Logs
 *.log
