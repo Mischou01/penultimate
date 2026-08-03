@@ -55,6 +55,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("tool_select", "Select tool", "Tools", "Ctrl+Shift+4"),
     ShortcutDef("tool_text", "Text tool", "Tools", "Ctrl+Shift+5"),
     ShortcutDef("tool_laser", "Laser pointer tool", "Tools", "Ctrl+Shift+6"),
+    ShortcutDef("voice_orb", "Voice assistant", "Tools", "Ctrl+M"),
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"
     ),

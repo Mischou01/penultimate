@@ -17,6 +17,7 @@ from PyQt6.QtCore import QEvent as QtEvent
 from PyQt6.QtCore import (
     QByteArray,
     QMarginsF,
+    QPoint,
     QRect,
     QRectF,
     QSettings,
@@ -134,6 +135,7 @@ if TYPE_CHECKING:
     from ..ui.shortcuts_dialog import ShortcutsPanel
     from ..ui.tour import TourController
     from ..ui.trash_panel import TrashPanel
+    from ..ui.voice_orb import VoiceOrb
 
 
 # Open tabs are a "what am I working on right now" list, not history: a gap this
@@ -289,6 +291,7 @@ class MainWindow(QMainWindow):
         self._settings_popup: SettingsPopup | None = None
         self._connections_popup: ConnectionsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
+        self._voice_orb: VoiceOrb | None = None
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_settings_panel: HistorySettingsPanel | None = None
@@ -672,6 +675,7 @@ class MainWindow(QMainWindow):
         reg("tool_select", lambda: self._switch_tool(ToolType.SELECT))
         reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
         reg("tool_laser", lambda: self._switch_tool(ToolType.LASER))
+        reg("voice_orb", self._toggle_voice_orb)
         reg("presentation_panel", self._toggle_presentation_panel)
         reg("present_start", lambda: self._start_presentation(from_here=False))
         reg("present_here", lambda: self._start_presentation(from_here=True))
@@ -789,6 +793,67 @@ class MainWindow(QMainWindow):
     def _on_shortcuts_closed(self) -> None:
         self._release_overlay_filter()
         self._view.setFocus()
+
+    # ── Voice orb ────────────────────────────────────────────────────
+
+    def _toggle_voice_orb(self) -> None:
+        if self._voice_orb is not None and self._voice_orb.isVisible():
+            self._voice_orb.hide()
+            return
+        self._show_canvas()
+        if self._voice_orb is None:
+            from ..ui.voice_orb import VoiceOrb
+
+            self._voice_orb = VoiceOrb(self)
+            self._voice_orb.hide()
+            self._voice_orb.transcript_ready.connect(self._insert_dictated_text)
+            self._voice_orb.dismissed.connect(self._voice_orb.hide)
+        orb = self._voice_orb
+        orb.set_theme(self._theme_is_dark, self._palette)
+        orb.show()
+        self._position_voice_orb()
+        orb.raise_()
+
+    def _position_voice_orb(self) -> None:
+        """Sit the orb at the bottom centre of the canvas.
+
+        It is a child of the window rather than of the viewport — an animation
+        running inside the viewport would drag the canvas into its repaints —
+        so where the canvas ends has to be mapped over by hand.
+        """
+        orb = self._voice_orb
+        if orb is None or not orb.isVisible():
+            return
+        home = orb.parentWidget()
+        viewport = self._view.viewport()
+        if home is None or viewport is None:
+            return
+        orb.move(
+            viewport.mapTo(
+                home,
+                QPoint(
+                    (viewport.width() - orb.width()) // 2,
+                    viewport.height() - orb.height() - 8,
+                ),
+            )
+        )
+
+    def _insert_dictated_text(self, text: str) -> None:
+        """Dictation lands at the caret, or in a new text box if there is none."""
+        if not text:
+            return
+        from ..core.text_box_item import TextBoxItem
+
+        item = self._scene.focusItem()
+        if not isinstance(item, TextBoxItem):
+            centre = self._view.mapToScene(self._view.viewport().rect().center())
+            self._scene.add_text_box(centre)
+            item = self._scene.focusItem()
+            if not isinstance(item, TextBoxItem):
+                return
+        cursor = item.textCursor()
+        cursor.insertText(text)
+        item.setTextCursor(cursor)
 
     # ── Trash ────────────────────────────────────────────────────────
     def _trash_retention_days(self) -> int:
@@ -1291,6 +1356,9 @@ class MainWindow(QMainWindow):
             self._position_search_panel()
         if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
             self._position_shortcuts_panel()
+        # The orb is the exception: it hangs off the window, so a scroll leaves
+        # it alone — but its home is still measured from the viewport's edges.
+        self._position_voice_orb()
         if self._trash_panel is not None and self._trash_panel.isVisible():
             self._position_trash_panel()
         if self._history_panel is not None and self._history_panel.isVisible():
@@ -4733,6 +4801,8 @@ class MainWindow(QMainWindow):
 
             if self._shortcuts_panel is not None:
                 self._shortcuts_panel.set_theme(dark, palette)
+            if self._voice_orb is not None:
+                self._voice_orb.set_theme(dark, palette)
             if self._trash_panel is not None:
                 self._trash_panel.set_theme(dark, palette)
             if self._history_panel is not None:
