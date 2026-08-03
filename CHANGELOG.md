@@ -7,6 +7,31 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.10.2] — 2026-08-03
+
+### Added
+- **A file you just wrote says where it went, and takes you there.** Exporting a
+  page, copying the notebook or saving a print as PDF used to end with the path
+  pasted into the message, which left you to go and find the file by hand. The
+  path is now a row of its own under the message: click it and the folder opens
+  in the file manager. Long paths are shortened from the left, so the file's own
+  name — the part you are looking for — is the part that survives.
+
+### Changed
+- **The window opens maximized.** It still remembers the size it was left at,
+  because that is what restoring it back down lands on.
+
+### Fixed
+- **A very long word walked off the page.** A run of letters with nowhere to
+  break it kept going sideways past the edge of its box instead of continuing on
+  the next line, once the box had grown as wide as it is allowed to get. Such a
+  word now breaks where it runs out of room.
+- **Right-clicking selected text opened the wrong menu and lost the selection.**
+  The menu over selected text was the platform's plain one rather than the app's,
+  and the click moved the caret to where it landed — dropping the very text that
+  Cut and Copy were there to act on. The selection now stays, and spelling
+  suggestions still come from the word under the pointer.
+
 ## [0.10.1] — 2026-08-02
 
 ### Fixed

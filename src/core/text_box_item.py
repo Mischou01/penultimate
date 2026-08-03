@@ -230,6 +230,11 @@ class TextBoxItem(QGraphicsTextItem):
         )
         # Tighter tab stop: Qt's 80px default felt oversized, so halve it.
         text_option.setTabStopDistance(_TAB_STOP_PX)
+        # Qt's default WordWrap needs a break opportunity, and a long run of
+        # letters offers none, so it draws past the box instead: once auto-width
+        # hit its cap (or the page edge capped it), such a word kept marching
+        # sideways off the page rather than wrapping onto the next line.
+        text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
@@ -2640,10 +2645,6 @@ class TextBoxItem(QGraphicsTextItem):
             super().contextMenuEvent(event)
             return
 
-        if self.textCursor().hasSelection():
-            super().contextMenuEvent(event)
-            return
-
         menu = self._make_menu()
 
         # Get cursor at click position
@@ -2656,14 +2657,28 @@ class TextBoxItem(QGraphicsTextItem):
                 Qt.HitTestAccuracy.ExactHit,
             )
         )
-        if hit_pos >= 0:
-            clicked_cursor = self.textCursor()
+        cursor = self.textCursor()
+        # A right-click inside a selection leaves it alone: moving the caret to
+        # the click would drop the very text Cut and Copy are there to act on.
+        # (Bailing out to Qt's own menu, which is what this used to do, is where
+        # the stray platform-styled popup over selected text came from.)
+        in_selection = (
+            cursor.hasSelection()
+            and hit_pos >= 0
+            and cursor.selectionStart() <= hit_pos <= cursor.selectionEnd()
+        )
+        if hit_pos >= 0 and not in_selection:
+            clicked_cursor = QTextCursor(cursor)
             clicked_cursor.setPosition(hit_pos)
             self.setTextCursor(clicked_cursor)
         else:
-            clicked_cursor = self.textCursor()
+            clicked_cursor = cursor
 
+        # The word to offer spelling for is the one under the pointer, which
+        # inside a selection is not where the cursor's own position sits.
         cursor_at_pos = QTextCursor(clicked_cursor)
+        if in_selection:
+            cursor_at_pos.setPosition(hit_pos)
 
         # Select word under cursor
         cursor_at_pos.select(QTextCursor.SelectionType.WordUnderCursor)

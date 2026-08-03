@@ -158,9 +158,15 @@ def main() -> None:
     if os.environ.get("QT_QPA_PLATFORM") == "xcb":
 
         def _present_nudge() -> None:
-            size = window.size()
-            window.resize(size.width(), size.height() + 1)
-            window.resize(size)
+            # A client-side resize drops a maximized window back to normal on
+            # most Linux WMs, which is how the launch-maximized state was being
+            # lost — nudge those windows with a repaint instead.
+            if window.isMaximized() or window.isFullScreen():
+                window.repaint()
+            else:
+                size = window.size()
+                window.resize(size.width(), size.height() + 1)
+                window.resize(size)
             window.raise_()
             window.activateWindow()
 

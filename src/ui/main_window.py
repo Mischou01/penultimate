@@ -2446,24 +2446,28 @@ class MainWindow(QMainWindow):
         set_pref("math_suggestions", self._math_suggestions_enabled)
 
     def _restore_window_geometry(self) -> None:
-        """Reopen where the window was left, or at a size the screen can hold.
+        """Open maximized, over the windowed rect the last session was left at.
 
-        The old fixed 1280x800 was bigger than a 1366x768 laptop's usable area
-        once decorations were counted, so the window opened partly off-screen
-        with no way to shrink it (see ToolBar.minimumSizeHint).
+        Launching maximized is the arrangement asked for; the saved geometry
+        still matters because it is what a restore-down lands on. Without it the
+        window would fall back to a fixed 1280x800 — bigger than a 1366x768
+        laptop's usable area once decorations are counted, so it un-maximized
+        partly off-screen with no way to shrink it (see ToolBar.minimumSizeHint).
         """
         saved = QSettings("Penultimate", "NoteTaking").value("window_geometry")
-        if isinstance(saved, QByteArray) and self.restoreGeometry(saved):
-            return
+        if not (isinstance(saved, QByteArray) and self.restoreGeometry(saved)):
+            screen = self.screen() or QApplication.primaryScreen()
+            available = (
+                screen.availableGeometry()
+                if screen is not None
+                else QRect(0, 0, 1280, 800)
+            )
+            self.resize(
+                max(min(1280, available.width() - 80), 800),
+                max(min(800, available.height() - 80), 520),
+            )
 
-        screen = self.screen() or QApplication.primaryScreen()
-        available = (
-            screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 800)
-        )
-        self.resize(
-            max(min(1280, available.width() - 80), 800),
-            max(min(800, available.height() - 80), 520),
-        )
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
 
     def _save_window_geometry(self) -> None:
         # A fullscreen rect is the whole screen, and restoring one would put the
@@ -3304,7 +3308,7 @@ class MainWindow(QMainWindow):
         except (OSError, shutil.Error) as exc:
             glass_warn(self, "Export Copy", f"Could not write the copy:\n{exc}")
             return
-        glass_info(self, "Export Copy", f"Copied the notebook to\n{archive}")
+        glass_info(self, "Export Copy", "Copied the notebook to", path=str(archive))
 
     def _on_antialiasing_toggled(self, enabled: bool) -> None:
         self._antialiasing_enabled = enabled
@@ -3878,12 +3882,13 @@ class MainWindow(QMainWindow):
             return
 
         if len(written) == 1:
-            glass_info(self, dialog_title, f"Exported:\n{written[0]}")
+            glass_info(self, dialog_title, "Exported to", path=str(written[0]))
         else:
             glass_info(
                 self,
                 dialog_title,
-                f"Exported {len(written)} pages to\n{written[0].parent}",
+                f"Exported {len(written)} pages to",
+                path=str(written[0].parent),
             )
 
     def _write_pages_images(
@@ -4100,7 +4105,7 @@ class MainWindow(QMainWindow):
             return
 
         if request.pdf_path:
-            glass_info(self, dialog_title, f"Saved:\n{request.pdf_path}")
+            glass_info(self, dialog_title, "Saved to", path=request.pdf_path)
 
     # Layouts with no bottom edge. Printing one means cutting the roll into
     # pieces of paper, because nothing else says where a sheet ends.

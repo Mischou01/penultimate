@@ -26,9 +26,20 @@ from PyQt6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRectF,
+    QSize,
+    QUrl,
     Qt,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
@@ -91,6 +102,69 @@ _BLOCKED = {
 _LIST_PICK = object()
 _SPIN_PICK = object()
 
+_ICON_PX = 15
+
+
+def _folder_icon(color: QColor) -> QIcon:
+    """A hairline folder glyph in *color* — the platform's is the wrong material."""
+    pixmap = QPixmap(_ICON_PX * 3, _ICON_PX * 3)
+    pixmap.setDevicePixelRatio(3.0)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color, 1.2)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    outline = QPainterPath()
+    outline.moveTo(1.2, 12.6)
+    outline.lineTo(1.2, 3.0)
+    outline.lineTo(5.6, 3.0)
+    outline.lineTo(7.0, 4.8)
+    outline.lineTo(13.8, 4.8)
+    outline.lineTo(13.8, 12.6)
+    outline.closeSubpath()
+    painter.drawPath(outline)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def open_containing_folder(path: str) -> bool:
+    """Show *path* in the desktop's file manager — the folder it is in, or itself."""
+    import os
+
+    target = os.path.abspath(path)
+    folder = target if os.path.isdir(target) else os.path.dirname(target)
+    return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder or ".")))
+
+
+class _PathButton(QPushButton):
+    """The written file's path, elided to fit and clickable to open its folder.
+
+    Elision has to happen against the real width: the card is a fixed 400 px but
+    the label's share of it is only known once the layout has run, and a path
+    long enough to need this is exactly the one that would otherwise widen the
+    card past it.
+    """
+
+    def __init__(self, parent: QWidget, path: str) -> None:
+        super().__init__(parent)
+        self.path = path
+        self.setObjectName("dlgPath")
+        self.setToolTip(path)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setIconSize(QSize(_ICON_PX, _ICON_PX))
+        self.setMinimumHeight(32)
+
+    def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(a0)
+        # Left, so the file's own name survives — it is what the eye looks for.
+        room = self.width() - self.iconSize().width() - 34
+        self.setText(
+            QFontMetrics(self.font()).elidedText(
+                self.path, Qt.TextElideMode.ElideLeft, max(40, room)
+            )
+        )
+
 
 def _host_and_theme(parent: QWidget | None) -> tuple[QWidget | None, bool, dict]:
     """The window to cover, and the theme it is currently wearing."""
@@ -120,6 +194,7 @@ class GlassDialog(QWidget):
         default_index: int = 0,
         cancel_value: Any = None,
         tone: str = "normal",
+        path: str = "",
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -132,6 +207,7 @@ class GlassDialog(QWidget):
         self._loop: QEventLoop | None = None
         self._list: QListWidget | None = None
         self._spin: QSpinBox | None = None
+        self._path_button: _PathButton | None = None
         self._default_button: QPushButton | None = None
         self._default_value: Any = cancel_value
         self._backdrop: QPixmap | None = None
@@ -143,7 +219,7 @@ class GlassDialog(QWidget):
         self._scrim = QColor(0, 0, 0, 110 if dark else 60)
         self._tint = QColor(_DEFAULTS[dark]["bg"])
 
-        self._build(title, message, detail, choices, buttons, spin, default_index)
+        self._build(title, message, detail, choices, buttons, spin, default_index, path)
         self._apply_theme(dark, palette)
 
         self._fade_effect = QGraphicsOpacityEffect(self)
@@ -171,6 +247,7 @@ class GlassDialog(QWidget):
         buttons: Sequence[tuple[str, Any, str]],
         spin: tuple[int, int, int] | None,
         default_index: int,
+        path: str = "",
     ) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -210,6 +287,12 @@ class GlassDialog(QWidget):
             note.setObjectName("dlgDetail")
             note.setWordWrap(True)
             inner.addWidget(note)
+
+        if path:
+            opener = _PathButton(card, path)
+            opener.clicked.connect(self._open_path_folder)
+            inner.addWidget(opener)
+            self._path_button = opener
 
         listed = len(choices) > _MAX_BUTTON_CHOICES
         if listed:
@@ -336,6 +419,17 @@ class GlassDialog(QWidget):
 
     def _on_app_quit(self) -> None:
         self._pick(self._cancel_value)
+
+    def _open_path_folder(self) -> None:
+        """Hand the folder to the desktop, and take the card away with it.
+
+        Only on success: if nothing opened, the card staying up is the only
+        thing left holding the path the user came here for.
+        """
+        if self._path_button is None:
+            return
+        if open_containing_folder(self._path_button.path):
+            self._pick(self._default_value)
 
     def _pick(self, value: Any) -> None:
         if value is _LIST_PICK or value is _SPIN_PICK:
@@ -464,7 +558,17 @@ class GlassDialog(QWidget):
                 color: {text}; background: {css_color(hover_fill)};
                 border-color: {css_color(hover_edge)};
             }}
+            QPushButton#dlgPath {{
+                background: {css_color(hover_fill)};
+                border: 1px solid {css_color(hover_edge)};
+                color: {muted}; font-size: 12px;
+                text-align: left; padding: 0px 11px;
+            }}
+            QPushButton#dlgPath:hover {{ color: {accent}; border-color: {accent}; }}
         """)
+
+        if self._path_button is not None:
+            self._path_button.setIcon(_folder_icon(QColor(muted)))
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self)
@@ -487,6 +591,7 @@ def _fallback(
     buttons: Sequence[tuple[str, Any, str]] = (),
     cancel_value: Any = None,
     tone: str = "normal",
+    path: str = "",
     **_unused,
 ) -> Any:
     """No window to sit inside yet — borrow the platform's dialog.
@@ -499,7 +604,7 @@ def _fallback(
 
     box = QMessageBox()
     box.setWindowTitle(title)
-    box.setText(message or title)
+    box.setText(f"{message}\n{path}".strip() if path else (message or title))
     if detail:
         box.setInformativeText(detail)
     box.setIcon(
@@ -539,8 +644,14 @@ def glass_info(
     detail: str = "",
     button: str = "OK",
     tone: str = "normal",
+    path: str = "",
 ) -> None:
-    """Say something and wait for the one button back."""
+    """Say something and wait for the one button back.
+
+    *path* names a file this just wrote: it gets a row of its own that opens the
+    containing folder when clicked, rather than a path pasted into the message
+    for the reader to go and find by hand.
+    """
     _run(
         parent,
         title=title,
@@ -549,6 +660,7 @@ def glass_info(
         buttons=[(button, None, "primary")],
         cancel_value=None,
         tone=tone,
+        path=path,
     )
 
 
