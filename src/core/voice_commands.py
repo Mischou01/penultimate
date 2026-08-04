@@ -42,7 +42,7 @@ _APOSTROPHES = re.compile(r"['‘’]")
 @dataclass(frozen=True)
 class VoiceCommand:
     action: str  # a shortcut id, or :data:`STOP`
-    label: str  # what the orb reports having done, in 118 px
+    label: str  # what the orb reports having done, in the orb's label width
     phrases: tuple[str, ...]
 
 
