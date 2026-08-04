@@ -448,7 +448,7 @@ class Sidebar(QWidget):
         add_page_btn = QPushButton("+ Page")
         add_page_btn.setObjectName("sidebarBtn")
         add_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        add_page_btn.clicked.connect(self._request_new_page)
+        add_page_btn.clicked.connect(self.request_new_page)
         btn_row.addWidget(add_page_btn, 1)
 
         tree_view_layout.addWidget(buttons)
@@ -939,7 +939,13 @@ class Sidebar(QWidget):
         for page_uid, target_section_uid in pending_moves:
             self.move_page_requested.emit(page_uid, target_section_uid)
 
-    def _request_new_page(self) -> None:
+    def request_new_page(self) -> None:
+        """Add a page to whichever section the sidebar is pointing at.
+
+        Public because the + Page button is no longer the only way in: the
+        shortcut and the spoken command both need somebody to answer "which
+        section?", and the answer lives in the tree's selection.
+        """
         section_uid = self._selected_section_uid()
         if section_uid:
             self.new_page_requested.emit(section_uid)

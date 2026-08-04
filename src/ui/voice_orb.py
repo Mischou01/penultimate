@@ -49,7 +49,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
-from ..core import speech, voice_capture
+from ..core import speech, voice_capture, voice_commands
 from ..core.accent import accent
 from ..core.island import paint_island
 from ..core.sliding_pill import hover_colors, spring_curve
@@ -113,6 +113,10 @@ class VoiceOrb(QWidget):
     """The floating capsule. Click the core to talk, the × to send it away."""
 
     transcript_ready = pyqtSignal(str)
+    # A shortcut id to run. Emitted interleaved with :attr:`transcript_ready`,
+    # in the order the two were spoken — both are direct connections on the GUI
+    # thread, so the emission order *is* the execution order.
+    command_recognized = pyqtSignal(str)
     closed = pyqtSignal()
     # Clicked while the speech model is still missing. The orb does not know
     # what to do about that — the window owns the setup card — so it asks.
@@ -517,14 +521,43 @@ class VoiceOrb(QWidget):
             return  # still listening, or already delivered, or abandoned
         if len(self._chunks) < self._chunks_sent:
             return  # still chewing on one of them
-        text = " ".join(self._chunks[i] for i in sorted(self._chunks) if self._chunks[i])
-        if not text:
+        segments = voice_commands.split([self._chunks[i] for i in sorted(self._chunks)])
+        if not segments:
             self._say(self._chunk_error or "Nothing heard")
             return
         self._notice = None
         self.set_state(OrbState.DONE)
-        self.transcript_ready.emit(text)
-        self._settle_timer.start(_DONE_MS)
+        self._run(segments)
+
+    def _run(self, segments: list[tuple[str, object]]) -> None:
+        """Hand over the dictation and the commands, in the order they were said.
+
+        Order is the whole point of doing this at the end rather than as each
+        slice comes back. "Write this, new page, write that" has to put the
+        first half on the page it was spoken on, and a command that fired the
+        moment it transcribed would run before any of the text existed.
+        """
+        did: voice_commands.VoiceCommand | None = None
+        for _kind, value in segments:
+            if isinstance(value, str):
+                self.transcript_ready.emit(value)
+            elif value.action == voice_commands.STOP:
+                # Not a shortcut: being asked to stop is the orb's own business,
+                # and sending it out would be the assistant asking somebody else
+                # to make it stop talking.
+                did = value
+                self._close_when_done = True
+            else:
+                did = value
+                self.command_recognized.emit(value.action)
+        if did is None:
+            self._settle_timer.start(_DONE_MS)
+            return
+        # Say what it did. A command has no other trace — the page simply
+        # changes — so a mistaken trigger is only ever visible here.
+        self._notice = did.label
+        self.update(self._label_rect().toAlignedRect())
+        self._settle_timer.start(_DONE_MS if self._close_when_done else _NOTICE_MS)
 
     def abandon_capture(self) -> None:
         """Drop whatever is in flight — the orb is going away or being hidden."""

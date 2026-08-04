@@ -655,6 +655,8 @@ class MainWindow(QMainWindow):
         reg("numbered_list", self._scene.insert_numbered_list)
         reg("checklist", self._scene.insert_checklist)
         reg("new", self._new_notebook)
+        reg("new_page", self._sidebar.request_new_page)
+        reg("new_section", self._on_new_section)
         reg("open", self._on_open_notebook)
         reg("save", self._save)
         reg("save_as", self._save_as)
@@ -811,6 +813,7 @@ class MainWindow(QMainWindow):
             self._voice_orb = VoiceOrb(self)
             self._voice_orb.hide()
             self._voice_orb.transcript_ready.connect(self._insert_dictated_text)
+            self._voice_orb.command_recognized.connect(self._run_voice_command)
             self._voice_orb.setup_requested.connect(self._show_voice_setup)
             # The card is anchored to the orb and explains it, so it leaves
             # with it. Any download under way carries on regardless.
@@ -918,6 +921,15 @@ class MainWindow(QMainWindow):
         cursor = item.textCursor()
         cursor.insertText(text)
         item.setTextCursor(cursor)
+
+    def _run_voice_command(self, action_id: str) -> None:
+        """Run a spoken command through the shortcut it shares its id with.
+
+        Deliberately no dispatch table of its own: the phrase list in
+        ``voice_commands`` names shortcut ids, so anything the keyboard can do
+        the voice does by the same code path, rebinding and all.
+        """
+        self._shortcuts.trigger(action_id)
 
     # ── Trash ────────────────────────────────────────────────────────
     def _trash_retention_days(self) -> int:
