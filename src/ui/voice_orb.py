@@ -114,6 +114,9 @@ class VoiceOrb(QWidget):
 
     transcript_ready = pyqtSignal(str)
     closed = pyqtSignal()
+    # Clicked while the speech model is still missing. The orb does not know
+    # what to do about that — the window owns the setup card — so it asks.
+    setup_requested = pyqtSignal()
 
     CARD_W = 226
     CARD_H = 64
@@ -168,6 +171,12 @@ class VoiceOrb(QWidget):
         # Replaces the state's own line when the orb has something particular
         # to say — no microphone, nothing heard, the recogniser not installed.
         self._notice: str | None = None
+        # Set when the orb was asked to go away mid-sentence: it stays up long
+        # enough to finish transcribing and hand the text over, then closes.
+        self._close_when_done = False
+        # Whether the model still has to be downloaded. Answered off the GUI
+        # thread, so it starts as "assume fine" and is corrected a moment later.
+        self._setup_required = False
 
         self._timer = QTimer(self)
         self._timer.setInterval(_IDLE_INTERVAL_MS)
@@ -388,6 +397,12 @@ class VoiceOrb(QWidget):
             self._say(missing)
             return
 
+        if self._setup_required:
+            # Recording a sentence there is no model to transcribe would only
+            # fail slowly. Ask for the download instead.
+            self.setup_requested.emit()
+            return
+
         if self._capture is None:
             self._capture = voice_capture.VoiceCapture()
         if not self._capture.start():
@@ -401,6 +416,43 @@ class VoiceOrb(QWidget):
         self._notice = None
         self._settle_timer.stop()
         self.set_state(OrbState.LISTENING)
+
+    def set_setup_required(self, required: bool) -> None:
+        """Tell the orb whether clicking it can lead anywhere yet."""
+        self._setup_required = required
+
+    def finish_if_listening(self) -> None:
+        """Stop and transcribe whatever has been said so far, and stay open.
+
+        What an interruption gets: the window losing the focus mid-sentence
+        closes the microphone, but the half a sentence already spoken is worth
+        more delivered than discarded, and the user is the one who decides
+        whether to keep it once it has landed.
+        """
+        if self._state is OrbState.LISTENING:
+            self._finish_capture()
+
+    def finish_and_close(self) -> None:
+        """Transcribe what has been said, hand it over, and *then* go away.
+
+        Dismissing the orb with the shortcut used to throw the sentence away
+        without saying so — the capture was abandoned, every slice already
+        queued went stale, and nothing ever arrived. Closing is now the same
+        gesture as stopping: it finishes the thought first.
+
+        Pressing it again while it is still thinking is the way out of that
+        wait, and *does* discard, since by then there is a visible "Thinking…"
+        to be impatient with.
+        """
+        if self._close_when_done or self._state not in (
+            OrbState.LISTENING,
+            OrbState.WORKING,
+        ):
+            self.close_animated()
+            return
+        self._close_when_done = True
+        if self._state is OrbState.LISTENING:
+            self._finish_capture()
 
     def _submit_chunk(self, audio) -> None:
         """Send one slice off to be transcribed, keeping its place in the queue.
@@ -480,6 +532,7 @@ class VoiceOrb(QWidget):
         self._chunks.clear()
         self._chunks_sent = 0
         self._chunk_error = None
+        self._close_when_done = False
         self._settle_timer.stop()
         if self._capture is not None:
             self._capture.abandon()
@@ -506,6 +559,13 @@ class VoiceOrb(QWidget):
 
     def _settle_to_idle(self) -> None:
         self._notice = None
+        if self._close_when_done:
+            # The sentence has landed (or failed and been reported). Both roads
+            # out of a capture come through here, which is why this is the one
+            # place that has to honour it.
+            self._close_when_done = False
+            self.close_animated()
+            return
         self.set_state(OrbState.IDLE)
         self.update()
 

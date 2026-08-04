@@ -136,6 +136,7 @@ if TYPE_CHECKING:
     from ..ui.tour import TourController
     from ..ui.trash_panel import TrashPanel
     from ..ui.voice_orb import VoiceOrb
+    from ..ui.voice_setup_card import VoiceSetupCard
 
 
 # Open tabs are a "what am I working on right now" list, not history: a gap this
@@ -292,6 +293,7 @@ class MainWindow(QMainWindow):
         self._connections_popup: ConnectionsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._voice_orb: VoiceOrb | None = None
+        self._voice_setup: VoiceSetupCard | None = None
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_settings_panel: HistorySettingsPanel | None = None
@@ -798,7 +800,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_voice_orb(self) -> None:
         if self._voice_orb is not None and self._voice_orb.is_open():
-            self._voice_orb.close_animated()
+            # Not a plain close: if it is listening, the shortcut means "I am
+            # done" rather than "throw that away". The × is the discard.
+            self._voice_orb.finish_and_close()
             return
         self._show_canvas()
         if self._voice_orb is None:
@@ -807,11 +811,72 @@ class MainWindow(QMainWindow):
             self._voice_orb = VoiceOrb(self)
             self._voice_orb.hide()
             self._voice_orb.transcript_ready.connect(self._insert_dictated_text)
+            self._voice_orb.setup_requested.connect(self._show_voice_setup)
+            # The card is anchored to the orb and explains it, so it leaves
+            # with it. Any download under way carries on regardless.
+            self._voice_orb.closed.connect(self._hide_voice_setup)
         orb = self._voice_orb
         orb.set_theme(self._theme_is_dark, self._palette)
         orb.open_animated()
         self._position_voice_orb()
         orb.play_open()
+        # Whether the model is downloaded is a filesystem-and-network question,
+        # so it is asked on the worker and answered a moment later. Until then
+        # the orb behaves normally; the card arrives if it turns out it cannot.
+        from ..core import speech
+
+        speech.check_ready(self._on_voice_ready)
+
+    def _on_voice_ready(self, payload: object) -> None:
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return
+        ready, size = payload
+        orb = self._voice_orb
+        if orb is None:
+            return
+        orb.set_setup_required(not ready)
+        if not ready and orb.is_open():
+            self._show_voice_setup(int(size or 0))
+
+    def _show_voice_setup(self, size: int = 0) -> None:
+        card = self._voice_setup
+        if card is None:
+            from ..ui.voice_setup_card import VoiceSetupCard
+
+            card = VoiceSetupCard(size, self)
+            card.dismissed.connect(self._hide_voice_setup)
+            card.ready.connect(self._on_voice_model_ready)
+            self._voice_setup = card
+        card.set_theme(self._theme_is_dark, self._palette)
+        card.show()
+        card.raise_()
+        self._position_voice_setup()
+        card.play_in()
+
+    def _hide_voice_setup(self) -> None:
+        # Only the card goes away. A download already running is on the worker
+        # and keeps going — "Hide" is not "cancel", and stopping a 670 MB fetch
+        # halfway through because the explanation was in the way would be rude.
+        if self._voice_setup is not None:
+            self._voice_setup.hide()
+
+    def _on_voice_model_ready(self) -> None:
+        self._hide_voice_setup()
+        if self._voice_orb is not None:
+            self._voice_orb.set_setup_required(False)
+
+    def _position_voice_setup(self) -> None:
+        """Sit the card above the orb, which is what it is talking about."""
+        card = self._voice_setup
+        orb = self._voice_orb
+        if card is None or not card.isVisible() or orb is None:
+            return
+        card.adjustSize()
+        size = card.card_geometry().size()
+        card.move_card(
+            orb.x() + (orb.width() - size.width()) // 2,
+            max(12, orb.y() - size.height() - 12),
+        )
 
     def _position_voice_orb(self) -> None:
         """Sit the orb at the bottom centre of the canvas.
@@ -1358,6 +1423,7 @@ class MainWindow(QMainWindow):
         # The orb is the exception: it hangs off the window, so a scroll leaves
         # it alone — but its home is still measured from the viewport's edges.
         self._position_voice_orb()
+        self._position_voice_setup()
         if self._trash_panel is not None and self._trash_panel.isVisible():
             self._position_trash_panel()
         if self._history_panel is not None and self._history_panel.isVisible():
@@ -2559,6 +2625,14 @@ class MainWindow(QMainWindow):
             self._snapshot_history("quit")
         except Exception:
             pass
+        # The microphone has to be handed back explicitly. The orb is a child of
+        # the window, so hiding the window sends it HideToParent rather than
+        # Hide, and its own hideEvent never runs — the stream would otherwise
+        # still be open when the interpreter tears down. Discarded rather than
+        # transcribed, unlike every other way out of a capture: the page is
+        # closing, so there is nowhere left for the text to land.
+        if self._voice_orb is not None:
+            self._voice_orb.abandon_capture()
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
         # sip's final collection — dismiss ours rather than gamble on GC order.
         self._dismiss_settings_popup()
@@ -4802,6 +4876,8 @@ class MainWindow(QMainWindow):
                 self._shortcuts_panel.set_theme(dark, palette)
             if self._voice_orb is not None:
                 self._voice_orb.set_theme(dark, palette)
+            if self._voice_setup is not None:
+                self._voice_setup.set_theme(dark, palette)
             if self._trash_panel is not None:
                 self._trash_panel.set_theme(dark, palette)
             if self._history_panel is not None:
@@ -5377,7 +5453,30 @@ class MainWindow(QMainWindow):
             and not self._applying_style
         ):
             self._apply_style()
+        elif event_type == QtEvent.Type.ActivationChange:
+            self._on_activation_changed()
         super().changeEvent(a0)
+
+    def _on_activation_changed(self) -> None:
+        """Close the microphone when the app itself stops being the foreground.
+
+        Leaving a stream open behind somebody's back is the wrong default, so
+        switching away ends the capture — but it ends it the way the shortcut
+        does, transcribing what was already said rather than dropping it.
+
+        Our own menus do not count. A ``Qt.Popup`` can take the activation off
+        the window on some window managers, and losing a sentence because the
+        burger menu was opened would be its own bug.
+        """
+        if self.isActiveWindow():
+            return
+        app = QApplication.instance()
+        if app is not None and (
+            app.activePopupWidget() is not None or app.activeModalWidget() is not None
+        ):
+            return
+        if self._voice_orb is not None:
+            self._voice_orb.finish_if_listening()
 
     def _sync_settings_popup_from_state(self) -> None:
         popup = self._settings_popup
