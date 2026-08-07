@@ -43,6 +43,18 @@ the git history and are summaries rather than complete lists.
   the pen to snap a shape and the countdown ring, which does animate over the
   page, hands the stroke back to the page for the rest of that gesture.
 
+### Fixed
+- **Something selected now always deletes.** A stroke or box could get into a
+  state where it was selected, with its handles showing, and Delete simply did
+  nothing to it — no error, no removal, just a redrawn canvas and the item
+  still sitting there. The page's list of content was searched one way and the
+  things on screen were looked up another, so an item whose underlying record
+  had been rebuilt beneath it — after a reload, or restoring an earlier
+  version — matched neither and quietly produced no edit at all. Both now agree,
+  and anything on the canvas with no record behind it, which could never have
+  been saved anyway, is taken off rather than left there permanently
+  undeletable.
+
 ## [0.10.2] — 2026-08-03
 
 ### Added

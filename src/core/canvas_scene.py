@@ -2424,13 +2424,20 @@ class CanvasScene(QGraphicsScene):
         return getattr(page, self._PAGE_LIST[kind])
 
     def _entry_for_item(
-        self, page: Page, item: Any, indexes: dict[str, dict[int, int]] | None = None
+        self, page: Page, item: Any, indexes: dict[str, dict[Any, int]] | None = None
     ) -> Entry | None:
         """An item's model object and the slot it holds in its page list.
 
         *indexes* is scratch space shared across one bulk operation: pass a dict
         and the id→slot maps are built once instead of re-scanning the page's
         model list for every item (300 of 5000 measured 37.6 ms → 0.73 ms).
+
+        Identity first, uid second. The two part company whenever the page's
+        model list is rebuilt under a live item — a reload, a history restore —
+        which leaves an on-screen item holding the object's twin. ``item_for``
+        has always resolved the other direction by uid; matching that here is
+        what stops a selected item from quietly refusing to be deleted, since
+        an entry nobody can build is an edit that silently does nothing.
         """
         if isinstance(item, StrokeItem):
             kind, obj = STROKE, item.stroke
@@ -2442,20 +2449,30 @@ class CanvasScene(QGraphicsScene):
             kind, obj = MEDIA, item.media_item
         else:
             return None
+        models = self.model_list(page, kind)
         if indexes is None:
-            for index, existing in enumerate(self.model_list(page, kind)):
+            for index, existing in enumerate(models):
                 if existing is obj:
                     return Entry(kind, obj, index)
+            for index, existing in enumerate(models):
+                if existing.uid == obj.uid:
+                    return Entry(kind, existing, index)
             return None
         by_id = indexes.get(kind)
         if by_id is None:
-            by_id = {
-                id(existing): index
-                for index, existing in enumerate(self.model_list(page, kind))
-            }
+            by_id = {id(existing): index for index, existing in enumerate(models)}
             indexes[kind] = by_id
         index = by_id.get(id(obj))
-        return None if index is None else Entry(kind, obj, index)
+        if index is not None:
+            return Entry(kind, obj, index)
+        by_uid = indexes.get(f"{kind}#uid")
+        if by_uid is None:
+            by_uid = {
+                existing.uid: index for index, existing in enumerate(models)
+            }
+            indexes[f"{kind}#uid"] = by_uid
+        index = by_uid.get(obj.uid)
+        return None if index is None else Entry(kind, models[index], index)
 
     def _reindex_items(self) -> None:
         self._items_by_uid = {}
@@ -2688,9 +2705,26 @@ class CanvasScene(QGraphicsScene):
                 seen_ids.add(iid)
                 selected.append(item)
 
-        indexes: dict[str, dict[int, int]] = {}
-        entries = [self._entry_for_item(page, item, indexes) for item in selected]
-        entries = [entry for entry in entries if entry is not None]
+        indexes: dict[str, dict[Any, int]] = {}
+        entries: list[Entry] = []
+        orphans: list[StrokeItem | TextBoxItem | MediaGraphicsItem] = []
+        for item in selected:
+            entry = self._entry_for_item(page, item, indexes)
+            if entry is None:
+                orphans.append(item)
+            else:
+                entries.append(entry)
+
+        # An item the page's model knows nothing about cannot be saved and will
+        # not survive the next reload, so it is already lost — but it is on
+        # screen and selectable, and leaving it there is how "delete does
+        # nothing" happens. Take it out. There is nothing to undo: undo restores
+        # models, and this had none.
+        for item in orphans:
+            vacated = item.sceneBoundingRect()  # gone once it leaves the scene
+            self.removeItem(item)
+            self.repaint_vacated(vacated)
+
         if not entries:
             return
 
