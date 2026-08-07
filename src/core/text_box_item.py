@@ -1018,6 +1018,23 @@ class TextBoxItem(QGraphicsTextItem):
         self.sync_to_model()
         self.update()
 
+    # ── Clipboard from the context menu ──────────────────────────────
+    # Routed through the same equation-aware helpers as Ctrl+X/C/V, which need
+    # a key event to hand to Qt's text control for the document work itself.
+    def _clipboard_key_event(self, key: Qt.Key) -> QKeyEvent:
+        return QKeyEvent(
+            QEvent.Type.KeyPress, key, Qt.KeyboardModifier.ControlModifier
+        )
+
+    def cut(self) -> None:
+        self._copy_selection_with_equations(self._clipboard_key_event(Qt.Key.Key_X))
+
+    def copy(self) -> None:
+        self._copy_selection_with_equations(self._clipboard_key_event(Qt.Key.Key_C))
+
+    def paste(self) -> None:
+        self._paste_with_equations(self._clipboard_key_event(Qt.Key.Key_V))
+
     # ── Clipboard inside one equation ────────────────────────────────
     def _copy_math_selection(self, cut: bool) -> bool:
         """Put the selected run of the live equation on the clipboard.

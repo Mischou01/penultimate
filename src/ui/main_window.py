@@ -4054,9 +4054,12 @@ class MainWindow(QMainWindow):
                 held["key"] = key
             return cast(QRectF, held["rect"])
 
-        def sheets_of(page: Page, options: PrintOptions) -> list[QRectF]:
+        def sheets_of(page: Page, options: PrintOptions) -> tuple[list[QRectF], bool]:
             rect = export_rect_for(page, options.include_header)
-            return self._print_sheet_rects(page, rect) if options.split else [rect]
+            sheets = self._print_sheet_rects(page, rect)
+            if options.split:
+                return sheets, options.fit
+            return [rect], self._one_sheet_fit(options.fit, len(sheets))
 
         def sheet_count(index: int, options: PrintOptions) -> int:
             page = pages[index]
@@ -4064,16 +4067,16 @@ class MainWindow(QMainWindow):
             rects = page.sheet_rects()
             if rects:
                 return len(rects)
-            return len(sheets_of(page, options))
+            return len(sheets_of(page, options)[0])
 
         def render(
             index: int, sheet: int, printer: QPrinter, size: QSize,
             options: PrintOptions,
         ) -> QPixmap | None:
-            rects = sheets_of(pages[index], options)
+            rects, fit = sheets_of(pages[index], options)
             source = rects[min(max(0, sheet), len(rects) - 1)]
             return self._render_print_preview(
-                preview_scene, source, printer, size, options
+                preview_scene, source, printer, size, options, fit=fit
             )
 
         try:
@@ -4117,10 +4120,32 @@ class MainWindow(QMainWindow):
         PageLayout.A5_INFINITE,
     }
 
+    @staticmethod
+    def _one_sheet_fit(fit: bool, sheets: int) -> bool:
+        """Whether a page printed on one piece of paper is shrunk to fit it.
+
+        "Together" promises the whole page on a single sheet however tall it
+        is, and "actual size" promises it at the size it was drawn — for a page
+        that is several sheets tall those cannot both be kept, and cropping it
+        to the paper keeps neither: a column of inserted PDF pages came out as
+        the middle of page two with the rest of the PDF nowhere. The page that
+        was asked for wins; a page that does fit is still printed 1:1.
+        """
+        return fit or sheets > 1
+
     @classmethod
     def _page_splits(cls, page: Page) -> bool:
-        """Whether *page* could need more than one sheet — model only, no load."""
-        return page.sheet_count > 1 or page.layout in cls._BANDED_LAYOUTS
+        """Whether *page* could need more than one sheet — no content load.
+
+        A column of inserted PDF cards is several pieces of paper on any
+        layout, including the plain infinite canvas that is most notes' format
+        — without this the choice is never offered there and a whole PDF is
+        squeezed onto one sheet. A page still waiting on ``load_content()`` has
+        no media to look at and answers from its stub alone.
+        """
+        if page.sheet_count > 1 or page.layout in cls._BANDED_LAYOUTS:
+            return True
+        return cls._pdf_card_column(page) is not None
 
     @classmethod
     def _print_sheet_rects(cls, page: Page, export_rect: QRectF) -> list[QRectF]:
@@ -4135,12 +4160,16 @@ class MainWindow(QMainWindow):
         rects = page.sheet_rects()
         if rects:
             return [QRectF(x, y, w, h) for x, y, w, h in rects]
-        if page.layout not in cls._BANDED_LAYOUTS:
-            return [QRectF(export_rect)]
 
+        # Before the format's own bands, because a column of inserted PDF cards
+        # is paper already — and it is paper on the plain infinite canvas too,
+        # which has no bands of its own to fall back on.
         cards = cls._pdf_card_sheet_rects(page, export_rect)
         if cards is not None:
             return cards
+
+        if page.layout not in cls._BANDED_LAYOUTS:
+            return [QRectF(export_rect)]
 
         template = page.layout_template_size_px
         band = (
@@ -4159,8 +4188,42 @@ class MainWindow(QMainWindow):
             for index in range(count)
         ]
 
-    @staticmethod
-    def _pdf_card_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF] | None:
+    # How far a card may reach into the one above and still be read as the next
+    # one down. Cards nudged together by a drag are still a column; a card
+    # sitting a quarter of the way up its neighbour is a collage.
+    _PDF_CARD_OVERLAP_TOLERANCE = 0.25
+
+    @classmethod
+    def _pdf_card_column(cls, page: Page) -> list[MediaItem] | None:
+        """The inserted-PDF cards of *page* top to bottom, if it is a column.
+
+        ``None`` for anything else: no PDF, a single card, cards from different
+        PDFs, rotated cards, or a layout the user has arranged into something
+        that is not one card under another. Reads no content — a page still
+        waiting on ``load_content()`` simply has no media to find.
+        """
+        cards = [
+            item
+            for item in page.media_items
+            if item.kind == "pdf" and item.pdf_source_uid
+        ]
+        if len(cards) < 2 or len({item.pdf_source_uid for item in cards}) != 1:
+            return None
+        if any(item.rotation for item in cards):
+            return None
+
+        cards.sort(key=lambda item: item.y)
+        for above, below in zip(cards, cards[1:]):
+            overlap = above.y + above.height - below.y
+            slack = cls._PDF_CARD_OVERLAP_TOLERANCE * min(above.height, below.height)
+            if overlap > slack:
+                return None
+        return cards
+
+    @classmethod
+    def _pdf_card_sheet_rects(
+        cls, page: Page, export_rect: QRectF
+    ) -> list[QRectF] | None:
         """The sheets of a page that is an inserted PDF, or ``None`` if it isn't.
 
         Inserting a PDF's pages lays them out as a column of linked cards with a
@@ -4171,34 +4234,40 @@ class MainWindow(QMainWindow):
 
         The cuts run down the middle of each gap and tile the whole export rect,
         so ink written beside or between the cards goes with the card it is
-        nearest rather than being dropped.
+        nearest rather than being dropped. Cards dragged into each other have no
+        gap to cut down the middle of, so their sheets reach far enough to hold
+        their whole card and overlap by as much as the cards do: the seam prints
+        on both sheets rather than off the end of either.
         """
-        cards = [
-            item
-            for item in page.media_items
-            if item.kind == "pdf" and item.pdf_source_uid
-        ]
-        if len(cards) < 2 or len({item.pdf_source_uid for item in cards}) != 1:
+        cards = cls._pdf_card_column(page)
+        if cards is None:
             return None
 
-        cards.sort(key=lambda item: item.y)
-        # A column, not a collage: rotated or side-by-side cards are a layout
-        # the user built, and folding paper along it would be guesswork.
-        if any(item.rotation for item in cards):
+        folds = [
+            (above.y + above.height + below.y) / 2.0
+            for above, below in zip(cards, cards[1:])
+        ]
+        # Overlapping cards can put a fold at or above the one before it, and
+        # sheets have to come off the page in order.
+        if any(later <= earlier for earlier, later in zip(folds, folds[1:])):
             return None
-        folds: list[float] = []
-        for above, below in zip(cards, cards[1:]):
-            if below.y < above.y + above.height:
-                return None
-            folds.append((above.y + above.height + below.y) / 2.0)
 
         top = min(export_rect.top(), cards[0].y)
         bottom = max(export_rect.bottom(), cards[-1].y + cards[-1].height)
         edges = [top, *folds, bottom]
-        return [
-            QRectF(export_rect.x(), edges[i], export_rect.width(), edges[i + 1] - edges[i])
-            for i in range(len(edges) - 1)
-        ]
+        sheets = []
+        for index, card in enumerate(cards):
+            sheet_top = min(edges[index], card.y)
+            sheet_bottom = max(edges[index + 1], card.y + card.height)
+            sheets.append(
+                QRectF(
+                    export_rect.x(),
+                    sheet_top,
+                    export_rect.width(),
+                    sheet_bottom - sheet_top,
+                )
+            )
+        return sheets
 
     def _render_print_preview(
         self,
@@ -4207,13 +4276,17 @@ class MainWindow(QMainWindow):
         printer: QPrinter,
         size: QSize,
         options,
+        fit: bool | None = None,
     ) -> QPixmap | None:
         """Draw one sheet of the loaded page as the printer's layout will place it.
 
         The whole paper is drawn, not just the printable area — the margin is
         the point of the preview, and a sheet with none looks different from a
-        sheet with a centimetre of it.
+        sheet with a centimetre of it. *fit* overrides the option of the same
+        name for callers that have already resolved it against the page.
         """
+        if fit is None:
+            fit = options.fit
         layout = printer.pageLayout()
         paper = layout.fullRect(QPageLayout.Unit.Point)
         printable = layout.paintRect(QPageLayout.Unit.Point)
@@ -4243,7 +4316,7 @@ class MainWindow(QMainWindow):
             # Points, not the printer's device pixels: the sheet is drawn at
             # `scale` px per point, and a note page is 96 px to the inch.
             target = self._page_target_rect(
-                area.size(), export_rect, scale * 72.0 / 96.0, fit=options.fit
+                area.size(), export_rect, scale * 72.0 / 96.0, fit=fit
             )
             export_scene.render(painter, target.translated(area.topLeft()), export_rect)
         finally:
@@ -4313,11 +4386,9 @@ class MainWindow(QMainWindow):
         try:
             for page in pages:
                 export_rect = self._load_page_into(export_scene, page)
-                sources = (
-                    self._print_sheet_rects(page, export_rect)
-                    if split
-                    else [export_rect]
-                )
+                sheets = self._print_sheet_rects(page, export_rect)
+                sources = sheets if split else [export_rect]
+                page_fit = fit if split else self._one_sheet_fit(fit, len(sheets))
                 for source in sources:
                     if not fit_to_device:
                         self._apply_pdf_page_layout(device, source)
@@ -4335,7 +4406,7 @@ class MainWindow(QMainWindow):
                     printed += 1
 
                     if fit_to_device:
-                        target = self._fitted_target(device, source, fit=fit)
+                        target = self._fitted_target(device, source, fit=page_fit)
                     else:
                         target = QRectF(0.0, 0.0, source.width(), source.height())
                     export_scene.render(painter, target, source)
