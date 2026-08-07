@@ -1852,10 +1852,10 @@ class MainWindow(QMainWindow):
             self._presentation.start(0)
 
     def _on_presentation_started(self) -> None:
-        # Spotlight, laser trail and fly_to all animate scene items every frame,
-        # which is the one case where re-rendering the buffer costs more than
-        # painting live.
-        self._view.begin_render_bypass("presentation")
+        # The render buffer is no longer stood down for the whole talk: the
+        # controller now holds that only while the spotlight dim or an ink
+        # replay is actually animating (PresentationController._sync_render_
+        # bypass), which is what a laser sweep over a still frame needed.
         # Strip the chrome down to bare canvas: fullscreen hides the sidebar,
         # and the toolbar's floating dock has no place in a presentation.
         self._pre_presentation_fullscreen = self._is_fullscreen
@@ -1886,6 +1886,8 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _on_presentation_stopped(self) -> None:
+        # Paired with nothing here any more, but a talk stopped mid-animation
+        # leaves the controller's hold behind — this is where it is dropped.
         self._view.end_render_bypass("presentation")
         if self._presentation_toolbar is not None:
             self._presentation_toolbar.end()

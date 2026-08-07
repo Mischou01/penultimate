@@ -1,8 +1,9 @@
 """Laser pointer tool — a transient fading trail for presenting.
 
-Nothing here touches the model: the trail lives in one throwaway
-QGraphicsItem that the tool removes on deactivate, so it is never
-serialised, never undoable and never part of an export.
+Nothing here touches the model or the scene: the trail is painted by the view
+as foreground chrome (``CanvasTool.paint_overlay``), so it is never serialised,
+never undoable, never part of an export — and, because the page underneath it
+never changes, never a reason to re-render that page.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QGraphicsItem
 
 from .tools import CanvasTool, KeyboardModifiers, ToolType
 
@@ -29,19 +29,34 @@ GLOW_WIDTH = 11.0
 _FADE_TICK_MS = 30
 
 
-class LaserTrailItem(QGraphicsItem):
+class LaserTrail:
     """The fading trail: timestamped scene points, repainted as they age."""
 
     def __init__(self) -> None:
-        super().__init__()
         self._points: list[tuple[float, float, float]] = []  # x, y, born
-        self._bounds = QRectF()
-        self.setZValue(1e6)
-        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._min_x = self._min_y = self._max_x = self._max_y = 0.0
+
+    def __len__(self) -> int:
+        return len(self._points)
 
     def add_point(self, pos: QPointF) -> None:
-        self._points.append((pos.x(), pos.y(), time.monotonic()))
-        self._refresh_bounds()
+        x = pos.x()
+        y = pos.y()
+        if not self._points:
+            self._min_x = self._max_x = x
+            self._min_y = self._max_y = y
+        else:
+            # Extents are carried, not recomputed: this runs at stylus rate
+            # while expire() — the only thing that can shrink them — does not.
+            if x < self._min_x:
+                self._min_x = x
+            if x > self._max_x:
+                self._max_x = x
+            if y < self._min_y:
+                self._min_y = y
+            if y > self._max_y:
+                self._max_y = y
+        self._points.append((x, y, time.monotonic()))
 
     def expire(self) -> bool:
         """Drop aged-out points; True while anything is still visible."""
@@ -49,44 +64,33 @@ class LaserTrailItem(QGraphicsItem):
         alive = [p for p in self._points if p[2] >= cutoff]
         if len(alive) != len(self._points):
             self._points = alive
-            self._refresh_bounds()
-        else:
-            self.update()
+            self._refresh_extents()
         return bool(self._points)
 
     def clear(self) -> None:
         self._points = []
-        self._refresh_bounds()
 
-    def _view_scale(self) -> float:
-        scene = self.scene()
-        views = scene.views() if scene is not None else []
-        if not views:
-            return 1.0
-        t = views[0].transform()
-        return max(0.05, (abs(t.m11()) + abs(t.m22())) * 0.5)
-
-    def _refresh_bounds(self) -> None:
-        self.prepareGeometryChange()
-        if not self._points:
-            self._bounds = QRectF()
+    def _refresh_extents(self) -> None:
+        points = self._points
+        if not points:
             return
-        xs = [p[0] for p in self._points]
-        ys = [p[1] for p in self._points]
-        # Pen widths are device px; convert to scene units for the margin.
-        margin = GLOW_WIDTH / self._view_scale() + 2.0
-        self._bounds = QRectF(
-            min(xs) - margin,
-            min(ys) - margin,
-            (max(xs) - min(xs)) + 2 * margin,
-            (max(ys) - min(ys)) + 2 * margin,
+        self._min_x = min(p[0] for p in points)
+        self._max_x = max(p[0] for p in points)
+        self._min_y = min(p[1] for p in points)
+        self._max_y = max(p[1] for p in points)
+
+    def bounds(self) -> QRectF:
+        """Scene rect through the live points — no allowance for pen width."""
+        if not self._points:
+            return QRectF()
+        return QRectF(
+            self._min_x,
+            self._min_y,
+            self._max_x - self._min_x,
+            self._max_y - self._min_y,
         )
-        self.update()
 
-    def boundingRect(self) -> QRectF:
-        return self._bounds
-
-    def paint(self, painter: QPainter, option, widget=None) -> None:
+    def paint(self, painter: QPainter) -> None:
         points = self._points
         if not points:
             return
@@ -116,6 +120,13 @@ class LaserTrailItem(QGraphicsItem):
         # Newest ink on top: draw glow then core, each segment faded by age.
         # One QColor per pass, re-alphaed in place instead of allocated per
         # segment; still setAlphaF, so the composited pixels are unchanged.
+        #
+        # Bucketing these into a few alpha bands and issuing one drawLines per
+        # band (perf_backlog item 18b) was tried and is wrong twice over:
+        # neighbouring segments overlap almost completely, so giving a whole
+        # band one alpha compounds through the translucent stack — 32 bands
+        # moved pixels by 64/255 — and drawLines with a cosmetic pen measured
+        # *slower* per line than these individual calls (0.86 vs 0.44 ms).
         set_pen = painter.setPen
         draw_line = painter.drawLine
         for pen, base in ((glow, GLOW_COLOR), (core, CORE_COLOR)):
@@ -130,7 +141,7 @@ class LaserTrailItem(QGraphicsItem):
                 draw_line(line)
 
         # Hot spot on the newest point.
-        x, y, born = self._points[-1]
+        x, y, born = points[-1]
         fade = max(0.0, 1.0 - (now - born) / TRAIL_SECONDS)
         dot = QPen(CORE_COLOR, GLOW_WIDTH * 0.75)
         dot.setCosmetic(True)
@@ -147,33 +158,46 @@ class LaserPointerTool(CanvasTool):
 
     def __init__(self, scene: CanvasScene):
         super().__init__(scene)
-        self._item: LaserTrailItem | None = None
+        self._trail = LaserTrail()
+        self._painted = QRectF()  # footprint of the last repaint we asked for
         self._cursor: QCursor | None = None
         self._fade_timer = QTimer()
         self._fade_timer.setInterval(_FADE_TICK_MS)
         self._fade_timer.timeout.connect(self._on_fade_tick)
 
-    def _ensure_item(self) -> LaserTrailItem:
-        # Page switches can clear the scene; re-add whenever we got detached.
-        if self._item is None:
-            self._item = LaserTrailItem()
-        if self._item.scene() is not self.scene:
-            self.scene.addItem(self._item)
-        return self._item
+    # ── Foreground chrome ────────────────────────────────────────────
+
+    def requires_live_render(self) -> bool:
+        """Pointing at the page does not change it, so it can stay blitted."""
+        return False
+
+    def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        self._trail.paint(painter)
+
+    def _trail_rect(self) -> QRectF:
+        if not len(self._trail):
+            return QRectF()
+        # Pen widths are device px; convert to scene units for the margin.
+        margin = GLOW_WIDTH / self._current_view_scale() + 2.0
+        return self._trail.bounds().adjusted(-margin, -margin, margin, margin)
+
+    def _repaint_trail(self) -> None:
+        """Repaint where the trail is now *and* where it just was."""
+        rect = self._trail_rect()
+        dirty = rect.united(self._painted)
+        self._painted = rect
+        self._repaint_scene_rect(dirty)
 
     def _on_fade_tick(self) -> None:
-        if self._item is None or not self._item.expire():
+        self._trail.expire()
+        self._repaint_trail()
+        if not len(self._trail):
             self._fade_timer.stop()
 
     def deactivate(self) -> None:
         self._fade_timer.stop()
-        item = self._item
-        if item is not None and item.scene() is not None:
-            dirty = item.sceneBoundingRect()
-            item.scene().removeItem(item)
-            # removeItem alone can leave ghosts on the next pan.
-            self.scene.update(dirty)
-        self._item = None
+        self._trail.clear()
+        self._repaint_trail()
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         if self._cursor is None:
@@ -199,14 +223,15 @@ class LaserPointerTool(CanvasTool):
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        self._ensure_item().add_point(pos)
+        self._trail.add_point(pos)
+        self._repaint_trail()
         self._fade_timer.start()
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        if self._item is not None:
-            self._item.add_point(pos)
+        self._trail.add_point(pos)
+        self._repaint_trail()
 
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers

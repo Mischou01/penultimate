@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
+    QAbstractAnimation,
     QEasingCurve,
     QEvent,
     QObject,
@@ -111,7 +112,26 @@ class PresentationController(QObject):
         self._replay_anim.setEasingCurve(QEasingCurve.Type.Linear)
         self._replay_anim.valueChanged.connect(self._on_replay_tick)
         self._replay_anim.finished.connect(self.finish_replay)
+        # These two are the whole of what a talk animates in the scene itself —
+        # the laser draws in the view's foreground and a flight is the view's
+        # own business — so the render buffer is stood down for exactly as long
+        # as one of them is running, rather than for the length of the talk.
+        # stateChanged rather than started/finished: an animation that is
+        # stopped or restarted must release the hold just as surely as one that
+        # runs out, and this is the only signal that covers every transition.
+        self._dim_anim.stateChanged.connect(self._sync_render_bypass)
+        self._replay_anim.stateChanged.connect(self._sync_render_bypass)
         self._view.flight_finished.connect(self._on_flight_finished)
+
+    def _sync_render_bypass(self, *_args) -> None:
+        running = QAbstractAnimation.State.Running
+        if (
+            self._dim_anim.state() == running
+            or self._replay_anim.state() == running
+        ):
+            self._view.begin_render_bypass("presentation")
+        else:
+            self._view.end_render_bypass("presentation")
 
     # ── queries ──────────────────────────────────────────────────────
     def frames(self) -> list[Frame]:

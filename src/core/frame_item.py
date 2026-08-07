@@ -14,8 +14,10 @@ from PyQt6.QtWidgets import QGraphicsItem
 
 from ..model.frame import Frame, REVEAL_REPLAY
 
-# Above page content, below the laser trail (1e6). The spotlight sits above the
-# frames so a frame outline can't show through the dim while presenting.
+# Above page content. (The laser trail used to sit above both at 1e6; it is now
+# painted by the view, over everything the scene holds.) The spotlight sits
+# above the frames so a frame outline can't show through the dim while
+# presenting.
 FRAME_Z = 4e5
 SPOTLIGHT_Z = 5e5
 

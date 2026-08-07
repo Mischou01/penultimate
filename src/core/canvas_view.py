@@ -685,6 +685,10 @@ class CanvasView(QGraphicsView):
 
     def drawForeground(self, painter: QPainter, rect) -> None:
         super().drawForeground(painter, rect)
+        # The active tool's transient chrome (laser trail, lasso outline) is
+        # painted here rather than kept in the scene, so it rides over a buffer
+        # blit instead of invalidating it — see CanvasTool.paint_overlay.
+        self._tool.paint_overlay(painter, rect)
         if not (self._pen_ring_enabled and self._pen_ring_visible):
             return
         pos = self._pen_ring_pos
@@ -1109,7 +1113,12 @@ class CanvasView(QGraphicsView):
         one place.
         """
         if self._is_drawing or self._tablet_stroke_active:
-            return True  # ink must never land on a blit
+            # Ink must never land on a blit.  But a gesture that changes nothing
+            # under itself — the laser trail, a lasso being dragged — has no
+            # such claim, and those two spend the whole gesture re-rendering a
+            # page that is not moving.
+            if self._tool.requires_live_render():
+                return True
         if self._fly_anim.state() == QAbstractAnimation.State.Running:
             return True
         scene = self._scene

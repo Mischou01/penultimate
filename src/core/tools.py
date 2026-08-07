@@ -144,6 +144,40 @@ class CanvasTool(ABC):
         """The view zoomed; refit anything the tool sizes in screen pixels."""
         return
 
+    # ── Transient chrome, drawn by the view rather than owned by the scene ──
+    #
+    # The view keeps a rendered copy of the static page and blits it, which is
+    # several times cheaper than rendering the page again.  Anything living in
+    # the scene invalidates that copy the moment it moves, so a tool whose
+    # gesture only drags chrome of its own draws it here instead: the page
+    # underneath keeps blitting and the chrome is painted over the top.  It
+    # also keeps that chrome out of exports and page renders, which only ever
+    # wanted the page.
+
+    def requires_live_render(self) -> bool:
+        """True while this tool's gesture is changing the page beneath it."""
+        return True
+
+    def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        """Draw the tool's own chrome above the page, in scene coordinates."""
+        return
+
+    def _view(self) -> Any | None:
+        views = self.scene.views() if hasattr(self.scene, "views") else []
+        return views[0] if views else None
+
+    def _repaint_scene_rect(self, rect: QRectF) -> None:
+        """Repaint just *rect* (scene units) — the overlay's footprint."""
+        view = self._view()
+        if view is None or rect.isNull():
+            return
+        viewport = view.viewport()
+        if viewport is None:
+            return
+        # Pen widths are given in device pixels and antialiasing bleeds a little
+        # past them, so the mapped rect is grown rather than trusted exactly.
+        viewport.update(view.mapFromScene(rect).boundingRect().adjusted(-3, -3, 3, 3))
+
     def _cursor_key(self, dpr: float) -> tuple | None:
         """Everything that changes the cursor pixmap. None = no custom cursor."""
         return None
@@ -449,13 +483,77 @@ class PenTool(CanvasTool):
         self._charge_timer = QTimer()
         self._charge_timer.setInterval(self._CHARGE_TICK_MS)
         self._charge_timer.timeout.connect(self._tick_charge_ring)
+        self._ink_overlay = False
 
     def deactivate(self) -> None:
         self._preview_timer.stop()
         self._preview_dirty = False
+        self._set_ink_overlay(False)
         self._clear_hold_state()
         self._discard_charge_ring()
         self._discard_axis_guide()
+
+    # ── In-flight ink, painted by the view ───────────────────────────
+    #
+    # Nothing under a stroke changes while it is being drawn, so the view can
+    # keep blitting its rendered copy of the page and paint the growing ink
+    # over the top — the bargain the laser trail and the lasso outline already
+    # strike.  The difference is that this item is real page content and has to
+    # stay in the scene throughout; it is hidden instead, which keeps it out of
+    # the copy both ways round.  It cannot dirty the copy every frame, and the
+    # copy can never be taken with a half-drawn stroke baked into it, which for
+    # translucent ink would composite the same dab twice.
+    #
+    # The scene's own chrome for a hold — the charge ring, the axis guide —
+    # animates as scene items, so the moment either of those appears the stroke
+    # is handed back and the rest of it renders live.
+
+    def requires_live_render(self) -> bool:
+        return not self._ink_overlay
+
+    def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        item = self._current_item
+        if not self._ink_overlay or item is None:
+            return
+        painter.save()
+        try:
+            painter.setTransform(item.sceneTransform(), True)
+            item.paint(painter, None, None)
+        except RuntimeError:  # the scene took the item out from under us
+            self._ink_overlay = False
+        finally:
+            painter.restore()
+
+    def _set_ink_overlay(self, active: bool) -> None:
+        """Hand the in-flight stroke to the view's foreground, or back.
+
+        Both halves move together or the stroke disappears: ink the scene is
+        not drawing has to be drawn by the foreground, and ink the foreground
+        has stopped drawing has to be given back.
+        """
+        item = self._current_item
+        if active == self._ink_overlay or (active and item is None):
+            return
+        self._ink_overlay = active
+        if item is not None:
+            try:
+                item.setVisible(not active)
+            except RuntimeError:
+                self._ink_overlay = False
+        self._repaint_ink_overlay()
+
+    def _repaint_ink_overlay(self) -> None:
+        """The item is hidden, so its own update() is a no-op — tell the view.
+
+        Whole-viewport, which is what the view's update mode does for a visible
+        item anyway: the ink path has a long history of artifacts that only
+        show up on real hardware, and this changes what draws the stroke, not
+        how much of the screen it is allowed to touch.
+        """
+        view = self._view()
+        viewport = view.viewport() if view is not None else None
+        if viewport is not None:
+            viewport.update()
 
     def _ink_color(self) -> str:
         """What the next stroke will look like, not what the pen is set to.
@@ -564,6 +662,8 @@ class PenTool(CanvasTool):
         add = getattr(self.scene, "addItem", None)
         if not callable(add):
             return None
+        # The ring animates in the scene, so the stroke goes back to it.
+        self._set_ink_overlay(False)
         item = self._charge_item
         try:
             if item is not None and item.scene() is not self.scene:
@@ -643,6 +743,7 @@ class PenTool(CanvasTool):
         add = getattr(self.scene, "addItem", None)
         if not callable(add):
             return
+        self._set_ink_overlay(False)  # as the ring: the guide animates in the scene
         try:
             guide = self._axis_guide
             if guide is not None and guide.scene() is not self.scene:
@@ -774,6 +875,8 @@ class PenTool(CanvasTool):
             return
         self._preview_dirty = False
         item.update_path(preview=True)
+        if self._ink_overlay:
+            self._repaint_ink_overlay()
 
     def _append_point(self, pos: QPointF, pressure: float) -> None:
         if self._current_stroke is None:
@@ -1421,6 +1524,7 @@ class PenTool(CanvasTool):
         # driver hands back a surface it has to tear into fragments.
         self._preview_timer.stop()
         self._preview_dirty = False
+        self._set_ink_overlay(False)
         self._current_item.end_preview()
         self._current_item.begin_transform_preview()
         self._current_item.update_path()
@@ -1454,6 +1558,7 @@ class PenTool(CanvasTool):
     def _reset_input_state(self) -> None:
         self._preview_timer.stop()
         self._preview_dirty = False
+        self._set_ink_overlay(False)  # while there is still an item to give back
         if self._current_item is not None:
             try:
                 # Last stop for a hold-adjust drag, whether it ended on a
@@ -1531,6 +1636,7 @@ class PenTool(CanvasTool):
         page_bounds_getter = getattr(self.scene, "page_bounds_rect", None)
         page_bounds = page_bounds_getter() if callable(page_bounds_getter) else None
         self._current_item.begin_preview(page_bounds)
+        self._set_ink_overlay(True)
         self._preview_dirty = False
         self._preview_timer.start()
         self._hold_anchor_pos = QPointF(pos)
@@ -1611,6 +1717,7 @@ class PenTool(CanvasTool):
             self._reset_input_state()
             return
 
+        self._set_ink_overlay(False)
         self._preview_timer.stop()
         self._preview_dirty = False
         item.end_preview()
@@ -2541,7 +2648,10 @@ class SelectTool(CanvasTool):
             else "lasso"
         )
         self._lasso_points: list[QPointF] = []
-        self._lasso_visual: QGraphicsPathItem | None = None
+        self._lasso_active = False
+        self._lasso_painted = QRectF()  # footprint of the last repaint we asked for
+        self._lasso_min_x = self._lasso_max_x = 0.0
+        self._lasso_min_y = self._lasso_max_y = 0.0
         self._overlay: SelectionOverlayItem | None = None
         self._transforming = False
         self._click_tolerance_px = 9.0
@@ -2549,6 +2659,70 @@ class SelectTool(CanvasTool):
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         return Qt.CursorShape.ArrowCursor
+
+    # ── Lasso outline, painted by the view ───────────────────────────
+
+    def requires_live_render(self) -> bool:
+        """Only a transform drag moves the page; drawing a lasso does not."""
+        return self._transforming
+
+    _LASSO_PEN_MARGIN = 2.0  # scene units: half the pen, plus its antialiasing
+
+    def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        if not (self._lasso_active and self._lasso_points):
+            return
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(
+            QPen(self.scene.selection_outline_color, 1.5, Qt.PenStyle.DashLine)
+        )
+        painter.drawPath(self._selection_path(self._select_style, self._lasso_points))
+
+    def _lasso_rect(self) -> QRectF:
+        points = self._lasso_points
+        if not (self._lasso_active and points):
+            return QRectF()
+        if self._select_style == "lasso":
+            rect = QRectF(
+                self._lasso_min_x,
+                self._lasso_min_y,
+                self._lasso_max_x - self._lasso_min_x,
+                self._lasso_max_y - self._lasso_min_y,
+            )
+        else:
+            rect = QRectF(points[0], points[-1]).normalized()
+        margin = self._LASSO_PEN_MARGIN
+        return rect.adjusted(-margin, -margin, margin, margin)
+
+    def _repaint_lasso(self) -> None:
+        """Repaint where the outline is now *and* where it just was."""
+        rect = self._lasso_rect()
+        dirty = rect.united(self._lasso_painted)
+        self._lasso_painted = rect
+        self._repaint_scene_rect(dirty)
+
+    def _begin_lasso(self, pos: QPointF) -> None:
+        # A press without its release — palm rejection, a stylus button, a tool
+        # switch mid-drag — would otherwise leave the previous outline on screen,
+        # where nothing owns it and nothing ever takes it back off.
+        self._remove_lasso_visual()
+        self._lasso_points = [pos]
+        self._lasso_active = True
+        self._lasso_min_x = self._lasso_max_x = pos.x()
+        self._lasso_min_y = self._lasso_max_y = pos.y()
+        self._repaint_lasso()
+
+    def _extend_lasso(self, pos: QPointF) -> None:
+        self._lasso_points.append(pos)
+        x = pos.x()
+        y = pos.y()
+        if x < self._lasso_min_x:
+            self._lasso_min_x = x
+        if x > self._lasso_max_x:
+            self._lasso_max_x = x
+        if y < self._lasso_min_y:
+            self._lasso_min_y = y
+        if y > self._lasso_max_y:
+            self._lasso_max_y = y
 
     def _scene_click_tolerance(self) -> float:
         views = self.scene.views()
@@ -2578,8 +2752,10 @@ class SelectTool(CanvasTool):
         return self._overlay
 
     def _remove_lasso_visual(self) -> None:
-        _remove_overlay_item(self.scene, self._lasso_visual)
-        self._lasso_visual = None
+        if not self._lasso_active:
+            return
+        self._lasso_active = False
+        self._repaint_lasso()
 
     def _ensure_overlay(self) -> SelectionOverlayItem:
         overlay = self._overlay_alive()
@@ -2724,15 +2900,7 @@ class SelectTool(CanvasTool):
                 self._clicked_media_candidate = hit
 
         self._clear_selection_visuals()
-        self._lasso_points = [pos]
-        # A press without its release — palm rejection, a stylus button, a tool
-        # switch mid-drag — would otherwise orphan the previous lasso in the
-        # scene, where nothing owns it and nothing ever takes it back out.
-        self._remove_lasso_visual()
-        self._lasso_visual = QGraphicsPathItem()
-        guide = self.scene.selection_outline_color
-        self._lasso_visual.setPen(QPen(guide, 1.5, Qt.PenStyle.DashLine))
-        self.scene.addItem(self._lasso_visual)
+        self._begin_lasso(pos)
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
         hit = self._best_click_item(pos, self._scene_click_tolerance())
@@ -2767,12 +2935,7 @@ class SelectTool(CanvasTool):
         if isinstance(hit, MediaGraphicsItem):
             # If we double-clicked on a background item, force start area selection
             self._clear_selection_visuals()
-            self._lasso_points = [pos]
-            self._remove_lasso_visual()
-            self._lasso_visual = QGraphicsPathItem()
-            guide = self.scene.selection_outline_color
-            self._lasso_visual.setPen(QPen(guide, 1.5, Qt.PenStyle.DashLine))
-            self.scene.addItem(self._lasso_visual)
+            self._begin_lasso(pos)
             self._transforming = False
 
     def on_move(
@@ -2784,10 +2947,9 @@ class SelectTool(CanvasTool):
             return
         if not self._lasso_points:
             return
-        self._lasso_points.append(pos)
-        path = self._selection_path(self._select_style, self._lasso_points)
-        if self._lasso_visual is not None:
-            self._lasso_visual.setPath(path)
+        self._extend_lasso(pos)
+        if self._lasso_active:
+            self._repaint_lasso()
 
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
@@ -2801,7 +2963,7 @@ class SelectTool(CanvasTool):
         if not self._lasso_points:
             self._sync_overlay()
             return
-        self._lasso_points.append(pos)
+        self._extend_lasso(pos)
         tolerance = self._scene_click_tolerance()
         if self._is_click_like(self._lasso_points, tolerance):
             self._clear_selection_visuals()

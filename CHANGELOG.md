@@ -7,6 +7,42 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [Unreleased]
+
+### Performance
+- **Pointing at the page no longer redraws it.** The canvas keeps a rendered
+  copy of the page and puts it back on screen a piece at a time, which is far
+  cheaper than drawing the page again — but it stood that copy down for the
+  whole of *any* gesture, including two that change nothing underneath them.
+  The laser trail and the lasso outline are now drawn over the top of the page
+  rather than being part of it, so a sweep of the pointer or a lasso round a
+  paragraph costs what it looks like it should: on a page of four hundred
+  strokes, the laser went from 750 ms of processor time per second of use to
+  317, and lasso select from 732 to 233. The trail and the outline are drawn
+  the same way to the pixel — both were compared against the old code frame by
+  frame before this landed. Two things follow from where they moved: neither
+  can end up in an export or a print any more, and a talk only stands the
+  page copy down while the spotlight or a replay is actually animating, rather
+  than for its whole length — which is what the laser needed, since that is the
+  tool a talk opens with.
+
+- **Writing no longer redraws the page under your hand either.** The pen was
+  the last tool still repainting the whole page for every sample the stylus
+  sent, which on a busy page is most of what drawing costs — the stroke's own
+  size barely came into it. The page under a stroke is not changing while you
+  write it, so it now stays a copy, and the growing ink is drawn over the top
+  the same way the laser and the lasso are. On the same four-hundred-stroke
+  page a second of drawing went from 152 ms of processor time to 61.
+
+  The rule that mattered has not bent: ink still never lands *inside* a copy of
+  the page. It is kept out of every copy that gets taken instead of forcing the
+  page to be redrawn, which also means a half-finished translucent highlighter
+  dab can never be composited into one twice. The ink itself is drawn to the
+  same pixel as before — pen and highlighter, zoomed in and out, long strokes
+  and single dabs were all compared frame by frame against the old code. Rest
+  the pen to snap a shape and the countdown ring, which does animate over the
+  page, hands the stroke back to the page for the rest of that gesture.
+
 ## [0.10.2] — 2026-08-03
 
 ### Added
