@@ -8,23 +8,25 @@ from. :mod:`src.core.voice_capture` supplies the level and the audio,
 :mod:`src.core.speech` turns that audio into a sentence on a worker thread, and
 this class is the small state machine between them.
 
-The core's material lives in :mod:`src.ui.orb_core` — a numpy field rendered per
-pixel, which is what the merging and pinching is — and everything else on the
-card is drawn here: the rings a syllable leaves, the halo, the status lines, and
-the readout saying how long you have been talking.
+The core's material lives in :mod:`src.ui.orb_core` — threads of light rendered
+per pixel from numpy — and everything else on the card is drawn here: the
+soundbars holding the last second you spoke, the halo, the status lines, and the
+readout saying how long you have been talking.
 
 Two constraints shape it. It floats over a canvas whose pan and zoom budget was
 won a millisecond at a time, so it repaints as little as it can get away with:
 it is a child of the window rather than a QGraphicsItem — which would dirty the
-scene, and the render buffer with it, on every frame — it idles at eight frames
-a second, and it repaints only the core unless a ring is in flight, which is the
-one thing that crosses the whole capsule. And it takes no focus at all: clicking
-it while a text box has the caret has to leave that caret where it was, because
-that is where dictated text is going to land.
+scene, and the render buffer with it, on every frame — it idles at fifteen
+frames a second, and it repaints the core plus, while a capture is running, the
+strip of bars under the words. Nothing it draws ever crosses the whole card.
+And it takes no focus at all: clicking it while a text box has the caret has to
+leave that caret where it was, because that is where dictated text is going to
+land.
 """
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from enum import Enum
@@ -81,18 +83,39 @@ _STATUS = {
     OrbState.DONE: "Done",
 }
 
-# How fast the liquid turns per state. Idle is slow enough to read as breathing
-# rather than as something still loading; working spins, because a busy core is
-# the only thing saying so once the sweep is the same colour as everything else.
+# How fast the threads run per state. Working ends up about four times slower
+# than it was and listening about half: "Thinking…" pins the level at 0.45, and
+# the level used to more than double the turn rate on top of the state's own, so
+# working ran at fifteen times idle and reorganised the whole core about three
+# times a second.
+#
+# Listening is now the fastest of the four, and that is deliberate rather than
+# an oversight: listening answers *you* and should look eager, while something
+# thinking should look deliberate — it is busy, not agitated, and the sweep
+# around the rim is what says busy. What has to hold is that both are clearly
+# livelier than idle; there is a test on that ordering.
+#
+# Idle then doubled, because it read as stalled rather than as resting, and the
+# active states came up with it to keep that ordering honest — working is the
+# tight one, since ``turn_rate`` gives it barely any lift from its pinned level
+# while idle gets none at all.
 _MOTION = {
-    OrbState.IDLE: 0.30,
-    OrbState.LISTENING: 1.15,
-    OrbState.WORKING: 2.30,
-    OrbState.DONE: 0.60,
+    OrbState.IDLE: 0.45,
+    OrbState.LISTENING: 0.95,
+    OrbState.WORKING: 0.75,
+    OrbState.DONE: 0.52,
 }
 
-_IDLE_INTERVAL_MS = 125  # 8 fps: it is breathing, not animating
+# 15 fps. It was 8, which is enough for something breathing at the old pace and
+# visibly steps at twice that — a thread crossing the core in jumps rather than
+# running. Still an eighth of the frames the active states ask for.
+_IDLE_INTERVAL_MS = 66
 _ACTIVE_INTERVAL_MS = 16
+
+# How quickly the drawn level chases the reported one, per second, rising and
+# falling. See the smoothing in _tick for why the two differ.
+_LEVEL_ATTACK = 12.0
+_LEVEL_RELEASE = 4.5
 
 _DONE_MS = 700  # how long "Done" stays up before the orb settles back to idle
 _NOTICE_MS = 2400  # longer for something that went wrong: it has to be read
@@ -105,21 +128,56 @@ _NOTICE_MS = 2400  # longer for something that went wrong: it has to be read
 _HINT_AFTER_S = 1.4
 _LISTENING_HINT = "Click to stop"
 
-# Rings that leave the core when a syllable lands and spread out through the
-# capsule. The level alone could only ever say "loud"; a ring says "it heard
-# *that*", which is the thing you actually want confirmed while dictating — and
-# it costs three stroked ellipses, against a waveform's full-card repaint every
-# frame. Onsets are found against a slow floor rather than a fixed threshold,
-# for the same reason the halo is not a dB meter: a laptop microphone leaves
-# only a few dB between room tone and speech, so what matters is the *rise*.
-_RIPPLE_LIFE_S = 0.85
-# A ring has to be spent before it reaches the text. At the full width of the
-# capsule even an alpha of 8 traced a clean arc straight through "Listening…",
-# and a faint line across a label is worse than no ring at all.
-_RIPPLE_REACH = 72.0  # how far past the core's edge a ring gets before it dies
-_RIPPLE_RISE = 0.085  # how far above the floor the level has to jump
-_RIPPLE_GAP_S = 0.16  # refractory period, so one syllable is one ring
-_RIPPLE_MAX = 4
+# A stream delivering digital silence looks exactly like a capture going fine —
+# the orb sits on "Listening…" and nothing moves — and the sentence comes back
+# empty whenever it is finally stopped. That is a confusing minute, and it is
+# how a muted or elsewhere-routed input presents. Said on the hint line rather
+# than as a notice, because it is not over: it takes itself back the moment any
+# sound arrives, without disturbing the capture.
+_SILENT_AFTER_S = 2.5
+_SILENT_HINT = "Mic is silent"  # 93 px is the whole budget — see the width test
+
+# The soundbars: the last second of what the microphone heard, sitting under the
+# status line. A new sample enters at the right and the strip walks left toward
+# the orb, dimming as it goes, so what you said a moment ago is still on the
+# card and fading rather than gone the instant it was over.
+#
+# Two shapes came before it and both failed the same test — *does this belong on
+# a capsule*. Concentric rings had to be sliced flat top and bottom the moment
+# they outgrew the card's height, and the wavefront that replaced them, though
+# it took the pill's own shape, was still a thing sweeping across a panel that
+# has words written on it. Bars sit in the space the layout already had, they
+# are the one waveform idiom anybody dictating already reads, and they carry
+# more than the wave did: a wave says "heard something", a strip of bars says
+# what the last second actually sounded like.
+#
+# Sixteen at this pitch is 80 px of the label's 94 — see the width test.
+_BAR_COUNT = 16
+_BAR_W = 2.6
+_BAR_GAP = 2.4
+_BAR_MAX_H = 12.0
+_BAR_STEP_S = 0.065  # how often a sample is committed, so the walk is not fps
+_BAR_FADE = 6.0  # per second, how fast the strip arrives and leaves
+# A laptop microphone spends its time around 0.3 and rarely sees 1.0 — the same
+# fact the halo is shaped around — so the bars are read through a curve rather
+# than straight, or the strip never rises past a third of its height.
+_BAR_GAIN = 1.25
+_BAR_KNEE = 0.62
+
+# The working sweep, in degrees per second and degrees of arc.
+_SWEEP_RATE = 155.0
+_SWEEP_MIN, _SWEEP_MAX = 42.0, 128.0
+_SWEEP_BREATH = 1.35  # radians per second the span opens and closes at
+
+
+def _bar_height(level: float) -> float:
+    """How tall the bar for *level* stands, in pixels.
+
+    Never shorter than the bar is wide: at nothing at all a bar is a dot, so
+    silence reads as a dotted line the sound rises out of rather than as a gap
+    where the strip used to be.
+    """
+    return max(_BAR_W, _BAR_MAX_H * min(1.0, level**_BAR_KNEE * _BAR_GAIN))
 
 
 class VoiceOrb(QWidget):
@@ -167,19 +225,24 @@ class VoiceOrb(QWidget):
         self._last_tick = self._t0
         self._state_since = self._t0
         self._hint_visible = False
+        self._silent = False  # the stream is delivering nothing at all
         self._level = 0.0  # smoothed, 0..1
         self._level_target = 0.0
         self._external_level = False
-        self._lean = QPointF(0.0, 0.0)  # blobs drifting toward the pointer
+        self._lean = QPointF(0.0, 0.0)  # the weave shearing toward the pointer
         self._lean_target = QPointF(0.0, 0.0)
         self._hover_core = False
         self._hover_close = False
         self._lift = 0.0
-        # Live rings, as (born, strength), and the slow floor an onset is found
-        # against — see _RIPPLE_RISE for why it is a floor and not a threshold.
-        self._ripples: list[tuple[float, float]] = []
-        self._level_floor = 0.0
-        self._last_ripple = 0.0
+        # The soundbars: one level per sample, oldest first, always full length
+        # so the strip is a row of dots before anybody has said anything rather
+        # than a thing that grows in from one end. `_bar_peak` is what has been
+        # heard since the last sample was committed — the loudest of it, not the
+        # latest, or a syllable landing between two samples is simply missed.
+        self._bars: list[float] = [0.0] * _BAR_COUNT
+        self._bar_peak = 0.0
+        self._bar_at = self._t0
+        self._bar_glow = 0.0  # 0..1, the strip fading in and out with the state
         # How long the current sentence has been running, and how long the one
         # being transcribed turned out to be. The readout freezes at the second
         # while it is thinking, because by then the length is a fact about the
@@ -323,6 +386,7 @@ class VoiceOrb(QWidget):
         self._state = state
         self._state_since = time.perf_counter()
         self._hint_visible = False
+        self._silent = False
         active = state in (OrbState.LISTENING, OrbState.WORKING)
         self._timer.setInterval(_ACTIVE_INTERVAL_MS if active else _IDLE_INTERVAL_MS)
         if state is OrbState.DONE and not self._external_level:
@@ -393,14 +457,20 @@ class VoiceOrb(QWidget):
             self._level_target = 0.45
 
         # The status line is outside the core, so it is not covered by the dirty
-        # rect below — repaint it the once, when the hint appears.
+        # rect below — repaint it the once, when either line changes.
         hint = (
             self._state is OrbState.LISTENING
             and self._notice is None
             and (now - self._state_since) >= _HINT_AFTER_S
         )
-        if hint != self._hint_visible:
+        silent = (
+            listening
+            and self._state is OrbState.LISTENING
+            and capture.silent_seconds() >= _SILENT_AFTER_S
+        )
+        if hint != self._hint_visible or silent != self._silent:
             self._hint_visible = hint
+            self._silent = silent
             self.update(self._label_rect().toAlignedRect())
 
         # The readout only moves once a second, and it sits outside the core's
@@ -409,33 +479,45 @@ class VoiceOrb(QWidget):
             self._shown_elapsed = self._elapsed_text()
             self.update(self._elapsed_rect().toAlignedRect())
 
-        self._level += (self._level_target - self._level) * min(1.0, dt * 9.0)
+        # Attack fast, release slow — the shape every level meter wants, and the
+        # reason it matters here is that speech is bursty: with one symmetrical
+        # rate the halo and the live edge dropped into every gap between
+        # syllables and flickered. It also lets the "Done" bloom go out over
+        # half a second instead of snapping off.
+        rate = _LEVEL_ATTACK if self._level_target > self._level else _LEVEL_RELEASE
+        self._level += (self._level_target - self._level) * min(1.0, dt * rate)
         ease = min(1.0, dt * 7.0)
         self._lean = QPointF(
             self._lean.x() + (self._lean_target.x() - self._lean.x()) * ease,
             self._lean.y() + (self._lean_target.y() - self._lean.y()) * ease,
         )
-        self._update_ripples(now, dt)
+        self._update_bars(now, dt)
         self.update(self._dirty_rect())
 
-    def _update_ripples(self, now: float, dt: float) -> None:
-        """Emit a ring on a syllable, and retire the ones that have run out."""
-        if self._ripples:
-            self._ripples = [
-                r for r in self._ripples if now - r[0] < _RIPPLE_LIFE_S
-            ]
-        # The floor chases the level slowly, so it settles to room tone between
-        # words and a syllable stands out against it however quiet the mic is.
-        self._level_floor += (self._level - self._level_floor) * min(1.0, dt * 1.2)
-        if self._state is not OrbState.LISTENING:
-            return
-        if self._level < self._level_floor + _RIPPLE_RISE:
-            return
-        if now - self._last_ripple < _RIPPLE_GAP_S:
-            return
-        self._last_ripple = now
-        self._ripples.append((now, min(1.0, self._level)))
-        del self._ripples[:-_RIPPLE_MAX]
+    def _update_bars(self, now: float, dt: float) -> None:
+        """Walk the strip along, and fade it in or out with the state.
+
+        The walk is on a clock rather than on frames, so the bars travel at the
+        same speed whatever the orb is repainting at — and they keep walking
+        while the strip is invisible, so it has drained back to dots by the time
+        it is next asked for.
+        """
+        listening = self._state is OrbState.LISTENING
+        if listening:
+            self._bar_peak = max(self._bar_peak, self._level)
+        shown = self._bar_glow > 0.01
+        self._bar_glow += ((1.0 if listening else 0.0) - self._bar_glow) * min(
+            1.0, dt * _BAR_FADE
+        )
+        if now - self._bar_at >= _BAR_STEP_S:
+            self._bar_at = now
+            self._bars.append(self._bar_peak)
+            del self._bars[:-_BAR_COUNT]
+            self._bar_peak = 0.0
+        if shown != (self._bar_glow > 0.01):
+            # The text block sits higher while the strip is up, so the two
+            # arrive and leave together — repaint the column the once.
+            self.update(self._label_rect().toAlignedRect())
 
     # ── Capture ──────────────────────────────────────────────────────
 
@@ -624,7 +706,9 @@ class VoiceOrb(QWidget):
         if self._capture is not None:
             self._capture.abandon()
         self.clear_level()
-        self._ripples.clear()
+        self._bars = [0.0] * _BAR_COUNT
+        self._bar_peak = 0.0
+        self._bar_glow = 0.0
         self._capture_seconds = 0.0
         self._notice = None
         self.set_state(OrbState.IDLE)
@@ -682,12 +766,12 @@ class VoiceOrb(QWidget):
         return self._core_rect().adjusted(-reach, -reach, reach, reach).toAlignedRect()
 
     def _dirty_rect(self) -> QRect:
-        # A ring in flight crosses the whole capsule, so while one is alive the
-        # core's own rect is not enough. Only during a capture, and only between
-        # syllables — the rest of the time this stays the small rect.
-        if self._ripples:
-            return self.rect()
-        return self._core_dirty_rect()
+        # The strip is outside the core, so it has to be added while it is up —
+        # but only the strip. The wave this replaced crossed the whole capsule
+        # and cost a full-card repaint on every frame of every syllable.
+        core = self._core_dirty_rect()
+        strip = self._block_layout()[2]
+        return core if strip is None else core.united(strip.toAlignedRect())
 
     def _close_rect(self) -> QRectF:
         card = self.card_rect()
@@ -708,6 +792,45 @@ class VoiceOrb(QWidget):
             self._ELAPSED_W,
             card.height(),
         )
+
+    _BAR_LEAD = 3.0  # air between the words and the strip under them
+
+    def _block_layout(self) -> tuple[QRectF, QRectF | None, QRectF | None]:
+        """The status line, the hint under it and the soundbars, as one stack.
+
+        Centred as a block rather than row by row, so the status does not sit in
+        one place alone and another with something beneath it. One function for
+        all three because they have to agree about where the stack starts — and
+        the dirty rect asks it where the bars are, too.
+        """
+        rect = self._label_rect()
+        metrics = QFontMetricsF(self._label_font())
+        hint = self.hint_text()
+        sub_h = QFontMetricsF(self._sub_font()).height() if hint else 0.0
+        strip = _BAR_MAX_H + self._BAR_LEAD if self._bar_glow > 0.01 else 0.0
+
+        top = rect.center().y() - (metrics.height() + sub_h + strip) / 2.0
+        if strip:
+            # A line of text carries its leading with it and a row of bars does
+            # not, so a block centred by its boxes sits visibly low. Centring on
+            # the cap height instead is worth the two pixels here: the strip is
+            # the one thing on this card with a hard measured edge.
+            top -= (metrics.ascent() - metrics.capHeight()) / 2.0
+        status = QRectF(rect.left(), top, rect.width(), metrics.height())
+        top += metrics.height()
+
+        sub = None
+        if hint:
+            sub = QRectF(rect.left(), top, rect.width(), sub_h)
+            top += sub_h
+
+        bars = None
+        if strip:
+            width = _BAR_COUNT * (_BAR_W + _BAR_GAP) - _BAR_GAP
+            bars = QRectF(
+                rect.left(), top + self._BAR_LEAD, min(width, rect.width()), _BAR_MAX_H
+            )
+        return status, sub, bars
 
     def _label_rect(self) -> QRectF:
         """The text block — widened to the × whenever there is no readout.
@@ -743,7 +866,7 @@ class VoiceOrb(QWidget):
         self._hover_core = core.contains(pos)
         self._hover_close = self._close_rect().contains(pos)
 
-        # The blobs lean toward the pointer anywhere on the card, not only over
+        # The weave leans toward the pointer anywhere on the card, not only over
         # the core — the whole capsule is the thing being pointed at.
         centre = core.center()
         reach = max(self.CARD_W * 0.5, 1.0)
@@ -805,10 +928,9 @@ class VoiceOrb(QWidget):
         paint_island(p, card, self._tint, self._dark, radius)
         self._paint_live_edge(p, card, radius)
 
-        if self._ripples:
-            self._paint_ripples(p, card, radius)
         self._paint_core(p)
         self._paint_status(p)
+        self._paint_bars(p)
         self._paint_elapsed(p)
         self._paint_close(p)
         p.end()
@@ -829,34 +951,39 @@ class VoiceOrb(QWidget):
         p.setPen(QPen(colour, 1.2))
         p.drawRoundedRect(card, radius, radius)
 
-    def _paint_ripples(self, p: QPainter, card: QRectF, radius: float) -> None:
-        """The rings a syllable leaves, spreading out through the capsule."""
-        now = time.perf_counter()
-        core = self._core_rect()
-        shape = QPainterPath()
-        shape.addRoundedRect(card, radius, radius)
-        hole = QPainterPath()
-        hole.addEllipse(core)
-        p.save()
-        p.setClipPath(shape.subtracted(hole))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        centre, edge = core.center(), core.width() / 2.0
-        for born, strength in self._ripples:
-            age = (now - born) / _RIPPLE_LIFE_S
-            if not 0.0 <= age < 1.0:
-                continue
-            # Darker against light glass: a ring is lighter than the panel it
-            # crosses in dark mode and has to be darker than it in light, or it
-            # disappears into the frost.
-            colour = QColor.fromHslF(self._hue(), 0.85, 0.66 if self._dark else 0.52)
-            # Steep, so a ring is brightest as it leaves the core and has spent
-            # nearly all of itself within the first third of its reach.
-            weight = 130 if self._dark else 150
-            colour.setAlpha(round(weight * strength * (1.0 - age) ** 2.6))
-            p.setPen(QPen(colour, 2.0 * (1.0 - 0.5 * age)))
-            reach = edge + age * _RIPPLE_REACH
-            p.drawEllipse(centre, reach, reach)
-        p.restore()
+    def _paint_bars(self, p: QPainter) -> None:
+        """The last second of what the microphone heard, under the words.
+
+        The newest sample is at the right and the strip walks left toward the
+        orb, dimming as it goes: brightest where it is being written, and spent
+        by the time it reaches the core rather than ending on an edge. Each bar
+        is a capsule with its own rounded ends — the shape everything else on
+        this card is made of — and none of them is ever shorter than it is wide,
+        so a silent moment is a dot in the line and not a hole in it.
+        """
+        rect = self._block_layout()[2]
+        if rect is None:
+            return
+        hue = self._hue()
+        mid = rect.center().y()
+        pitch = _BAR_W + _BAR_GAP
+        # Darker and heavier against light glass, for the same reason every
+        # other accent on this card is: it has to be read against the frost.
+        weight = 205 if self._dark else 170
+        light = 0.66 if self._dark else 0.46
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, level in enumerate(reversed(self._bars[-_BAR_COUNT:])):
+            age = i / (_BAR_COUNT - 1)
+            colour = QColor.fromHslF(hue, 0.85, light)
+            colour.setAlpha(round(weight * self._bar_glow * (1.0 - 0.68 * age)))
+            p.setBrush(colour)
+            height = _bar_height(level)
+            x = rect.right() - (i + 1) * pitch + _BAR_GAP
+            p.drawRoundedRect(
+                QRectF(x, mid - height / 2.0, _BAR_W, height),
+                _BAR_W / 2.0,
+                _BAR_W / 2.0,
+            )
 
     def _hue(self) -> float:
         """The accent's hue, or the default's when the pick has none to give."""
@@ -920,7 +1047,7 @@ class VoiceOrb(QWidget):
         core = QPainterPath()
         core.addEllipse(rect)
         p.save()
-        # Never over the core (it would wash the blobs out) and never outside
+        # Never over the core (it would wash the threads out) and never outside
         # the glass, whatever the level does.
         card = QPainterPath()
         card.addRoundedRect(self.card_rect(), self.CARD_H / 2.0, self.CARD_H / 2.0)
@@ -928,7 +1055,7 @@ class VoiceOrb(QWidget):
 
         bloom = QRadialGradient(rect.center(), outer.width() / 2.0)
         edge = rect.width() / outer.width()  # where the core stops
-        # Softer than it was: the rings now carry "it heard that", so the halo
+        # Softer than it was: the waves now carry "it heard that", so the halo
         # only has to say how loud, and two bright things fighting over the same
         # 10 px read as a smear.
         for offset, alpha in ((edge, 120), (edge + (1.0 - edge) * 0.4, 58), (1.0, 0)):
@@ -944,10 +1071,15 @@ class VoiceOrb(QWidget):
         """A bright arc running round the core while it is working.
 
         Kept through the redesign because a spinning core alone does not read as
-        *busy* — the liquid turns in every state — but moved off the glass and
+        *busy* — the threads run in every state — but moved off the glass and
         into the halo band around it. Drawn on the rim, as it used to be, it was
         indistinguishable from the core's own rim light: a scratch on the
         surface rather than something going round.
+
+        It used to go round at 320°/s — nearly a revolution a second, on a
+        50 px circle, which is fast enough to read as a strobe rather than as
+        progress. It is half that now and the arc breathes as it goes, which is
+        what keeps a slow spinner from looking stalled.
         """
         t = time.perf_counter() - self._t0
         colour = QColor.fromHslF(
@@ -957,8 +1089,11 @@ class VoiceOrb(QWidget):
         pen = QPen(colour, 1.8)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
-        span = 100 * 16
-        start = round(-t * 320) % 360 * 16
+        # Qt wants sixteenths of a degree, and a positive angle turns the way a
+        # clock does not — hence the negation.
+        breathe = 0.5 - 0.5 * math.cos(t * _SWEEP_BREATH)
+        span = round((_SWEEP_MIN + (_SWEEP_MAX - _SWEEP_MIN) * breathe) * 16)
+        start = round(-t * _SWEEP_RATE * 16) % (360 * 16)
         p.drawArc(rect.adjusted(-3.0, -3.0, 3.0, 3.0), start, span)
 
     def status_text(self) -> str:
@@ -976,8 +1111,10 @@ class VoiceOrb(QWidget):
         told how to stop the instant you start talking reads as though it never
         began.
         """
-        if self._notice is None and self._hint_visible:
-            if self._state is OrbState.LISTENING:
+        if self._notice is None and self._state is OrbState.LISTENING:
+            if self._silent:
+                return _SILENT_HINT  # outranks the how-to: it is the news
+            if self._hint_visible:
                 return _LISTENING_HINT
         return None
 
@@ -995,43 +1132,33 @@ class VoiceOrb(QWidget):
         return font
 
     def _paint_status(self, p: QPainter) -> None:
-        rect = self._label_rect()
+        status, sub_rect, _bars = self._block_layout()
         font = self._label_font()
-        metrics = QFontMetricsF(font)
         speaking = self._state is OrbState.LISTENING or self._notice is not None
-        primary = QColor(self._colors["text" if speaking else "muted"])
-        text = metrics.elidedText(
-            self.status_text(), Qt.TextElideMode.ElideRight, rect.width()
-        )
         align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
-        sub = self.hint_text()
         p.setFont(font)
-        if sub is None:
-            p.setPen(primary)
-            p.drawText(rect, align, text)
+        p.setPen(QColor(self._colors["text" if speaking else "muted"]))
+        p.drawText(
+            status,
+            align,
+            QFontMetricsF(font).elidedText(
+                self.status_text(), Qt.TextElideMode.ElideRight, status.width()
+            ),
+        )
+
+        sub = self.hint_text()
+        if sub is None or sub_rect is None:
             return
-
-        # Two lines, centred as one block, so the status does not jump when the
-        # hint appears under it.
         sub_font = self._sub_font()
-        sub_metrics = QFontMetricsF(sub_font)
-        block = metrics.height() + 1.0 + sub_metrics.height()
-        top = rect.center().y() - block / 2.0
-
-        p.setPen(primary)
-        p.drawText(QRectF(rect.left(), top, rect.width(), metrics.height()), align, text)
         p.setFont(sub_font)
         p.setPen(QColor(self._colors["muted"]))
         p.drawText(
-            QRectF(
-                rect.left(),
-                top + metrics.height() + 1.0,
-                rect.width(),
-                sub_metrics.height(),
-            ),
+            sub_rect,
             align,
-            sub_metrics.elidedText(sub, Qt.TextElideMode.ElideRight, rect.width()),
+            QFontMetricsF(sub_font).elidedText(
+                sub, Qt.TextElideMode.ElideRight, sub_rect.width()
+            ),
         )
 
     def _elapsed_text(self) -> str:

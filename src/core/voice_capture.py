@@ -60,12 +60,39 @@ _QUIET_LEVEL = 0.02  # the gated meter sits at zero for room tone
 # that follows the voice.
 _START_FLOOR_DB = -50.0
 _MIN_SPAN_DB = 7.0  # a compressed microphone may have no more than this to give
+_MAX_SPAN_DB = 40.0  # and no microphone has more than this between room and voice
 _FLOOR_FALL = 0.35  # drop to a newly quieter room quickly
 _FLOOR_CREEP_DB = 0.02  # but rise at a fixed 0.6 dB/s, whatever the voice is doing
-_PEAK_ATTACK = 0.55  # catch the start of a word
-_PEAK_DECAY = 0.04  # and let it fall away slowly afterwards
+# The peak is the top of the range the level is read against, and what matters
+# is that it survives the gaps *between* syllables. At a decay of 0.04 it fell
+# most of the way back to the room within a second, so the span had collapsed to
+# `_MIN_SPAN_DB` by the time the next syllable arrived and almost anything
+# louder than the room came out at 1.0 — a meter with only its top third in use,
+# which is why the halo could barely be seen to swell. Holding the peak for
+# about three seconds keeps the span open across a sentence, so a soft syllable
+# sits genuinely below the loud one before it.
+#
+# Slowing the *attack* is the intuitive fix and it is the wrong one — measured,
+# not assumed. A lagging peak makes the span narrower still, and everything
+# reads 1.0 harder than before. See tests/test_voice_capture.py.
+_PEAK_ATTACK = 0.20  # catch the start of a word
+_PEAK_DECAY = 0.012  # and hold it across the pause after it
 _GATE_FRACTION = 0.45  # the bottom of the range is room tone, not anybody talking
 _GAMMA = 0.6  # loudness is perceived closer to a power law than a linear one
+
+# Below this there is no signal at all. Digital silence is not a very quiet
+# room — it is a microphone that is muted, disabled, or routed somewhere else —
+# and the difference matters because the floor chases whatever it is given.
+_SILENCE_DB = -90.0
+
+# The first fraction of a second off a capture device is not audio. Opening the
+# stream on this machine hands over one clipped full-scale block (peak 1.04)
+# followed by about 160 ms of settling ramp, which is the device resuming rather
+# than anything in the room. Metered, that first block seeds the calibration at
+# full scale and the meter then reads nothing at all for the seconds the peak
+# takes to decay; recorded, it is a click at the head of the sentence. Neither
+# is worth keeping, and nobody starts talking a fifth of a second after a click.
+_WARMUP_BLOCKS = 8  # 0.25 s at 512 samples
 
 
 class LevelTracker:
@@ -82,9 +109,22 @@ class LevelTracker:
         self._floor = _START_FLOOR_DB
         self._peak = _START_FLOOR_DB + _MIN_SPAN_DB
         self._seeded = False
+        self.silent = False
 
     def update(self, rms: float) -> float:
         db = 20.0 * math.log10(max(rms, 1e-7))
+
+        if db <= _SILENCE_DB:
+            # Nothing is arriving. Calibrating against it is what caused the
+            # reported failure: a muted input dragged the floor to -141 dB, and
+            # when sound came back the meter read **full scale on room tone**
+            # for the rest of the capture — a burst of rings, a halo stuck on,
+            # and the core spun up, none of it answering anything anybody said.
+            # A stream that has gone quiet leaves the calibration alone instead,
+            # so it is still right when the sound returns.
+            self.silent = True
+            return 0.0
+        self.silent = False
 
         if not self._seeded:
             # The first block is whatever the room sounds like before anybody
@@ -104,13 +144,19 @@ class LevelTracker:
             # speech it catches up within a second or two — so the meter dies
             # partway through the first sentence and never comes back.
             self._floor += _FLOOR_CREEP_DB
+        # A floor left far under whatever is actually arriving puts room tone
+        # above the gate, and the fixed creep would take minutes to climb back.
+        # Nothing real has more than this between its quiet and its loud.
+        self._floor = max(self._floor, db - _MAX_SPAN_DB)
         rate = _PEAK_ATTACK if db > self._peak else _PEAK_DECAY
         self._peak += (db - self._peak) * rate
 
         # The bottom slice of the range is the room, not the speaker: gating it
         # off is what lets the span go narrow enough for a compressed mic
-        # without a quiet room jittering its way into a visible halo.
-        span = max(self._peak - self._floor, _MIN_SPAN_DB)
+        # without a quiet room jittering its way into a visible halo. The upper
+        # clamp is the guard against a floor left somewhere absurd by a stretch
+        # of nothing: without it a 90 dB span puts room tone above the gate.
+        span = min(max(self._peak - self._floor, _MIN_SPAN_DB), _MAX_SPAN_DB)
         gate = span * _GATE_FRACTION
         raw = (db - self._floor - gate) / (span - gate)
         return min(1.0, max(0.0, raw)) ** _GAMMA
@@ -130,6 +176,20 @@ def _required_pause(seconds: float) -> float:
         return _CHUNK_PAUSE_MIN_S
     along = max(0.0, seconds - _CHUNK_MIN_S) / (_CHUNK_RELAX_S - _CHUNK_MIN_S)
     return _CHUNK_PAUSE_S + (_CHUNK_PAUSE_MIN_S - _CHUNK_PAUSE_S) * along
+
+
+def _flatten(blocks: list[np.ndarray]) -> np.ndarray:
+    """Join recorded blocks into the one flat array the recogniser wants.
+
+    Centred on the way out, for the same reason the meter measures deviation
+    rather than raw RMS: a capture stream can arrive with a DC offset on it, and
+    a large one is inaudible but is neither free nor harmless — it spends the
+    headroom the loud syllables need, and it puts a constant underneath the
+    lowest mel bin of whatever is asked to read the audio.
+    """
+    audio = np.concatenate(blocks)
+    audio -= audio.mean()
+    return audio
 
 
 def _get_sounddevice():
@@ -185,6 +245,8 @@ class VoiceCapture:
         self._quiet_run = 0
         self._voiced = False
         self._total_blocks = 0
+        self._silent_blocks = 0
+        self._warmup = 0
 
     # ── State the GUI pulls ──────────────────────────────────────────
 
@@ -215,6 +277,16 @@ class VoiceCapture:
         """Everything heard this capture, including chunks already handed over."""
         return self._total_blocks * _BLOCK / SAMPLE_RATE
 
+    def silent_seconds(self) -> float:
+        """How long the stream has been delivering *nothing* — not a quiet room.
+
+        A muted, disabled or elsewhere-routed input hands over digital silence
+        and is otherwise indistinguishable from a capture that is going fine:
+        the orb sits on "Listening…", nothing moves, and the sentence comes back
+        empty a minute later. This is what lets it say so at the time.
+        """
+        return self._silent_blocks * _BLOCK / SAMPLE_RATE
+
     # ── Running ──────────────────────────────────────────────────────
 
     def start(self) -> bool:
@@ -234,6 +306,8 @@ class VoiceCapture:
         self._quiet_run = 0
         self._voiced = False
         self._total_blocks = 0
+        self._silent_blocks = 0
+        self._warmup = _WARMUP_BLOCKS
         try:
             stream = sounddevice.InputStream(
                 samplerate=SAMPLE_RATE,
@@ -282,7 +356,7 @@ class VoiceCapture:
         self._voiced = False
         if not blocks:
             return None
-        return np.concatenate(blocks)
+        return _flatten(blocks)
 
     def stop(self) -> np.ndarray | None:
         """Close the stream and hand back everything heard, as one flat array."""
@@ -299,7 +373,7 @@ class VoiceCapture:
             return None
         # One concatenate at the end rather than a growing array per callback:
         # the audio thread only ever appends.
-        audio = np.concatenate(list(self._blocks))
+        audio = _flatten(list(self._blocks))
         self._blocks.clear()
         return audio
 
@@ -315,14 +389,32 @@ class VoiceCapture:
             # An overrun means we lost samples; worth reporting once, but not
             # worth stopping for — the sentence is mostly still there.
             self._overflowed = True
+        if self._warmup > 0:
+            self._warmup -= 1
+            return
         # indata is reused by PortAudio between callbacks, so this must copy.
         block = indata[:, 0].copy()
         self._blocks.append(block)
         self._total_blocks += 1
+        # The deviation from the block's own mean, *not* its raw RMS. A capture
+        # stream can carry a DC offset, and this machine's carries a large one:
+        # a steady -0.28, which is 28% of full scale of pure nothing, against
+        # room tone at -49 dBFS and speech at -33. Raw RMS is sqrt(DC² + AC²),
+        # so the offset swamps the signal — talking moved the shipped meter by
+        # 0.2 dB and it read a flat **zero for a whole thirteen-second
+        # recording** with eight seconds of speech in it. Nothing followed:
+        # no halo, no waves, and `_voiced` never tripped, so `take_chunk` threw
+        # every slice away as a recording of an empty room. Taking the mean off
+        # is a one-block high-pass, and it costs 8.5 µs a block against 5.8 —
+        # 31 blocks a second, so 0.08 ms of every second of a capture.
         # float assignment is atomic under the GIL, so the GUI can read it
         # without a lock and at worst sees the previous block's value.
-        level = self._meter.update(float(np.sqrt(np.mean(block * block))))
+        level = self._meter.update(float(block.std()))
         self._level = level
+        # Counted on the audio thread and read on the GUI one, like the level:
+        # an int assignment is atomic under the GIL, and being one block out is
+        # of no consequence to something reported in seconds.
+        self._silent_blocks = self._silent_blocks + 1 if self._meter.silent else 0
         # How long the tail has been quiet is what closes a chunk. The meter is
         # gated, so room tone genuinely reads zero and this needs no threshold
         # of its own beyond a hair above it.
