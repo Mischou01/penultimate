@@ -132,6 +132,7 @@ if TYPE_CHECKING:
     from ..ui.history_settings_panel import HistorySettingsPanel
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
+    from ..ui.settings_window import SettingsWindow
     from ..ui.shortcuts_dialog import ShortcutsPanel
     from ..ui.tour import TourController
     from ..ui.trash_panel import TrashPanel
@@ -290,6 +291,7 @@ class MainWindow(QMainWindow):
         )  # Connect toolbar to scene for text box access
         self._sidebar = Sidebar()
         self._settings_popup: SettingsPopup | None = None
+        self._settings_window: SettingsWindow | None = None
         self._connections_popup: ConnectionsPopup | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._voice_orb: VoiceOrb | None = None
@@ -553,7 +555,7 @@ class MainWindow(QMainWindow):
 
         self._apply_tool()
 
-        self._sync_settings_popup_from_state()
+        self._sync_settings_window_from_state()
 
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
@@ -751,7 +753,7 @@ class MainWindow(QMainWindow):
         chapter = chapter_by_uid(uid)
         if chapter is None or not chapter.steps:
             return
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         # Steps spotlight the sidebar, so it has to be on screen — but only for
         # the tour; the collapsed default is still what the next launch gets.
@@ -767,7 +769,7 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(a0)
 
     def _open_shortcuts_dialog(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         if self._shortcuts_panel is None:
             from ..ui.shortcuts_dialog import ShortcutsPanel
@@ -964,7 +966,7 @@ class MainWindow(QMainWindow):
             self._position_trash_panel()
 
     def _open_trash_panel(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         if self._trash_panel is None:
             from ..ui.trash_panel import TrashPanel
@@ -1223,7 +1225,7 @@ class MainWindow(QMainWindow):
         page = self._find_page(section_uid, page_uid)
         if page is None:
             return
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         self._history_page = (section_uid, page_uid)
 
@@ -1454,6 +1456,8 @@ class MainWindow(QMainWindow):
             and self._history_settings_panel.isVisible()
         ):
             self._position_history_settings_panel()
+        if self._settings_window is not None and self._settings_window.isVisible():
+            self._position_settings_window()
         if (
             self._presentation_panel is not None
             and self._presentation_panel.isVisible()
@@ -1510,12 +1514,23 @@ class MainWindow(QMainWindow):
             self._view if page is not None else self._empty_state
         )
 
-    def _dismiss_settings_popup(self) -> None:
+    def _dismiss_settings(self) -> None:
+        """Take the whole settings surface away — the menu and the window.
+
+        Every caller is another surface opening (a panel, a tool page, a tour)
+        or the app closing, and none of them wants a settings card left over
+        behind it.
+        """
+        self._hide_settings_popup()
+        if self._settings_window is not None and self._settings_window.is_open():
+            self._settings_window.close_animated()
+
+    def _hide_settings_popup(self) -> None:
         if self._settings_popup is not None:
             self._settings_popup.hide()
 
     def _open_graph_view(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         if self._graph_window is None:
             from ..ui.graph_view import GraphWindow
 
@@ -1537,7 +1552,7 @@ class MainWindow(QMainWindow):
         self._show_canvas()
 
     def _open_graph_plotter(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         if self._graph_plotter is None:
             from ..ui.graph_plotter import GraphPlotterWindow
 
@@ -1716,7 +1731,7 @@ class MainWindow(QMainWindow):
 
     # ── Notebook search (Ctrl+F) ─────────────────────────────────────
     def _open_search(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         already_open = self._search_panel.is_open()
         self._search_panel.set_theme(self._theme_is_dark, self._palette)
@@ -1778,6 +1793,7 @@ class MainWindow(QMainWindow):
             self._trash_panel,
             self._history_panel,
             self._history_settings_panel,
+            self._settings_window,
             self._presentation_panel,
             self._presentation_minimap,
             self._save_panel,
@@ -1855,6 +1871,7 @@ class MainWindow(QMainWindow):
                 self._trash_panel,
                 self._history_panel,
                 self._history_settings_panel,
+                self._settings_window,
                 self._presentation_minimap,
                 self._save_panel,
             )
@@ -1877,6 +1894,14 @@ class MainWindow(QMainWindow):
             QtEvent.Type.MouseButtonPress,
             QtEvent.Type.TabletPress,
         ):
+            app = QApplication.instance()
+            if app is not None and (
+                app.activePopupWidget() is not None
+                or app.activeModalWidget() is not None
+            ):
+                # A press in a panel's own dropdown or colour picker lands
+                # outside its card, which is not the user pointing elsewhere.
+                return super().eventFilter(obj, event)
             open_panels = self._open_overlays()
             where = getattr(event, "globalPosition", None)
             if open_panels and where is not None:
@@ -1905,7 +1930,7 @@ class MainWindow(QMainWindow):
         self._open_presentation_panel()
 
     def _open_presentation_panel(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         if self._presentation_panel is None:
             panel = PresentationPanel(self._view.viewport())
@@ -2378,7 +2403,7 @@ class MainWindow(QMainWindow):
             return
         if not self._select_session_or_first():
             self._scene.clear_active_page()
-            self._sync_settings_popup_from_state()
+            self._sync_settings_window_from_state()
 
     def _select_session_or_first(self) -> bool:
         active = self._load_persisted_active_page()
@@ -2593,8 +2618,8 @@ class MainWindow(QMainWindow):
     def _on_daily_pages_toggled(self, enabled: bool) -> None:
         self._daily_pages_enabled = bool(enabled)
         set_pref("daily_pages_enabled", self._daily_pages_enabled)
-        if self._settings_popup is not None:
-            self._settings_popup.set_daily_pages_enabled(self._daily_pages_enabled)
+        if self._settings_window is not None:
+            self._settings_window.set_daily_pages_enabled(self._daily_pages_enabled)
 
     def _on_voice_assistant_toggled(self, enabled: bool) -> None:
         """Switch the assistant on or off, now rather than at the next launch.
@@ -2683,7 +2708,7 @@ class MainWindow(QMainWindow):
             self._voice_orb.abandon_capture()
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
         # sip's final collection — dismiss ours rather than gamble on GC order.
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         if self._connections_popup is not None:
             self._connections_popup.hide()
         super().closeEvent(event)
@@ -2811,24 +2836,24 @@ class MainWindow(QMainWindow):
             return
         self._stroke_recognition_mode = mode
         set_pref("stroke_recognition_mode", mode)
-        if self._settings_popup is not None:
-            self._settings_popup.set_stroke_recognition_mode(mode)
+        if self._settings_window is not None:
+            self._settings_window.set_stroke_recognition_mode(mode)
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
             self._apply_tool()
 
     def _on_pen_stabilization_changed(self, strength: float) -> None:
         self._pen_stabilization_strength = max(0.0, min(float(strength), 0.85))
         set_pref("pen_stabilization", self._pen_stabilization_strength)
-        if self._settings_popup is not None:
-            self._settings_popup.set_pen_stabilization(self._pen_stabilization_strength)
+        if self._settings_window is not None:
+            self._settings_window.set_pen_stabilization(self._pen_stabilization_strength)
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
             self._apply_tool()
 
     def _on_pressure_smoothing_changed(self, strength: float) -> None:
         self._pressure_smoothing_strength = max(0.0, min(float(strength), 0.85))
         set_pref("pressure_smoothing", self._pressure_smoothing_strength)
-        if self._settings_popup is not None:
-            self._settings_popup.set_pressure_smoothing(
+        if self._settings_window is not None:
+            self._settings_window.set_pressure_smoothing(
                 self._pressure_smoothing_strength
             )
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
@@ -2839,8 +2864,8 @@ class MainWindow(QMainWindow):
         set_pref(
             "ignore_touch_while_pen_active", self._ignore_touch_while_pen_active
         )
-        if self._settings_popup is not None:
-            self._settings_popup.set_ignore_touch_while_pen_active(
+        if self._settings_window is not None:
+            self._settings_window.set_ignore_touch_while_pen_active(
                 self._ignore_touch_while_pen_active
             )
         self._view.set_ignore_touch_while_pen_active(
@@ -2947,15 +2972,15 @@ class MainWindow(QMainWindow):
             return
         self._theme_mode = mode
         set_pref("theme_mode", mode)
-        if self._settings_popup is not None:
-            self._settings_popup.set_theme_mode(mode)
+        if self._settings_window is not None:
+            self._settings_window.set_theme_mode(mode)
         self._apply_style()
 
     def _on_accent_changed(self, value: str) -> None:
         self._accent = value
         set_pref("accent", value)
-        if self._settings_popup is not None:
-            self._settings_popup.set_accent(value)
+        if self._settings_window is not None:
+            self._settings_window.set_accent(value)
         self._apply_style()
 
     def _on_sidebar_side_changed(self, side: str) -> None:
@@ -2963,8 +2988,8 @@ class MainWindow(QMainWindow):
             return
         self._sidebar_side = side
         set_pref("sidebar_side", side)
-        if self._settings_popup is not None:
-            self._settings_popup.set_sidebar_side(side)
+        if self._settings_window is not None:
+            self._settings_window.set_sidebar_side(side)
         self._apply_sidebar_side()
 
     def _apply_sidebar_side(self) -> None:
@@ -3288,7 +3313,6 @@ class MainWindow(QMainWindow):
 
     def _open_settings_popup(self) -> None:
         popup = self._ensure_settings_popup()
-        self._sync_settings_popup_from_state()
         popup.open_at(self._toolbar.settings_anchor_pos())
 
     def _ensure_settings_popup(self) -> SettingsPopup:
@@ -3306,34 +3330,86 @@ class MainWindow(QMainWindow):
         popup.export_pdf_requested.connect(self._export_pdf)
         popup.print_requested.connect(self._print_notebook)
         popup.export_copy_requested.connect(self._export_workspace_copy)
-        popup.history_settings_requested.connect(self._open_history_settings_panel)
-        popup.antialiasing_toggled.connect(self._on_antialiasing_toggled)
-        popup.smooth_images_toggled.connect(self._on_smooth_images_toggled)
-        popup.render_mode_changed.connect(self._on_render_mode_changed)
-        popup.page_layout_changed.connect(self._on_page_layout_changed)
-        popup.stroke_recognition_mode_changed.connect(
-            self._on_stroke_recognition_mode_changed
-        )
-        popup.pen_stabilization_changed.connect(self._on_pen_stabilization_changed)
-        popup.pressure_smoothing_changed.connect(self._on_pressure_smoothing_changed)
-        popup.ignore_touch_while_pen_active_toggled.connect(
-            self._on_ignore_touch_while_pen_active_toggled
-        )
-        popup.theme_mode_changed.connect(self._on_theme_mode_changed)
-        popup.accent_changed.connect(self._on_accent_changed)
-        popup.sidebar_side_changed.connect(self._on_sidebar_side_changed)
-        popup.graph_plotter_requested.connect(self._open_graph_plotter)
-        popup.graph_view_requested.connect(self._open_graph_view)
-        popup.presentation_panel_requested.connect(self._open_presentation_panel)
+        popup.settings_requested.connect(self._open_settings_window)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
-        popup.tour_requested.connect(self.start_tour_chapter)
-        popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
-        popup.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
-        popup.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
-        popup.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        popup.guided_tour_requested.connect(
+            lambda: self._open_settings_window("help")
+        )
         self._settings_popup = popup
         popup.update_theme(self._palette, self._theme_is_dark)
         return popup
+
+    # ── Settings window ──────────────────────────────────────────────
+    def _open_settings_window(self, category: str = "") -> None:
+        self._hide_settings_popup()  # not _dismiss_settings: we are the window
+        self._show_canvas()
+        window = self._ensure_settings_window()
+        already_open = window.is_open()
+        window.set_theme(self._theme_is_dark, self._palette)
+        self._sync_settings_window_from_state()
+        if category:
+            window.show_category(category)
+        window.open_animated()
+        self._position_settings_window()
+        if not already_open:
+            window.play_open()
+            # Watch every press in the app so a click anywhere else dismisses us.
+            QApplication.instance().installEventFilter(self)
+
+    def _ensure_settings_window(self) -> SettingsWindow:
+        window = self._settings_window
+        if window is not None:
+            return window
+
+        from ..ui.settings_window import SettingsWindow
+
+        window = SettingsWindow(self._view.viewport())
+        window.hide()
+        window.closed.connect(self._on_settings_window_closed)
+        window.history_settings_requested.connect(self._open_history_settings_panel)
+        window.antialiasing_toggled.connect(self._on_antialiasing_toggled)
+        window.smooth_images_toggled.connect(self._on_smooth_images_toggled)
+        window.render_mode_changed.connect(self._on_render_mode_changed)
+        window.page_layout_changed.connect(self._on_page_layout_changed)
+        window.stroke_recognition_mode_changed.connect(
+            self._on_stroke_recognition_mode_changed
+        )
+        window.pen_stabilization_changed.connect(self._on_pen_stabilization_changed)
+        window.pressure_smoothing_changed.connect(self._on_pressure_smoothing_changed)
+        window.ignore_touch_while_pen_active_toggled.connect(
+            self._on_ignore_touch_while_pen_active_toggled
+        )
+        window.theme_mode_changed.connect(self._on_theme_mode_changed)
+        window.accent_changed.connect(self._on_accent_changed)
+        window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
+        window.graph_plotter_requested.connect(self._open_graph_plotter)
+        window.graph_view_requested.connect(self._open_graph_view)
+        window.presentation_panel_requested.connect(self._open_presentation_panel)
+        window.shortcuts_requested.connect(self._open_shortcuts_dialog)
+        window.tour_requested.connect(self.start_tour_chapter)
+        window.daily_pages_toggled.connect(self._on_daily_pages_toggled)
+        window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
+        window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
+        window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        self._settings_window = window
+        return window
+
+    def _position_settings_window(self) -> None:
+        window = self._settings_window
+        if window is None or not window.isVisible():
+            return
+        viewport = self._view.viewport()
+        card_w = min(window.CARD_W, max(320, viewport.width() - 24))
+        card_h = min(window.preferred_card_height(), max(260, viewport.height() - 56))
+        window.set_card_size(card_w, card_h)
+        x = max(12, (viewport.width() - card_w) // 2)
+        y = max(12, (viewport.height() - card_h) // 2)
+        window.move_card(x, y)
+        self._refresh_overlay_backdrop(window)
+
+    def _on_settings_window_closed(self) -> None:
+        self._release_overlay_filter()
+        self._view.setFocus()
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
         self._autosave_interval_ms = interval_ms
@@ -3345,7 +3421,7 @@ class MainWindow(QMainWindow):
 
     # ── History settings ─────────────────────────────────────────────
     def _open_history_settings_panel(self) -> None:
-        self._dismiss_settings_popup()
+        self._dismiss_settings()
         self._show_canvas()
         if self._history_settings_panel is None:
             from ..ui.history_settings_panel import HistorySettingsPanel
@@ -3533,7 +3609,7 @@ class MainWindow(QMainWindow):
         self._scene.load_page(page)
         if page.size_px is not None:
             self._view.fit_to_page()
-        self._sync_settings_popup_from_state()
+        self._sync_settings_window_from_state()
 
     def _on_eraser_radius_changed(self, radius: float) -> None:
         self._eraser_radius = radius
@@ -3554,7 +3630,7 @@ class MainWindow(QMainWindow):
                 self._view.zoom_to(1.0)
             self._sync_background_controls_from_current_page()
             self._toolbar.set_ruler_style(page.ruler_style)
-            self._sync_settings_popup_from_state()
+            self._sync_settings_window_from_state()
             self._persist_session()
             self._maybe_show_tip()
 
@@ -3563,7 +3639,7 @@ class MainWindow(QMainWindow):
             self._open_today_daily_page()
             return
         self._scene.clear_active_page()
-        self._sync_settings_popup_from_state()
+        self._sync_settings_window_from_state()
 
     def _on_new_section(self) -> None:
         section = self._notebook.add_section(
@@ -3683,7 +3759,7 @@ class MainWindow(QMainWindow):
         if self._sidebar.select_first_page():
             return
         self._scene.clear_active_page()
-        self._sync_settings_popup_from_state()
+        self._sync_settings_window_from_state()
 
     def _on_delete_page_requested(self, section_uid: str, page_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
@@ -3954,7 +4030,7 @@ class MainWindow(QMainWindow):
         if self._sidebar.select_first_page():
             return
         self._scene.clear_active_page()
-        self._sync_settings_popup_from_state()
+        self._sync_settings_window_from_state()
 
     def _on_scene_page_title_changed(self, title: str) -> None:
         page = self._scene.current_page
@@ -4984,6 +5060,8 @@ class MainWindow(QMainWindow):
 
             if self._settings_popup is not None:
                 self._settings_popup.update_theme(palette, dark)
+            if self._settings_window is not None:
+                self._settings_window.set_theme(dark, palette)
 
             if self._graph_window is not None:
                 self._graph_window.set_theme(dark, palette)
@@ -5599,31 +5677,35 @@ class MainWindow(QMainWindow):
         if self._voice_orb is not None:
             self._voice_orb.finish_if_listening()
 
-    def _sync_settings_popup_from_state(self) -> None:
-        popup = self._settings_popup
-        if popup is None:
+    def _sync_settings_window_from_state(self) -> None:
+        window = self._settings_window
+        if window is None:
             return
 
-        popup.set_theme_mode(self._theme_mode)
-        popup.set_accent(self._accent)
-        popup.set_sidebar_side(self._sidebar_side)
-        popup.set_render_options(
+        window.set_theme_mode(self._theme_mode)
+        window.set_accent(self._accent)
+        window.set_sidebar_side(self._sidebar_side)
+        window.set_render_options(
             antialiasing=self._antialiasing_enabled,
             smooth_images=self._smooth_images_enabled,
         )
-        popup.set_render_mode(self._render_mode)
-        popup.set_stroke_recognition_mode(self._stroke_recognition_mode)
-        popup.set_pen_stabilization(self._pen_stabilization_strength)
-        popup.set_pressure_smoothing(self._pressure_smoothing_strength)
-        popup.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
-        popup.set_daily_pages_enabled(self._daily_pages_enabled)
-        popup.set_math_suggestions_enabled(self._math_suggestions_enabled)
-        popup.set_experimental(self._voice_enabled, self._plots_3d_enabled)
+        window.set_render_mode(self._render_mode)
+        window.set_stroke_recognition_mode(self._stroke_recognition_mode)
+        window.set_pen_stabilization(self._pen_stabilization_strength)
+        window.set_pressure_smoothing(self._pressure_smoothing_strength)
+        window.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
+        window.set_daily_pages_enabled(self._daily_pages_enabled)
+        window.set_math_suggestions_enabled(self._math_suggestions_enabled)
+        # The plotter carries the same 3D switch and writes the preference
+        # itself, so the preference — not what we last heard — is what the chip
+        # has to show.
+        self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
+        window.set_experimental(self._voice_enabled, self._plots_3d_enabled)
 
         page = self._scene.current_page
         if page is None:
             return
-        popup.set_page_layout(page.layout)
+        window.set_page_layout(page.layout)
         self._sync_background_controls_from_current_page()
 
     def _sync_background_controls_from_current_page(self) -> None:

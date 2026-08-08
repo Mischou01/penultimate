@@ -3,7 +3,7 @@
 A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
 built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and is fully local.
 
-> Status: actively developed (v0.10.1). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.10.2). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -152,10 +152,13 @@ notebook conversion.
 | Present | `F5` from the start, `Shift+F5` from the selected frame |
 | While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
 | Zoom / pan | `Ctrl` + wheel or pinch; middle-mouse drag or hold `Space` |
-| Settings | Top-right hamburger — Notebook, Saving, Appearance, Page, Pen & Stylus, Canvas, Behaviour, Tools, Help |
+| Notebook actions | Top-right hamburger — New, Open, Save, Save As, Export, Export Copy, Print |
+| Settings | Hamburger → **Settings…** — a category rail: Appearance, Page, Pen & Stylus, Canvas, Behaviour, Tools, Saving, Help |
 
-Keyboard shortcuts are rebindable from **Settings → Help → Customize
-Shortcuts…**.
+Keyboard shortcuts are rebindable from **Settings ▸ Help ▸ Customize
+Shortcuts…**, or straight from the hamburger. A shortcut belonging to a feature
+you have switched off is greyed out there, with the switch to flip in its
+tooltip.
 
 ---
 
@@ -245,9 +248,9 @@ Right-click a page or section in the sidebar to export or print just that one.
 src/
   main.py            App entry point
   cli_convert.py     Command-line notebook converter
-  ui/                Main window, toolbar, sidebar, settings popup,
-                     graph plotter, search panel, presentation panels
-                     (presentation_*.py)
+  ui/                Main window, toolbar, sidebar, settings menu + window,
+                     graph plotter, search panel, voice orb, presentation
+                     panels (presentation_*.py)
   core/              Canvas scene/view, tools, stroke rendering,
                      equation editor (math_*.py), notebook search,
                      async PDF pipeline, liquid-glass UI (island /

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Callable, NamedTuple
 
-from PyQt6.QtCore import QObject, QSettings
+from PyQt6.QtCore import QObject, QSettings, pyqtSignal
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import QWidget
 
@@ -20,6 +20,10 @@ class ShortcutDef(NamedTuple):
     label: str
     category: str
     default: str
+    # The feature this shortcut belongs to, when it is one that can be switched
+    # off. Named so the editor can say *why* a row is greyed out rather than
+    # just refusing to work.
+    requires: str = ""
 
 
 # Order here is the order shown in the editor (grouped by category).
@@ -63,7 +67,13 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     # Not the mnemonic Ctrl+A: shortcuts are dispatched before the focused
     # widget sees the key, so it would shadow select-all in every text box and
     # the equation editor's own (MathEditor.select_all).
-    ShortcutDef("voice_orb", "Voice assistant", "Tools", "Ctrl+Shift+A"),
+    ShortcutDef(
+        "voice_orb",
+        "Voice assistant",
+        "Tools",
+        "Ctrl+Shift+A",
+        requires="Voice assistant",
+    ),
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"
     ),
@@ -80,17 +90,21 @@ def _normalize(key: str) -> str:
 
 
 class ShortcutManager(QObject):
+    availability_changed = pyqtSignal(str, bool)  # action id, available
+
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)
         self._host = host
         self._defs = {d.id: d for d in SHORTCUT_DEFS}
         self._actions: dict[str, QAction] = {}
+        self._unavailable: set[str] = set()
         self._overrides: dict[str, str] = self._load_overrides()
 
     # ── registration ────────────────────────────────────────────────
     def register(self, action_id: str, callback: Callable[[], None]) -> None:
         action = QAction(self._host)
         action.setShortcut(QKeySequence(self.binding(action_id)))
+        action.setEnabled(action_id not in self._unavailable)
         action.triggered.connect(callback)
         self._host.addAction(action)
         self._actions[action_id] = action
@@ -103,10 +117,24 @@ class ShortcutManager(QObject):
         only on the one the caller happened to think of. The binding and any
         rebinding of it survive, so switching the feature back on restores what
         the user chose.
+
+        Recorded whether or not the id is registered yet, and announced, so the
+        shortcut editor can grey the row out the moment the feature is switched
+        off rather than showing a key that does nothing.
         """
+        if available == self.is_available(action_id):
+            return
+        if available:
+            self._unavailable.discard(action_id)
+        else:
+            self._unavailable.add(action_id)
         action = self._actions.get(action_id)
         if action is not None:
             action.setEnabled(available)
+        self.availability_changed.emit(action_id, available)
+
+    def is_available(self, action_id: str) -> bool:
+        return action_id not in self._unavailable
 
     def trigger(self, action_id: str) -> bool:
         """Fire a shortcut without the key being pressed. False if unregistered.

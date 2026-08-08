@@ -9,6 +9,44 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **A voice assistant, if you want one.** `Ctrl+Shift+A` opens an orb that
+  listens and types what you said in at the caret, and takes spoken commands —
+  switch tools, move between pages, start a new one — through the same road the
+  keys use, so there is one of each command rather than two. Recognition is
+  local: nothing is sent anywhere, and the first use asks before fetching the
+  speech model, with its size on the button rather than a silent 670 MB
+  download the moment you opened the orb. While it listens, the strip under the
+  words holds the last second the microphone heard, so a syllable is still
+  there and fading rather than over the instant it was said — and an input that
+  is muted or routed elsewhere says *Mic is silent* instead of sitting on
+  *Listening…*. Off until you ask for it, under **Settings ▸ Tools ▸
+  Experimental**.
+- **3D surfaces in the graph plotter**, alongside cartesian, polar and
+  parametric — also an opt-in, in the same place.
+- **Settings has a window of its own.** The dropdown behind the burger had
+  grown to every preference in the app, nine section headers deep in a narrow
+  column you had to scroll to reach the end of. There is now a proper settings
+  window — a category rail down the left (Appearance, Page, Pen & Stylus,
+  Canvas, Behaviour, Tools, Saving, Help) and one topic at a time beside it, so
+  a setting is somewhere rather than somewhere in a list.
+
+### Changed
+- **The burger menu is a menu again.** What is left in the dropdown is what a
+  dropdown is good at: the notebook actions — New, Open, Save, Save As, Export,
+  Export Copy, Print — one press away, and the three doors out (*Settings…*,
+  *Customize Shortcuts…*, *Guided tour…*). Every preference moved to the
+  settings window; nothing was removed, and the paths in this changelog and the
+  README still read the same way — *Settings ▸ Tools ▸ Experimental* is now a
+  rail entry rather than a header you scrolled past.
+- **A shortcut whose feature is switched off now looks switched off.** The
+  shortcut editor was built once and kept, so it went on offering
+  `Ctrl+Shift+A` as a live, rebindable key for a voice assistant that had been
+  turned off since — the key did nothing, and the panel gave no hint of why.
+  Such a row is now greyed out the moment the feature goes down, whether the
+  panel is open at the time or not, and says which switch to flip. The binding
+  itself is still shown, because it is what comes back when the feature does.
+
 ### Performance
 - **Pointing at the page no longer redraws it.** The canvas keeps a rendered
   copy of the page and puts it back on screen a piece at a time, which is far
@@ -44,6 +82,19 @@ the git history and are summaries rather than complete lists.
   page, hands the stroke back to the page for the rest of that gesture.
 
 ### Fixed
+- **An inserted PDF prints as its pages again.** A page holding a column of PDF
+  cards was only cut between them on a banded layout, so on the plain infinite
+  canvas — most notes' format — the whole document was still squeezed onto one
+  sheet. Cards nudged into each other by a drag had no gap to fold down the
+  middle of and fell back to the note format's own bands, cutting through every
+  card; each now gets a sheet that reaches far enough to hold it whole, so the
+  seam prints on both rather than off the end of either. And a page too tall for
+  one sheet, printed *Together* at actual size, came out as its middle with the
+  rest nowhere: *Together* promises the whole page, so one that does not fit is
+  shrunk to the paper while one that does is still printed 1:1.
+- **Cut, Copy and Paste in a text box's right-click menu did nothing at all.**
+  The menu called methods the box never had. They now run through the same
+  equation-aware clipboard path as Ctrl+X/C/V.
 - **Something selected now always deletes.** A stroke or box could get into a
   state where it was selected, with its handles showing, and Delete simply did
   nothing to it — no error, no removal, just a redrawn canvas and the item

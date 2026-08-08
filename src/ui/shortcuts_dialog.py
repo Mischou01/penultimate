@@ -74,7 +74,17 @@ class ShortcutsPanel(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self._manager = manager
         self._edits: dict[str, QKeySequenceEdit] = {}
+        # The whole row, so a switched-off feature can grey out its name and its
+        # Default button too, not only refuse the rebind.
+        self._rows: dict[str, tuple[QLabel, QKeySequenceEdit, QPushButton]] = {}
+        self._requires: dict[str, str] = {}
         self._build_ui()
+        # The panel is built once and kept, so switching a feature off while it
+        # exists has to reach it — otherwise it goes on showing a live-looking
+        # key for something that has been stood down.
+        manager.availability_changed.connect(
+            lambda action_id, _available: self._apply_availability(action_id)
+        )
 
         # Frosted-glass backdrop, painted in paintEvent (set by the host).
         self._backdrop: QPixmap | None = None
@@ -123,7 +133,8 @@ class ShortcutsPanel(QWidget):
 
         intro = QLabel(
             "Click a shortcut and press the new key combination. "
-            "Press Backspace to clear."
+            "Press Backspace to clear. A greyed-out row belongs to a feature "
+            "that is switched off."
         )
         intro.setObjectName("scIntro")
         intro.setWordWrap(True)
@@ -180,6 +191,10 @@ class ShortcutsPanel(QWidget):
             )
             grid.addWidget(reset_btn, row, 2)
 
+            self._rows[d.id] = (label, edit, reset_btn)
+            self._requires[d.id] = d.requires
+            self._apply_availability(d.id)
+
         body.addStretch()
 
         footer = QHBoxLayout()
@@ -222,6 +237,7 @@ class ShortcutsPanel(QWidget):
         self._transition.stop()
         self._closing = False
         self._refresh_bindings()
+        self._refresh_availability()
         self._fade_effect.setEnabled(True)
         self._fade_effect.setOpacity(0.0)
         self.show()
@@ -266,6 +282,39 @@ class ShortcutsPanel(QWidget):
             edit.blockSignals(True)
             edit.setKeySequence(QKeySequence(self._manager.binding(action_id)))
             edit.blockSignals(False)
+
+    def _refresh_availability(self) -> None:
+        for action_id in self._rows:
+            self._apply_availability(action_id)
+
+    def _apply_availability(self, action_id: str) -> None:
+        """Grey out a shortcut whose feature is switched off, and say so.
+
+        The binding is still stored and still shown — it is what comes back
+        when the feature does — but nothing here can be pressed, because the key
+        itself does nothing while the feature is down."""
+        row = self._rows.get(action_id)
+        if row is None:
+            return
+        available = self._manager.is_available(action_id)
+        feature = self._requires.get(action_id) or self._manager.label(action_id)
+        tip = (
+            ""
+            if available
+            else f"{feature} is switched off in Settings ▸ Tools, so this key "
+            "does nothing. Switch it on to use or rebind it."
+        )
+        label, edit, reset_btn = row
+        label.setProperty("scOff", "true" if not available else "false")
+        # A property a stylesheet selects on is only re-read on a repolish.
+        style = label.style()
+        if style is not None:
+            style.unpolish(label)
+            style.polish(label)
+        for widget in (edit, reset_btn):
+            widget.setEnabled(available)
+        for widget in (label, edit, reset_btn):
+            widget.setToolTip(tip)
 
     def _on_edited(self, action_id: str) -> None:
         edit = self._edits[action_id]
@@ -349,6 +398,7 @@ class ShortcutsPanel(QWidget):
             }}
             QLabel#scTitle {{ font-size: 16px; font-weight: bold; }}
             QLabel#scIntro {{ color: {muted}; font-size: 12px; }}
+            QLabel[scOff="true"] {{ color: {muted}; font-style: italic; }}
             QLabel[scSection="true"] {{
                 font-weight: 700;
                 font-size: 12px;
@@ -369,6 +419,11 @@ class ShortcutsPanel(QWidget):
                 selection-color: #fffaf6;
             }}
             QKeySequenceEdit QLineEdit:focus {{ border-color: {accent}; }}
+            QKeySequenceEdit QLineEdit:disabled {{
+                background: transparent;
+                border-color: {css_color(chip_edge)};
+                color: {muted};
+            }}
             QPushButton {{
                 background: {css_color(chip_fill)};
                 border: 1px solid {css_color(chip_edge)};
@@ -380,6 +435,11 @@ class ShortcutsPanel(QWidget):
             QPushButton:hover {{
                 background: {css_color(hover_fill)};
                 border-color: {css_color(hover_edge)};
+            }}
+            QPushButton:disabled {{
+                background: transparent;
+                border-color: {css_color(chip_edge)};
+                color: {muted};
             }}
             QToolButton#scClose {{
                 background: transparent; border: none; color: {muted};

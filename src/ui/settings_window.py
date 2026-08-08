@@ -1,0 +1,1125 @@
+"""The settings window: every preference, behind a rail of categories.
+
+These controls used to live in the burger dropdown, all of them at once, one
+section header after another down a 380 px column that had to scroll. That
+menu was length-budgeted — nine headers, down from nineteen — and the budget
+was the problem: every new setting had to earn its line against the ones
+already there.
+
+So the dropdown keeps what is genuinely a menu (the notebook actions, and the
+doors) and the preferences move here: a wide card with a category rail, opened
+from *Settings…*. One topic on screen at a time, and room for the next one to
+land. The glass, the open/close animation and the outside-click dismissal are
+the same contract as :class:`~src.ui.history_settings_panel.HistorySettingsPanel`
+— the host positions and dismisses it with machinery that already exists.
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QParallelAnimationGroup,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSignalBlocker,
+    Qt,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QAction,
+    QActionGroup,
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+)
+from PyQt6.QtWidgets import (
+    QAbstractButton,
+    QButtonGroup,
+    QColorDialog,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QScroller,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.accent import DEFAULT, PRESETS, seed_for
+from ..core.emoji_font import font_stack_css
+from ..core.glass_menu import GlassMenu, popup_below
+from ..core.glass_popup import css_color as _css
+from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.island import paint_shadow
+from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
+from ..core.smooth_scroll import attach_smooth_scrolling
+from ..model.page import PageLayout
+
+# Fallbacks used until the host's first set_theme() supplies the live palette.
+_DEFAULTS = {
+    True: dict(
+        bg="#262624",
+        text="#e8e5dc",
+        muted="#9a978d",
+        accent="#d97757",
+        checked="#3a302b",
+        checked_text="#f0b79c",
+    ),
+    False: dict(
+        bg="#faf9f5",
+        text="#3d3929",
+        muted="#83827d",
+        accent="#c96442",
+        checked="#f0e6dd",
+        checked_text="#8a3d22",
+    ),
+}
+
+
+def _rgba(hex_color: str, alpha: int) -> str:
+    color = QColor(hex_color)
+    color.setAlpha(alpha)
+    return _css(color)
+
+
+class _AccentSwatch(QAbstractButton):
+    """An accent pick shown as the colour itself rather than as a name.
+
+    A name sets an expectation the hue then has to live up to; the dot just
+    shows what you get, and the whole colourway fits on one row.
+    """
+
+    SIZE = 30
+    DOT = 21
+
+    def __init__(self, colour: str, tooltip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._colour = colour  # "" — the custom picker, painted as a spectrum
+        self._ring = QColor(255, 255, 255)
+        self.setCheckable(True)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+        self.toggled.connect(lambda _checked: self.update())
+
+    def set_colour(self, colour: str) -> None:
+        self._colour = colour
+        self.update()
+
+    def set_ring_color(self, colour: QColor) -> None:
+        self._ring = QColor(colour)
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(a0)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        dot = QRectF(0.0, 0.0, float(self.DOT), float(self.DOT))
+        dot.moveCenter(QRectF(self.rect()).center())
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._fill(dot))
+        painter.drawEllipse(dot)
+        # A light seed on a light card would otherwise float without an edge.
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 45), 1.0))
+        painter.drawEllipse(dot.adjusted(0.5, 0.5, -0.5, -0.5))
+
+        if self.isChecked() or self.underMouse():
+            ring = QColor(self._ring)
+            ring.setAlpha(255 if self.isChecked() else 90)
+            painter.setPen(QPen(ring, 1.6))
+            painter.drawEllipse(QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2))
+        painter.end()
+
+    def _fill(self, dot: QRectF) -> QBrush:
+        if self._colour:
+            return QBrush(QColor(self._colour))
+        gradient = QLinearGradient(dot.topLeft(), dot.bottomRight())
+        seeds = [seed for _label, seed in PRESETS.values()]
+        for index, seed in enumerate(seeds):
+            gradient.setColorAt(index / (len(seeds) - 1), QColor(seed))
+        return QBrush(gradient)
+
+
+class SettingsWindow(QWidget):
+    """Frosted card holding every preference, one category at a time."""
+
+    closed = pyqtSignal()
+
+    history_settings_requested = pyqtSignal()
+    antialiasing_toggled = pyqtSignal(bool)
+    smooth_images_toggled = pyqtSignal(bool)
+    render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
+    page_layout_changed = pyqtSignal(PageLayout)
+    theme_mode_changed = pyqtSignal(str)
+    accent_changed = pyqtSignal(str)  # preset id or "#rrggbb"
+    sidebar_side_changed = pyqtSignal(str)
+    stroke_recognition_mode_changed = pyqtSignal(str)
+    pen_stabilization_changed = pyqtSignal(float)
+    pressure_smoothing_changed = pyqtSignal(float)
+    ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
+    graph_plotter_requested = pyqtSignal()
+    graph_view_requested = pyqtSignal()
+    presentation_panel_requested = pyqtSignal()
+    shortcuts_requested = pyqtSignal()
+    tour_requested = pyqtSignal(str)  # chapter uid
+    math_suggestions_toggled = pyqtSignal(bool)
+    daily_pages_toggled = pyqtSignal(bool)
+    voice_assistant_toggled = pyqtSignal(bool)
+    plots_3d_toggled = pyqtSignal(bool)
+
+    CARD_W = 640
+    RAIL_W = 158
+    PAD = 12  # shadow slack around the card
+    RADIUS = 16.0
+    PILL_RADIUS = 8.0
+    FADE_MS = 170
+    RISE = 10
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("settingsWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        # The card is a child of the canvas viewport, and the viewport wears the
+        # tool cursor — a pen or eraser bitmap. A widget with no cursor of its
+        # own inherits its parent's, so without this the pen glyph is painted
+        # over the whole card and every chip in it.
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+
+        self._pills: list[SlidingPill] = []
+        self._rail_buttons: dict[str, QPushButton] = {}
+        self._rail_pages: dict[str, int] = {}
+        self._theme_mode_buttons: dict[str, QPushButton] = {}
+        self._accent_buttons: dict[str, _AccentSwatch] = {}
+        self._accent = DEFAULT
+        self._sidebar_side_buttons: dict[str, QPushButton] = {}
+        self._layout_actions: dict[PageLayout, QAction] = {}
+        self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
+        self._pen_stabilization_buttons: dict[float, QPushButton] = {}
+        self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
+        self._render_mode_buttons: dict[str, QPushButton] = {}
+
+        self._build_ui()
+
+        self._backdrop: QPixmap | None = None
+        self._backdrop_mean: QColor | None = None
+        self._tint = QColor(38, 38, 36, 208)
+
+        self._fade_effect = QGraphicsOpacityEffect(self)
+        self._fade_effect.setOpacity(1.0)
+        self._fade_effect.setEnabled(False)
+        self.setGraphicsEffect(self._fade_effect)
+
+        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        self._fade.setDuration(self.FADE_MS)
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._slide.setDuration(self.FADE_MS)
+        self._transition = QParallelAnimationGroup(self)
+        self._transition.addAnimation(self._fade)
+        self._transition.addAnimation(self._slide)
+        self._transition.finished.connect(self._on_transition_done)
+        self._closing = False
+
+        self._dark = True
+        self.set_theme(True, {})
+
+    # ── construction ─────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        inset = self.PAD + 14
+        root = QVBoxLayout(self)
+        root.setContentsMargins(inset, inset, inset, inset)
+        root.setSpacing(12)
+
+        header = QHBoxLayout()
+        title = QLabel("Settings", self)
+        title.setObjectName("swTitle")
+        header.addWidget(title)
+        header.addStretch()
+        close_btn = QToolButton(self)
+        close_btn.setObjectName("swClose")
+        close_btn.setText("✕")
+        close_btn.setFixedSize(26, 26)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self.close_animated)
+        header.addWidget(close_btn)
+        root.addLayout(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        root.addLayout(body, stretch=1)
+
+        self._rail = QWidget(self)
+        self._rail.setObjectName("swRail")
+        self._rail.setFixedWidth(self.RAIL_W)
+        rail_layout = QVBoxLayout(self._rail)
+        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setSpacing(2)
+        self._rail_layout = rail_layout
+        self._rail_group = QButtonGroup(self)
+        self._rail_group.setExclusive(True)
+        body.addWidget(self._rail)
+
+        divider = QFrame(self)
+        divider.setObjectName("swDivider")
+        divider.setFixedWidth(1)
+        body.addWidget(divider)
+
+        self._stack = QStackedWidget(self)
+        self._stack.setObjectName("swStack")
+        scroll = QScrollArea(self)
+        scroll.setObjectName("swScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        QScroller.grabGesture(
+            scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture
+        )
+        attach_smooth_scrolling(scroll, px_per_notch=55.0, smoothing=0.25)
+        scroll.setWidget(self._stack)
+        self._scroll = scroll
+        body.addWidget(scroll, stretch=1)
+
+        # Order here is the rail's order. One entry per topic, never per
+        # control: a new setting joins the page it belongs on.
+        self._add_page("appearance", "Appearance", self._build_appearance)
+        self._add_page("page", "Page", self._build_paper)
+        self._add_page("pen", "Pen & Stylus", self._build_pen)
+        self._add_page("canvas", "Canvas", self._build_canvas)
+        self._add_page("behaviour", "Behaviour", self._build_behaviour)
+        self._add_page("tools", "Tools", self._build_tools)
+        self._add_page("saving", "Saving", self._build_saving)
+        self._add_page("help", "Help", self._build_help)
+        self._rail_layout.addStretch()
+
+        self._rail_pill = SlidingPill(
+            self._rail, self._checked_rail_rect, radius=self.PILL_RADIUS
+        )
+        self._rail_group.buttonToggled.connect(
+            lambda _button, _checked: self._rail_pill.sync()
+        )
+        self.show_category("appearance")
+
+    def _add_page(self, uid: str, label: str, build) -> None:
+        page = QWidget(self._stack)
+        page.setObjectName("swPage")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        build(page, layout)
+        layout.addStretch()
+        index = self._stack.addWidget(page)
+
+        button = QPushButton(label.replace("&", "&&"), self._rail)
+        button.setProperty("rail", True)
+        button.setCheckable(True)
+        button.setMinimumHeight(32)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(lambda _checked=False, i=index: self._show_index(i))
+        self._rail_group.addButton(button)
+        self._rail_layout.addWidget(button)
+        self._rail_buttons[uid] = button
+        self._rail_pages[uid] = index
+
+    def _checked_rail_rect(self) -> QRect | None:
+        button = self._rail_group.checkedButton()
+        return button.geometry() if button is not None else None
+
+    def _show_index(self, index: int) -> None:
+        self._stack.setCurrentIndex(index)
+        scrollbar = self._scroll.verticalScrollBar()
+        if scrollbar is not None:
+            scrollbar.setValue(0)
+
+    def show_category(self, uid: str) -> None:
+        """Select a rail entry by id. Unknown ids leave the selection alone."""
+        button = self._rail_buttons.get(uid)
+        if button is None:
+            return
+        button.setChecked(True)
+        self._show_index(self._rail_pages[uid])
+
+    # ── shared row helpers ───────────────────────────────────────────
+    def _caption(self, parent: QWidget, text: str, tooltip: str = "") -> QLabel:
+        label = QLabel(text, parent)
+        label.setProperty("group", True)
+        if tooltip:
+            label.setToolTip(tooltip)
+        return label
+
+    def _hint(self, parent: QWidget, text: str) -> QLabel:
+        label = QLabel(text, parent)
+        label.setProperty("hint", True)
+        label.setWordWrap(True)
+        return label
+
+    def _chip(self, parent: QWidget, text: str) -> QPushButton:
+        # No chip carries a keyboard mnemonic, so an "&" in a label is always a
+        # literal ampersand — left unescaped Qt eats it and underlines the next
+        # letter ("History & Backups" → "History _Backups").
+        button = QPushButton(text.replace("&", "&&"), parent)
+        button.setProperty("chip", True)
+        button.setMinimumHeight(32)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
+    def _reserve_checked_widths(self) -> None:
+        """Size every chip for its *checked* label, not its resting one.
+
+        A checked chip's text is semibold, and Qt sized the button when it was
+        regular — so switching a long one on clipped a letter off each end of
+        it. Called after the stylesheet lands, since that is what settles the
+        font the metrics are read from.
+        """
+        for chip in self.findChildren(QPushButton):
+            if not chip.property("chip"):
+                continue
+            font = QFont(chip.font())
+            font.setWeight(QFont.Weight.DemiBold)
+            width = QFontMetrics(font).horizontalAdvance(chip.text())
+            chip.setMinimumWidth(width + 30)  # QSS padding, border, slack
+
+    def _toggle_chip(self, parent: QWidget, text: str) -> QPushButton:
+        """A standalone on/off chip — checked state is styled in QSS, since a
+        sliding pill only makes sense between the chips of an exclusive group."""
+        button = self._chip(parent, text)
+        button.setProperty("toggleChip", True)
+        button.setCheckable(True)
+        return button
+
+    def _add_chip_row(
+        self,
+        page: QWidget,
+        layout: QVBoxLayout,
+        label: str,
+        options: list[tuple[str, object]],
+        registry: dict,
+        signal,
+        tooltip: str = "",
+    ) -> None:
+        """A captioned row of mutually exclusive chips wearing the sliding pill."""
+        layout.addWidget(self._caption(page, label, tooltip))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for text, value in options:
+            button = self._chip(page, text)
+            button.setCheckable(True)
+            if tooltip:
+                button.setToolTip(tooltip)
+            button.clicked.connect(lambda _checked, v=value: signal.emit(v))
+            group.addButton(button)
+            row.addWidget(button)
+            registry[value] = button
+        row.addStretch()
+        layout.addLayout(row)
+        self._attach_pill(page, group)
+
+    def _attach_pill(self, page: QWidget, group: QButtonGroup) -> None:
+        """Park the island's sliding selection lozenge behind *group*'s
+        checked chip; QSS keeps checked chip backgrounds transparent."""
+
+        def checked_rect() -> QRect | None:
+            button = group.checkedButton()
+            return button.geometry() if button is not None else None
+
+        pill = SlidingPill(page, checked_rect, radius=self.PILL_RADIUS)
+        group.buttonToggled.connect(lambda _button, _checked: pill.sync())
+        self._pills.append(pill)
+
+    # ── the pages ────────────────────────────────────────────────────
+    def _build_appearance(self, page: QWidget, layout: QVBoxLayout) -> None:
+        self._add_chip_row(
+            page,
+            layout,
+            "Theme",
+            [("Light", "light"), ("Dark", "dark"), ("Auto", "auto")],
+            self._theme_mode_buttons,
+            self.theme_mode_changed,
+            "Auto follows your desktop's light/dark setting",
+        )
+
+        layout.addWidget(self._caption(page, "Accent"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        entries = list(PRESETS.items()) + [("custom", ("Custom…", ""))]
+        for key, (label, seed) in entries:
+            swatch = _AccentSwatch(seed, label, page)
+            swatch.clicked.connect(lambda _c, k=key: self._on_accent_chip(k))
+            group.addButton(swatch)
+            row.addWidget(swatch)
+            self._accent_buttons[key] = swatch
+        row.addStretch()
+        layout.addLayout(row)  # the ring is this group's state — no sliding pill
+
+        self._add_chip_row(
+            page,
+            layout,
+            "Sidebar",
+            [("Left", "left"), ("Right", "right")],
+            self._sidebar_side_buttons,
+            self.sidebar_side_changed,
+            "Which edge the notebook sidebar opens from",
+        )
+
+    def _on_accent_chip(self, key: str) -> None:
+        if key != "custom":
+            self.accent_changed.emit(key)
+            return
+        # The picker is the one place a colourway is not a preset, so seed it
+        # with whatever is live rather than with the default.
+        current = QColor(seed_for(self._accent))
+        chosen = QColorDialog.getColor(current, self, "Pick an accent colour")
+        if chosen.isValid():
+            self.accent_changed.emit(chosen.name())
+        else:
+            self.set_accent(self._accent)  # cancelled — put the check back
+
+    def _build_paper(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """The paper of the page you are on — a per-page property, so it says so.
+
+        Eight chips wrapped over three grid rows, and the wrap split the
+        scrolling family across them; one dropdown says the same thing in a
+        line, and matches the toolbar's background picker next to it.
+        """
+        layout.addWidget(
+            self._caption(
+                page, "Paper", "Paper size and scrolling for the page you're on"
+            )
+        )
+        row = QHBoxLayout()
+        row.setSpacing(6)
+
+        self._layout_btn = self._chip(page, "Infinite  ▾")
+        menu = GlassMenu(self._layout_btn)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for label, layout_value in [
+            ("Infinite", PageLayout.INFINITE),
+            ("Semi-Infinite", PageLayout.SEMI_INFINITE),
+            ("A4 Infinite", PageLayout.A4_INFINITE),
+            ("A5 Infinite", PageLayout.A5_INFINITE),
+            ("A4", PageLayout.A4),
+            ("A5", PageLayout.A5),
+            ("Letter", PageLayout.LETTER),
+            ("Legal", PageLayout.LEGAL),
+        ]:
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, v=layout_value: self.page_layout_changed.emit(v)
+            )
+            group.addAction(action)
+            menu.addAction(action)
+            self._layout_actions[layout_value] = action
+        self._layout_menu = menu
+        self._layout_btn.clicked.connect(
+            lambda: popup_below(self._layout_menu, self._layout_btn)
+        )
+        row.addWidget(self._layout_btn)
+        row.addStretch()
+        layout.addLayout(row)
+        layout.addWidget(
+            self._hint(
+                page,
+                "A fixed page can hold more than one sheet: the + under it stacks "
+                "another of the same size.",
+            )
+        )
+
+    def _build_pen(self, page: QWidget, layout: QVBoxLayout) -> None:
+        strengths = [("Off", 0.0), ("Low", 0.2), ("Medium", 0.35), ("High", 0.5)]
+        self._add_chip_row(
+            page,
+            layout,
+            "Stabilization",
+            strengths,
+            self._pen_stabilization_buttons,
+            self.pen_stabilization_changed,
+            "Damp shake in the line as you draw",
+        )
+        self._add_chip_row(
+            page,
+            layout,
+            "Pressure",
+            strengths,
+            self._pressure_smoothing_buttons,
+            self.pressure_smoothing_changed,
+            "Even out how fast the stroke changes width",
+        )
+        self._add_chip_row(
+            page,
+            layout,
+            "Shape snapping",
+            [("Off", "off"), ("Shift", "shift"), ("Auto", "auto")],
+            self._stroke_recognition_mode_buttons,
+            self.stroke_recognition_mode_changed,
+            "Turn a held stroke into a clean line, box, circle or arrow",
+        )
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._ignore_touch_while_pen_active_btn = self._toggle_chip(
+            page, "Ignore touch while pen active"
+        )
+        self._ignore_touch_while_pen_active_btn.setToolTip(
+            "Palm rejection: while the stylus is near the screen, touch does "
+            "nothing"
+        )
+        self._ignore_touch_while_pen_active_btn.toggled.connect(
+            self.ignore_touch_while_pen_active_toggled.emit
+        )
+        row.addWidget(self._ignore_touch_while_pen_active_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+    def _build_canvas(self, page: QWidget, layout: QVBoxLayout) -> None:
+        # Both modes repaint the whole viewport every frame, so both are immune
+        # to the display-stack artifacts (see CanvasView) — this only picks how
+        # the frame is composed. Compatibility exists because the buffer is the
+        # part that could go wrong on an unusual display scale.
+        layout.addWidget(self._caption(page, "Panning"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for mode, label, tip in (
+            (
+                "buffered",
+                "Buffered",
+                "Fastest. Reuses a rendered copy of the canvas while you pan.",
+            ),
+            (
+                "compatibility",
+                "Compatibility",
+                "Redraws the canvas from scratch each frame. Slower; "
+                "try it if panning looks wrong.",
+            ),
+        ):
+            button = self._chip(page, label)
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            button.clicked.connect(
+                lambda _checked=False, m=mode: self.render_mode_changed.emit(m)
+            )
+            group.addButton(button)
+            row.addWidget(button)
+            self._render_mode_buttons[mode] = button
+        row.addStretch()
+        layout.addLayout(row)
+        self._attach_pill(page, group)
+
+        layout.addWidget(self._caption(page, "Drawing"))
+        toggles = QHBoxLayout()
+        toggles.setSpacing(8)
+        self._antialias_btn = self._toggle_chip(page, "Antialiasing")
+        self._antialias_btn.setToolTip("Smooth the edges of ink and shapes")
+        self._antialias_btn.toggled.connect(self.antialiasing_toggled.emit)
+        toggles.addWidget(self._antialias_btn)
+
+        self._smooth_btn = self._toggle_chip(page, "Smooth images")
+        self._smooth_btn.setToolTip("Interpolate images and PDFs when scaled")
+        self._smooth_btn.toggled.connect(self.smooth_images_toggled.emit)
+        toggles.addWidget(self._smooth_btn)
+        toggles.addStretch()
+        layout.addLayout(toggles)
+
+    def _build_behaviour(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._caption(page, "On launch"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._daily_btn = self._toggle_chip(page, "Daily page on launch")
+        self._daily_btn.setToolTip(
+            "Always open today's daily page when the app starts."
+        )
+        self._daily_btn.toggled.connect(self.daily_pages_toggled.emit)
+        row.addWidget(self._daily_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+        layout.addWidget(self._caption(page, "While typing"))
+        typing = QHBoxLayout()
+        typing.setSpacing(8)
+        self._math_suggest_btn = self._toggle_chip(page, "Equation suggestions")
+        self._math_suggest_btn.setToolTip(
+            "Show a see-through list of matching commands while typing \\… in an "
+            "equation (e.g. \\inf → \\infty). Tab/Enter accepts."
+        )
+        self._math_suggest_btn.toggled.connect(self.math_suggestions_toggled.emit)
+        typing.addWidget(self._math_suggest_btn)
+        typing.addStretch()
+        layout.addLayout(typing)
+
+    def _build_tools(self, page: QWidget, layout: QVBoxLayout) -> None:
+        layout.addWidget(self._caption(page, "Open"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+
+        plotter_btn = self._chip(page, "Graph Plotter")
+        plotter_btn.setToolTip("Open math function plotter (Ctrl+P)")
+        plotter_btn.clicked.connect(self.graph_plotter_requested.emit)
+        row.addWidget(plotter_btn)
+
+        graph_view_btn = self._chip(page, "Graph View")
+        graph_view_btn.setToolTip("See pages and their links as a graph (Ctrl+G)")
+        graph_view_btn.clicked.connect(self.graph_view_requested.emit)
+        row.addWidget(graph_view_btn)
+
+        presentation_btn = self._chip(page, "Presentation")
+        presentation_btn.setToolTip(
+            "Save views of this page as frames, then press F5 to present "
+            "(Ctrl+Shift+P)"
+        )
+        presentation_btn.clicked.connect(self.presentation_panel_requested.emit)
+        row.addWidget(presentation_btn)
+
+        row.addStretch()
+        layout.addLayout(row)
+
+        # The opt-ins, under the tools they let in: one *is* a plot type and the
+        # other is a tool that has never had a chip.
+        layout.addWidget(
+            self._caption(
+                page,
+                "Experimental",
+                "Unfinished and heavier than the rest. Both are off until "
+                "asked for.",
+            )
+        )
+        opt_ins = QHBoxLayout()
+        opt_ins.setSpacing(8)
+
+        self._voice_btn = self._toggle_chip(page, "Voice assistant")
+        self._voice_btn.setToolTip(
+            "Dictate into the page and speak commands (Ctrl+Shift+A). Needs the "
+            "voice extras and downloads a speech model the first time."
+        )
+        self._voice_btn.toggled.connect(self.voice_assistant_toggled.emit)
+        opt_ins.addWidget(self._voice_btn)
+
+        self._plots_3d_btn = self._toggle_chip(page, "3D surfaces")
+        self._plots_3d_btn.setToolTip(
+            "Add a 3D surface plot type to the graph plotter (Ctrl+P)."
+        )
+        self._plots_3d_btn.toggled.connect(self.plots_3d_toggled.emit)
+        opt_ins.addWidget(self._plots_3d_btn)
+
+        opt_ins.addStretch()
+        layout.addLayout(opt_ins)
+        layout.addWidget(
+            self._hint(
+                page,
+                "Switching one off stands its shortcut down too, so the key does "
+                "nothing until you switch it back on.",
+            )
+        )
+
+    def _build_saving(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """One door, not a row of intervals plus a row of numbers.
+
+        Autosave and version history answer the same question — when does the
+        work reach the disk — and both are ranges rather than modes, so they
+        live together as sliders in :class:`HistorySettingsPanel`.
+        """
+        layout.addWidget(self._caption(page, "Autosave & version history"))
+        layout.addWidget(
+            self._hint(
+                page,
+                "How often the notebook is saved and versioned, how long "
+                "versions and deleted pages are kept, and where they live.",
+            )
+        )
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        button = self._chip(page, "Autosave & History…")
+        button.clicked.connect(self.history_settings_requested.emit)
+        row.addWidget(button)
+        row.addStretch()
+        layout.addLayout(row)
+
+    def _build_help(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """The two "show me how" doors: the key map and the tour chapters."""
+        from .tour_content import ALL_CHAPTERS
+
+        layout.addWidget(self._caption(page, "Keyboard"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        shortcuts_btn = self._chip(page, "Customize Shortcuts…")
+        shortcuts_btn.setToolTip("Rebind keyboard shortcuts")
+        shortcuts_btn.clicked.connect(self.shortcuts_requested.emit)
+        row.addWidget(shortcuts_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+        layout.addWidget(self._caption(page, "Guided tour"))
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        for index, chapter in enumerate(ALL_CHAPTERS):
+            chip = self._chip(page, chapter.chip_label())
+            chip.setToolTip(chapter.summary)
+            chip.setEnabled(bool(chapter.steps))
+            chip.clicked.connect(
+                lambda _checked=False, uid=chapter.uid: self.tour_requested.emit(uid)
+            )
+            grid.addWidget(chip, index // 3, index % 3)
+        grid.setColumnStretch(3, 1)
+        layout.addLayout(grid)
+
+    # ── contents ─────────────────────────────────────────────────────
+    def set_theme_mode(self, mode: str) -> None:
+        button = self._theme_mode_buttons.get(mode)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
+    def set_accent(self, value: str) -> None:
+        self._accent = value
+        custom = self._accent_buttons.get("custom")
+        if custom is not None:
+            # The picker doubles as a preview of whatever non-preset is live.
+            custom.set_colour("" if value in PRESETS else seed_for(value))
+        button = self._accent_buttons.get(value if value in PRESETS else "custom")
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
+    def set_sidebar_side(self, side: str) -> None:
+        button = self._sidebar_side_buttons.get(side)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
+    def set_render_options(self, antialiasing: bool, smooth_images: bool) -> None:
+        blocker_aa = QSignalBlocker(self._antialias_btn)
+        blocker_smooth = QSignalBlocker(self._smooth_btn)
+        self._antialias_btn.setChecked(antialiasing)
+        self._smooth_btn.setChecked(smooth_images)
+        del blocker_aa
+        del blocker_smooth
+
+    def set_render_mode(self, mode: str) -> None:
+        button = self._render_mode_buttons.get(
+            mode, self._render_mode_buttons["buffered"]
+        )
+        blocker = QSignalBlocker(button)
+        button.setChecked(True)
+        del blocker
+
+    def set_page_layout(self, layout: PageLayout) -> None:
+        action = self._layout_actions.get(layout)
+        if action is None:
+            return
+        # No QSignalBlocker here, unlike every chip setter: the exclusive
+        # QActionGroup unchecks the siblings by *watching* the action, so muting
+        # it leaves the old tick in place and the menu grows a second one.
+        # setChecked emits toggled, not triggered — nothing round-trips.
+        action.setChecked(True)
+        self._layout_btn.setText(f"{action.text()}  ▾")
+
+    def set_stroke_recognition_mode(self, mode: str) -> None:
+        button = self._stroke_recognition_mode_buttons.get(mode)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
+    def set_pen_stabilization(self, strength: float) -> None:
+        self._check_nearest(self._pen_stabilization_buttons, strength)
+
+    def set_pressure_smoothing(self, strength: float) -> None:
+        self._check_nearest(self._pressure_smoothing_buttons, strength)
+
+    def _check_nearest(self, registry: dict[float, QPushButton], value: float) -> None:
+        values = sorted(registry.keys(), key=lambda stop: abs(stop - value))
+        if not values:
+            return
+        button = registry[values[0]]
+        blocker = QSignalBlocker(button)
+        button.setChecked(True)
+        del blocker
+
+    def set_math_suggestions_enabled(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._math_suggest_btn)
+        self._math_suggest_btn.setChecked(enabled)
+        del blocker
+
+    def set_daily_pages_enabled(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._daily_btn)
+        self._daily_btn.setChecked(enabled)
+        del blocker
+
+    def set_experimental(self, voice: bool, plots_3d: bool) -> None:
+        for button, value in (
+            (self._voice_btn, voice),
+            (self._plots_3d_btn, plots_3d),
+        ):
+            blocker = QSignalBlocker(button)
+            button.setChecked(value)
+            del blocker
+
+    def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)
+        self._ignore_touch_while_pen_active_btn.setChecked(enabled)
+        del blocker
+
+    # ── public API (mirrors the other glass panels') ─────────────────
+    def is_open(self) -> bool:
+        return self.isVisible() and not self._closing
+
+    def card_rect(self) -> QRect:
+        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+
+    def card_geometry(self) -> QRect:
+        return self.card_rect().translated(self.pos())
+
+    def set_card_size(self, width: int, height: int) -> None:
+        self.setFixedSize(width + 2 * self.PAD, height + 2 * self.PAD)
+
+    def move_card(self, x: int, y: int) -> None:
+        target = QPoint(x - self.PAD, y - self.PAD)
+        if self._slide.state() == QAbstractAnimation.State.Running:
+            self._slide.setEndValue(target)
+            return
+        self.move(target)
+
+    def preferred_card_height(self) -> int:
+        """Height that shows the tallest page. The host clamps it to the window.
+
+        The stack's own hint is the tallest page's, so the card does not change
+        size as you walk the rail — a card that resized under the pointer would
+        move the rail entry you just clicked.
+        """
+        layout = self.layout()
+        hint = layout.sizeHint().height() if layout is not None else 0
+        return max(300, hint - 2 * self.PAD)
+
+    def contains_global(self, pos: QPoint) -> bool:
+        return self.card_rect().contains(self.mapFromGlobal(pos))
+
+    def open_animated(self) -> None:
+        self._transition.stop()
+        self._closing = False
+        self._fade_effect.setEnabled(True)
+        self._fade_effect.setOpacity(0.0)
+        self.show()
+        self.raise_()
+
+    def play_open(self) -> None:
+        end = self.pos()
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.setStartValue(end - QPoint(0, self.RISE))
+        self._slide.setEndValue(end)
+        self._slide.setEasingCurve(spring_curve())
+        self._transition.start()
+
+    def close_animated(self) -> None:
+        if not self.isVisible() or self._closing:
+            return
+        self._closing = True
+        self._transition.stop()
+        self._fade_effect.setEnabled(True)
+        start = self.pos()
+        self._fade.setStartValue(self._fade_effect.opacity())
+        self._fade.setEndValue(0.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._slide.setStartValue(start)
+        self._slide.setEndValue(start - QPoint(0, self.RISE))
+        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._transition.start()
+
+    def set_backdrop(self, pixmap: QPixmap | None) -> None:
+        self._backdrop = pixmap
+        self._backdrop_mean = mean_color(pixmap)
+        self.update()
+
+    def _on_transition_done(self) -> None:
+        self._fade_effect.setEnabled(False)  # back to painting straight to screen
+        self._fade_effect.setOpacity(1.0)
+        if self._closing:
+            self._closing = False
+            self.hide()
+            self.closed.emit()
+
+    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        if a0 is not None and a0.key() == Qt.Key.Key_Escape:
+            self.close_animated()
+            return
+        super().keyPressEvent(a0)
+
+    # ── theming / painting ───────────────────────────────────────────
+    def set_theme(self, dark: bool, palette: dict) -> None:
+        self._dark = dark
+        d = _DEFAULTS[dark]
+
+        def p(key, fallback):
+            value = palette.get(key) if palette else None
+            return value or fallback
+
+        text = p("text", d["text"])
+        muted = p("muted_text", d["muted"])
+        accent = p("checked_border", d["accent"])
+        checked = p("checked", d["checked"])
+        checked_text = p("checked_text", d["checked_text"])
+
+        # Chips are thinner pours of the same hover glass the menus use.
+        hover_fill, hover_edge = hover_colors(dark)
+        chip_fill = QColor(hover_fill)
+        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
+        chip_edge = QColor(hover_edge)
+        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
+
+        # Checked chips in exclusive groups wear the sliding pill instead.
+        pill_fill = QColor(checked)
+        pill_fill.setAlpha(165 if dark else 150)
+        pill_edge = QColor(255, 255, 255, 70 if dark else 130)
+        for pill in (*self._pills, self._rail_pill):
+            pill.set_colors(pill_fill, pill_edge)
+
+        for swatch in self._accent_buttons.values():
+            swatch.set_ring_color(QColor(text))
+
+        scroll_handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
+        self._tint = QColor(p("settings_bg", d["bg"]))
+        self._tint.setAlpha(208 if dark else 200)
+        self.setStyleSheet(f"""
+            QWidget#settingsWindow, QWidget#swRail, QWidget#swStack,
+            QWidget#swPage {{
+                background: transparent;
+            }}
+            QLabel {{
+                color: {text};
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-size: 13px;
+                background: transparent;
+            }}
+            QLabel#swTitle {{ font-size: 17px; font-weight: bold; }}
+            QLabel[group="true"] {{
+                color: {accent};
+                font-size: 12px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+                margin-top: 6px;
+            }}
+            QLabel[hint="true"] {{ color: {muted}; font-size: 12px; }}
+            QFrame#swDivider {{
+                background: {_css(chip_edge)};
+                border: none;
+            }}
+            QPushButton[rail="true"] {{
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 8px;
+                color: {text};
+                font-size: 13px;
+                padding: 6px 10px;
+                text-align: left;
+            }}
+            QPushButton[rail="true"]:hover {{
+                background: {_css(chip_fill)};
+                border-color: {_css(chip_edge)};
+            }}
+            QPushButton[rail="true"]:checked {{
+                background: transparent;
+                border-color: transparent;
+                color: {checked_text};
+                font-weight: 600;
+            }}
+            QPushButton[chip="true"] {{
+                background-color: {_css(chip_fill)};
+                border: 1px solid {_css(chip_edge)};
+                border-radius: 8px;
+                color: {text};
+                padding: 6px 12px;
+                font-size: 13px;
+            }}
+            QPushButton[chip="true"]:hover {{
+                background-color: {_css(hover_fill)};
+                border-color: {_css(hover_edge)};
+            }}
+            QPushButton[chip="true"]:disabled {{ color: {muted}; }}
+            QPushButton[chip="true"]:checked {{
+                background-color: transparent;
+                border-color: transparent;
+                color: {checked_text};
+                font-weight: 600;
+            }}
+            QPushButton[toggleChip="true"]:checked {{
+                background-color: {_rgba(checked, 150)};
+                border: 1px solid {_rgba(accent, 150)};
+                color: {checked_text};
+            }}
+            QToolButton#swClose {{
+                background: transparent; border: none; color: {muted};
+                font-size: 14px; border-radius: 13px;
+            }}
+            QToolButton#swClose:hover {{
+                color: {text}; background: {_css(hover_fill)};
+            }}
+            QScrollArea {{ border: none; background: transparent; }}
+            QScrollBar:vertical {{
+                border: none;
+                /* "transparent" would expose the palette pre-fill, not the
+                   glass — paint a deliberate groove instead. */
+                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
+                border-radius: 4px;
+                width: 8px;
+                margin: 0px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {scroll_handle}; min-height: 20px; border-radius: 4px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+        """)
+        self._reserve_checked_widths()
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_shadow(painter, card, self.RADIUS, self._dark)
+        paint_glass(
+            painter,
+            card,
+            self.RADIUS,
+            self._backdrop,
+            tinted(self._tint, self._backdrop_mean),
+            self._dark,
+        )
+        painter.end()
