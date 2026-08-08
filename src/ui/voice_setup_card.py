@@ -1,0 +1,189 @@
+"""The card that asks before downloading the speech model.
+
+Tour material, one beat — the same move ``TourTip`` makes, and for the same
+reason: the glass card already reads as "the app is telling you something", so
+a one-off explanation should look like one rather than invent a third style.
+It is not part of a tour and no scrim comes with it.
+
+What it exists to prevent: the model is a several-hundred-megabyte download, and
+before this the first thing that happened when the orb was opened was that
+download starting, silently, with nothing on screen but "Thinking…" for a minute
+or more. An unexplained pause that long is indistinguishable from a hang. So the
+size is stated, the download is asked for, and once it is running the bar is
+filled from real bytes rather than a spinner.
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPainterPath
+from PyQt6.QtWidgets import QWidget
+
+from ..core import speech
+from .tour_overlay import TourCard, _palette_colors
+
+_POLL_MS = 100  # the bar is pulled, not pushed; ten times a second is plenty
+
+
+def _megabytes(byte_count: int) -> str:
+    return f"{byte_count / 1e6:.0f} MB"
+
+
+class _ProgressLine(QWidget):
+    """A thin filled track. Hidden entirely when there is nothing to show."""
+
+    HEIGHT = 6
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(self.HEIGHT)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self._fraction = 0.0
+        self._track = QColor(0, 0, 0, 40)
+        self._fill = QColor("#c96442")
+
+    def set_fraction(self, fraction: float) -> None:
+        fraction = min(1.0, max(0.0, fraction))
+        if abs(fraction - self._fraction) < 0.001:
+            return
+        self._fraction = fraction
+        self.update()
+
+    def set_colors(self, track: QColor, fill: QColor) -> None:
+        self._track = track
+        self._fill = fill
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        radius = self.HEIGHT / 2.0
+        rect = QRectF(0, 0, self.width(), self.HEIGHT)
+        track = QPainterPath()
+        track.addRoundedRect(rect, radius, radius)
+        p.fillPath(track, self._track)
+        if self._fraction <= 0.0:
+            return
+        # Never narrower than it is tall, or the first percent paints as a
+        # lozenge with its ends crossing over.
+        width = max(self.HEIGHT, rect.width() * self._fraction)
+        fill = QPainterPath()
+        fill.addRoundedRect(QRectF(0, 0, width, self.HEIGHT), radius, radius)
+        p.fillPath(fill, self._fill)
+
+
+class VoiceSetupCard(TourCard):
+    """Explains the one-time download, then runs it.
+
+    Three faces, in the order they are met: the offer, the bar, and — only if
+    it goes wrong — the reason and a way to try again.
+    """
+
+    dismissed = pyqtSignal()
+    ready = pyqtSignal()
+
+    CARD_W = 320
+
+    def __init__(self, size: int = 0, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("tourCard")
+        self._downloading = False
+        # Handed in rather than looked up: asking the hub how big the download
+        # is means a network round trip, and this runs on the GUI thread.
+        self._size = size
+
+        self._progress = _ProgressLine(self)
+        self._progress.hide()
+        layout = self.layout()
+        if layout is not None:
+            layout.insertWidget(3, self._progress)
+
+        self._counter.hide()
+        self._back_btn.hide()
+        self._skip_chapter_btn.hide()
+
+        self._skip_all_btn.setText("Not now")
+        self._skip_all_btn.clicked.disconnect()
+        self._skip_all_btn.clicked.connect(self.dismissed.emit)
+        self._next_btn.setText("Download")
+        self._next_btn.clicked.disconnect()
+        self._next_btn.clicked.connect(self._start_download)
+
+        self._poll = QTimer(self)
+        self._poll.setInterval(_POLL_MS)
+        self._poll.timeout.connect(self._refresh_progress)
+
+        self._show_offer()
+
+    # ── Faces ────────────────────────────────────────────────────────
+
+    def _show_offer(self) -> None:
+        # The size may not have been obtainable — no network, or a hub that did
+        # not answer. A number nobody could look up is left out of the sentence
+        # rather than guessed at.
+        measured = f" It is a {_megabytes(self._size)} download." if self._size else ""
+        self._title.setText("Set up dictation")
+        self._body.setText(
+            "Speech is transcribed on this machine and never leaves it, so the "
+            f"model has to be downloaded once.{measured}"
+        )
+        self._next_btn.setText("Download")
+        self._next_btn.show()
+        self._progress.hide()
+        self.adjustSize()
+
+    def _start_download(self) -> None:
+        self._downloading = True
+        self._title.setText("Downloading")
+        self._body.setText("Starting…")
+        self._next_btn.hide()
+        self._skip_all_btn.setText("Hide")
+        self._progress.set_fraction(0.0)
+        self._progress.show()
+        self.adjustSize()
+        self._poll.start()
+        speech.download_model(self._on_finished)
+
+    def _show_failure(self, error: str) -> None:
+        self._title.setText("That did not work")
+        self._body.setText(error)
+        self._next_btn.setText("Try again")
+        self._next_btn.show()
+        self._skip_all_btn.setText("Not now")
+        self._progress.hide()
+        self.adjustSize()
+
+    # ── Progress ─────────────────────────────────────────────────────
+
+    def _refresh_progress(self) -> None:
+        done, total = speech.download_progress()
+        if total <= 0:
+            # Between the click and the first byte there is a round trip to work
+            # out what to fetch. Saying so beats a bar sitting at zero.
+            self._body.setText("Starting…")
+            self._progress.hide()
+            return
+        self._progress.show()
+        self._progress.set_fraction(done / total)
+        self._body.setText(f"{_megabytes(done)} of {_megabytes(total)}")
+
+    def _on_finished(self, error: object) -> None:
+        self._poll.stop()
+        self._downloading = False
+        if isinstance(error, str) and error:
+            self._show_failure(error)
+            return
+        self.ready.emit()
+
+    @property
+    def downloading(self) -> bool:
+        return self._downloading
+
+    # ── Appearance ───────────────────────────────────────────────────
+
+    def set_theme(self, dark: bool, palette: dict) -> None:
+        super().set_theme(dark, palette)
+        colors = _palette_colors(dark, palette)
+        track = QColor(255, 255, 255, 34) if dark else QColor(0, 0, 0, 34)
+        self._progress.set_colors(track, QColor(colors["accent"]))

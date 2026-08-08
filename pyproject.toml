@@ -16,6 +16,20 @@ dependencies = [
     "pyspellchecker>=0.7",
 ]
 
+[project.optional-dependencies]
+# The voice orb only. Kept out of the base install because a speech model is a
+# different order of download from the six lean entries above; src/core/speech.py
+# and src/core/voice_capture.py both import their half lazily and say so in the
+# orb's status line when it is missing.
+#
+# The [cpu] extra is what pins onnxruntime: several releases are incompatible
+# with onnx-asr and the exclusions live in its metadata, so let it carry them
+# rather than restating a version range here that will go stale.
+voice = [
+    "onnx-asr[cpu,hub]>=0.12",
+    "sounddevice>=0.4",
+]
+
 [project.scripts]
 penultimate = "src.main:main"
 penultimate-convert = "src.cli_convert:main"

@@ -1298,11 +1298,28 @@ class CanvasView(QGraphicsView):
         under the panel, and leave Qt with no unhandled event to synthesise the
         mouse press the panel's buttons are actually listening for. Hence: if a
         widget is sitting over that point, the pen never reached the canvas.
+
+        Not every overlay is a viewport child, though. The voice orb hangs off
+        the *window* so its animation cannot dirty the viewport, which made it
+        invisible to the check below and left it unpressable by pen — the tap
+        became ink under the orb instead. So window-level floating panels are
+        asked for too, excluding this view and anything inside it, since a point
+        over plain canvas legitimately resolves to the viewport.
         """
         viewport = self.viewport()
         if viewport is None:
             return None
-        return viewport.childAt(viewport.mapFrom(self, view_pos))
+        found = viewport.childAt(viewport.mapFrom(self, view_pos))
+        if found is not None:
+            return found
+
+        window = self.window()
+        if window is None:
+            return None
+        candidate = window.childAt(window.mapFrom(self, view_pos))
+        if candidate is None or candidate is self or self.isAncestorOf(candidate):
+            return None
+        return candidate
 
     def tabletEvent(self, a0: QTabletEvent | None) -> None:
         if a0 is None:

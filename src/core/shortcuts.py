@@ -31,6 +31,11 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("numbered_list", "Numbered list", "Editing", "Ctrl+Shift+7"),
     ShortcutDef("checklist", "Checklist", "Editing", "Ctrl+Shift+9"),
     ShortcutDef("new", "New notebook", "File", "Ctrl+N"),
+    # Shift/Alt rather than a bare Ctrl+letter: shortcuts are dispatched before
+    # the focused widget sees the key, so a plain combo would be taken away from
+    # every text box in the app.
+    ShortcutDef("new_page", "New page", "File", "Ctrl+Shift+N"),
+    ShortcutDef("new_section", "New section", "File", "Ctrl+Alt+N"),
     ShortcutDef("open", "Open notebook", "File", "Ctrl+O"),
     ShortcutDef("save", "Save", "File", "Ctrl+S"),
     ShortcutDef("save_as", "Save as", "File", "Ctrl+Shift+S"),
@@ -55,6 +60,10 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("tool_select", "Select tool", "Tools", "Ctrl+Shift+4"),
     ShortcutDef("tool_text", "Text tool", "Tools", "Ctrl+Shift+5"),
     ShortcutDef("tool_laser", "Laser pointer tool", "Tools", "Ctrl+Shift+6"),
+    # Not the mnemonic Ctrl+A: shortcuts are dispatched before the focused
+    # widget sees the key, so it would shadow select-all in every text box and
+    # the equation editor's own (MathEditor.select_all).
+    ShortcutDef("voice_orb", "Voice assistant", "Tools", "Ctrl+Shift+A"),
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"
     ),
@@ -85,6 +94,18 @@ class ShortcutManager(QObject):
         action.triggered.connect(callback)
         self._host.addAction(action)
         self._actions[action_id] = action
+
+    def trigger(self, action_id: str) -> bool:
+        """Fire a shortcut without the key being pressed. False if unregistered.
+
+        What the voice assistant speaks through, so a spoken command and its
+        key take the same road and there is only ever one of them to maintain.
+        """
+        action = self._actions.get(action_id)
+        if action is None:
+            return False
+        action.trigger()
+        return True
 
     # ── queries ─────────────────────────────────────────────────────
     def definitions(self) -> list[ShortcutDef]:
