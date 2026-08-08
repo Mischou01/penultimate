@@ -167,6 +167,8 @@ class SettingsPopup(QFrame):
     tour_requested = pyqtSignal(str)  # chapter uid
     math_suggestions_toggled = pyqtSignal(bool)
     daily_pages_toggled = pyqtSignal(bool)
+    voice_assistant_toggled = pyqtSignal(bool)
+    plots_3d_toggled = pyqtSignal(bool)
 
     PAD = 11  # shadow slack around the glass card (see glass_menu.SHADOW_PAD)
     RADIUS = 16.0
@@ -632,6 +634,44 @@ class SettingsPopup(QFrame):
 
         row.addStretch()
         root.addLayout(row)
+        self._add_experimental_row(root)
+
+    def _add_experimental_row(self, root: QVBoxLayout) -> None:
+        """The opt-ins, under the tools they let in.
+
+        A caption rather than a section of its own — this menu is length
+        budgeted (nine headers, down from nineteen), and these two belong with
+        the tools anyway: one *is* a plot type and the other is a tool that has
+        never had a chip. The Help section's "Guided tour" caption is the same
+        move.
+        """
+        caption = QLabel("Experimental")
+        caption.setProperty("hint", True)
+        caption.setToolTip(
+            "Unfinished and heavier than the rest. Both are off until asked for."
+        )
+        root.addWidget(caption)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        self._voice_btn = self._toggle_chip("Voice assistant")
+        self._voice_btn.setToolTip(
+            "Dictate into the page and speak commands (Ctrl+Shift+A). Needs the "
+            "voice extras and downloads a speech model the first time."
+        )
+        self._voice_btn.toggled.connect(self.voice_assistant_toggled.emit)
+        row.addWidget(self._voice_btn)
+
+        self._plots_3d_btn = self._toggle_chip("3D surfaces")
+        self._plots_3d_btn.setToolTip(
+            "Add a 3D surface plot type to the graph plotter (Ctrl+P)."
+        )
+        self._plots_3d_btn.toggled.connect(self.plots_3d_toggled.emit)
+        row.addWidget(self._plots_3d_btn)
+
+        row.addStretch()
+        root.addLayout(row)
 
     def _add_help_section(self, root: QVBoxLayout) -> None:
         """The two "show me how" doors: the key map and the tour chapters."""
@@ -878,6 +918,17 @@ class SettingsPopup(QFrame):
         if hasattr(self, "_daily_btn"):
             blocker = QSignalBlocker(self._daily_btn)
             self._daily_btn.setChecked(enabled)
+            del blocker
+
+    def set_experimental(self, voice: bool, plots_3d: bool) -> None:
+        for button, value in (
+            (getattr(self, "_voice_btn", None), voice),
+            (getattr(self, "_plots_3d_btn", None), plots_3d),
+        ):
+            if button is None:
+                continue
+            blocker = QSignalBlocker(button)
+            button.setChecked(value)
             del blocker
 
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:

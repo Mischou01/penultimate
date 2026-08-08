@@ -42,6 +42,10 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   history that survives page switches, rebindable shortcuts and autosave.
 - **Nothing is lost quietly** — deleted pages and sections go to a Recently
   Deleted list, and every page keeps a restorable version history.
+- **Experimental, and opt-in** — a voice assistant that dictates into the page
+  and takes spoken commands (`Ctrl+Shift+A`), and the plotter's 3D surfaces.
+  Both are switched off until you ask for them, under *Settings ▸ Tools ▸
+  Experimental*.
 
 ---
 

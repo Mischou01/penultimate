@@ -528,6 +528,11 @@ class MainWindow(QMainWindow):
         self._daily_schedule_end = get_pref("daily_schedule_end")
         self._math_suggestions_enabled = get_pref("math_suggestions")
 
+        # ── Experimental opt-ins ─────────────────────────────────────
+        self._voice_enabled = get_pref("experimental_voice")
+        self._plots_3d_enabled = get_pref("experimental_3d_plots")
+        self._shortcuts.set_available("voice_orb", self._voice_enabled)
+
         # ── Autosave timer ───────────────────────────────────────────
         self._autosave_timer = QTimer(self)
         self._autosave_timer.timeout.connect(self._autosave)
@@ -801,6 +806,10 @@ class MainWindow(QMainWindow):
     # ── Voice orb ────────────────────────────────────────────────────
 
     def _toggle_voice_orb(self) -> None:
+        if not self._voice_enabled:
+            # The key is stood down with the feature, so this only guards the
+            # roads that do not go through the shortcut.
+            return
         if self._voice_orb is not None and self._voice_orb.is_open():
             # Not a plain close: if it is listening, the shortcut means "I am
             # done" rather than "throw that away". The × is the discard.
@@ -2587,6 +2596,31 @@ class MainWindow(QMainWindow):
         if self._settings_popup is not None:
             self._settings_popup.set_daily_pages_enabled(self._daily_pages_enabled)
 
+    def _on_voice_assistant_toggled(self, enabled: bool) -> None:
+        """Switch the assistant on or off, now rather than at the next launch.
+
+        Switching it off has to take away what is already on screen: an orb
+        left open would still be holding the microphone, and its setup card
+        would still be offering to download a model for a feature that is no
+        longer there.
+        """
+        self._voice_enabled = bool(enabled)
+        set_pref("experimental_voice", self._voice_enabled)
+        self._shortcuts.set_available("voice_orb", self._voice_enabled)
+        if self._voice_enabled:
+            return
+        self._hide_voice_setup()
+        if self._voice_orb is not None and self._voice_orb.is_open():
+            self._voice_orb.close_animated()  # abandons the capture with it
+
+    def _on_plots_3d_toggled(self, enabled: bool) -> None:
+        self._plots_3d_enabled = bool(enabled)
+        set_pref("experimental_3d_plots", self._plots_3d_enabled)
+        # The plotter reads the preference when it opens, but one already open
+        # would go on offering a plot type that has just been switched off.
+        if self._graph_plotter is not None:
+            self._graph_plotter.set_experimental_3d(self._plots_3d_enabled)
+
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
@@ -3295,6 +3329,8 @@ class MainWindow(QMainWindow):
         popup.tour_requested.connect(self.start_tour_chapter)
         popup.daily_pages_toggled.connect(self._on_daily_pages_toggled)
         popup.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
+        popup.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
+        popup.plots_3d_toggled.connect(self._on_plots_3d_toggled)
         self._settings_popup = popup
         popup.update_theme(self._palette, self._theme_is_dark)
         return popup
@@ -5582,6 +5618,7 @@ class MainWindow(QMainWindow):
         popup.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
         popup.set_daily_pages_enabled(self._daily_pages_enabled)
         popup.set_math_suggestions_enabled(self._math_suggestions_enabled)
+        popup.set_experimental(self._voice_enabled, self._plots_3d_enabled)
 
         page = self._scene.current_page
         if page is None:

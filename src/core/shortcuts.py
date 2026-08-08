@@ -95,6 +95,19 @@ class ShortcutManager(QObject):
         self._host.addAction(action)
         self._actions[action_id] = action
 
+    def set_available(self, action_id: str, available: bool) -> None:
+        """Stand a shortcut down, for a feature that has been switched off.
+
+        A disabled QAction's key never fires and neither does :meth:`trigger`,
+        so an opt-out is honoured on every road into the feature rather than
+        only on the one the caller happened to think of. The binding and any
+        rebinding of it survive, so switching the feature back on restores what
+        the user chose.
+        """
+        action = self._actions.get(action_id)
+        if action is not None:
+            action.setEnabled(available)
+
     def trigger(self, action_id: str) -> bool:
         """Fire a shortcut without the key being pressed. False if unregistered.
 
@@ -102,7 +115,7 @@ class ShortcutManager(QObject):
         key take the same road and there is only ever one of them to maintain.
         """
         action = self._actions.get(action_id)
-        if action is None:
+        if action is None or not action.isEnabled():
             return False
         action.trigger()
         return True

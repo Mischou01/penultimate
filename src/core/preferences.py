@@ -86,6 +86,12 @@ _SPEC: dict[str, tuple[object, type]] = {
     "tips_enabled": (True, bool),
     "tips_seen": ("", str),
     "sessions_started": (0, int),
+    # Experimental. Both default to **off**, and off has to mean absent rather
+    # than merely hidden: the assistant holds the microphone and wants a 670 MB
+    # model, and 3D surfaces pull in a matplotlib toolkit and a heavier render
+    # path than anything else in a notes app. Neither should arrive unasked.
+    "experimental_voice": (False, bool),
+    "experimental_3d_plots": (False, bool),
 }
 
 

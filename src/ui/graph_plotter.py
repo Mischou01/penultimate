@@ -25,7 +25,7 @@ from PyQt6.QtCore import (
     QPointF,
     QRect,
     QRectF,
-    QSettings,
+    QSignalBlocker,
     Qt,
     QTimer,
     pyqtSignal,
@@ -65,6 +65,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.glass_dialog import glass_warn
 from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
+from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import SlidingPill, hover_colors, paint_pill
 from ..core.smooth_scroll import attach_smooth_scrolling
 
@@ -1075,9 +1076,9 @@ class GraphPlotterWindow(QWidget):
         self._hover_active = False
 
         # 3D is gated behind an experimental opt-in (it's heavy for a notes app).
-        self._exp_3d = QSettings("Penultimate", "NoteTaking").value(
-            "plotter/experimental_3d", False, type=bool
-        )
+        # The switch lives in the settings popup with the other opt-ins; this
+        # window's own toggle writes the same preference, so the two agree.
+        self._exp_3d = get_pref("experimental_3d_plots")
 
         self._pan_start_px: Optional[tuple[float, float]] = None
         self._pan_view: Optional[list[float]] = None
@@ -1583,12 +1584,28 @@ class GraphPlotterWindow(QWidget):
 
     def _set_experimental_3d(self, enabled: bool) -> None:
         self._exp_3d = enabled
-        QSettings("Penultimate", "NoteTaking").setValue(
-            "plotter/experimental_3d", enabled
-        )
-        if not enabled and self._plot_type == "surface":
+        set_pref("experimental_3d_plots", enabled)
+        self._apply_experimental_3d()
+
+    def set_experimental_3d(self, enabled: bool) -> None:
+        """Follow the switch in the settings popup, without writing it back.
+
+        The plotter's own toggle is the same preference seen from the other
+        side; this is the half that has to move when it is flipped elsewhere,
+        and it must not re-emit or the two chase each other.
+        """
+        if enabled == self._exp_3d:
+            return
+        self._exp_3d = enabled
+        blocker = QSignalBlocker(self._exp3d_btn)
+        self._exp3d_btn.setChecked(enabled)
+        del blocker
+        self._apply_experimental_3d()
+
+    def _apply_experimental_3d(self) -> None:
+        if not self._exp_3d and self._plot_type == "surface":
             self._set_plot_type("cartesian")
-        self._type_btns["surface"].setVisible(enabled and _HAS_MPL3D)
+        self._type_btns["surface"].setVisible(self._exp_3d and _HAS_MPL3D)
 
     def _set_plot_type(self, ptype: str) -> None:
         if ptype == self._plot_type:
