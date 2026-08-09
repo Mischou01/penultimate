@@ -32,7 +32,7 @@ from PyQt6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
 from PyQt6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 
 from .accent import accent
-from .glass_popup import blur_pixmap, mean_color, paint_glass, tinted
+from .glass_popup import blur_pixmap, is_plain, mean_color, paint_glass, tinted
 from .island import paint_shadow
 from .sliding_pill import HoverPill, hover_colors, paint_pill
 
@@ -136,6 +136,10 @@ def capture_backdrop(popup: QWidget, area: QRect | None = None) -> QPixmap | Non
     the exact rect the glass will be painted into: the result is then drawn 1:1
     and never resampled.
     """
+    # A flat surface never shows what is behind it, so grabbing the window and
+    # gaussian-blurring it would be a per-open cost paid for nothing.
+    if is_plain():
+        return None
     window = _owner_window(popup)
     if area is None:
         area = popup.rect()

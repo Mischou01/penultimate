@@ -45,6 +45,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.glass_popup import css_radius
 from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
 from ..core.sliding_pill import SlidingPill, spring_curve
@@ -585,11 +586,12 @@ class PresentationToolbar(QWidget):
         self._tint.setAlpha(214 if dark else 206)
         # Checked/hover backgrounds stay transparent: the pill *is* the
         # selection, and a second lozenge under it reads as a double highlight.
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationToolbar {{ background: transparent; }}
             QLabel#presToolValue {{ color: {c['muted']}; font-size: 12px; }}
             QToolButton {{
-                background: transparent; border: none; border-radius: 15px;
+                background: transparent; border: none; border-radius: {r(15)}px;
             }}
             QToolButton:checked {{ background: transparent; }}
         """)

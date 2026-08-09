@@ -62,7 +62,7 @@ from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling
@@ -173,6 +173,7 @@ class SettingsWindow(QWidget):
     render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
     page_layout_changed = pyqtSignal(PageLayout)
     theme_mode_changed = pyqtSignal(str)
+    ui_style_changed = pyqtSignal(str)  # "glass" | "plain"
     accent_changed = pyqtSignal(str)  # preset id or "#rrggbb"
     sidebar_side_changed = pyqtSignal(str)
     stroke_recognition_mode_changed = pyqtSignal(str)
@@ -211,6 +212,7 @@ class SettingsWindow(QWidget):
         self._rail_buttons: dict[str, QPushButton] = {}
         self._rail_pages: dict[str, int] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
+        self._ui_style_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
@@ -460,6 +462,16 @@ class SettingsWindow(QWidget):
             self._theme_mode_buttons,
             self.theme_mode_changed,
             "Auto follows your desktop's light/dark setting",
+        )
+
+        self._add_chip_row(
+            page,
+            layout,
+            "Interface",
+            [("Glass", "glass"), ("Plain", "plain")],
+            self._ui_style_buttons,
+            self.ui_style_changed,
+            "Plain drops the frosted panels for solid ones — lighter to draw",
         )
 
         layout.addWidget(self._caption(page, "Accent"))
@@ -798,6 +810,13 @@ class SettingsWindow(QWidget):
             button.setChecked(True)
             del blocker
 
+    def set_ui_style(self, style: str) -> None:
+        button = self._ui_style_buttons.get(style)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
     def set_accent(self, value: str) -> None:
         self._accent = value
         custom = self._accent_buttons.get("custom")
@@ -1011,6 +1030,7 @@ class SettingsWindow(QWidget):
         scroll_handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#settingsWindow, QWidget#swRail, QWidget#swStack,
             QWidget#swPage {{
@@ -1039,7 +1059,7 @@ class SettingsWindow(QWidget):
             QPushButton[rail="true"] {{
                 background: transparent;
                 border: 1px solid transparent;
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 font-size: 13px;
                 padding: 6px 10px;
@@ -1058,7 +1078,7 @@ class SettingsWindow(QWidget):
             QPushButton[chip="true"] {{
                 background-color: {_css(chip_fill)};
                 border: 1px solid {_css(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 6px 12px;
                 font-size: 13px;
@@ -1081,7 +1101,7 @@ class SettingsWindow(QWidget):
             }}
             QToolButton#swClose {{
                 background: transparent; border: none; color: {muted};
-                font-size: 14px; border-radius: 13px;
+                font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#swClose:hover {{
                 color: {text}; background: {_css(hover_fill)};
@@ -1092,12 +1112,12 @@ class SettingsWindow(QWidget):
                 /* "transparent" would expose the palette pre-fill, not the
                    glass — paint a deliberate groove instead. */
                 background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-                border-radius: 4px;
+                border-radius: {r(4)}px;
                 width: 8px;
                 margin: 0px;
             }}
             QScrollBar::handle:vertical {{
-                background: {scroll_handle}; min-height: 20px; border-radius: 4px;
+                background: {scroll_handle}; min-height: 20px; border-radius: {r(4)}px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;

@@ -62,7 +62,15 @@ from PyQt6.QtWidgets import (
 
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
-from ..core.glass_popup import blur_pixmap, css_color, mean_color, paint_glass, tinted
+from ..core.glass_popup import (
+    blur_pixmap,
+    css_color,
+    css_radius,
+    is_plain,
+    mean_color,
+    paint_glass,
+    tinted,
+)
 from ..core.island import paint_shadow
 from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import hover_colors, spring_curve
@@ -1211,6 +1219,10 @@ class PrintDialog(QWidget):
         geo = self._card.geometry()
         if geo.width() <= 0 or geo.height() <= 0:
             return
+        if is_plain():
+            self._backdrop = None
+            self._backdrop_mean = None
+            return
         self._backdrop = blur_pixmap(self._host.grab(geo), radius=22.0)
         self._backdrop_mean = mean_color(self._backdrop)
 
@@ -1338,6 +1350,7 @@ class PrintDialog(QWidget):
         self._tint.setAlpha(247 if dark else 244)
         self._sheet.set_dark(dark)
 
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#printDialog, QWidget#printCard, QWidget#prSettings,
             QWidget#prRow {{
@@ -1356,7 +1369,7 @@ class PrintDialog(QWidget):
             }}
             QLabel#prHint[bad="true"] {{ color: {accent}; }}
             QPushButton, QToolButton {{
-                font-size: 12px; border-radius: 9px; padding: 0px 10px;
+                font-size: 12px; border-radius: {r(9)}px; padding: 0px 10px;
                 background: {css_color(field)};
                 border: 1px solid {css_color(field_edge)};
                 color: {text};
@@ -1374,7 +1387,7 @@ class PrintDialog(QWidget):
             QPushButton#prPrimary {{
                 background: {accent}; border: none; color: #fffaf6;
                 font-size: 13px; font-weight: 600; padding: 0px 18px;
-                border-radius: 10px;
+                border-radius: {r(10)}px;
             }}
             QPushButton#prPrimary:disabled {{
                 background: {css_color(field)}; color: {muted};
@@ -1382,14 +1395,14 @@ class PrintDialog(QWidget):
             QPushButton#prGhost {{
                 background: transparent; border: 1px solid {border};
                 color: {muted}; font-size: 13px; padding: 0px 16px;
-                border-radius: 10px;
+                border-radius: {r(10)}px;
             }}
             QPushButton#prGhost:hover {{
                 color: {text}; background: {css_color(hover_fill)};
             }}
             QToolButton#prClose, QToolButton#prNav, QToolButton#prZoom {{
                 background: transparent; border: none; color: {muted};
-                font-size: 15px; border-radius: 13px; padding: 0px;
+                font-size: 15px; border-radius: {r(13)}px; padding: 0px;
             }}
             QToolButton#prZoom {{ font-size: 12px; }}
             QToolButton#prClose:hover, QToolButton#prNav:hover,
@@ -1399,7 +1412,7 @@ class PrintDialog(QWidget):
             QSpinBox#prSpin, QLineEdit#prRange {{
                 background: {css_color(field)};
                 border: 1px solid {css_color(field_edge)};
-                border-radius: 9px; color: {text}; padding: 5px 8px;
+                border-radius: {r(9)}px; color: {text}; padding: 5px 8px;
                 font-size: 12px;
                 selection-background-color: {accent}; selection-color: #fffaf6;
             }}
@@ -1408,11 +1421,11 @@ class PrintDialog(QWidget):
             }}
             QScrollArea#prScroll {{ border: none; background: transparent; }}
             QScrollBar:vertical {{
-                border: none; width: 8px; margin: 0px; border-radius: 4px;
+                border: none; width: 8px; margin: 0px; border-radius: {r(4)}px;
                 background: {groove};
             }}
             QScrollBar::handle:vertical {{
-                background: {handle}; min-height: 20px; border-radius: 4px;
+                background: {handle}; min-height: 20px; border-radius: {r(4)}px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;

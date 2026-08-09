@@ -59,6 +59,7 @@ from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
 from . import orb_core
 from ..core import speech, voice_capture, voice_commands
 from ..core.accent import accent
+from ..core.glass_popup import radius_for
 from ..core.island import paint_island
 from ..core.sliding_pill import hover_colors, spring_curve
 
@@ -926,7 +927,9 @@ class VoiceOrb(QWidget):
             card = card.adjusted(-grow, -grow, grow, grow)
         radius = card.height() / 2.0
         paint_island(p, card, self._tint, self._dark, radius)
-        self._paint_live_edge(p, card, radius)
+        # The island tightens the capsule in plain mode, and the live edge is
+        # drawn on top of it — it has to follow the corner it traces.
+        self._paint_live_edge(p, card, radius_for(radius))
 
         self._paint_core(p)
         self._paint_status(p)

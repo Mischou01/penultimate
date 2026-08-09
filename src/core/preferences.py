@@ -40,6 +40,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "print_split_sheets": (True, bool),
     # Appearance
     "theme_mode": ("auto", str),
+    # "glass" (frosted, floating, near-pill) or "plain" (opaque surfaces, a
+    # hairline edge, tighter corners). Not a fallback to bare Qt — the same
+    # palette and layout, with the vibrancy taken out for people who find it
+    # loud, and for hardware that would rather not blur a backdrop per frame.
+    "ui_style": ("glass", str),
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
     "accent": ("clay", str),
     "sidebar_side": ("left", str),

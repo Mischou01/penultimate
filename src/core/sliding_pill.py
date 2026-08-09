@@ -24,6 +24,8 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
 from PyQt6.QtWidgets import QListWidget, QWidget
 
+from .glass_popup import is_plain, radius_for
+
 _DURATION_MS = 280
 _HOVER_MS = 170
 _WATCHDOG_MS = 150
@@ -41,6 +43,19 @@ def paint_pill(
 ) -> None:
     """Draw the lozenge itself. Shared with views that paint it under their rows."""
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    radius = radius_for(radius)
+
+    if is_plain():
+        # Flat accent block, not a lit lozenge. The glass version gets its
+        # presence from a brightened top stop; without that, the same alpha
+        # came back washed out over an opaque light surface, so carry the
+        # boost into the flat fill rather than dropping to full strength.
+        solid = QColor(fill)
+        solid.setAlpha(min(255, round(solid.alpha() * 1.35)))
+        p.setBrush(solid)
+        p.setPen(QPen(edge, 1.0))
+        p.drawRoundedRect(rect, radius, radius)
+        return
 
     # Lit from above, like the glass panels.
     body = QLinearGradient(rect.topLeft(), rect.bottomLeft())

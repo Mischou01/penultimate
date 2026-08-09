@@ -63,6 +63,7 @@ from PyQt6.QtWidgets import (
 from ..core.accent import accent as accent_color
 from ..core.emoji_font import font_stack_css
 from ..core.glass_dialog import glass_warn
+from ..core.glass_popup import css_radius
 from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
 from ..core.preferences import get_pref, set_pref
@@ -631,9 +632,10 @@ class FunctionRow(QWidget):
         ctrl = p.get("control", "#30302e" if dark else "#fdfcf8")
         bdr = p.get("control_border", "#52514a" if dark else "#cbc9bf")
         hov = p.get("hover", "#383836" if dark else "#f1ede2")
+        r = css_radius
         self._edit.setStyleSheet(
             f"QLineEdit{{color:{text};background:{ctrl};border:1px solid {bdr};"
-            f"border-radius:8px;padding:5px 8px;selection-background-color:"
+            f"border-radius:{r(8)}px;padding:5px 8px;selection-background-color:"
             f"{accent_color('border')};}}"
             f"QLineEdit:focus{{border-color:{accent_color('border')};}}"
             f"QLineEdit[hasError=true]{{border-color:#EF4444;}}"
@@ -641,7 +643,7 @@ class FunctionRow(QWidget):
         self._del_btn.setStyleSheet(
             f"QPushButton#funcRowDel{{background:transparent;"
             f"color:{'#b7b5a9' if dark else '#83827d'};"
-            f"border:none;border-radius:11px;font-size:15px;font-weight:bold;}}"
+            f"border:none;border-radius:{r(11)}px;font-size:15px;font-weight:bold;}}"
             f"QPushButton#funcRowDel:hover{{background:{hov};color:#EF4444;}}"
         )
 
@@ -2891,8 +2893,9 @@ class GraphPlotterWindow(QWidget):
         if card is None or getattr(self, "_card_bg", None) == bg:
             return
         self._card_bg = bg
+        r = css_radius
         card.setStyleSheet(
-            f"#plotterCanvasCard{{background:{bg};border-radius:16px;"
+            f"#plotterCanvasCard{{background:{bg};border-radius:{r(16)}px;"
             f"border:1px solid {border};}}"
         )
 
@@ -3038,6 +3041,7 @@ class GraphPlotterWindow(QWidget):
         # paint every label/row-container in the window colour — slightly darker
         # than the panel — which read as stray rectangular blocks behind the
         # section titles and button rows.
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget {{
                 background: transparent;
@@ -3059,7 +3063,7 @@ class GraphPlotterWindow(QWidget):
                 background: transparent; width: 8px; margin: 3px 2px;
             }}
             QScrollBar::handle:vertical {{
-                background: {cbdr}; border-radius: 4px; min-height: 20px;
+                background: {cbdr}; border-radius: {r(4)}px; min-height: 20px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px; background: none; border: none;
@@ -3068,7 +3072,7 @@ class GraphPlotterWindow(QWidget):
             #plotterCanvasCard {{
                 background-color: {ctrl};
                 border: 1px solid {bdr};
-                border-radius: 16px;
+                border-radius: {r(16)}px;
             }}
             #plotterSectionTitle {{
                 font-weight: 700; font-size: 11px;
@@ -3093,7 +3097,7 @@ class GraphPlotterWindow(QWidget):
             QPushButton[chip="true"] {{
                 background-color: {chip};
                 border: 1px solid {cbdr};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 5px 10px;
                 font-size: 12px;
@@ -3123,7 +3127,7 @@ class GraphPlotterWindow(QWidget):
             /* The single filled primary action. */
             QPushButton[cta="true"] {{
                 background-color: {accent}; border: 1px solid {accent};
-                border-radius: 9px; color: {cta_txt};
+                border-radius: {r(9)}px; color: {cta_txt};
                 padding: 6px 12px; font-size: 12px; font-weight: 600;
             }}
             QPushButton[cta="true"]:hover {{
@@ -3134,7 +3138,7 @@ class GraphPlotterWindow(QWidget):
             }}
             QDoubleSpinBox, QSpinBox {{
                 background: {ctrl}; color: {text};
-                border: 1px solid {cbdr}; border-radius: 7px; padding: 3px 5px;
+                border: 1px solid {cbdr}; border-radius: {r(7)}px; padding: 3px 5px;
             }}
             QDoubleSpinBox:focus, QSpinBox:focus {{ border-color: {accent}; }}
             QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{

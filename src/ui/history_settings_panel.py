@@ -39,7 +39,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_color, mean_color, paint_glass, tinted
+from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, tinted
 from ..core.glass_slider import GlassSlider
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
@@ -477,6 +477,7 @@ class HistorySettingsPanel(QWidget):
 
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#historySettingsPanel {{ background: transparent; }}
             QLabel {{
@@ -499,7 +500,7 @@ class HistorySettingsPanel(QWidget):
             QPushButton {{
                 background: {css_color(chip_fill)};
                 border: 1px solid {css_color(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 6px 12px;
                 font-size: 12px;
@@ -515,7 +516,7 @@ class HistorySettingsPanel(QWidget):
             }}
             QToolButton#hsClose {{
                 background: transparent; border: none; color: {muted};
-                font-size: 13px; border-radius: 12px;
+                font-size: 13px; border-radius: {r(12)}px;
             }}
             QToolButton#hsClose:hover {{
                 color: {text}; background: {css_color(hover_fill)};

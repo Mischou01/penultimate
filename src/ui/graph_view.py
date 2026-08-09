@@ -64,6 +64,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.emoji_font import with_emoji
+from ..core.glass_popup import css_radius
 from ..core.island import paint_island
 from ..model.notebook import Notebook
 
@@ -1107,12 +1108,13 @@ class _GraphControls(QWidget):
         border = _alpha(theme.accent, 150)
         sep = _alpha(QColor(text), 55)
 
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#graphControls {{ background: transparent; }}
             QPushButton {{
                 background: transparent;
                 border: 1px solid transparent;
-                border-radius: 11px;
+                border-radius: {r(11)}px;
                 color: {text};
                 padding: 5px 11px;
                 font-family: '{_FONT_FAMILY}', sans-serif;

@@ -30,6 +30,13 @@ the git history and are summaries rather than complete lists.
   window — a category rail down the left (Appearance, Page, Pen & Stylus,
   Canvas, Behaviour, Tools, Saving, Help) and one topic at a time beside it, so
   a setting is somewhere rather than somewhere in a list.
+- **A plainer interface, for anyone who finds the frosted one too much.**
+  **Settings ▸ Appearance ▸ Interface** puts every panel, menu, dialog, popup
+  and slider in the app onto a solid surface instead: an opaque fill, a
+  hairline edge, tighter corners and a shorter shadow, over the same palette,
+  the same accent and the same layout as before. Nothing is blurred behind a
+  panel any more, which is also work the app stops doing every time one opens.
+  Glass stays the default, and is unchanged.
 
 ### Changed
 - **The burger menu is a menu again.** What is left in the dropdown is what a

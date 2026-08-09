@@ -58,7 +58,7 @@ from ..core.accent import set_accent
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
-from ..core.glass_popup import blur_pixmap
+from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
 from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
@@ -515,6 +515,10 @@ class MainWindow(QMainWindow):
             self._render_mode = "buffered"
         self._theme_mode = get_pref("theme_mode")
         self._accent = get_pref("accent")
+        self._ui_style = get_pref("ui_style")
+        # Before anything paints: the material is module state, and a panel
+        # built during __init__ would otherwise get one frame of the wrong one.
+        set_ui_style(self._ui_style == "plain")
         self._theme_is_dark = False
         self._palette: dict = {}
         self._applying_style = False
@@ -1755,6 +1759,9 @@ class MainWindow(QMainWindow):
         it, hand it over so the panel reads as frosted glass."""
         if not panel.isVisible():
             return
+        if is_plain():  # a flat panel never shows the canvas through itself
+            panel.set_backdrop(None)
+            return
         # The card, not the widget: the panel keeps slack around it for its shadow.
         geo = panel.card_geometry()  # viewport coords — the panel is a viewport child
         if geo.width() <= 0 or geo.height() <= 0:
@@ -2983,6 +2990,19 @@ class MainWindow(QMainWindow):
             self._settings_window.set_accent(value)
         self._apply_style()
 
+    def _on_ui_style_changed(self, style: str) -> None:
+        if style not in {"glass", "plain"}:
+            return
+        self._ui_style = style
+        set_pref("ui_style", style)
+        if self._settings_window is not None:
+            self._settings_window.set_ui_style(style)
+        self._apply_style()
+        # Islands paint outside their widget rect, so the shadow they shed at
+        # the old spread is on the window, not on them — only the window can
+        # clear it. _apply_style's own repaints would leave that halo behind.
+        self.update()
+
     def _on_sidebar_side_changed(self, side: str) -> None:
         if side not in {"left", "right"}:
             return
@@ -3240,7 +3260,7 @@ class MainWindow(QMainWindow):
             f"""
             QTextEdit {{
                 border: 1px solid {pal["group_border"]};
-                border-radius: 10px;
+                border-radius: {css_radius(10)}px;
                 background: {pal["control"]};
                 color: {pal["text"]};
                 padding: 10px;
@@ -3380,6 +3400,7 @@ class MainWindow(QMainWindow):
             self._on_ignore_touch_while_pen_active_toggled
         )
         window.theme_mode_changed.connect(self._on_theme_mode_changed)
+        window.ui_style_changed.connect(self._on_ui_style_changed)
         window.accent_changed.connect(self._on_accent_changed)
         window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
         window.graph_plotter_requested.connect(self._open_graph_plotter)
@@ -4982,6 +5003,10 @@ class MainWindow(QMainWindow):
             return
         self._applying_style = True
         try:
+            # The material is app-wide module state rather than a palette entry,
+            # because the popups and menus that read it outlive this window.
+            set_ui_style(self._ui_style == "plain")
+            r = css_radius  # every corner below is quoted at its glass radius
             dark = self._resolved_theme_is_dark()
             theme_changed = dark != self._theme_is_dark
             self._theme_is_dark = dark
@@ -5144,13 +5169,13 @@ class MainWindow(QMainWindow):
             #toolbarGroup {{
                 background: {palette["group"]};
                 border: 1px solid {palette["group_border"]};
-                border-radius: 18px;
+                border-radius: {r(18)}px;
                 padding: 0px 2px;
             }}
             #topToolbar QToolButton {{
                 font-size: 16px;
                 border: 1px solid transparent;
-                border-radius: 15px;
+                border-radius: {r(15)}px;
                 background: {palette["control"]};
                 min-width: 32px;
                 min-height: 32px;
@@ -5225,7 +5250,7 @@ class MainWindow(QMainWindow):
             }}
             #topToolbar QToolButton#colorSwatchBtn {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 15px;
+                border-radius: {r(15)}px;
                 padding: 0px 18px 0px 0px;
             }}
             #topToolbar QToolButton#colorSwatchBtn::menu-button {{
@@ -5237,7 +5262,7 @@ class MainWindow(QMainWindow):
             }}
             #topToolbar QToolButton#textColorBtn {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 15px;
+                border-radius: {r(15)}px;
                 padding: 0px 18px 0px 0px;
             }}
             #topToolbar QToolButton#textColorBtn::menu-button {{
@@ -5257,7 +5282,7 @@ class MainWindow(QMainWindow):
             #settingsBtn {{
                 font-size: 18px;
                 border: 1px solid transparent;
-                border-radius: 12px;
+                border-radius: {r(12)}px;
                 background: transparent;
                 color: {palette["muted_text"]};
             }}
@@ -5267,7 +5292,7 @@ class MainWindow(QMainWindow):
             }}
             #fullscreenBtn {{
                 border: 1px solid transparent;
-                border-radius: 12px;
+                border-radius: {r(12)}px;
                 background: transparent;
             }}
             #fullscreenBtn:hover {{
@@ -5275,7 +5300,7 @@ class MainWindow(QMainWindow):
             }}
             #topToolbar QComboBox, #topToolbar QLineEdit {{
                 border: 1px solid {palette["group_border"]};
-                border-radius: 14px;
+                border-radius: {r(14)}px;
                 background: {palette["control"]};
                 color: {palette["text"]};
                 padding: 5px 28px 5px 12px;
@@ -5322,7 +5347,7 @@ class MainWindow(QMainWindow):
             }}
             #topToolbar QPushButton {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 15px;
+                border-radius: {r(15)}px;
                 background: {palette["control"]};
                 color: {palette["text"]};
                 padding: 4px 8px;
@@ -5335,7 +5360,7 @@ class MainWindow(QMainWindow):
             }}
             #embeddedToolBack {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 13px;
+                border-radius: {r(13)}px;
                 background: {palette["control"]};
                 color: {palette["text"]};
                 padding: 4px 14px;
@@ -5366,7 +5391,7 @@ class MainWindow(QMainWindow):
             #sidebarSegment {{
                 background: {palette["window"]};
                 border: 1px solid {palette["group_border"]};
-                border-radius: 13px;
+                border-radius: {r(13)}px;
             }}
             #sidebarTab {{
                 border: none;
@@ -5387,7 +5412,7 @@ class MainWindow(QMainWindow):
                 outline: none;
             }}
             QListWidget#openPagesList::item {{
-                border-radius: 10px;
+                border-radius: {r(10)}px;
                 margin: 2px 0;
                 padding: 0px;
             }}
@@ -5401,7 +5426,7 @@ class MainWindow(QMainWindow):
             }}
             #openTabClose {{
                 border: none;
-                border-radius: 9px;
+                border-radius: {r(9)}px;
                 background: transparent;
                 color: {palette["muted_text"]};
                 font-size: 11px;
@@ -5437,13 +5462,13 @@ class MainWindow(QMainWindow):
             QTreeWidget QMenu {{
                 background: {palette["group"]};
                 border: 1px solid {palette["group_border"]};
-                border-radius: 10px;
+                border-radius: {r(10)}px;
                 padding: 6px;
                 color: {palette["text"]};
             }}
             QTreeWidget QMenu::item {{
                 padding: 6px 10px;
-                border-radius: 7px;
+                border-radius: {r(7)}px;
             }}
             QTreeWidget QMenu::item:selected {{
                 background: {palette["hover"]};
@@ -5461,7 +5486,7 @@ class MainWindow(QMainWindow):
             }}
             #sidebarRoot QScrollBar::handle:vertical {{
                 background: {palette["slider"]};
-                border-radius: 4px;
+                border-radius: {r(4)}px;
                 min-height: 28px;
             }}
             #sidebarRoot QScrollBar::handle:vertical:hover {{
@@ -5478,7 +5503,7 @@ class MainWindow(QMainWindow):
             QPushButton {{
                 padding: 4px 10px;
                 border: 1px solid {palette["control_border"]};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 background: {palette["control"]};
                 color: {palette["text"]};
                 outline: none;
@@ -5487,7 +5512,7 @@ class MainWindow(QMainWindow):
             QPushButton:pressed {{ background: {palette["checked"]}; }}
             #sidebarBtn {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 10px;
+                border-radius: {r(10)}px;
                 background: {palette["control"]};
                 color: {palette["text"]};
                 padding: 6px 12px;
@@ -5513,18 +5538,18 @@ class MainWindow(QMainWindow):
             #sidebarTrashBtn:hover {{
                 color: {palette["text"]};
                 background: {palette["hover"]};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
             }}
             QSlider::groove:horizontal {{
                 height: 4px;
                 background: {palette["slider"]};
-                border-radius: 2px;
+                border-radius: {r(2)}px;
             }}
             QSlider::handle:horizontal {{
                 background: {palette["slider_handle"]};
                 width: 14px;
                 margin: -5px 0;
-                border-radius: 7px;
+                border-radius: {r(7)}px;
             }}
             #settingsPopup {{
                 background: transparent;
@@ -5533,7 +5558,7 @@ class MainWindow(QMainWindow):
             #settingsPopup #settingsPopupPanel {{
                 background: {palette["settings_bg"]};
                 border: 1px solid {palette["group_border"]};
-                border-radius: 14px;
+                border-radius: {r(14)}px;
             }}
             #settingsPopup QLabel[sectionTitle="true"] {{
                 font-weight: 600;
@@ -5541,7 +5566,7 @@ class MainWindow(QMainWindow):
             }}
             #settingsPopup QPushButton[chip="true"] {{
                 border: 1px solid {palette["control_border"]};
-                border-radius: 15px;
+                border-radius: {r(15)}px;
                 background: {palette["chip"]};
                 padding: 4px 10px;
                 color: {palette["text"]};
@@ -5558,11 +5583,11 @@ class MainWindow(QMainWindow):
             #settingsPopup QScrollArea {{
                 border: none;
                 background: transparent;
-                border-radius: 14px;
+                border-radius: {r(14)}px;
             }}
             #settingsPopup #settingsPopupViewport {{
                 background: transparent;
-                border-radius: 12px;
+                border-radius: {r(12)}px;
             }}
             #settingsPopup #settingsPopupContent {{
                 background: transparent;
@@ -5574,7 +5599,7 @@ class MainWindow(QMainWindow):
             }}
             #settingsPopup QScrollBar::handle:vertical {{
                 background: {palette["control_border"]};
-                border-radius: 4px;
+                border-radius: {r(4)}px;
                 min-height: 24px;
             }}
             #settingsPopup QScrollBar::add-line:vertical,
@@ -5588,13 +5613,13 @@ class MainWindow(QMainWindow):
             QMenu {{
                 background: {palette["group"]};
                 border: 1px solid {palette["group_border"]};
-                border-radius: 10px;
+                border-radius: {r(10)}px;
                 padding: 6px;
                 color: {palette["text"]};
             }}
             QMenu::item {{
                 padding: 6px 10px 6px 30px;
-                border-radius: 7px;
+                border-radius: {r(7)}px;
             }}
             QMenu::indicator {{
                 width: 14px;
@@ -5683,6 +5708,7 @@ class MainWindow(QMainWindow):
             return
 
         window.set_theme_mode(self._theme_mode)
+        window.set_ui_style(self._ui_style)
         window.set_accent(self._accent)
         window.set_sidebar_side(self._sidebar_side)
         window.set_render_options(

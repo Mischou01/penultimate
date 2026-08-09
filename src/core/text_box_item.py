@@ -67,7 +67,7 @@ from .math_model import (
     new_script,
     symbol_atom,
 )
-from .glass_popup import GlassPopup, blur_pixmap
+from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
 from .math_object import MathObjectInterface, equation_id_of, equation_name
 from .glass_menu import GlassMenu, add_glass_submenu
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
@@ -294,6 +294,7 @@ class TextBoxItem(QGraphicsTextItem):
         if self._spell_highlighter is not None:
             self._spell_highlighter.set_theme_mode(dark)
         
+        r = css_radius
         if self._completer_popup is not None:
             bg = "#262624" if dark else "#fdfcf8"
             border = "#3e3e38" if dark else "#dad9d4"
@@ -304,13 +305,13 @@ class TextBoxItem(QGraphicsTextItem):
                 QListWidget {{
                     background-color: {bg};
                     border: 1px solid {border};
-                    border-radius: 8px;
+                    border-radius: {r(8)}px;
                     color: {text};
                     outline: none;
                 }}
                 QListWidget::item {{
                     padding: 8px 12px;
-                    border-radius: 6px;
+                    border-radius: {r(6)}px;
                     margin: 2px 4px;
                 }}
                 QListWidget::item:hover {{
@@ -1409,6 +1410,7 @@ class TextBoxItem(QGraphicsTextItem):
             text, hover = "#f0ede4", "rgba(255, 255, 255, 0.10)"
         else:
             text, hover = "#3d3929", "rgba(120, 110, 95, 0.14)"
+        r = css_radius
         popup.setStyleSheet(f"""
             QListWidget {{
                 background: transparent;
@@ -1418,7 +1420,7 @@ class TextBoxItem(QGraphicsTextItem):
             }}
             QListWidget::item {{
                 padding: 5px 12px;
-                border-radius: 7px;
+                border-radius: {r(7)}px;
                 margin: 1px 2px;
             }}
             QListWidget::item:hover {{
@@ -1491,6 +1493,9 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _refresh_glass_backdrop(self, view, glass: GlassPopup) -> None:
         """Snapshot the canvas region behind the glass, blur it, hand it over."""
+        if is_plain():
+            glass.set_backdrop(None)
+            return
         viewport = view.viewport()
         top_left = viewport.mapFromGlobal(QPoint(glass.x(), glass.y()))
         snapshot = viewport.grab(QRect(top_left, glass.size()))
@@ -1886,17 +1891,18 @@ class TextBoxItem(QGraphicsTextItem):
         selected_bg = accent_color("border")
         selected_text = "#fffaf6"
         
+        r = css_radius
         self._completer_popup.setStyleSheet(f"""
             QListWidget {{
                 background-color: {bg_color};
                 border: 1px solid {border_color};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text_color};
                 outline: none;
             }}
             QListWidget::item {{
                 padding: 8px 12px;
-                border-radius: 6px;
+                border-radius: {r(6)}px;
                 margin: 2px 4px;
             }}
             QListWidget::item:hover {{

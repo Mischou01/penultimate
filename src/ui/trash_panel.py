@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_color, mean_color, paint_glass, tinted
+from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, tinted
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, spring_curve
@@ -348,6 +348,7 @@ class TrashPanel(QWidget):
 
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#trashPanel, QWidget#trContent {{ background: transparent; }}
             QLabel {{
@@ -361,14 +362,14 @@ class TrashPanel(QWidget):
             QWidget#trRow {{
                 background: {css_color(row_fill)};
                 border: 1px solid {css_color(chip_edge)};
-                border-radius: 10px;
+                border-radius: {r(10)}px;
             }}
             QLabel#trRowTitle {{ font-size: 13px; font-weight: 600; }}
             QLabel#trRowSub {{ color: {muted}; font-size: 11px; }}
             QPushButton {{
                 background: {css_color(chip_fill)};
                 border: 1px solid {css_color(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 5px 11px;
                 font-size: 12px;
@@ -379,7 +380,7 @@ class TrashPanel(QWidget):
             }}
             QToolButton#trClose, QToolButton#trPurge {{
                 background: transparent; border: none; color: {muted};
-                font-size: 13px; border-radius: 12px;
+                font-size: 13px; border-radius: {r(12)}px;
             }}
             QToolButton#trClose:hover, QToolButton#trPurge:hover {{
                 color: {text}; background: {css_color(hover_fill)};
@@ -388,12 +389,12 @@ class TrashPanel(QWidget):
             QScrollBar:vertical {{
                 border: none;
                 background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-                border-radius: 4px;
+                border-radius: {r(4)}px;
                 width: 8px;
                 margin: 0px;
             }}
             QScrollBar::handle:vertical {{
-                background: {scroll_handle}; min-height: 20px; border-radius: 4px;
+                background: {scroll_handle}; min-height: 20px; border-radius: {r(4)}px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;

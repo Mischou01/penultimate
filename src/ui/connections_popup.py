@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.glass_menu import capture_backdrop
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import PillListWidget, hover_colors
 
@@ -289,12 +289,13 @@ class ConnectionsPopup(QWidget):
 
         self._tint = QColor(bg)
         self._tint.setAlpha(210 if dark else 202)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#connectionsPopup {{ background: transparent; }}
             QLineEdit#connectionsField {{
                 background: {field};
                 border: 1px solid {border};
-                border-radius: 9px;
+                border-radius: {r(9)}px;
                 padding: 0px 11px;
                 color: {text};
                 font-size: 13px;
@@ -310,7 +311,7 @@ class ConnectionsPopup(QWidget):
             }}
             QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
             QScrollBar::handle:vertical {{
-                background: {border}; border-radius: 4px; min-height: 24px;
+                background: {border}; border-radius: {r(4)}px; min-height: 24px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;

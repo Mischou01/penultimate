@@ -47,7 +47,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import PillListWidget, hover_colors, spring_curve
 from ..model.frame import Frame, REVEAL_INSTANT, REVEAL_REPLAY, plan_durations
@@ -487,6 +487,7 @@ class PresentationPanel(QWidget):
 
         self._tint = QColor(c["bg"])
         self._tint.setAlpha(208 if dark else 202)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationPanel {{ background: transparent; }}
             QLabel#presTitle {{
@@ -498,7 +499,7 @@ class PresentationPanel(QWidget):
             QLabel#presFieldSuffix {{ color: {c['muted']}; font-size: 12px; }}
             QToolButton#presClose {{
                 background: transparent; border: none; color: {c['muted']};
-                font-size: 14px; border-radius: 13px;
+                font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#presClose:hover {{
                 color: {c['text']}; background: {c['border']};
@@ -506,7 +507,7 @@ class PresentationPanel(QWidget):
             QLineEdit#presField {{
                 background: {c['field']};
                 border: 1px solid {c['border']};
-                border-radius: 9px;
+                border-radius: {r(9)}px;
                 padding: 0px 10px;
                 color: {c['text']};
                 font-size: 13px;
@@ -517,7 +518,7 @@ class PresentationPanel(QWidget):
             QToolButton#presReplay, QToolButton#presDelete {{
                 background: transparent;
                 border: 1px solid {c['border']};
-                border-radius: 9px;
+                border-radius: {r(9)}px;
                 padding: 6px 10px;
                 color: {c['muted']};
                 font-size: 12px;
@@ -530,7 +531,7 @@ class PresentationPanel(QWidget):
             }}
             QPushButton#presStart {{
                 background: {c['accent']};
-                border: none; border-radius: 10px;
+                border: none; border-radius: {r(10)}px;
                 color: #fffaf6; font-size: 13px; font-weight: 600;
             }}
             QPushButton#presStart:disabled {{
@@ -542,7 +543,7 @@ class PresentationPanel(QWidget):
             QListWidget#frameList::item {{ border: none; background: transparent; }}
             QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
             QScrollBar::handle:vertical {{
-                background: {c['border']}; border-radius: 4px; min-height: 24px;
+                background: {c['border']}; border-radius: {r(4)}px; min-height: 24px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)

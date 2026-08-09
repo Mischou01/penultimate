@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import PillListWidget, hover_colors, spring_curve
 from ..core.text_search import SearchHit
@@ -425,12 +425,13 @@ class NotebookSearchPanel(QWidget):
         # Translucent tint over the blurred backdrop — frosted but legible.
         self._tint = QColor(c["bg"])
         self._tint.setAlpha(208 if dark else 202)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#searchPanel {{ background: transparent; }}
             QLineEdit#searchField {{
                 background: {c['field']};
                 border: 1px solid {c['border']};
-                border-radius: 10px;
+                border-radius: {r(10)}px;
                 padding: 0px 12px;
                 color: {c['text']};
                 font-size: 14px;
@@ -441,7 +442,7 @@ class NotebookSearchPanel(QWidget):
             QLabel#searchCount {{ color: {c['muted']}; font-size: 12px; }}
             QToolButton#searchClose {{
                 background: transparent; border: none; color: {c['muted']};
-                font-size: 14px; border-radius: 13px;
+                font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#searchClose:hover {{ color: {c['text']}; background: {c['border']}; }}
             QListWidget#searchList {{
@@ -450,7 +451,7 @@ class NotebookSearchPanel(QWidget):
             QListWidget#searchList::item {{ border: none; background: transparent; }}
             QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
             QScrollBar::handle:vertical {{
-                background: {c['border']}; border-radius: 4px; min-height: 24px;
+                background: {c['border']}; border-radius: {r(4)}px; min-height: 24px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)

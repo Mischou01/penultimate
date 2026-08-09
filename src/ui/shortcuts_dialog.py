@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_color, mean_color, paint_glass, tinted
+from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, tinted
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.shortcuts import ShortcutManager
@@ -388,6 +388,7 @@ class ShortcutsPanel(QWidget):
 
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#shortcutsPanel, QWidget#scContent {{ background: transparent; }}
             QLabel {{
@@ -411,7 +412,7 @@ class ShortcutsPanel(QWidget):
             QKeySequenceEdit QLineEdit {{
                 background: {css_color(chip_fill)};
                 border: 1px solid {css_color(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 4px 8px;
                 min-width: 120px;
@@ -427,7 +428,7 @@ class ShortcutsPanel(QWidget):
             QPushButton {{
                 background: {css_color(chip_fill)};
                 border: 1px solid {css_color(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {text};
                 padding: 6px 12px;
                 font-size: 12px;
@@ -443,7 +444,7 @@ class ShortcutsPanel(QWidget):
             }}
             QToolButton#scClose {{
                 background: transparent; border: none; color: {muted};
-                font-size: 14px; border-radius: 13px;
+                font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#scClose:hover {{
                 color: {text}; background: {css_color(hover_fill)};
@@ -454,12 +455,12 @@ class ShortcutsPanel(QWidget):
                 /* "transparent" would expose the palette pre-fill, not the
                    glass — paint a deliberate groove instead. */
                 background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-                border-radius: 4px;
+                border-radius: {r(4)}px;
                 width: 8px;
                 margin: 0px;
             }}
             QScrollBar::handle:vertical {{
-                background: {scroll_handle}; min-height: 20px; border-radius: 4px;
+                background: {scroll_handle}; min-height: 20px; border-radius: {r(4)}px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;

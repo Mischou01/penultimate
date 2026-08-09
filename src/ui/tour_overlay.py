@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import paint_glass
+from ..core.glass_popup import css_radius, paint_glass, radius_for
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors
@@ -312,6 +312,7 @@ class TourCard(QWidget):
             f"rgba({hover_fill.red()}, {hover_fill.green()}, "
             f"{hover_fill.blue()}, {hover_fill.alpha()})"
         )
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#tourCard {{ background: transparent; }}
             QLabel {{
@@ -330,7 +331,7 @@ class TourCard(QWidget):
             QPushButton {{
                 font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
                 font-size: 12px;
-                border-radius: 9px;
+                border-radius: {r(9)}px;
                 padding: 7px 13px;
             }}
             QPushButton#tourGhost {{
@@ -362,7 +363,10 @@ class TourCard(QWidget):
         # widgets underneath read straight through the copy.
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         base = QPainterPath()
-        base.addRoundedRect(rect, self.RADIUS, self.RADIUS)
+        # The material tightens its own corners; an untouched radius here would
+        # leave this base bulging past them.
+        corner = radius_for(self.RADIUS)
+        base.addRoundedRect(rect, corner, corner)
         p.fillPath(base, self._base)
         paint_glass(
             p, rect.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, None,

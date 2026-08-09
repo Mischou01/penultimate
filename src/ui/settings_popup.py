@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors
 
@@ -318,6 +318,7 @@ class SettingsPopup(QFrame):
         chip_edge = QColor(hover_edge)
         chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
 
+        r = css_radius
         self.setStyleSheet(f"""
             #settingsPopup, #settingsPopupContent {{
                 background-color: transparent;
@@ -348,7 +349,7 @@ class SettingsPopup(QFrame):
             QPushButton[chip="true"] {{
                 background-color: {_css(chip_fill)};
                 border: 1px solid {_css(chip_edge)};
-                border-radius: 8px;
+                border-radius: {r(8)}px;
                 color: {palette["text"]};
                 padding: 6px 12px;
                 font-size: 13px;
@@ -366,7 +367,7 @@ class SettingsPopup(QFrame):
                 color: {palette["muted_text"]};
                 font-size: 16px;
                 border: none;
-                border-radius: 12px;
+                border-radius: {r(12)}px;
             }}
             #settingsCloseBtn:hover {{
                 color: {palette["text"]};

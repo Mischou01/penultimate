@@ -15,13 +15,18 @@ import math
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 
-from .glass_popup import paint_glass
+from .glass_popup import is_plain, paint_glass, radius_for
 
 MARGIN = 10  # gap from the window edge; also the room the shadow falls into
 RADIUS = 18.0
 
 _SPREAD = 7  # how far the shadow reaches, in px
 _PEAK_ALPHA = 34
+# Plain mode keeps a shadow, just a tight one. Dropping it entirely was worse:
+# with no blur either, a panel over the canvas has nothing left to say it is in
+# front, and the hairline alone reads as a rectangle drawn *on* the page.
+_PLAIN_SPREAD = 3
+_PLAIN_PEAK_ALPHA = 18
 # The shadow is static per size, but repainted on every pill-animation frame —
 # stroking its 7 antialiased rings dominated those frames, so render once and
 # blit. Few distinct sizes are ever live (toolbar, sidebar, a menu or two).
@@ -30,11 +35,19 @@ _CACHE_MAX = 12
 _PAD = _SPREAD + 2
 
 
+def _spread() -> tuple[int, int]:
+    """How far the shadow reaches and how dark it starts, per interface style."""
+    if is_plain():
+        return _PLAIN_SPREAD, _PLAIN_PEAK_ALPHA
+    return _SPREAD, _PEAK_ALPHA
+
+
 def _stroke_rings(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
     p.setBrush(Qt.BrushStyle.NoBrush)
-    peak = _PEAK_ALPHA * (1.6 if dark else 1.0)
-    for i in range(_SPREAD, 0, -1):
-        alpha = peak * (1.0 - i / (_SPREAD + 1.0)) ** 2.0
+    spread, peak_alpha = _spread()
+    peak = peak_alpha * (1.6 if dark else 1.0)
+    for i in range(spread, 0, -1):
+        alpha = peak * (1.0 - i / (spread + 1.0)) ** 2.0
         p.setPen(QPen(QColor(0, 0, 0, round(alpha)), 1.0))
         ring = rect.adjusted(-i, -i + 1.5, i, i + 1.5)
         p.drawRoundedRect(ring, radius + i, radius + i)
@@ -42,6 +55,7 @@ def _stroke_rings(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
 
 def paint_shadow(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
     """Soft drop shadow around *rect*, faded quadratically outward."""
+    radius = radius_for(radius)
     device = p.device()
     dpr = device.devicePixelRatioF() if device is not None else 1.0
     key = (
@@ -50,6 +64,7 @@ def paint_shadow(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
         round(radius * 2),
         dark,
         round(dpr * 100),
+        is_plain(),  # or the old spread survives the switch as a stale pixmap
     )
     pm = _cache.get(key)
     if pm is None:

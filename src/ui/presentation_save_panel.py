@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import spring_curve
 from ..model.frame import Frame
@@ -318,6 +318,7 @@ class PresentationSavePanel(QWidget):
         )
         self._tint = QColor(c["bg"])
         self._tint.setAlpha(208 if dark else 202)
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationSavePanel {{ background: transparent; }}
             QLabel#saveTitle {{
@@ -326,19 +327,19 @@ class PresentationSavePanel(QWidget):
             QLabel#saveSubtitle {{ color: {c['muted']}; font-size: 12px; }}
             QCheckBox {{ color: {c['text']}; font-size: 12px; spacing: 8px; }}
             QCheckBox::indicator {{
-                width: 14px; height: 14px; border-radius: 4px;
+                width: 14px; height: 14px; border-radius: {r(4)}px;
                 border: 1px solid {c['border']}; background: transparent;
             }}
             QCheckBox::indicator:checked {{
                 background: {c['accent']}; border: 1px solid {c['accent']};
             }}
             QPushButton#saveKeep {{
-                background: {c['accent']}; border: none; border-radius: 10px;
+                background: {c['accent']}; border: none; border-radius: {r(10)}px;
                 color: #fffaf6; font-size: 13px; font-weight: 600;
             }}
             QPushButton#saveDiscard {{
                 background: transparent;
-                border: 1px solid {c['border']}; border-radius: 10px;
+                border: 1px solid {c['border']}; border-radius: {r(10)}px;
                 color: {c['muted']}; font-size: 13px;
             }}
             QPushButton#saveDiscard:hover {{ color: {c['text']}; }}

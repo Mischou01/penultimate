@@ -7,7 +7,8 @@ self-contained (no backdrop snapshot needed). While held, the lens swells
 slightly and springs back on release.
 
 Drop-in for ``QSlider`` (same signals and range API); it paints itself, so
-app-wide ``QSlider`` stylesheet rules don't reach it.
+app-wide ``QSlider`` stylesheet rules don't reach it — which also means the
+plain interface style has to reach it here rather than through a stylesheet.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from PyQt6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QSlider
 
+from .glass_popup import is_plain, plain_edge, radius_for
 from .sliding_pill import spring_curve
 
 _TRACK_H = 5.0
@@ -130,6 +132,35 @@ class GlassSlider(QSlider):
         p.setBrush(body)
         p.drawRoundedRect(filled, r, r)
 
+    def _lens_rect(self, knob_x: float) -> QRectF:
+        lw = _LENS_W * (1.0 + _SWELL * self._press)
+        lh = _LENS_H * (1.0 + 0.5 * _SWELL * self._press)  # stretches, liquid-like
+        return QRectF(knob_x - lw / 2, self.height() / 2.0 - lh / 2, lw, lh)
+
+    def _paint_plain(self, p: QPainter, track: QRectF, knob_x: float) -> None:
+        """Flat groove, flat fill, a solid knob with the shared hairline.
+
+        No refraction and no rim: with nothing bending through it, the knob has
+        to be told apart from the accent it sits on by its edge alone, which is
+        why it keeps one where the glass lens never had a dark outline.
+        """
+        r = radius_for(track.height() / 2.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._track_color)
+        p.drawRoundedRect(track, r, r)
+        filled = QRectF(track)
+        filled.setWidth(max(2 * r, knob_x - track.left()))
+        p.setBrush(self._fill_color)
+        p.drawRoundedRect(filled, r, r)
+
+        knob = self._lens_rect(knob_x).adjusted(0.5, 0.5, -0.5, -0.5)
+        solid = QColor(self._fill_color)
+        solid.setAlpha(255)
+        p.setBrush(solid)
+        p.setPen(QPen(plain_edge(solid, self._dark), 1.0))
+        radius = radius_for(knob.height() / 2.0)
+        p.drawRoundedRect(knob, radius, radius)
+
     def paintEvent(self, ev) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -138,12 +169,15 @@ class GlassSlider(QSlider):
 
         track = self._track_rect()
         knob_x = track.left() + self._fraction() * track.width()
+        if is_plain():
+            self._paint_plain(p, track, knob_x)
+            p.end()
+            return
+
         self._draw_track(p, track, knob_x)
 
-        lw = _LENS_W * (1.0 + _SWELL * self._press)
-        lh = _LENS_H * (1.0 + 0.5 * _SWELL * self._press)  # stretches, liquid-like
-        lens = QRectF(knob_x - lw / 2, self.height() / 2.0 - lh / 2, lw, lh)
-        radius = lh / 2.0
+        lens = self._lens_rect(knob_x)
+        radius = lens.height() / 2.0
         path = QPainterPath()
         path.addRoundedRect(lens, radius, radius)
 

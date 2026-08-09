@@ -10,7 +10,9 @@ rim re-draws the backdrop magnified so light appears to bend through the edge,
 and the border is a specular gradient (lit from above) instead of a flat line.
 
 :func:`paint_glass` is the shared material — any rounded, backdrop-fed widget
-can call it from ``paintEvent``.
+can call it from ``paintEvent``. It is also the switch: :func:`set_ui_style`
+puts every one of those widgets onto a flat surface instead, without any of
+them knowing, which is why the plain interface costs no call-site changes.
 """
 from __future__ import annotations
 
@@ -28,6 +30,41 @@ from PyQt6.QtWidgets import QVBoxLayout, QWidget
 RIM = 9.0  # width of the refracting edge band, in px
 RIM_MAGNIFY = 0.05  # how much the rim blows the backdrop up
 TINT_PICKUP = 0.22  # how far the tint drifts toward the backdrop's colour
+
+# Plain mode keeps the corners rounded — square ones read as unfinished, not
+# as restrained — but well short of the pill the glass UI runs at.
+PLAIN_RADIUS_SCALE = 0.5
+_PLAIN_RADIUS_MIN = 2.0
+
+_plain = False
+
+
+def set_ui_style(plain: bool) -> None:
+    """Switch the shared material between frosted glass and flat surfaces."""
+    global _plain
+    _plain = plain
+
+
+def is_plain() -> bool:
+    return _plain
+
+
+def radius_for(radius: float) -> float:
+    """The corner radius *radius* becomes under the live interface style."""
+    if not _plain:
+        return radius
+    return max(_PLAIN_RADIUS_MIN, round(radius * PLAIN_RADIUS_SCALE))
+
+
+def css_radius(radius: float) -> int:
+    """:func:`radius_for` as whole px, for a stylesheet literal.
+
+    Most of this UI's corners are Qt stylesheet rules, which the material never
+    sees — so every one of them is quoted through here at its glass radius,
+    conventionally bound as a local ``r`` in the method building the sheet.
+    An int, because Qt drops a rule that says ``2.0px``.
+    """
+    return round(radius_for(radius))
 
 
 def blur_pixmap(src: QPixmap, radius: float = 18.0) -> QPixmap:
@@ -84,7 +121,9 @@ def css_color(color: QColor) -> str:
 
 def tinted(base: QColor, mean: QColor | None, k: float = TINT_PICKUP) -> QColor:
     """Pull the frost part-way toward whatever colour sits behind it."""
-    if mean is None or mean.alpha() == 0:
+    # A flat surface has nothing behind it to pick up, and callers cache their
+    # tint — without this a mean sampled before the switch would tint it still.
+    if _plain or mean is None or mean.alpha() == 0:
         return base
     return QColor(
         round(base.red() * (1 - k) + mean.red() * k),
@@ -129,6 +168,47 @@ def _edge_pen(rect: QRectF, dark: bool) -> QPen:
     return QPen(grad, 1.2)
 
 
+def plain_edge(surface: QColor, dark: bool) -> QColor:
+    """A hairline one step off the surface.
+
+    In plain mode this is the *only* thing separating a panel from what it sits
+    on — the blur and most of the shadow are gone — so it is a definite line
+    rather than the glass rim's suggestion of one. Shared, so that everything
+    drawing a flat edge draws the same one.
+    """
+    # Mixed in RGB, deliberately. Stepping the HSL lightness instead turns a
+    # near-white surface khaki: at L=248 its saturation is a large number over
+    # a tiny denominator, and darkening lets that chroma out.
+    k = 0.30 if dark else 0.22
+    target = 255 if dark else 0
+    return QColor(
+        round(surface.red() * (1 - k) + target * k),
+        round(surface.green() * (1 - k) + target * k),
+        round(surface.blue() * (1 - k) + target * k),
+        surface.alpha(),
+    )
+
+
+def _paint_plain(
+    p: QPainter, rect: QRectF, radius: float, tint: QColor, dark: bool
+) -> None:
+    """Flat surface: one opaque fill, one hairline edge, nothing else.
+
+    The fill is forced opaque because every caller's tint is sized to sit over
+    a blurred backdrop; used straight over bare canvas those alphas read as
+    washed out, and the ink on top of them stops being legible.
+    """
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    surface = QColor(tint)
+    surface.setAlpha(255)
+    p.fillPath(path, surface)
+    p.setPen(QPen(plain_edge(surface, dark), 1.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+
+
 def paint_glass(
     p: QPainter,
     rect: QRectF,
@@ -138,6 +218,10 @@ def paint_glass(
     dark: bool,
 ) -> None:
     """Paint the full glass material into *rect* (already inset by half a px)."""
+    radius = radius_for(radius)
+    if _plain:
+        _paint_plain(p, rect, radius, tint, dark)
+        return
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     # The rim blows the backdrop up, and callers may hand us one that isn't a
     # pixel-exact match for *rect*; without this those rescales come out blocky.

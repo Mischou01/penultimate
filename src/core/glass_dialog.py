@@ -54,7 +54,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .glass_popup import blur_pixmap, css_color, mean_color, paint_glass, tinted
+from .glass_popup import (
+    blur_pixmap,
+    css_color,
+    css_radius,
+    is_plain,
+    mean_color,
+    paint_glass,
+    tinted,
+)
 from .emoji_font import font_stack_css
 from .island import paint_shadow
 from .sliding_pill import hover_colors, spring_curve
@@ -398,6 +406,10 @@ class GlassDialog(QWidget):
         geo = self._card.geometry()
         if geo.width() <= 0 or geo.height() <= 0:
             return
+        if is_plain():
+            self._backdrop = None
+            self._backdrop_mean = None
+            return
         self._backdrop = blur_pixmap(self._host.grab(geo), radius=22.0)
         self._backdrop_mean = mean_color(self._backdrop)
 
@@ -497,6 +509,7 @@ class GlassDialog(QWidget):
         self._tint.setAlpha(212 if dark else 206)
         title_color = accent if self._tone == "warning" else text
 
+        r = css_radius
         self.setStyleSheet(f"""
             QWidget#glassDialog, QWidget#glassCard {{ background: transparent; }}
             QLabel {{
@@ -513,7 +526,7 @@ class GlassDialog(QWidget):
                 color: {text}; font-size: 13px;
             }}
             QListWidget#dlgList::item {{
-                padding: 6px 10px; border-radius: 8px;
+                padding: 6px 10px; border-radius: {r(8)}px;
                 margin: 1px 8px 1px 0px;  /* clear of the scrollbar groove */
             }}
             QListWidget#dlgList::item:hover {{
@@ -523,12 +536,12 @@ class GlassDialog(QWidget):
                 background: {accent}; color: #fffaf6;
             }}
             QScrollBar:vertical {{
-                border: none; width: 8px; margin: 0px; border-radius: 4px;
+                border: none; width: 8px; margin: 0px; border-radius: {r(4)}px;
                 background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
             }}
             QScrollBar::handle:vertical {{
                 background: {"rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"};
-                min-height: 20px; border-radius: 4px;
+                min-height: 20px; border-radius: {r(4)}px;
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
@@ -537,13 +550,13 @@ class GlassDialog(QWidget):
             QSpinBox#dlgSpin {{
                 background: {css_color(hover_fill)};
                 border: 1px solid {css_color(hover_edge)};
-                border-radius: 8px; color: {text};
+                border-radius: {r(8)}px; color: {text};
                 padding: 6px 8px; font-size: 14px;
                 selection-background-color: {accent}; selection-color: #fffaf6;
             }}
             QSpinBox#dlgSpin:focus {{ border-color: {accent}; }}
             QPushButton {{
-                font-size: 13px; padding: 0px 16px; border-radius: 10px;
+                font-size: 13px; padding: 0px 16px; border-radius: {r(10)}px;
             }}
             QPushButton#dlgPrimary {{
                 background: {accent}; border: none; color: #fffaf6; font-weight: 600;
