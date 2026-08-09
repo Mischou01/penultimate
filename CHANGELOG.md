@@ -10,6 +10,16 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **Your notebook folder can go in Syncthing, Dropbox or Nextcloud.** A
+  notebook was always a folder of small files — one per page — and it now
+  behaves like one when something else is writing to it too. A page edited on
+  another device appears here instead of waiting for a restart, and pages that
+  arrive or disappear turn up in the sidebar on their own. Nothing is
+  overwritten to make that happen: if a page changed on both machines, yours
+  stays where it is and the other version is kept beside it rather than being
+  thrown away for arriving second. Leaving a page also writes it now, so the
+  last few seconds of work before switching pages are no longer waiting on the
+  next autosave.
 - **A voice assistant, if you want one.** `Ctrl+Shift+A` opens an orb that
   listens and types what you said in at the caret, and takes spoken commands —
   switch tools, move between pages, start a new one — through the same road the

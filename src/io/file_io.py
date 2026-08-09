@@ -14,6 +14,7 @@ from pathlib import Path
 from ..model.notebook import Notebook
 from ..model.page import Page
 from ..model.section import Section
+from . import sync
 
 NOTE_EXTENSION = ".note"
 MANIFEST_NAME = "notebook.json"
@@ -192,16 +193,22 @@ def _atomic_write_json(
     *,
     indent: int | None = None,
     separators: tuple[str, str] | None = None,
-) -> None:
-    """Atomically write JSON to disk via temp file + replace."""
+) -> bytes:
+    """Atomically write JSON to disk via temp file + replace.
+
+    Returns the bytes written, so a caller that has to remember what it put on
+    disk does not have to read it back to find out.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(payload, indent=indent, separators=separators).encode("utf-8")
     fd, temp_path = tempfile.mkstemp(
         dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=indent, separators=separators)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
         os.replace(temp_path, path)
+        return raw
     except Exception:
         try:
             Path(temp_path).unlink()
@@ -210,15 +217,43 @@ def _atomic_write_json(
         raise
 
 
+def _guard_page_file(page_file: Path, page: Page) -> Path | None:
+    """Park another device's copy aside when it landed under an open page.
+
+    Returns where it was parked, or None when the file on disk is still the one
+    we last read or wrote and can simply be overwritten. Ours keeps the real
+    name: the user is looking at it, and the other version is safer as a file
+    than as the thing we just deleted.
+    """
+    stamp = sync.file_stamp(page_file)
+    if stamp is None:
+        return None  # nothing there yet, nothing to lose
+
+    # A stamp only speaks for the file it was taken from. Saving a page into a
+    # different workspace (Save As) carries the old one, which says nothing
+    # about this path.
+    known = bool(page.file_path) and Path(page.file_path) == page_file.resolve()
+    if known and stamp == page.disk_stamp:
+        return None
+    if known and sync.file_digest(page_file) == page.disk_digest:
+        page.disk_stamp = stamp  # same bytes, fresh metadata: no edit here
+        return None
+    return sync.stash_conflict(page_file)
+
+
 def save_page(
     workspace_path: Path | str,
     section_title: str,
     page: Page,
     section_uid: str | None = None,
-) -> None:
-    """Save a single page and its assets to the workspace."""
+) -> Path | None:
+    """Save a single page and its assets to the workspace.
+
+    Returns the path another device's copy of this page was moved to, when one
+    had arrived under it since we last read the file — see src/io/sync.py.
+    """
     if not getattr(page, "is_loaded", True):
-        return
+        return None
 
     workspace_path = Path(workspace_path)
     dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
@@ -232,7 +267,12 @@ def save_page(
 
     page_dict = page.to_dict()
     page_file = section_dir / f"{page.uid}.page"
-    _atomic_write_json(page_file, page_dict, separators=(",", ":"))
+    conflict = _guard_page_file(page_file, page)
+    raw = _atomic_write_json(page_file, page_dict, separators=(",", ":"))
+    page.file_path = str(page_file.resolve())
+    page.disk_stamp = sync.file_stamp(page_file)
+    page.disk_digest = sync.digest_bytes(raw)
+    return conflict
 
 
 def rename_section(
@@ -483,13 +523,16 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
 
     # ── Assign every .page file to its section: by page uid first (reliable),
     #    then by directory name, keeping the newest copy of each page ──
+    # sync.page_files() and not a bare glob: a sync client's conflict copy is
+    # named `<uid>.sync-conflict-….page`, so a glob hands us a second file
+    # claiming this page's uid — and a fresher mtime would let it win here.
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
         if not _is_section_dir(child):
             continue
-        for page_file in child.glob("*.page"):
+        for page_file in sync.page_files(child):
             try:
-                with open(page_file, "r", encoding="utf-8") as f:
-                    page_dict = json.load(f)
+                raw = page_file.read_bytes()
+                page_dict = json.loads(raw)
             except (OSError, json.JSONDecodeError):
                 continue
             page_uid = page_dict.get("uid", "")
@@ -498,14 +541,11 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
                 key = title_to_group.get(_sanitize_dir_name(_strip_suffix(child.name)))
             if key is None:
                 key = _recovered_group(_strip_suffix(child.name))
-            try:
-                mtime = page_file.stat().st_mtime
-            except OSError:
-                mtime = 0.0
+            stamp = sync.file_stamp(page_file) or (0, len(raw))
             store = groups[key]["pages"]
             prev = store.get(page_uid)
-            if prev is None or mtime >= prev[0]:
-                store[page_uid] = (mtime, page_file, page_dict)
+            if prev is None or stamp[0] >= prev[0][0]:
+                store[page_uid] = (stamp, page_file, page_dict, sync.digest_bytes(raw))
 
     # ── Emit one section per group, ordered by the notebook's section_order ──
     ordered_keys: list[str] = []
@@ -544,22 +584,16 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
                 seen.add(page_uid)
 
         for page_uid in ordered_puids:
-            _, page_file, page_dict = pages[page_uid]
-            # A lazy stub: content waits for load_content(). Metadata cannot.
-            # load_content() only restores drawing content, so anything not
-            # read here keeps its constructor default and is written back as
-            # that default on the next save — silently wiping the real value.
-            page = Page(
-                uid=page_dict.get("uid", ""),
-                title=page_dict.get("title", "Untitled"),
-                created_at=Page._parse_created_at(page_dict.get("created_at")),
-                tags=list(page_dict.get("tags", []) or []),
-                links=Page._parse_links(page_dict.get("links")),
-                sheet_count=page_dict.get("sheet_count", 1),
-                sheet_layouts=Page._parse_sheet_layouts(page_dict.get("sheet_layouts")),
-            )
+            stamp, page_file, page_dict, digest = pages[page_uid]
+            # A lazy stub: content waits for load_content(). Metadata cannot —
+            # see Page.apply_stub_fields, which is also what a page arriving
+            # from another device mid-session is rebuilt from.
+            page = Page(uid=page_dict.get("uid", ""))
+            page.apply_stub_fields(page_dict)
             page.file_path = str(page_file.resolve())
             page.is_loaded = False
+            page.disk_stamp = stamp
+            page.disk_digest = digest
             section.pages.append(page)
 
         notebook.sections.append(section)

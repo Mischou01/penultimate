@@ -63,6 +63,7 @@ from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
+from ..core.workspace_watcher import WorkspaceWatcher, read_metadata
 from ..core.tools import (
     EraserTool,
     HighlighterTool,
@@ -71,6 +72,7 @@ from ..core.tools import (
     TextTool,
     ToolType,
 )
+from ..io import sync
 from ..io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
@@ -545,6 +547,11 @@ class MainWindow(QMainWindow):
         self._autosave_interval_ms = get_pref("autosave_interval_ms")
         if self._autosave_interval_ms > 0:
             self._autosave_timer.start(self._autosave_interval_ms)
+
+        # ── Other devices writing into the same folder ────────────────
+        self._watcher = WorkspaceWatcher(self._held_page_stamp, self)
+        self._watcher.pages_changed.connect(self._on_pages_changed_externally)
+        self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -1204,6 +1211,183 @@ class MainWindow(QMainWindow):
         self._purge_expired_trash()
         self._snapshot_history("open")
         self._prune_history()
+        self._watcher.set_workspace(self.current_workspace_path or None)
+
+    # ── The folder changing under us ─────────────────────────────────
+    # The workspace is a directory of small files precisely so it can be put
+    # in Syncthing, Dropbox or Nextcloud without a sync service of our own.
+    # What that costs is this section: another device's writes arrive as file
+    # changes, and the app has to take them rather than carry on from a copy
+    # of the folder that is no longer true.
+
+    def _page_for_file(self, path: Path) -> Page | None:
+        target = str(path.resolve())
+        for section in self._notebook.sections:
+            for page in section.pages:
+                if page.file_path == target:
+                    return page
+        return None
+
+    def _held_page_stamp(self, path: Path):
+        """What we hold for a page file — the watcher's "is this ours?"."""
+        page = self._page_for_file(path)
+        if page is None:
+            return None
+        return (page.disk_stamp, page.disk_digest)
+
+    def _has_unsaved_edits(self, page: Page) -> bool:
+        """Whether this page holds anything the last save did not write.
+
+        Deliberately the same rule autosave uses, dirty flag and save-state
+        token both: metadata is assigned with no signal behind it.
+        """
+        token = (self.current_workspace_path, page.save_state_token())
+        return self._dirty or token != self._saved_page_token
+
+    def _on_pages_changed_externally(self, paths: list) -> None:
+        """Pages we hold were rewritten by another device. Take what is safe."""
+        if not self.current_workspace_path:
+            return
+        current = self._scene.current_page
+        refreshed = False
+        for raw in paths:
+            page = self._page_for_file(Path(raw))
+            if page is None:
+                continue
+            if page is current:
+                # The one page that cannot be swapped out from under the user.
+                # If there is anything of theirs not yet on disk, leave it be:
+                # the write guard parks the other version at the next save, and
+                # it becomes a conflict to resolve rather than a surprise.
+                if self._has_unsaved_edits(page):
+                    continue
+                self._reload_current_page(page)
+            else:
+                self._restub_page(page, Path(raw))
+            refreshed = True
+        if refreshed:
+            self._sidebar.refresh()
+
+    def _reload_current_page(self, page: Page) -> None:
+        """Re-read the open page off disk and put it back on the canvas."""
+        data = read_metadata(Path(page.file_path)) if page.file_path else None
+        if data is None:
+            return
+        page.apply_stub_fields(data)
+        page.is_loaded = False
+        page.load_content(self.current_workspace_path)
+        self._scene.load_page(page)
+        self._saved_page_token = (
+            self.current_workspace_path,
+            page.save_state_token(),
+        )
+        self._mark_clean()
+        self._sync_background_controls_from_current_page()
+        self._toolbar.set_ruler_style(page.ruler_style)
+
+    def _restub_page(self, page: Page, path: Path) -> None:
+        """Put a page nobody is looking at back to a lazy stub of the new file.
+
+        Cheaper than reloading it, and it is what keeps the stale copy in
+        memory from being written back over the new one: a stub has nothing to
+        write, and the next open reads the file as it now stands.
+        """
+        data = read_metadata(path)
+        if data is None:
+            return
+        page.apply_stub_fields(data)
+        page.strokes = []
+        page.text_boxes = []
+        page.media_items = []
+        page.frames = []
+        page.is_loaded = False
+        page.disk_stamp = sync.file_stamp(path)
+        page.disk_digest = sync.file_digest(path)
+
+    def _on_workspace_structure_changed(self) -> None:
+        """Pages or sections came or went in the folder.
+
+        A diff against what we hold rather than a fresh load_workspace(): the
+        ordinary case is that *we* were the writer, and a page we just created
+        is already both on disk and in the notebook, so comparing the two makes
+        our own work a no-op — no muting the watcher around every operation.
+        """
+        if not self.current_workspace_path:
+            return
+        root = Path(self.current_workspace_path)
+        if not root.is_dir():
+            return
+
+        changed = False
+        by_uid = {section.uid: section for section in self._notebook.sections}
+        seen_sections: set[str] = set()
+
+        for child in sync.section_dirs(root):
+            meta = read_metadata(child / "section.json")
+            if meta is None:
+                continue
+            uid = meta.get("uid") or child.name
+            seen_sections.add(uid)
+            section = by_uid.get(uid)
+            if section is None:
+                section = Section(
+                    uid=uid,
+                    title=meta.get("title", "Untitled Section"),
+                    created_at=meta.get("created_at", 0.0),
+                    modified_at=meta.get("modified_at", 0.0),
+                    hidden=bool(meta.get("hidden", False)),
+                )
+                self._notebook.sections.append(section)
+                by_uid[uid] = section
+                changed = True
+            if self._reconcile_section_pages(section, child):
+                changed = True
+
+        for section in list(self._notebook.sections):
+            if section.uid in seen_sections:
+                continue
+            if any(page is self._scene.current_page for page in section.pages):
+                continue
+            # A page with no file was made here and not written yet — it is not
+            # missing from disk, it has never been there.
+            if all(page.file_path for page in section.pages):
+                self._notebook.sections.remove(section)
+                changed = True
+
+        if changed:
+            self._sidebar.refresh()
+
+    def _reconcile_section_pages(self, section: Section, section_dir: Path) -> bool:
+        """Add pages that arrived in *section_dir*, drop ones that left."""
+        on_disk: dict[str, tuple[Path, dict]] = {}
+        for path in sync.page_files(section_dir):
+            data = read_metadata(path)
+            uid = (data or {}).get("uid")
+            if uid:
+                on_disk[uid] = (path, data)
+
+        changed = False
+        here = {page.uid for page in section.pages}
+        for uid, (path, data) in on_disk.items():
+            if uid in here:
+                continue
+            page = Page(uid=uid)
+            page.apply_stub_fields(data)
+            page.file_path = str(path.resolve())
+            page.is_loaded = False
+            page.disk_stamp = sync.file_stamp(path)
+            page.disk_digest = sync.file_digest(path)
+            section.pages.append(page)
+            changed = True
+
+        for page in list(section.pages):
+            if page.uid in on_disk or not page.file_path:
+                continue
+            if page is self._scene.current_page:
+                continue
+            section.pages.remove(page)
+            changed = True
+        return changed
 
     # ── Page history panel ───────────────────────────────────────────
     def _page_versions(self, page_uid: str) -> list[dict]:
@@ -3642,6 +3826,12 @@ class MainWindow(QMainWindow):
     def _on_page_selected(self, section_uid: str, page_uid: str) -> None:
         page = self._notebook.find_page(section_uid, page_uid)
         if page is not None:
+            # Write the page being left behind first. Autosave only ever writes
+            # the *current* page, so the edits of the last few seconds would
+            # otherwise sit in memory with nothing left to write them — and a
+            # page held unsaved is also a page another device cannot safely
+            # update underneath us.
+            self._autosave()
             if not page.is_loaded and self.current_workspace_path:
                 page.load_content(self.current_workspace_path)
             self._scene.load_page(page)
@@ -4109,11 +4299,14 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.current_workspace_path = path
+            self._watcher.pause()
             save_workspace(path, self._notebook)
             self._mark_clean()
             settings = QSettings("Penultimate", "NoteTaking")
             settings.setValue("last_workspace_path", path)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
+            self._watcher.set_workspace(path)
+            self._watcher.resume()
 
     def _export_pdf(self) -> None:
         self._scene.sync_text_items_to_model()

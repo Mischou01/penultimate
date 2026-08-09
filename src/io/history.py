@@ -30,6 +30,8 @@ import time
 import zlib
 from pathlib import Path
 
+from . import sync
+
 HISTORY_DIR_NAME = ".history"
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_MAX_BYTES = 500 * 1024 * 1024
@@ -176,7 +178,7 @@ def _scan(workspace_path: Path) -> tuple[dict[str, dict], list[dict]]:
                 "page_order": list(section.get("page_order", [])),
             }
         )
-        for page_file in sorted(child.glob("*.page")):
+        for page_file in sync.page_files(child):
             try:
                 raw = page_file.read_bytes()
             except OSError:

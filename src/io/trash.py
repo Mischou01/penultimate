@@ -16,6 +16,8 @@ import json
 import time
 from pathlib import Path
 
+from . import sync
+
 TRASH_DIR_NAME = ".trash"
 DEFAULT_RETENTION_DAYS = 30
 _ENTRY_VERSION = 1
@@ -93,7 +95,7 @@ def trash_section(workspace_path: Path | str, section_dir: Path) -> bool:
         return False
     pages = [
         page_dict
-        for page_file in sorted(section_dir.glob("*.page"))
+        for page_file in sync.page_files(section_dir)
         if (page_dict := _read_json(page_file)) is not None
     ]
     # Page order lives in section.json, but a page whose file survived without

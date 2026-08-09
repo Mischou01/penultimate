@@ -117,12 +117,36 @@ class Page:
     created_at: float = field(default_factory=time.time)
     file_path: str | None = None
     is_loaded: bool = True
+    # What ``file_path`` held the last time we read or wrote it, so a save can
+    # tell "nobody touched this" from "another device landed its copy here
+    # while the page was open" (see src/io/sync.py). Bookkeeping, not identity:
+    # kept out of equality, out of to_dict() and out of save_state_token().
+    disk_stamp: tuple[int, int] | None = field(
+        default=None, repr=False, compare=False
+    )
+    disk_digest: str | None = field(default=None, repr=False, compare=False)
     # (key, rects) for sheet_rects(), keyed on its inputs so no writer has to
     # remember to clear it. init=False keeps it out of the constructor,
     # compare=False out of equality, and to_dict names its keys explicitly.
     _sheet_rects_cache: tuple[tuple, list] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+
+    def apply_stub_fields(self, d: dict) -> None:
+        """Take everything a lazy stub carries from a page file.
+
+        The counterpart to :meth:`load_content`, which restores only drawing
+        content. A field in neither keeps its constructor default and is
+        written back as that default on the next save — which is how tags and
+        sheet_count once went missing for real. Anything added to
+        :meth:`to_dict` that is not content belongs here.
+        """
+        self.title = d.get("title", "Untitled")
+        self.created_at = self._parse_created_at(d.get("created_at"))
+        self.tags = list(d.get("tags", []) or [])
+        self.links = self._parse_links(d.get("links"))
+        self.sheet_count = d.get("sheet_count", 1)
+        self.sheet_layouts = self._parse_sheet_layouts(d.get("sheet_layouts"))
 
     def load_content(self, workspace_path: str | object) -> None:
         """Load the full content of the page from file_path."""
@@ -132,12 +156,20 @@ class Page:
         import json
         from pathlib import Path
 
+        from ..io.sync import digest_bytes, file_stamp
+
         path = Path(self.file_path)
         if not path.is_file():
             return
 
-        with open(path, "r", encoding="utf-8") as f:
-            d = json.load(f)
+        stamp = file_stamp(path)
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return
+        d = json.loads(raw)
+        self.disk_stamp = stamp
+        self.disk_digest = digest_bytes(raw)
 
         self.layout = self._parse_layout(d.get("layout", "infinite"))
         self.background = self._parse_background(d.get("background", "blank"))
