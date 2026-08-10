@@ -7,7 +7,7 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
-## [Unreleased]
+## [0.11.0] — 2026-08-10
 
 ### Added
 - **Your notebook folder can go in Syncthing, Dropbox or Nextcloud.** A
