@@ -286,6 +286,7 @@ class Sidebar(QWidget):
     print_section_requested = pyqtSignal(str)  # section_uid
     delete_empty_sections_requested = pyqtSignal()
     open_trash_requested = pyqtSignal()
+    open_conflicts_requested = pyqtSignal()
     page_history_requested = pyqtSignal(str, str)  # section_uid, page_uid
     page_renamed = pyqtSignal(str, str, str)  # section_uid, page_uid, new_title
     section_renamed = pyqtSignal(str, str)  # section_uid, new_title
@@ -463,10 +464,27 @@ class Sidebar(QWidget):
         self._trash_btn.hide()
         tree_view_layout.addWidget(self._trash_btn)
 
+        # Same bargain, and rarer still: only there when a page came back from
+        # another device in a shape that could not be merged. Shorter than the
+        # row it leads to ("Copy from another device") because the sidebar is
+        # 232px wide and a two-digit count has to fit too — the long form is
+        # spelled out in the history panel, where the choice is actually made.
+        self._conflicts_btn = QPushButton("Copies From Elsewhere")
+        self._conflicts_btn.setObjectName("sidebarTrashBtn")
+        self._conflicts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._conflicts_btn.clicked.connect(self.open_conflicts_requested.emit)
+        self._conflicts_btn.hide()
+        tree_view_layout.addWidget(self._conflicts_btn)
+
     def set_trash_count(self, count: int) -> None:
         """Show the trash entry point, labelled with *count*, or hide it at 0."""
         self._trash_btn.setVisible(count > 0)
         self._trash_btn.setText(f"Recently Deleted  ({count})")
+
+    def set_conflict_count(self, count: int) -> None:
+        """Show the unresolved-copies entry point, or hide it at 0."""
+        self._conflicts_btn.setVisible(count > 0)
+        self._conflicts_btn.setText(f"Copies From Elsewhere  ({count})")
 
     # ── Floating island ──────────────────────────────────────────────
     def set_island_theme(self, tint: QColor, dark: bool) -> None:

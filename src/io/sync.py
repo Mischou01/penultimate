@@ -118,16 +118,21 @@ def stash_conflict(page_file: Path, *, when: float | None = None) -> Path | None
 
 
 def _origin(name: str) -> str:
-    """Which client left this copy — for a line the user can make sense of."""
+    """How this copy came to be sitting here, in words.
+
+    Never "from this device": our own marker means *we* wrote the file, but
+    what is in it came from somewhere else — it is the version that was on
+    disk when a save found the page had moved underneath it.
+    """
     if CONFLICT_MARKER in name:
-        return "this device"
+        return "set aside when you saved"
     if ".sync-conflict-" in name:
-        return "Syncthing"
+        return "left by Syncthing"
     if "conflicted copy" in name or "case conflict" in name:
-        return "Dropbox"
+        return "left by Dropbox"
     if "_conflict-" in name:
-        return "Nextcloud"
-    return "another device"
+        return "left by Nextcloud"
+    return ""
 
 
 def list_conflicts(workspace_path: Path | str) -> list[dict]:
@@ -159,12 +164,23 @@ def list_conflicts(workspace_path: Path | str) -> list[dict]:
                     "origin": _origin(path.name),
                     "modified_at": stamp[0] / 1e9,
                     "size": stamp[1],
-                    "page": page,
                 }
             )
 
     found.sort(key=lambda entry: entry["modified_at"], reverse=True)
     return found
+
+
+def read_conflict(path: Path | str) -> dict | None:
+    """The page dict inside one conflict copy, or None if it is unreadable."""
+    path = Path(path)
+    if not is_conflict_name(path.name):
+        return None
+    try:
+        page = json.loads(path.read_bytes())
+    except (OSError, json.JSONDecodeError):
+        return None
+    return page if isinstance(page, dict) else None
 
 
 def discard_conflict(path: Path | str) -> bool:

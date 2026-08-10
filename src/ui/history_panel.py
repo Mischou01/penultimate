@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -73,13 +74,61 @@ def format_when(when: float, *, now: float | None = None) -> str:
     return stamp.strftime("%d %b, %H:%M")
 
 
+class _ElidedLabel(QLabel):
+    """A one-line label that shortens its text to the width it is given.
+
+    A plain QLabel asks for the width of its whole string, and a row that asks
+    for more than the card has pushes its own buttons off the edge — which is
+    what a conflict row's "when · where it came from" line did to the Restore
+    and discard buttons. This one asks for nothing and fits itself to whatever
+    is left over, so the row's thumbnail and buttons always win.
+
+    Eliding has to happen on resize rather than when the text is set: the font
+    arrives with the stylesheet, later than the text does, and measuring too
+    early cuts against metrics that are not the ones it will be drawn with.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.setText(text)  # not QLabel(text, …): that skips the override
+
+    def setText(self, a0: str) -> None:  # noqa: N802 (Qt override)
+        self._full = a0
+        self.setToolTip(a0)
+        super().setText(a0)
+        self._fit()
+
+    def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(a0)
+        self._fit()
+
+    def changeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(a0)
+        self._fit()
+
+    def _fit(self) -> None:
+        super().setText(
+            self.fontMetrics().elidedText(
+                self._full, Qt.TextElideMode.ElideRight, self.width()
+            )
+        )
+
+
 class HistoryPanel(QWidget):
     """Frosted list of a page's stored versions, newest first."""
 
     closed = pyqtSignal()
-    restore_requested = pyqtSignal(str)  # version hash
+    restore_requested = pyqtSignal(str)  # version hash, or a conflict-copy key
+    discard_requested = pyqtSignal(str)  # conflict-copy key
 
-    CARD_W = 430
+    # Wider than the trash panel's card: a conflict row's line says both when
+    # the copy is from and how it got here, and at 430 that sentence had to be
+    # cut off mid-word. Rows still elide if a system font runs wider than ours.
+    CARD_W = 490
     PAD = 12  # shadow slack around the card
     RADIUS = 16.0
     FADE_MS = 170
@@ -174,15 +223,23 @@ class HistoryPanel(QWidget):
         *,
         retention_days: int = 7,
         current_label: str = "Current version",
+        conflicts: list[dict] | None = None,
     ) -> None:
         """Rebuild the list from :func:`io.history.page_versions` summaries.
 
         The first row is the live page, unrestorable by definition and there to
         be compared against — without it the newest stored version reads as
         "what the page is", which it is only until the next stroke.
+
+        *conflicts* are copies of this page that arrived from another device
+        and could not be merged. They sit directly under the live page because
+        that is the comparison being made, and they are the one kind of row
+        that can also be thrown away: a stored version expires on its own,
+        while a conflict copy sits in the folder until someone decides.
         """
+        conflicts = conflicts or []
         self._title.setText(page_title or "Page History")
-        self._row_count = len(versions) + 1
+        self._row_count = len(versions) + len(conflicts) + 1
         self._thumb_labels.clear()
         while self._body.count():
             item = self._body.takeAt(0)
@@ -197,9 +254,34 @@ class HistoryPanel(QWidget):
                 if retention_days > 0
                 else " Versions are kept until you clear them."
             )
+            + (
+                " A copy of this page also arrived from another device — keep"
+                " whichever one you want."
+                if conflicts
+                else ""
+            )
         )
 
         self._body.addWidget(self._build_row(None, current_label, ""))
+        for conflict in conflicts:
+            self._body.addWidget(
+                self._build_row(
+                    conflict["key"],
+                    "Copy from another device",
+                    # No file size here, unlike a stored version: how big the
+                    # copy is decides nothing, and the row only has one line to
+                    # spend — better spent on where it came from.
+                    " · ".join(
+                        part
+                        for part in (
+                            format_when(conflict.get("modified_at", 0.0)),
+                            conflict.get("origin", ""),
+                        )
+                        if part
+                    ),
+                    discardable=True,
+                )
+            )
         if versions:
             self._empty_label.setVisible(False)
             for version in versions:
@@ -215,7 +297,14 @@ class HistoryPanel(QWidget):
             self._body.addWidget(self._empty_label)
         self._body.addStretch()
 
-    def _build_row(self, digest: str | None, when: str, detail: str) -> QWidget:
+    def _build_row(
+        self,
+        digest: str | None,
+        when: str,
+        detail: str,
+        *,
+        discardable: bool = False,
+    ) -> QWidget:
         row = QWidget(self)
         row.setObjectName("hiRow")
         layout = QHBoxLayout(row)
@@ -232,22 +321,33 @@ class HistoryPanel(QWidget):
         labels = QVBoxLayout()
         labels.setContentsMargins(0, 0, 0, 0)
         labels.setSpacing(1)
-        title = QLabel(when)
+        title = _ElidedLabel(when, row)
         title.setObjectName("hiRowTitle")
         labels.addWidget(title)
-        subtitle = QLabel(detail)
+        subtitle = _ElidedLabel(detail, row)
         subtitle.setObjectName("hiRowSub")
         subtitle.setVisible(bool(detail))
         labels.addWidget(subtitle)
         layout.addLayout(labels, 1)
 
         if digest is not None:
-            restore = QPushButton("Restore")
+            restore = QPushButton("Keep this" if discardable else "Restore")
             restore.setCursor(Qt.CursorShape.PointingHandCursor)
             restore.clicked.connect(
                 lambda _checked, h=digest: self.restore_requested.emit(h)
             )
             layout.addWidget(restore)
+            if discardable:
+                discard = QToolButton(row)
+                discard.setObjectName("hiDiscard")
+                discard.setText("✕")
+                discard.setFixedSize(24, 24)
+                discard.setToolTip("Throw this copy away")
+                discard.setCursor(Qt.CursorShape.PointingHandCursor)
+                discard.clicked.connect(
+                    lambda _checked, h=digest: self.discard_requested.emit(h)
+                )
+                layout.addWidget(discard)
         return row
 
     def set_thumbnail(self, digest: str, pixmap: QPixmap) -> None:
@@ -289,10 +389,18 @@ class HistoryPanel(QWidget):
         return self.card_rect().contains(self.mapFromGlobal(pos))
 
     def open_animated(self) -> None:
+        """Put the card on screen, hidden, for :meth:`play_open` to bring in.
+
+        A panel that is already open comes back through here whenever its list
+        is rebuilt, and that one must keep the opacity it has: nothing would
+        play it back in, and it would sit there invisible but still clickable.
+        """
+        was_open = self.is_open()
         self._transition.stop()
         self._closing = False
-        self._fade_effect.setEnabled(True)
-        self._fade_effect.setOpacity(0.0)
+        self._fade_effect.setEnabled(not was_open)
+        if not was_open:
+            self._fade_effect.setOpacity(0.0)
         self.show()
         self.raise_()
 
@@ -400,11 +508,11 @@ class HistoryPanel(QWidget):
                 background: {css_color(hover_fill)};
                 border-color: {accent};
             }}
-            QToolButton#hiClose {{
+            QToolButton#hiClose, QToolButton#hiDiscard {{
                 background: transparent; border: none; color: {muted};
                 font-size: 13px; border-radius: {r(12)}px;
             }}
-            QToolButton#hiClose:hover {{
+            QToolButton#hiClose:hover, QToolButton#hiDiscard:hover {{
                 color: {text}; background: {css_color(hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}

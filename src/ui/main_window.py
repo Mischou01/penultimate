@@ -147,6 +147,10 @@ if TYPE_CHECKING:
 _SESSION_MAX_IDLE = timedelta(hours=6)
 _SESSION_TICK_MS = 60_000
 
+# History rows are addressed by version hash; a conflict copy is a row in the
+# same list and is addressed by its path behind this prefix.
+_CONFLICT_KEY = "conflict:"
+
 # Daily-note template text box: left edge sits under the centred page heading.
 _DAILY_TEXTBOX_X = -65.0
 _DAILY_TEXTBOX_Y = 90.0
@@ -475,6 +479,7 @@ class MainWindow(QMainWindow):
         )
         self._sidebar.open_pages_changed.connect(self._persist_session)
         self._sidebar.open_trash_requested.connect(self._open_trash_panel)
+        self._sidebar.open_conflicts_requested.connect(self._open_oldest_conflict)
         self._sidebar.page_history_requested.connect(self._open_history_panel)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
@@ -552,6 +557,7 @@ class MainWindow(QMainWindow):
         self._watcher = WorkspaceWatcher(self._held_page_stamp, self)
         self._watcher.pages_changed.connect(self._on_pages_changed_externally)
         self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
+        self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -976,6 +982,50 @@ class MainWindow(QMainWindow):
             )
             self._position_trash_panel()
 
+    def _refresh_conflicts(self) -> list[dict]:
+        """Re-read the waiting copies and label the sidebar's way in.
+
+        Only the ones the user can actually decide are counted. A copy whose
+        page was deleted here has nowhere to be compared against — offering a
+        way in that leads nowhere is worse than staying quiet, and the file is
+        still sitting in the folder for whoever wants it.
+        """
+        conflicts = (
+            sync.list_conflicts(self.current_workspace_path)
+            if self.current_workspace_path
+            else []
+        )
+        actionable = [
+            entry
+            for entry in conflicts
+            if self._find_page_location(entry["page_uid"]) is not None
+        ]
+        self._sidebar.set_conflict_count(len(actionable))
+        return actionable
+
+    def _on_conflicts_changed(self, _count: int) -> None:
+        """A copy landed in the folder, or one stopped being there.
+
+        If the panel for that very page is open, the row has to appear under
+        the user rather than the next time they go looking.
+        """
+        self._refresh_conflicts()
+        self._refresh_history_panel()
+
+    def _open_oldest_conflict(self) -> None:
+        """Take the user to the page one of the waiting copies belongs to.
+
+        There is no list of its own: a conflict is only ever decided against
+        the page it is a copy of, and that comparison already has a home. The
+        longest-waiting one goes first, so repeated clicks work down the pile.
+        """
+        for entry in reversed(self._refresh_conflicts()):
+            location = self._find_page_location(entry["page_uid"])
+            if location is not None:
+                self._sidebar.select_page(*location)
+                self._open_history_panel(*location)
+                return
+
     def _open_trash_panel(self) -> None:
         self._dismiss_settings()
         self._show_canvas()
@@ -1212,6 +1262,7 @@ class MainWindow(QMainWindow):
         self._snapshot_history("open")
         self._prune_history()
         self._watcher.set_workspace(self.current_workspace_path or None)
+        self._refresh_conflicts()
 
     # ── The folder changing under us ─────────────────────────────────
     # The workspace is a directory of small files precisely so it can be put
@@ -1401,6 +1452,22 @@ class MainWindow(QMainWindow):
             print(f"Reading history failed: {exc}")
             return []
 
+    def _page_conflicts(self, page_uid: str) -> list[dict]:
+        """Copies of one page that arrived from another device, newest first.
+
+        They belong in the history panel because that is where one version of a
+        page is compared against another, thumbnail and all — which is the
+        whole question a conflict asks.
+        """
+        if not self.current_workspace_path:
+            return []
+        found = []
+        for entry in sync.list_conflicts(self.current_workspace_path):
+            if entry["page_uid"] != page_uid:
+                continue
+            found.append({**entry, "key": _CONFLICT_KEY + entry["path"]})
+        return found
+
     def _find_page(self, section_uid: str, page_uid: str) -> Page | None:
         section = self._notebook.find_section(section_uid)
         if section is None:
@@ -1424,20 +1491,37 @@ class MainWindow(QMainWindow):
             self._history_panel.hide()
             self._history_panel.closed.connect(self._on_history_closed)
             self._history_panel.restore_requested.connect(self._restore_page_version)
+            self._history_panel.discard_requested.connect(self._discard_page_conflict)
         panel = self._history_panel
         already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
-        versions = self._page_versions(page_uid)
-        panel.set_versions(
-            page.title or "Untitled",
-            versions,
-            retention_days=int(get_pref("history_retention_days")),
-        )
         panel.open_animated()
-        self._position_history_panel()
+        self._refresh_history_panel()
         if not already_open:
             panel.play_open()
             QApplication.instance().installEventFilter(self)
+
+    def _refresh_history_panel(self) -> None:
+        """Rebuild the open panel's list where it stands.
+
+        The counterpart of :meth:`_refresh_trash_count`, and used for the same
+        reason: a list that changed under an open panel — a copy discarded, or
+        one arriving from another device — is a new list, not a new panel.
+        """
+        panel = self._history_panel
+        if panel is None or not panel.isVisible() or self._history_page is None:
+            return
+        section_uid, page_uid = self._history_page
+        page = self._find_page(section_uid, page_uid)
+        if page is None:
+            return
+        panel.set_versions(
+            page.title or "Untitled",
+            self._page_versions(page_uid),
+            retention_days=int(get_pref("history_retention_days")),
+            conflicts=self._page_conflicts(page_uid),
+        )
+        self._position_history_panel()
 
         # Thumbnails are rendered one per event-loop turn: the panel has to be
         # on screen immediately, and a week of versions is a lot of page renders
@@ -1486,7 +1570,13 @@ class MainWindow(QMainWindow):
             return None
         section_uid, page_uid = self._history_page
         try:
-            if digest:
+            if digest.startswith(_CONFLICT_KEY):
+                body = sync.read_conflict(digest[len(_CONFLICT_KEY):])
+                if body is None:
+                    return None
+                page = Page.from_dict(body)
+                page.resolve_assets(self.current_workspace_path)
+            elif digest:
                 body = read_history_object(
                     self.current_workspace_path,
                     digest,
@@ -1549,22 +1639,31 @@ class MainWindow(QMainWindow):
         if section is None or page is None:
             return
 
-        body = history_restore_page(
-            self.current_workspace_path,
-            page_uid,
-            digest,
-            external=self._history_external(),
-        )
+        conflict_path: Path | None = None
+        if digest.startswith(_CONFLICT_KEY):
+            conflict_path = Path(digest[len(_CONFLICT_KEY):])
+            body = sync.read_conflict(conflict_path)
+            prompt = (
+                f'Replace "{page.title}" with the copy from another device? '
+                "What is here now is saved to history first, so this can be "
+                "undone."
+            )
+        else:
+            body = history_restore_page(
+                self.current_workspace_path,
+                page_uid,
+                digest,
+                external=self._history_external(),
+            )
+            prompt = (
+                f'Replace "{page.title}" with this earlier version? '
+                "The current one is saved to history first, so this can be undone."
+            )
         if body is None:
             glass_warn(self, "Restore", "That version is no longer available.")
-            self._open_history_panel(section_uid, page_uid)
+            self._refresh_history_panel()
             return
-        if not glass_confirm(
-            self,
-            "Restore Version",
-            f'Replace "{page.title}" with this earlier version? '
-            "The current one is saved to history first, so this can be undone.",
-        ):
+        if not glass_confirm(self, "Restore Version", prompt):
             return
 
         self._snapshot_before("pre-restore")
@@ -1577,6 +1676,10 @@ class MainWindow(QMainWindow):
         self._apply_page_version(page, restored)
         save_page(self.current_workspace_path, section.title, page, section.uid)
         save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
+        # The copy has become the page, so it is no longer a second opinion.
+        if conflict_path is not None:
+            sync.discard_conflict(conflict_path)
+            self._refresh_conflicts()
         if (
             self._scene.current_page is not None
             and self._scene.current_page.uid == page.uid
@@ -1587,6 +1690,26 @@ class MainWindow(QMainWindow):
         self._mark_clean()
         if self._history_panel is not None:
             self._history_panel.close_animated()
+
+    def _discard_page_conflict(self, key: str) -> None:
+        """Throw away one copy from another device, with a confirmation.
+
+        It is the only remaining record of what that device had, so this asks —
+        and it is deliberately the small button, not the obvious one.
+        """
+        if not key.startswith(_CONFLICT_KEY) or self._history_page is None:
+            return
+        if not glass_confirm(
+            self,
+            "Discard Copy",
+            "Throw away the copy that arrived from another device? "
+            "What is on this page now is kept.",
+            confirm="Discard",
+        ):
+            return
+        sync.discard_conflict(key[len(_CONFLICT_KEY):])
+        self._refresh_conflicts()
+        self._refresh_history_panel()
 
     def _apply_page_version(self, page: Page, restored: Page) -> None:
         """Copy a stored version onto the live page object, identity intact.
@@ -5168,10 +5291,14 @@ class MainWindow(QMainWindow):
                             break
 
                     if section is not None:
-                        save_page(
+                        conflict = save_page(
                             self.current_workspace_path, section.title, page, section.uid
                         )
                         self._saved_page_token = page_token
+                        # Another device's copy of this page was parked rather
+                        # than overwritten. Say so where it can be acted on.
+                        if conflict is not None:
+                            self._refresh_conflicts()
             checkpoint_token = (
                 self.current_workspace_path,
                 self._notebook.checkpoint_token(),

@@ -17,9 +17,15 @@ the git history and are summaries rather than complete lists.
   arrive or disappear turn up in the sidebar on their own. Nothing is
   overwritten to make that happen: if a page changed on both machines, yours
   stays where it is and the other version is kept beside it rather than being
-  thrown away for arriving second. Leaving a page also writes it now, so the
-  last few seconds of work before switching pages are no longer waiting on the
-  next autosave.
+  thrown away for arriving second. You then get to decide between them: the
+  copy appears in that page's history, next to the versions you can already
+  restore and with the same thumbnail, so you can see both before choosing to
+  keep it or throw it away. **Copies From Elsewhere** at the foot of the
+  sidebar appears when any are waiting and takes you to one. Copies left by
+  Syncthing, Dropbox and Nextcloud are recognised too, so the ones those apps
+  make on their own show up in the same place instead of only in the folder.
+  Leaving a page also writes it now, so the last few seconds of work before
+  switching pages are no longer waiting on the next autosave.
 - **A voice assistant, if you want one.** `Ctrl+Shift+A` opens an orb that
   listens and types what you said in at the caret, and takes spoken commands —
   switch tools, move between pages, start a new one — through the same road the
