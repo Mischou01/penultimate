@@ -42,6 +42,10 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   history that survives page switches, rebindable shortcuts and autosave.
 - **Nothing is lost quietly** — deleted pages and sections go to a Recently
   Deleted list, and every page keeps a restorable version history.
+- **Yours on every device, without an account** — a notebook is a folder of
+  small files, so hand it to Syncthing, Dropbox or Nextcloud and it syncs. Edits
+  from elsewhere arrive without a restart, and a page changed in two places
+  keeps both versions for you to choose between rather than losing one.
 - **Experimental, and opt-in** — a voice assistant that dictates into the page
   and takes spoken commands (`Ctrl+Shift+A`), and the plotter's 3D surfaces.
   Both are switched off until you ask for them, under *Settings ▸ Tools ▸
@@ -239,6 +243,86 @@ and choosing the format are one step. PNG renders at 2x so ink stays crisp when
 it is zoomed or dropped into a document, and since neither image format has
 pages, exporting several writes numbered files beside the name you picked.
 Right-click a page or section in the sidebar to export or print just that one.
+
+---
+
+## Syncing between devices
+
+There is no account and no server. A workspace is a folder of small files — one
+per page — which is exactly the shape a file-syncing tool is good at, so put the
+workspace folder in Syncthing, Dropbox, Nextcloud or iCloud Drive and it works.
+Sync the **workspace folder**, not a `.note` file: the folder is the live
+notebook, while `.note` is an export, and a single zip would conflict on every
+save.
+
+```
+penultimate_workspace/          ← this is the folder to share
+├── workspace.json              notebook title and section order
+├── Maths/  Physics/  Daily/    one folder per section, <uid>.page inside
+├── assets/                     images and PDFs, named by content hash
+├── .history/                   version snapshots
+└── .trash/                     deleted pages, kept 30 days
+```
+
+Most of the bytes are `assets/`, which makes the *first* sync slow and the rest
+cheap. Assets and history snapshots are named by their content, so those can
+never conflict no matter how many devices write them. If you would rather not
+carry version history across at all, **Settings → Saving → Autosave & History…**
+can keep `.history/` outside the notebook folder.
+
+### Setting it up
+
+1. Share the workspace folder from the device that already has your notes.
+2. **Let the first sync finish** before opening the app on the second device.
+3. Open the app there and point it at the synced folder when it asks where to
+   store your notebooks. The path is remembered from then on.
+
+Step 2 is the one that bites, because the folder picker accepts a folder only
+if it already contains `workspace.json` or is completely empty. Aim it at one
+that is still filling up and you get *Invalid Workspace*, and on first run the
+app falls back to making a notebook at `~/Documents/penultimate_workspace`
+instead — your notes end up somewhere other than the folder you chose. Aim it
+at an empty folder because the sync has not started yet and it is worse: the
+app creates a new, empty notebook there, which then collides with your real
+notes when they arrive behind it.
+
+With Syncthing, two settings are worth changing on that folder. Turn on **Watch
+for Changes**, or edits wait for the next scan instead of arriving in seconds.
+And add one ignore pattern:
+
+```
+(?d).*.tmp
+```
+
+Saves are written to a temporary file and renamed over the real one, so a page
+can never be left half-written. Those temp files live and die in the same
+folder, and without that pattern they get synced as though they were real.
+
+### When two devices edit the same page
+
+Nothing is overwritten to make syncing work. A page you are not currently
+drawing on updates itself as the other device's version lands, and pages that
+appear or disappear show up in the sidebar on their own — no restart.
+
+If the same page changed in both places, **yours stays where it is** and the
+other version is kept beside it rather than thrown away for arriving second.
+It then turns up in that page's history (right-click the page → **Page
+History…**), directly under the live page and with the same thumbnail, so you
+can look at both before deciding: **Keep this** replaces the page with the copy,
+and the small **✕** throws the copy away. Keeping is safe — the page you had is
+snapshotted first, so it is still in the history afterwards. Discarding is the
+one that is final, which is why it is the small button and asks first.
+
+**Copies From Elsewhere** appears at the foot of the sidebar whenever any are
+waiting and takes you to the one that has been waiting longest. Conflict files
+that Syncthing, Dropbox and Nextcloud make on their own are recognised too, so
+those show up in the same place instead of sitting unnoticed in the folder.
+
+Two things to know. Pages are what the app protects — section renames and
+reordering are last-writer-wins, so if you reorder sections on one device and
+rename one on the other, one of those changes is quietly lost. Ink is never at
+risk this way. And nothing is ever merged: you keep one version or the other,
+never a blend of both.
 
 ---
 
