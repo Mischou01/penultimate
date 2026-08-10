@@ -541,20 +541,52 @@ def delete_page_file(
         page_file.unlink()
 
 
+def section_dirs_for(
+    workspace_path: Path, section_title: str, section_uid: str | None = None
+) -> list[Path]:
+    """Every directory that holds this section, canonical one first.
+
+    A section is normally one directory, but not always: a legacy uid-named
+    directory that a rename left behind, or two copies a sync brought together,
+    both carry the same uid in their ``section.json`` and ``load_workspace``
+    merges them into one section. Anything that acts on "the section's
+    directory" therefore has to mean all of them.
+    """
+    primary = workspace_path / _resolve_section_dir_name(
+        workspace_path, section_title, section_uid
+    )
+    dirs = [primary] if primary.is_dir() else []
+    if section_uid is None:
+        return dirs
+    try:
+        children = sorted(workspace_path.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return dirs
+    for child in children:
+        if child == primary or not _is_section_dir(child):
+            continue
+        if _read_section_uid(child) == section_uid:
+            dirs.append(child)
+    return dirs
+
+
 def delete_section_dir(
     workspace_path: Path | str, section_title: str, section_uid: str | None = None
 ) -> None:
-    """Move a section directory and all its pages to the trash."""
+    """Move a section — every directory it owns, and all their pages — to the trash."""
     import shutil
 
     from .trash import trash_section
 
     workspace_path = Path(workspace_path)
-    dir_name = _resolve_section_dir_name(workspace_path, section_title, section_uid)
-    section_dir = workspace_path / dir_name
-    if section_dir.is_dir():
-        trash_section(workspace_path, section_dir)
-        shutil.rmtree(str(section_dir))
+    section_dirs = section_dirs_for(workspace_path, section_title, section_uid)
+    if not section_dirs:
+        return
+    # Record before removing anything: a half-deleted section whose entry never
+    # got written is exactly the loss this is guarding against.
+    trash_section(workspace_path, section_dirs)
+    for section_dir in section_dirs:
+        shutil.rmtree(str(section_dir), ignore_errors=True)
 
 
 def save_workspace(workspace_path: Path | str, notebook: Notebook) -> None:

@@ -24,6 +24,15 @@ the git history and are summaries rather than complete lists.
   uncommitted changes in it says so instead, rather than quitting to apply an
   update that would then refuse to apply.
 
+### Fixed
+- **Deleting a section now takes the whole section to the trash.** A section can
+  quietly own a second folder on disk — one left behind by a rename, or one a
+  sync brought back. The notebook showed those pages as a single section, but a
+  delete only saw one folder: it trashed those pages, left the rest on disk, and
+  if the section was then deleted again the second entry overwrote the first
+  with the pages it had never read. Deleting is now all-or-nothing, and what
+  lands in the trash is everything that was on screen.
+
 ### Changed
 - **Installing now pins the versions the app was last tested against**, instead
   of whatever happened to be released that morning — a Qt point release has

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import sync
@@ -88,29 +89,57 @@ def _page_index(section_dir: Path, page_uid: str) -> int | None:
         return None
 
 
-def trash_section(workspace_path: Path | str, section_dir: Path) -> bool:
-    """Record a whole section directory — its metadata and every page in it."""
-    section_dict = _read_json(section_dir / "section.json")
+def trash_section(
+    workspace_path: Path | str, section_dirs: Path | Sequence[Path]
+) -> bool:
+    """Record a whole section — its metadata and every page it owns.
+
+    A section can own more than one directory: a title-named one and the legacy
+    uid-named one it was migrated from, or two that a sync brought together.
+    ``load_workspace`` merges them into a single section, so this has to gather
+    all of them too — reading only the first would write an entry that restores
+    a fraction of the section and silently drops the rest, which is the one
+    thing the trash exists to prevent.
+    """
+    if isinstance(section_dirs, Path):
+        section_dirs = [section_dirs]
+    section_dict: dict | None = None
+    # uid -> (mtime, body), keeping the freshest copy of a page that appears in
+    # more than one directory. Same rule load_workspace resolves duplicates by.
+    newest: dict[str, tuple[float, dict]] = {}
+    for section_dir in section_dirs:
+        meta = _read_json(section_dir / "section.json")
+        if meta is None:
+            continue
+        if section_dict is None:
+            section_dict = meta  # the caller passes the canonical directory first
+        for page_file in sync.page_files(section_dir):
+            page_dict = _read_json(page_file)
+            if page_dict is None:
+                continue
+            uid = page_dict.get("uid") or page_file.stem
+            try:
+                stamp = page_file.stat().st_mtime
+            except OSError:
+                stamp = 0.0
+            if uid not in newest or stamp > newest[uid][0]:
+                newest[uid] = (stamp, page_dict)
     if section_dict is None:
         return False
-    pages = [
-        page_dict
-        for page_file in sync.page_files(section_dir)
-        if (page_dict := _read_json(page_file)) is not None
-    ]
+
+    pages = [body for _, body in newest.values()]
     # Page order lives in section.json, but a page whose file survived without
     # being listed there would otherwise come back invisible.
     order = list(section_dict.get("page_order", []))
-    known = {p.get("uid") for p in pages}
-    section_dict["page_order"] = [uid for uid in order if uid in known] + [
-        p.get("uid") for p in pages if p.get("uid") not in order
+    section_dict["page_order"] = [uid for uid in order if uid in newest] + [
+        uid for uid in newest if uid not in order
     ]
     _write_entry(
         Path(workspace_path),
         {
             "version": _ENTRY_VERSION,
             "kind": "section",
-            "uid": section_dict.get("uid") or section_dir.name,
+            "uid": section_dict.get("uid") or Path(section_dirs[0]).name,
             "title": section_dict.get("title", "Untitled"),
             "deleted_at": time.time(),
             "section": section_dict,
