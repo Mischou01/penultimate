@@ -397,6 +397,41 @@ class _SaveStatusIndicator(QWidget):
         painter.end()
 
 
+class _SettingsButton(QToolButton):
+    """The burger button, wearing a dot when an update is waiting.
+
+    The mark rides the button rather than sitting beside it: the bar already
+    gives up widgets to the responsive collapse when the window is narrow, and
+    a notice that can be collapsed away is not a notice. Settings is also where
+    the update actually lives, so the dot points at its own door.
+    """
+
+    DOT = 7
+    INSET = 5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._update_available = False
+
+    def set_update_available(self, available: bool) -> None:
+        if self._update_available == available:
+            return
+        self._update_available = available
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if not self._update_available:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(accent("border")))
+        x = self.width() - self.DOT - self.INSET
+        painter.drawEllipse(QRectF(x, float(self.INSET), self.DOT, self.DOT))
+        painter.end()
+
+
 class ToolBar(QWidget):
     tool_changed = pyqtSignal(ToolType)
     color_changed = pyqtSignal(str)
@@ -765,7 +800,7 @@ class ToolBar(QWidget):
         self._fullscreen_btn.clicked.connect(self.fullscreen_toggle_requested.emit)
         layout.addWidget(self._fullscreen_btn)
 
-        self._settings_btn = QToolButton()
+        self._settings_btn = _SettingsButton()
         self._settings_btn.setText("☰")
         self._settings_btn.setToolTip("Settings")
         self._settings_btn.setObjectName("settingsBtn")
@@ -1505,6 +1540,13 @@ class ToolBar(QWidget):
 
     def set_unsaved(self, unsaved: bool) -> None:
         self._save_indicator.set_unsaved(unsaved)
+
+    def set_update_available(self, available: bool) -> None:
+        """Mark (or unmark) the burger button — an update is waiting inside."""
+        self._settings_btn.set_update_available(available)
+        self._settings_btn.setToolTip(
+            "Settings — an update is available" if available else "Settings"
+        )
 
     def settings_anchor_pos(self) -> QPoint:
         return self._settings_btn.mapToGlobal(self._settings_btn.rect().bottomRight())

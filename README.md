@@ -70,7 +70,12 @@ cd penultimate
 ./install.sh            # interactive; confirms before each step
 # ./install.sh --dry-run   # detect + print actions, change nothing
 # ./install.sh --yes       # non-interactive (sudo still prompts)
+# ./install.sh --latest    # newest dependencies instead of the pinned set
 ```
+
+Dependencies come from `requirements.lock` — the versions the app was last
+actually run against, rather than whatever released this morning. `--latest`
+resolves fresh versions instead, which is how you go looking for upgrades.
 
 After it finishes:
 
@@ -90,18 +95,29 @@ cd penultimate
 python -m venv .venv
 source .venv/bin/activate
 
-# 3. Install the app and its dependencies
-pip install -e .
+# 3. Install the pinned dependencies, then the app
+pip install -r requirements.lock
+pip install -e . --no-deps
 ```
 
-This pulls in the runtime dependencies declared in `pyproject.toml`:
-`PyQt6`, `pypdfium2` (PDF rendering), `matplotlib` + `numpy` (graph plotter),
-and `sympy` (equation/math support).
+That installs `PyQt6`, `pypdfium2` (PDF rendering), `matplotlib` + `numpy`
+(graph plotter) and `sympy` (equation/math support) at their pinned versions.
+`pip install -e .` on its own also works and resolves the newest of each — the
+libraries it needs are declared in `pyproject.toml` either way.
 
 ### Updating
 
-Penultimate runs from the checkout you installed it into, so updating is one
-command — it fetches, fast-forwards, and reinstalls in case the dependencies
+Penultimate looks for a new version once a day, in the background. When one is
+waiting, a dot appears on the ☰ button and **Settings › About** shows what it
+would bring, with a single **Update and restart** button. Nothing is ever
+installed without being asked for, and the daily check can be switched off on
+that same page.
+
+The app never rewrites its own files while running — it saves, quits, updates,
+and reopens itself — so an update always applies to a copy that is not in use.
+
+It runs from the checkout you installed it into, so the same job is one command
+in a terminal — fetch, fast-forward, and reinstall in case the dependencies
 moved:
 
 ```bash

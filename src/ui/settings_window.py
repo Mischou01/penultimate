@@ -52,6 +52,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QScroller,
+    QSizePolicy,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -189,6 +190,9 @@ class SettingsWindow(QWidget):
     daily_pages_toggled = pyqtSignal(bool)
     voice_assistant_toggled = pyqtSignal(bool)
     plots_3d_toggled = pyqtSignal(bool)
+    update_check_requested = pyqtSignal()
+    update_apply_requested = pyqtSignal()
+    update_check_on_launch_toggled = pyqtSignal(bool)
 
     CARD_W = 640
     RAIL_W = 158
@@ -221,6 +225,11 @@ class SettingsWindow(QWidget):
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
         self._render_mode_buttons: dict[str, QPushButton] = {}
+        # Set before _build_ui: showing the About page asks the host for a
+        # check, and the page can be selected the moment it is built.
+        self._update_status: object | None = None
+        self._update_busy = False
+        self._update_pending_version = ""
 
         self._build_ui()
 
@@ -313,6 +322,7 @@ class SettingsWindow(QWidget):
         self._add_page("tools", "Tools", self._build_tools)
         self._add_page("saving", "Saving", self._build_saving)
         self._add_page("help", "Help", self._build_help)
+        self._add_page("about", "About", self._build_about)
         self._rail_layout.addStretch()
 
         self._rail_pill = SlidingPill(
@@ -353,6 +363,16 @@ class SettingsWindow(QWidget):
         scrollbar = self._scroll.verticalScrollBar()
         if scrollbar is not None:
             scrollbar.setValue(0)
+        # Arriving at About with nothing to show asks the host for a check. The
+        # remembered "something is waiting" is enough to justify a dot, but not
+        # enough to offer the button: whether it can be applied depends on what
+        # the checkout looks like right now.
+        if (
+            index == self._rail_pages.get("about")
+            and self._update_status is None
+            and not self._update_busy
+        ):
+            self.update_check_requested.emit()
 
     def show_category(self, uid: str) -> None:
         """Select a rail entry by id. Unknown ids leave the selection alone."""
@@ -374,6 +394,21 @@ class SettingsWindow(QWidget):
         label = QLabel(text, parent)
         label.setProperty("hint", True)
         label.setWordWrap(True)
+        return label
+
+    def _wrapping(self, label: QLabel) -> QLabel:
+        """Let a label take the width it is given instead of asking for one.
+
+        A word-wrapped QLabel still reports a size hint wide enough for its
+        whole string, and the page adopts that as its width — with the
+        horizontal scrollbar off, a sentence a few pixels too long is simply
+        cut off rather than wrapped. Ignoring the hint horizontally makes the
+        wrap depend on the card, which is the fixed thing here. Only for text
+        whose length is not known when the page is written: a version number,
+        a filesystem path, a message from git.
+        """
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        label.setMinimumWidth(1)
         return label
 
     def _chip(self, parent: QWidget, text: str) -> QPushButton:
@@ -802,6 +837,71 @@ class SettingsWindow(QWidget):
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
 
+    def _build_about(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """What you are running, and the one button that changes it.
+
+        The check is automatic (once a day, on a background thread); applying
+        is not, and deliberately reads as an action with a consequence — the
+        app closes and comes back. See :mod:`src.updater` for why it cannot
+        just swap the files underneath itself.
+        """
+        from ..updater import install_location, installed_version
+
+        layout.addWidget(self._caption(page, "This copy"))
+        version = QLabel(f"Penultimate {installed_version()}", page)
+        layout.addWidget(version)
+        location = self._wrapping(self._hint(page, str(install_location())))
+        location.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(location)
+
+        layout.addWidget(self._caption(page, "Updates"))
+        self._update_status_label = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._update_status_label)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._update_check_btn = self._chip(page, "Check for updates")
+        self._update_check_btn.clicked.connect(self.update_check_requested.emit)
+        row.addWidget(self._update_check_btn)
+        self._update_apply_btn = self._chip(page, "Update and restart")
+        self._update_apply_btn.setToolTip(
+            "Saves your work, closes Penultimate, updates it, and opens it again."
+        )
+        self._update_apply_btn.clicked.connect(self.update_apply_requested.emit)
+        row.addWidget(self._update_apply_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+        toggle_row = QHBoxLayout()
+        toggle_row.setSpacing(6)
+        self._update_launch_btn = self._toggle_chip(page, "Check on launch")
+        self._update_launch_btn.setToolTip(
+            "Look for a new version once a day, in the background. Nothing is "
+            "ever installed without asking."
+        )
+        self._update_launch_btn.toggled.connect(
+            self.update_check_on_launch_toggled.emit
+        )
+        toggle_row.addWidget(self._update_launch_btn)
+        toggle_row.addStretch()
+        layout.addLayout(toggle_row)
+
+        self._update_news_caption = self._caption(page, "What's new")
+        layout.addWidget(self._update_news_caption)
+        self._update_news = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._update_news)
+
+        layout.addWidget(
+            self._hint(
+                page,
+                "Your notebooks are stored outside the app folder, so updating "
+                "never touches them.",
+            )
+        )
+        self._render_update_state()
+
     # ── contents ─────────────────────────────────────────────────────
     def set_theme_mode(self, mode: str) -> None:
         button = self._theme_mode_buttons.get(mode)
@@ -908,6 +1008,73 @@ class SettingsWindow(QWidget):
         blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)
         self._ignore_touch_while_pen_active_btn.setChecked(enabled)
         del blocker
+
+    # ── updates ──────────────────────────────────────────────────────
+    def set_update_status(
+        self,
+        status: object | None,
+        busy: bool = False,
+        pending_version: str = "",
+    ) -> None:
+        """Show the result of a check — ``status`` is an UpdateStatus or None.
+
+        ``pending_version`` is what a *previous* session found and nobody has
+        installed yet; it names the waiting version before this session's own
+        check has answered.
+        """
+        self._update_status = status
+        self._update_busy = busy
+        self._update_pending_version = pending_version
+        self._render_update_state()
+
+    def set_update_check_on_launch(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._update_launch_btn)
+        self._update_launch_btn.setChecked(enabled)
+        del blocker
+
+    def _render_update_state(self) -> None:
+        status = self._update_status
+        news: list[str] = []
+        can_check = True
+        can_apply = False
+
+        if self._update_busy:
+            text = "Checking…"
+        elif status is None:
+            text = (
+                f"Version {self._update_pending_version} is waiting."
+                if self._update_pending_version
+                else "Not checked yet."
+            )
+        elif status.state == "current":
+            text = "You are running the latest version."
+        elif status.state == "available":
+            plural = "s" if status.behind != 1 else ""
+            text = (
+                f"Version {status.remote_version} is available — "
+                f"{status.behind} new commit{plural}."
+            )
+            # A fast-forward cannot run over local edits, and discovering that
+            # only after the app has quit to apply it would be a silent no-op.
+            if status.dirty:
+                text += (
+                    " The checkout has uncommitted changes, so it cannot be "
+                    "fast-forwarded — commit or stash them first."
+                )
+            can_apply = status.can_apply
+            news = list(status.commits[:6])
+        elif status.state == "not-git":
+            text = status.message
+            can_check = False
+        else:
+            text = status.message
+
+        self._update_status_label.setText(text)
+        self._update_check_btn.setEnabled(can_check and not self._update_busy)
+        self._update_apply_btn.setEnabled(can_apply)
+        self._update_news_caption.setVisible(bool(news))
+        self._update_news.setVisible(bool(news))
+        self._update_news.setText("\n".join(f"•  {subject}" for subject in news))
 
     # ── public API (mirrors the other glass panels') ─────────────────
     def is_open(self) -> bool:

@@ -9,6 +9,7 @@
 #   ./install.sh            interactive (asks before anything mutating)
 #   ./install.sh --dry-run  detect + print commands, change nothing
 #   ./install.sh --yes      non-interactive, no prompts (still asks for sudo)
+#   ./install.sh --latest   ignore requirements.lock, take the newest deps
 #
 set -euo pipefail
 
@@ -36,6 +37,8 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DRY_RUN=0
 ASSUME_YES=0
+USE_LOCK=1
+LOCK_FILE="requirements.lock"
 
 # --------------------------------------------------------------------------- #
 # Output helpers
@@ -338,7 +341,18 @@ install_app() {
   local pip="$VENV_DIR/bin/pip"
   run_or_show "Upgrading pip in venv" "$pip" install --upgrade pip
   if [[ -f pyproject.toml ]]; then
-    run_or_show "Installing app (editable) + deps" "$pip" install -e .
+    # The lockfile holds the versions the app was last actually run against.
+    # Installing it first, then the app with --no-deps, is what stops pip from
+    # resolving a fresh Qt (or numpy, or matplotlib) that nobody has tested on
+    # the day someone happens to install.
+    if [[ $USE_LOCK -eq 1 && -f "$LOCK_FILE" ]]; then
+      run_or_show "Installing pinned dependencies ($LOCK_FILE)" \
+        "$pip" install -r "$LOCK_FILE"
+      run_or_show "Installing app (editable)" "$pip" install -e . --no-deps
+    else
+      [[ $USE_LOCK -eq 1 ]] && warn "No $LOCK_FILE found — resolving latest versions."
+      run_or_show "Installing app (editable) + deps" "$pip" install -e .
+    fi
   elif confirm "No pyproject.toml in $PROJECT_ROOT — pip install from PyPI ($APP_NAME) instead?" n; then
     run_or_show "Installing app from PyPI" "$pip" install "$APP_NAME"
   else
@@ -516,6 +530,7 @@ Options:
   -h, --help     Show this help
   -y, --yes      Non-interactive: auto-confirm prompts (sudo still prompts)
   -n, --dry-run  Detect + print actions, change nothing
+  --latest       Ignore requirements.lock; resolve the newest dependencies
 
 Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora.
 EOF
@@ -526,6 +541,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0;;
     -y|--yes)  ASSUME_YES=1;;
     -n|--dry-run) DRY_RUN=1;;
+    --latest) USE_LOCK=0;;
     *) usage >&2; die "Unknown option: $1";;
   esac
   shift
@@ -560,6 +576,11 @@ main() {
     printf '  System packages: %s\n' "${SYS_PKGS[*]:-none}"
     printf '  Python         : %s (%s)\n' "${PY_INTERP:-none}" "$PY_VERSION"
     printf '  Venv target    : %s/%s\n' "$PROJECT_ROOT" "$VENV_DIR"
+    if [[ $USE_LOCK -eq 1 && -f "$LOCK_FILE" ]]; then
+      printf '  Dependencies   : pinned (%s)\n' "$LOCK_FILE"
+    else
+      printf '  Dependencies   : newest available (resolved by pip)\n'
+    fi
     printf '  Qt platform    : %s\n' "$QT_PLATFORM_HINT"
     create_desktop_entry
     print_summary

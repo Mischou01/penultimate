@@ -1,0 +1,131 @@
+"""The app's half of updating: ask quietly, apply only when told.
+
+:mod:`src.updater` does the git work; this wraps it in the two things a GUI
+needs. It runs the check on a pool thread, because a ``git fetch`` is a network
+call and the window is not going to wait for it. And it remembers the answer in
+the preferences, so the dot on the burger button is on screen the moment the
+window opens rather than a few seconds later when the network replies.
+
+The check is automatic; applying never is. See :mod:`src.updater` for why an
+update is applied by a process that outlives the app rather than by the app
+itself.
+"""
+
+from __future__ import annotations
+
+import time
+
+from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+
+from ..updater import UpdateStatus, check_for_update, installed_version
+from .preferences import get_pref, set_pref
+
+# A day between automatic checks. This is a notes app, not a browser.
+CHECK_INTERVAL_S = 24 * 60 * 60
+
+
+class _CheckSignals(QObject):
+    finished = pyqtSignal(object)  # UpdateStatus
+
+
+class _CheckTask(QRunnable):
+    """One ``git fetch`` and the comparison that follows it."""
+
+    def __init__(self, signals: _CheckSignals) -> None:
+        super().__init__()
+        self._signals = signals
+
+    def run(self) -> None:
+        # An exception escaping a Qt override aborts the whole application, and
+        # this one runs unattended on a pool thread — so nothing gets out.
+        try:
+            status = check_for_update()
+        except Exception as exc:  # noqa: BLE001 — see above
+            status = UpdateStatus(state="error", message=str(exc))
+        self._signals.finished.emit(status)
+
+
+class UpdateChecker(QObject):
+    """Owns the "is there a new version" question and its cached answer."""
+
+    status_changed = pyqtSignal(object)  # UpdateStatus
+    busy_changed = pyqtSignal(bool)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._signals = _CheckSignals(self)
+        # Emitted from the pool thread to a receiver that lives here, so Qt
+        # delivers it queued — the handler runs on the GUI thread.
+        self._signals.finished.connect(self._on_finished)
+        self._busy = False
+        self._status: UpdateStatus | None = None
+        self._reconcile()
+
+    # ── state ────────────────────────────────────────────────────────
+    @property
+    def status(self) -> UpdateStatus | None:
+        """The last result this session, or None until one arrives."""
+        return self._status
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def pending_version(self) -> str:
+        """A waiting update remembered from a previous session, or ""."""
+        return str(get_pref("update_pending_version"))
+
+    def _reconcile(self) -> None:
+        """Forget a pending update that has since been installed.
+
+        Otherwise the dot outlives the update it was announcing: applying one
+        restarts the app, and nothing else would clear the flag until the next
+        daily check came round.
+        """
+        pending = self.pending_version()
+        if pending and pending == installed_version():
+            set_pref("update_pending_version", "")
+
+    # ── checking ─────────────────────────────────────────────────────
+    def check(self, force: bool = False) -> bool:
+        """Start a check. Returns whether one actually began.
+
+        Unforced calls are the automatic path and decline politely: switched
+        off, already checked today, or one already in flight.
+        """
+        if self._busy:
+            return False
+        if not force:
+            if not bool(get_pref("update_check_on_launch")):
+                return False
+            last = int(get_pref("update_last_check"))
+            if last and (time.time() - last) < CHECK_INTERVAL_S:
+                return False
+
+        self._set_busy(True)
+        QThreadPool.globalInstance().start(_CheckTask(self._signals))
+        return True
+
+    def _set_busy(self, busy: bool) -> None:
+        if self._busy == busy:
+            return
+        self._busy = busy
+        self.busy_changed.emit(busy)
+
+    def _on_finished(self, status: UpdateStatus) -> None:
+        self._set_busy(False)
+        self._status = status
+        # Only a conclusive answer is worth remembering. An unreachable remote
+        # says nothing about whether an update exists, so it must not reset the
+        # daily timer (we would stop retrying) or clear a known-pending one.
+        if status.state in ("available", "current"):
+            set_pref("update_last_check", int(time.time()))
+            set_pref(
+                "update_pending_version",
+                status.remote_version if status.available else "",
+            )
+        self.status_changed.emit(status)
+
+    def forget_pending(self) -> None:
+        """Clear the waiting-update flag — the update is being applied now."""
+        set_pref("update_pending_version", "")

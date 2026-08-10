@@ -97,6 +97,13 @@ _SPEC: dict[str, tuple[object, type]] = {
     # path than anything else in a notes app. Neither should arrive unasked.
     "experimental_voice": (False, bool),
     "experimental_3d_plots": (False, bool),
+    # Updates. The check is a `git fetch` on a background thread, at most once
+    # a day; applying one is always a deliberate click. The pending version is
+    # remembered so the dot on the burger button is there the moment the window
+    # opens, rather than a few seconds later when the network answers.
+    "update_check_on_launch": (True, bool),
+    "update_last_check": (0, int),
+    "update_pending_version": ("", str),
 }
 
 

@@ -60,6 +60,7 @@ from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
 from ..core.preferences import get_pref, set_pref
+from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
@@ -604,6 +605,18 @@ class MainWindow(QMainWindow):
         self._mark_clean()
 
         set_pref("sessions_started", int(get_pref("sessions_started")) + 1)
+
+        # Updates: the dot comes back from the preferences immediately, so a
+        # waiting update is on screen with the first frame rather than whenever
+        # the network answers. The check itself is deferred well clear of
+        # startup — nothing about it is urgent.
+        self._update_checker = UpdateChecker(self)
+        self._update_checker.status_changed.connect(self._on_update_status)
+        self._update_checker.busy_changed.connect(self._on_update_busy_changed)
+        self._toolbar.set_update_available(
+            bool(self._update_checker.pending_version())
+        )
+        QTimer.singleShot(4000, self._update_checker.check)
         # Deferred: the tour spotlights widgets, and their geometry is only
         # real once the window has been shown and laid out.
         QTimer.singleShot(0, self._maybe_start_tour)
@@ -3745,6 +3758,11 @@ class MainWindow(QMainWindow):
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
         window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        window.update_check_requested.connect(self._on_update_check_requested)
+        window.update_apply_requested.connect(self._on_update_apply_requested)
+        window.update_check_on_launch_toggled.connect(
+            self._on_update_check_on_launch_toggled
+        )
         self._settings_window = window
         return window
 
@@ -3764,6 +3782,51 @@ class MainWindow(QMainWindow):
     def _on_settings_window_closed(self) -> None:
         self._release_overlay_filter()
         self._view.setFocus()
+
+    # ── Updates ──────────────────────────────────────────────────────
+    def _push_update_status(self) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+        window.set_update_status(
+            self._update_checker.status,
+            busy=self._update_checker.busy,
+            pending_version=self._update_checker.pending_version(),
+        )
+
+    def _on_update_status(self, status) -> None:
+        self._toolbar.set_update_available(status.available)
+        self._push_update_status()
+
+    def _on_update_busy_changed(self, _busy: bool) -> None:
+        self._push_update_status()
+
+    def _on_update_check_requested(self) -> None:
+        self._update_checker.check(force=True)
+
+    def _on_update_check_on_launch_toggled(self, enabled: bool) -> None:
+        set_pref("update_check_on_launch", enabled)
+
+    def _on_update_apply_requested(self) -> None:
+        """Hand the update to a process that outlives us, then quit.
+
+        The app never rewrites its own source while running — see
+        :mod:`src.updater`. closeEvent is what saves the notebook, the session
+        and a history anchor, and the runner waits for this process to exit
+        before it touches a file, so quitting *is* the save step.
+        """
+        from ..updater import request_update_on_quit
+
+        if not request_update_on_quit():
+            glass_warn(
+                self,
+                "Could not start the update",
+                "Penultimate could not launch the updater.",
+                detail="Run `penultimate update` in a terminal instead.",
+            )
+            return
+        self._update_checker.forget_pending()
+        self.close()
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
         self._autosave_interval_ms = interval_ms
@@ -6082,6 +6145,8 @@ class MainWindow(QMainWindow):
         # has to show.
         self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
         window.set_experimental(self._voice_enabled, self._plots_3d_enabled)
+        window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
+        self._push_update_status()
 
         page = self._scene.current_page
         if page is None:

@@ -7,6 +7,29 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [Unreleased]
+
+### Added
+- **Penultimate tells you when there is a new version.** It looks once a day in
+  the background, and when something is waiting a dot appears on the ☰ button —
+  nothing interrupts you, and nothing is ever installed without being asked for.
+  **Settings › About** is where it lands: what you are running, where it is
+  installed, and what the new version would bring, listed change by change
+  rather than counted. One **Update and restart** saves your work, closes the
+  app, updates it and opens it again. Your notebooks are stored outside the app
+  folder, so updating never touches them. The daily check can be switched off,
+  and `penultimate update` in a terminal still does the same job.
+
+  The button is offered only when it would actually work. A copy with
+  uncommitted changes in it says so instead, rather than quitting to apply an
+  update that would then refuse to apply.
+
+### Changed
+- **Installing now pins the versions the app was last tested against**, instead
+  of whatever happened to be released that morning — a Qt point release has
+  broken this app before. `./install.sh` uses `requirements.lock` by default,
+  and `./install.sh --latest` goes looking for newer ones on purpose.
+
 ## [0.11.0] — 2026-08-10
 
 ### Added
