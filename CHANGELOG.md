@@ -20,12 +20,25 @@ the git history and are summaries rather than complete lists.
   thrown away for arriving second. You then get to decide between them: the
   copy appears in that page's history, next to the versions you can already
   restore and with the same thumbnail, so you can see both before choosing to
-  keep it or throw it away. **Copies From Elsewhere** at the foot of the
-  sidebar appears when any are waiting and takes you to one. Copies left by
-  Syncthing, Dropbox and Nextcloud are recognised too, so the ones those apps
-  make on their own show up in the same place instead of only in the folder.
-  Leaving a page also writes it now, so the last few seconds of work before
-  switching pages are no longer waiting on the next autosave.
+  keep it or throw it away. It is not one of your old versions and it does not
+  look like one either — it sits under a heading of its own, **From another
+  device**, above the **Earlier versions on this device** that make up the rest
+  of the list, wears the accent colour, and is dated *Arrived* rather than with
+  a plain time of day. **Copies From Elsewhere** at the foot of the sidebar
+  appears when any are waiting and takes you to one. Copies left by Syncthing,
+  Dropbox and Nextcloud are recognised too, so the ones those apps make on
+  their own show up in the same place instead of only in the folder. Leaving a
+  page also writes it now, so the last few seconds of work before switching
+  pages are no longer waiting on the next autosave.
+
+  Titles and ordering are the one thing that *is* merged, because there is no
+  sensible way to ask which copy of a section title you meant. Rename a section
+  on one device while the other reorders it and both changes survive; the same
+  goes for reordering pages, hiding a section and the notebook's own name. It
+  is done a field at a time — one you changed here is yours, one you did not is
+  taken from whatever arrived — so nothing has to happen in a particular order,
+  and neither device has to have been running at the time. Ink is still never
+  merged: you keep one version of a page or the other, never a blend.
 - **A voice assistant, if you want one.** `Ctrl+Shift+A` opens an orb that
   listens and types what you said in at the caret, and takes spoken commands —
   switch tools, move between pages, start a new one — through the same road the

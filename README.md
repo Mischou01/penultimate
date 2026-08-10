@@ -309,13 +309,14 @@ other version is kept beside it rather than thrown away for arriving second.
 It then turns up in that page's history (right-click the page → **Page
 History…**), directly under the live page and with the same thumbnail, so you
 can look at both before deciding: **Keep this** replaces the page with the copy,
-and the small **✕** throws the copy away. It is not an old version of your page
-and the list says so — it sits under a **From another device** heading, above
-the **Earlier versions on this device** the rest of the list is made of, and its
-row is marked in the accent colour and dated *Arrived* rather than with a plain
-time of day. Keeping is safe — the page you had is
+and the small **✕** throws the copy away. Keeping is safe — the page you had is
 snapshotted first, so it is still in the history afterwards. Discarding is the
 one that is final, which is why it is the small button and asks first.
+
+It is not one of your old versions, and the list does not let it look like one:
+it sits under a **From another device** heading, above the **Earlier versions on
+this device** that make up the rest, wears the accent colour, and is dated
+*Arrived* rather than with a plain time of day.
 
 **Copies From Elsewhere** appears at the foot of the sidebar whenever any are
 waiting and takes you to the one that has been waiting longest. Conflict files
