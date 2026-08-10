@@ -29,10 +29,33 @@ class Notebook:
         # Set by the UI to be notified of every mutation (for the save-status
         # indicator). Not a dataclass field, so it never gets serialized.
         self._dirty_callback = None
+        # What each of the workspace's metadata files held when we last read or
+        # wrote it, keyed by section uid (and _WORKSPACE_META for the notebook's
+        # own), plus the folder that was true of. Bookkeeping for the merge in
+        # src/io/sync.py, and like the page stamps beside it, never serialized.
+        self._disk_meta: dict[str, dict] = {}
+        self._disk_meta_root: str | None = None
 
     def set_dirty_callback(self, callback) -> None:
         """Register a no-arg callable invoked whenever the notebook changes."""
         self._dirty_callback = callback
+
+    # ── Synced-folder bookkeeping ────────────────────────────────────
+    def metadata_baseline(self, root: str, key: str) -> dict | None:
+        """What one metadata file held when we last looked, or None.
+
+        Scoped to the folder it was read from: a Save As writes this notebook
+        into a different one, where what we remember of the old says nothing.
+        """
+        if root != self._disk_meta_root:
+            return None
+        return self._disk_meta.get(key)
+
+    def remember_metadata(self, root: str, key: str, payload: dict) -> None:
+        if root != self._disk_meta_root:
+            self._disk_meta_root = root
+            self._disk_meta = {}
+        self._disk_meta[key] = dict(payload)
 
     def add_section(self, section: Section | None = None) -> Section:
         section = section or Section(title=f"Section {len(self.sections) + 1}")

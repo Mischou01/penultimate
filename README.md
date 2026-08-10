@@ -318,11 +318,17 @@ waiting and takes you to the one that has been waiting longest. Conflict files
 that Syncthing, Dropbox and Nextcloud make on their own are recognised too, so
 those show up in the same place instead of sitting unnoticed in the folder.
 
-Two things to know. Pages are what the app protects — section renames and
-reordering are last-writer-wins, so if you reorder sections on one device and
-rename one on the other, one of those changes is quietly lost. Ink is never at
-risk this way. And nothing is ever merged: you keep one version or the other,
+One thing to know: a page is never merged. You keep one version or the other,
 never a blend of both.
+
+Titles and ordering are the exception, and they *are* merged, because they
+have to be — there is no sensible way to ask you which copy of a section title
+you meant. Rename a section on one device while the other reorders it, and both
+changes survive; the same goes for reordering pages, hiding a section, and the
+notebook's own name. It is done one field at a time, and the rule is that a
+field you changed here is yours while one you did not is taken from whatever
+arrives — so nothing needs to happen in a particular order, and neither device
+has to have been running.
 
 ---
 

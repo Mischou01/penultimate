@@ -24,6 +24,15 @@ their own when they cannot decide, and theirs keep the ``.page`` extension —
 so ``load_workspace`` would happily read one as another copy of the same page
 uid and, being newer, let it win. Everything that walks a section directory
 has to skip them and let the user resolve them deliberately.
+
+``workspace.json`` and the ``section.json`` files are the other kind of file
+in the folder, and they cannot be treated this way. Parking one aside would
+ask the user to resolve a conflict in a file they have never seen, about a
+title and an ordering; it is not a question anyone can answer. They are also
+the one thing here that genuinely merges — a handful of independent fields,
+where a rename on one device and a reordering on another are not really in
+disagreement at all. So those are merged field by field instead, by
+:func:`merge_metadata`.
 """
 
 from __future__ import annotations
@@ -89,6 +98,84 @@ def file_digest(path: Path) -> str | None:
         return digest_bytes(path.read_bytes())
     except OSError:
         return None
+
+
+_MISSING = object()
+
+
+def _merge_order(winner: list, loser: list, weave: list) -> list:
+    """*winner*'s arrangement, with the entries of *weave* folded back into it.
+
+    Each one lands directly after the nearest thing *loser* had in front of it
+    that the winner also holds — which is as much of the loser's intent as
+    survives a reordering, and beats appending everything to the end. *weave*
+    is given in the loser's own order so that each entry finds the place the
+    one before it has just made.
+    """
+    newly = set(weave)
+    merged = [entry for entry in winner if entry not in newly]
+    for entry in weave:
+        at = 0
+        for other in loser[: loser.index(entry)]:
+            if other in merged:
+                at = merged.index(other) + 1
+        merged.insert(at, entry)
+    return merged
+
+
+def merge_metadata(base: dict | None, ours: dict, theirs: dict | None) -> dict:
+    """Fold another device's copy of a metadata file into the one we'd write.
+
+    *base* is what the file held the last time we read or wrote it, *ours* the
+    payload we would write now, *theirs* what is on disk this moment. A field
+    that still matches *base* is one nobody here has touched since we last
+    looked, so whatever is on disk stands, whoever put it there; a field we
+    changed is ours. That is the whole trick, and it is what lets a section
+    renamed on the tablet and reordered on the laptop both survive.
+
+    Two smaller rules. Fields we know nothing about — an older app reading what
+    a newer one wrote — are carried through rather than dropped, so passing a
+    folder between versions does not quietly strip it. And the orderings are
+    not decided outright but folded together by :func:`_merge_order`, because
+    an order is a statement about the pages you have, never a claim about the
+    ones the other device has not told you about yet.
+    """
+    if not isinstance(theirs, dict):
+        return dict(ours)
+    base = base if isinstance(base, dict) else {}
+
+    merged = dict(theirs)
+    for key, mine in ours.items():
+        alternative = theirs.get(key)
+        untouched = key in theirs and mine == base.get(key, _MISSING)
+        if isinstance(mine, list) and isinstance(alternative, list):
+            if untouched:
+                # We have not rearranged this list since we last looked, so
+                # theirs is the arrangement — but it can only speak for what it
+                # knows about. Anything we hold that it leaves out is a page it
+                # has not heard of yet (or one it deleted, in which case the
+                # entry names a file that is gone and does nothing).
+                held = set(alternative)
+                weave = [entry for entry in mine if entry not in held]
+            else:
+                # Ours is the arrangement. Something that appeared over there
+                # since we last looked has never been arranged here — it was
+                # put at the end of our list the moment its file turned up — so
+                # it takes the place they gave it instead. Something that was in
+                # both and is gone from ours is a deletion, and stays deleted:
+                # weaving those back is how two devices end up handing the same
+                # dead entry to each other forever.
+                was = base.get(key)
+                known = set(was) if isinstance(was, list) else set(mine)
+                weave = [entry for entry in alternative if entry not in known]
+            merged[key] = (
+                _merge_order(alternative, mine, weave)
+                if untouched
+                else _merge_order(mine, alternative, weave)
+            )
+        elif not untouched:
+            merged[key] = mine
+    return merged
 
 
 def stash_conflict(page_file: Path, *, when: float | None = None) -> Path | None:

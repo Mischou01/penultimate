@@ -321,14 +321,13 @@ def rename_page(
             _atomic_write_json(page_file, page_dict, separators=(",", ":"))
 
 
-def save_workspace_metadata_checkpoint(
-    workspace_path: Path | str, notebook: Notebook
-) -> None:
-    """Persist workspace + section metadata without writing page bodies."""
-    workspace_path = Path(workspace_path)
-    workspace_path.mkdir(parents=True, exist_ok=True)
+# Where the notebook's own metadata baseline is filed. Sections use their uid,
+# which is a hex string and so can never collide with this.
+_WORKSPACE_META = "workspace.json"
 
-    workspace_dict = {
+
+def _workspace_payload(notebook: Notebook) -> dict:
+    return {
         "version": 4,
         "uid": notebook.uid,
         "title": notebook.title,
@@ -336,23 +335,162 @@ def save_workspace_metadata_checkpoint(
         "modified_at": notebook.modified_at,
         "section_order": [section.uid for section in notebook.sections],
     }
-    _atomic_write_json(workspace_path / "workspace.json", workspace_dict, indent=2)
+
+
+def _section_payload(section: Section) -> dict:
+    return {
+        "uid": section.uid,
+        "title": section.title,
+        "created_at": section.created_at,
+        "modified_at": section.modified_at,
+        "hidden": section.hidden,
+        "page_order": [page.uid for page in section.pages],
+    }
+
+
+def _read_metadata_file(path: Path) -> dict | None:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _apply_order(items: list, order: list[str], uid_of) -> bool:
+    """Put *items* in the order *order* names. Ones it does not name go last."""
+    rank = {uid: index for index, uid in enumerate(order)}
+    tail = len(rank)
+    reordered = sorted(items, key=lambda item: rank.get(uid_of(item), tail))
+    if all(a is b for a, b in zip(reordered, items)):
+        return False
+    items[:] = reordered
+    return True
+
+
+def _adopt_workspace_meta(notebook: Notebook, merged: dict) -> bool:
+    """Take the merged workspace metadata into the model. True if it shows."""
+    # Timestamps are taken quietly: nobody is looking at them, but leaving the
+    # model behind the file would make every later merge think we changed them.
+    notebook.created_at = merged.get("created_at", notebook.created_at)
+    notebook.modified_at = merged.get("modified_at", notebook.modified_at)
+
+    changed = False
+    title = merged.get("title")
+    if isinstance(title, str) and title != notebook.title:
+        notebook.title = title
+        changed = True
+    order = merged.get("section_order")
+    if isinstance(order, list) and _apply_order(
+        notebook.sections, order, lambda section: section.uid
+    ):
+        changed = True
+    return changed
+
+
+def _adopt_section_meta(section: Section, merged: dict) -> bool:
+    section.created_at = merged.get("created_at", section.created_at)
+    section.modified_at = merged.get("modified_at", section.modified_at)
+
+    changed = False
+    title = merged.get("title")
+    if isinstance(title, str) and title != section.title:
+        section.title = title
+        changed = True
+    hidden = bool(merged.get("hidden", section.hidden))
+    if hidden != section.hidden:
+        section.hidden = hidden
+        changed = True
+    order = merged.get("page_order")
+    if isinstance(order, list) and _apply_order(
+        section.pages, order, lambda page: page.uid
+    ):
+        changed = True
+    return changed
+
+
+def _reconcile_metadata_file(
+    notebook: Notebook, root: str, key: str, path: Path, ours: dict, *, write: bool
+) -> dict:
+    """Merge one metadata file with what we hold, optionally writing it back.
+
+    Whether or not we write, what we remember afterwards is what the file says
+    as of now — the same rule the page stamps follow.
+    """
+    theirs = _read_metadata_file(path)
+    merged = sync.merge_metadata(notebook.metadata_baseline(root, key), ours, theirs)
+    if write and merged != theirs:
+        _atomic_write_json(path, merged, indent=2)
+        notebook.remember_metadata(root, key, merged)
+    elif theirs is not None:
+        notebook.remember_metadata(root, key, theirs)
+    return merged
+
+
+def _reconcile_metadata(
+    workspace_path: Path, notebook: Notebook, *, write: bool
+) -> bool:
+    root = str(workspace_path.resolve())
+    adopted = _adopt_workspace_meta(
+        notebook,
+        _reconcile_metadata_file(
+            notebook,
+            root,
+            _WORKSPACE_META,
+            workspace_path / "workspace.json",
+            _workspace_payload(notebook),
+            write=write,
+        ),
+    )
 
     for section in notebook.sections:
         dir_name = _resolve_section_dir_name(
             workspace_path, section.title, section.uid
         )
         section_dir = workspace_path / dir_name
-        section_dir.mkdir(parents=True, exist_ok=True)
-        section_dict = {
-            "uid": section.uid,
-            "title": section.title,
-            "created_at": section.created_at,
-            "modified_at": section.modified_at,
-            "hidden": section.hidden,
-            "page_order": [page.uid for page in section.pages],
-        }
-        _atomic_write_json(section_dir / "section.json", section_dict, indent=2)
+        if write:
+            section_dir.mkdir(parents=True, exist_ok=True)
+        merged = _reconcile_metadata_file(
+            notebook,
+            root,
+            section.uid,
+            section_dir / "section.json",
+            _section_payload(section),
+            write=write,
+        )
+        if _adopt_section_meta(section, merged):
+            adopted = True
+    return adopted
+
+
+def refresh_workspace_metadata(
+    workspace_path: Path | str, notebook: Notebook
+) -> bool:
+    """Take into *notebook* what another device changed in the metadata files.
+
+    Reads only — the half of the merge that runs when the folder moved under
+    us rather than when we are about to write. Returns True when something a
+    person would see moved, so the sidebar can be redrawn.
+    """
+    workspace_path = Path(workspace_path)
+    if not workspace_path.is_dir():
+        return False
+    return _reconcile_metadata(workspace_path, notebook, write=False)
+
+
+def save_workspace_metadata_checkpoint(
+    workspace_path: Path | str, notebook: Notebook
+) -> bool:
+    """Persist workspace + section metadata without writing page bodies.
+
+    These files are merged rather than overwritten (see src/io/sync.py), so a
+    rename or reordering another device made while we held the notebook is not
+    lost to whoever saved last. Returns True when that merge brought something
+    back that the sidebar is now showing wrongly.
+    """
+    workspace_path = Path(workspace_path)
+    workspace_path.mkdir(parents=True, exist_ok=True)
+    return _reconcile_metadata(workspace_path, notebook, write=True)
 
 
 def move_page_file(
@@ -451,6 +589,10 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
         modified_at=nb_dict.get("modified_at", 0.0),
     )
     notebook.sections = []
+    # What these files said when we read them, so a later save can tell a field
+    # we changed from one another device did (see save_workspace_metadata_checkpoint).
+    meta_root = str(workspace_path.resolve())
+    notebook.remember_metadata(meta_root, _WORKSPACE_META, nb_dict)
     section_order = nb_dict.get("section_order", [])
 
     def _strip_suffix(name: str) -> str:
@@ -480,6 +622,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
     groups: dict[str, dict] = {}
     group_order: list[str] = []
     page_owner: dict[str, str] = {}  # page uid -> group key (from page_order)
+    dir_owner: dict[str, str] = {}  # directory name -> group key (from its section.json)
 
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
         if not _is_section_dir(child):
@@ -502,6 +645,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             # Prefer the canonically-named directory's metadata.
             group["sec"] = sec_dict
             group["dir"] = child
+        dir_owner[child.name] = uid
         for page_uid in sec_dict.get("page_order", []):
             page_owner.setdefault(page_uid, uid)
 
@@ -522,7 +666,12 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
         return key
 
     # ── Assign every .page file to its section: by page uid first (reliable),
-    #    then by directory name, keeping the newest copy of each page ──
+    #    then by the directory it sits in, keeping the newest copy of each ──
+    # The directory's own section.json is asked before its name is: after a
+    # rename made on another device the folder is still called Maths while the
+    # section is called Algebra, and a page the renaming device had not yet
+    # heard of — so not in page_order either — would otherwise be recovered
+    # into a phantom section named after the folder.
     # sync.page_files() and not a bare glob: a sync client's conflict copy is
     # named `<uid>.sync-conflict-….page`, so a glob hands us a second file
     # claiming this page's uid — and a fresher mtime would let it win here.
@@ -536,7 +685,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             except (OSError, json.JSONDecodeError):
                 continue
             page_uid = page_dict.get("uid", "")
-            key = page_owner.get(page_uid)
+            key = page_owner.get(page_uid) or dir_owner.get(child.name)
             if key is None:
                 key = title_to_group.get(_sanitize_dir_name(_strip_suffix(child.name)))
             if key is None:
@@ -570,6 +719,8 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             hidden=bool(sec_dict.get("hidden", False)),
         )
         section.pages = []
+        if group["dir"] is not None:
+            notebook.remember_metadata(meta_root, section.uid, sec_dict)
 
         pages = group["pages"]
         ordered_puids: list[str] = []

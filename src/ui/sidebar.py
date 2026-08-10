@@ -718,6 +718,9 @@ class Sidebar(QWidget):
         self._tree.blockSignals(True)
         self._tree.clear()
         if self._notebook:
+            # Read here and not only on load: another device may have renamed
+            # the notebook, and a refresh is what follows that arriving.
+            self._title.setText(self._notebook.title)
             collapsed_uids = self._collapsed_section_uids()
             for section in self._notebook.sections:
                 if getattr(section, "hidden", False):

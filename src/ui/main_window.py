@@ -76,6 +76,7 @@ from ..io import sync
 from ..io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
+    refresh_workspace_metadata,
     load_workspace,
     save_page,
     import_legacy_note,
@@ -1356,7 +1357,8 @@ class MainWindow(QMainWindow):
         page.disk_digest = sync.file_digest(path)
 
     def _on_workspace_structure_changed(self) -> None:
-        """Pages or sections came or went in the folder.
+        """Pages or sections came or went in the folder — or were renamed or
+        reordered there, which is the same signal and the same answer.
 
         A diff against what we hold rather than a fresh load_workspace(): the
         ordinary case is that *we* were the writer, and a page we just created
@@ -1391,7 +1393,7 @@ class MainWindow(QMainWindow):
                 self._notebook.sections.append(section)
                 by_uid[uid] = section
                 changed = True
-            if self._reconcile_section_pages(section, child):
+            if self._reconcile_section_pages(section, child, meta):
                 changed = True
 
         for section in list(self._notebook.sections):
@@ -1405,10 +1407,17 @@ class MainWindow(QMainWindow):
                 self._notebook.sections.remove(section)
                 changed = True
 
+        # Last, so a section that only just arrived can still be placed by the
+        # order the file it came with names.
+        if refresh_workspace_metadata(root, self._notebook):
+            changed = True
+
         if changed:
             self._sidebar.refresh()
 
-    def _reconcile_section_pages(self, section: Section, section_dir: Path) -> bool:
+    def _reconcile_section_pages(
+        self, section: Section, section_dir: Path, meta: dict
+    ) -> bool:
         """Add pages that arrived in *section_dir*, drop ones that left."""
         on_disk: dict[str, tuple[Path, dict]] = {}
         for path in sync.page_files(section_dir):
@@ -1417,19 +1426,36 @@ class MainWindow(QMainWindow):
             if uid:
                 on_disk[uid] = (path, data)
 
-        changed = False
+        # Where the section.json that came with them says they go. Appending
+        # instead would read, to the next merge of that file, as a place
+        # somebody here chose for them — see sync.merge_metadata.
+        order = meta.get("page_order") or []
+        rank = {uid: index for index, uid in enumerate(order)}
         here = {page.uid for page in section.pages}
-        for uid, (path, data) in on_disk.items():
-            if uid in here:
-                continue
+        arrived = sorted(
+            (uid for uid in on_disk if uid not in here),
+            key=lambda uid: rank.get(uid, len(rank)),
+        )
+
+        changed = bool(arrived)
+        for uid in arrived:
+            path, data = on_disk[uid]
             page = Page(uid=uid)
             page.apply_stub_fields(data)
             page.file_path = str(path.resolve())
             page.is_loaded = False
             page.disk_stamp = sync.file_stamp(path)
             page.disk_digest = sync.file_digest(path)
-            section.pages.append(page)
-            changed = True
+            place = rank.get(uid, len(rank))
+            at = next(
+                (
+                    index
+                    for index, held in enumerate(section.pages)
+                    if rank.get(held.uid, -1) > place
+                ),
+                len(section.pages),
+            )
+            section.pages.insert(at, page)
 
         for page in list(section.pages):
             if page.uid in on_disk or not page.file_path:
@@ -5304,9 +5330,18 @@ class MainWindow(QMainWindow):
                 self._notebook.checkpoint_token(),
             )
             if checkpoint_token != self._saved_checkpoint_token:
-                save_workspace_metadata_checkpoint(
+                adopted = save_workspace_metadata_checkpoint(
                     self.current_workspace_path, self._notebook
                 )
+                if adopted:
+                    # The write merged in a rename or a reordering from another
+                    # device. Re-take the token after it, not before, or the
+                    # next tick reads the adoption as our own unsaved change.
+                    checkpoint_token = (
+                        self.current_workspace_path,
+                        self._notebook.checkpoint_token(),
+                    )
+                    self._sidebar.refresh()
                 self._saved_checkpoint_token = checkpoint_token
             # Snapshot count should track hours of work, not keystrokes: only a
             # dirty tick is a candidate, and the interval floor does the rest.
