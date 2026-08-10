@@ -134,13 +134,16 @@ class HistoryPanel(QWidget):
     FADE_MS = 170
     RISE = 10
     ROW_H = 84  # thumbnail row plus the layout's spacing
-    CHROME_H = 132  # title, intro, footer and the card's own padding
+    CAPTION_H = 28  # a group caption plus the layout's spacing
+    CHROME_H = 98  # title row, the card's padding, the spacing round the intro
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("historyPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self._row_count = 0
+        self._caption_count = 0
+        self._showing_empty = False
         self._thumb_labels: dict[str, QLabel] = {}
         self._build_ui()
 
@@ -236,10 +239,17 @@ class HistoryPanel(QWidget):
         that is the comparison being made, and they are the one kind of row
         that can also be thrown away: a stored version expires on its own,
         while a conflict copy sits in the folder until someone decides.
+
+        A copy is emphatically *not* an earlier version of this page, and in a
+        list that is otherwise nothing but earlier versions that is the easiest
+        thing in the world to misread. So when one is present the list splits
+        into two named groups, and the copy's row is tinted with the accent and
+        dated "Arrived" rather than with a bare time of day.
         """
         conflicts = conflicts or []
         self._title.setText(page_title or "Page History")
         self._row_count = len(versions) + len(conflicts) + 1
+        self._caption_count = 2 if conflicts else 0
         self._thumb_labels.clear()
         while self._body.count():
             item = self._body.takeAt(0)
@@ -255,33 +265,35 @@ class HistoryPanel(QWidget):
                 else " Versions are kept until you clear them."
             )
             + (
-                " A copy of this page also arrived from another device — keep"
-                " whichever one you want."
+                " A copy of this page also arrived from another device — that"
+                " is how the page stands over there, not an earlier version of"
+                " yours. Keep whichever one you want."
                 if conflicts
                 else ""
             )
         )
 
         self._body.addWidget(self._build_row(None, current_label, ""))
+        if conflicts:
+            self._body.addWidget(self._build_caption("From another device"))
         for conflict in conflicts:
             self._body.addWidget(
                 self._build_row(
                     conflict["key"],
-                    "Copy from another device",
+                    # "Arrived", never a bare time: the times in every other row
+                    # are this device's own past, and the one thing this row has
+                    # to say for itself is that it is not one of those.
+                    f"Arrived {format_when(conflict.get('modified_at', 0.0))}",
                     # No file size here, unlike a stored version: how big the
                     # copy is decides nothing, and the row only has one line to
                     # spend — better spent on where it came from.
-                    " · ".join(
-                        part
-                        for part in (
-                            format_when(conflict.get("modified_at", 0.0)),
-                            conflict.get("origin", ""),
-                        )
-                        if part
-                    ),
-                    discardable=True,
+                    conflict.get("origin", ""),
+                    synced=True,
                 )
             )
+        if conflicts:
+            self._body.addWidget(self._build_caption("Earlier versions on this device"))
+        self._showing_empty = not versions
         if versions:
             self._empty_label.setVisible(False)
             for version in versions:
@@ -297,16 +309,21 @@ class HistoryPanel(QWidget):
             self._body.addWidget(self._empty_label)
         self._body.addStretch()
 
+    def _build_caption(self, text: str) -> QWidget:
+        caption = QLabel(text, self)
+        caption.setObjectName("hiCaption")
+        return caption
+
     def _build_row(
         self,
         digest: str | None,
         when: str,
         detail: str,
         *,
-        discardable: bool = False,
+        synced: bool = False,
     ) -> QWidget:
         row = QWidget(self)
-        row.setObjectName("hiRow")
+        row.setObjectName("hiRowSynced" if synced else "hiRow")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(10)
@@ -331,13 +348,13 @@ class HistoryPanel(QWidget):
         layout.addLayout(labels, 1)
 
         if digest is not None:
-            restore = QPushButton("Keep this" if discardable else "Restore")
+            restore = QPushButton("Keep this" if synced else "Restore")
             restore.setCursor(Qt.CursorShape.PointingHandCursor)
             restore.clicked.connect(
                 lambda _checked, h=digest: self.restore_requested.emit(h)
             )
             layout.addWidget(restore)
-            if discardable:
+            if synced:
                 discard = QToolButton(row)
                 discard.setObjectName("hiDiscard")
                 discard.setText("✕")
@@ -362,8 +379,26 @@ class HistoryPanel(QWidget):
         return list(self._thumb_labels)
 
     def preferred_card_height(self) -> int:
-        """Height that shows the whole list. The host clamps it to the window."""
-        return self.CHROME_H + self.ROW_H * max(1, self._row_count)
+        """Height that shows the whole list. The host clamps it to the window.
+
+        The two paragraphs are measured rather than assumed. Both of them wrap,
+        and both change length with what the list holds — the intro gains a
+        sentence when a copy is waiting, and the "nothing stored yet" line only
+        exists when there are no versions. A constant that was right for the
+        common case quietly clipped the bottom row in the others.
+
+        Rows are still estimated: they are one line each by construction, and
+        ``ROW_H`` has the slack to prove it.
+        """
+        text_w = self.CARD_W - 2 * (self.PAD + 14)
+        height = self.CHROME_H + self._intro.heightForWidth(text_w)
+        height += self.ROW_H * max(1, self._row_count)
+        height += self.CAPTION_H * self._caption_count
+        if self._showing_empty:
+            # The body keeps a margin clear for the scrollbar.
+            height += self._empty_label.heightForWidth(text_w - 6)
+            height += self._body.spacing()
+        return height
 
     # ── public API (mirrors the trash panel's) ───────────────────────
     def is_open(self) -> bool:
@@ -468,6 +503,12 @@ class HistoryPanel(QWidget):
         chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
         row_fill = QColor(hover_fill)
         row_fill.setAlpha(round(hover_fill.alpha() * 0.35))
+        # The one row in the list that is not this device's own past wears the
+        # accent, so it is told apart before a word of it has been read.
+        synced_fill = QColor(accent)
+        synced_fill.setAlpha(34 if dark else 26)
+        synced_edge = QColor(accent)
+        synced_edge.setAlpha(150 if dark else 130)
         thumb_fill = "rgba(255, 255, 255, 22)" if dark else "rgba(255, 255, 255, 190)"
         scroll_handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
 
@@ -488,6 +529,17 @@ class HistoryPanel(QWidget):
                 background: {css_color(row_fill)};
                 border: 1px solid {css_color(chip_edge)};
                 border-radius: {r(10)}px;
+            }}
+            QWidget#hiRowSynced {{
+                background: {css_color(synced_fill)};
+                border: 1px solid {css_color(synced_edge)};
+                border-radius: {r(10)}px;
+            }}
+            QLabel#hiCaption {{
+                color: {muted};
+                font-size: 11px;
+                font-weight: 600;
+                margin: 4px 2px 0px 2px;
             }}
             QLabel#hiThumb {{
                 background: {thumb_fill};

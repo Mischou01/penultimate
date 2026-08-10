@@ -466,9 +466,10 @@ class Sidebar(QWidget):
 
         # Same bargain, and rarer still: only there when a page came back from
         # another device in a shape that could not be merged. Shorter than the
-        # row it leads to ("Copy from another device") because the sidebar is
-        # 232px wide and a two-digit count has to fit too — the long form is
-        # spelled out in the history panel, where the choice is actually made.
+        # "From another device" group it leads to, because the sidebar is 232px
+        # wide and a two-digit count has to fit too — that a copy is the other
+        # device's page rather than an old one of yours is spelled out in the
+        # history panel, where the choice is actually made.
         self._conflicts_btn = QPushButton("Copies From Elsewhere")
         self._conflicts_btn.setObjectName("sidebarTrashBtn")
         self._conflicts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
