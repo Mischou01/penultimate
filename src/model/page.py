@@ -40,6 +40,20 @@ class BackgroundStyle(str, Enum):
     CUSTOM = "custom"
 
 
+# The paper choices as every surface offers them, in the order they are shown.
+# One list so the toolbar, the canvas menu and the settings window cannot drift.
+PAGE_LAYOUT_CHOICES: list[tuple[str, PageLayout]] = [
+    ("Infinite", PageLayout.INFINITE),
+    ("Semi-Infinite", PageLayout.SEMI_INFINITE),
+    ("A4 Infinite", PageLayout.A4_INFINITE),
+    ("A5 Infinite", PageLayout.A5_INFINITE),
+    ("A4", PageLayout.A4),
+    ("A5", PageLayout.A5),
+    ("Letter", PageLayout.LETTER),
+    ("Legal", PageLayout.LEGAL),
+]
+
+
 class RulerStyle(str, Enum):
     OFF = "off"
     FLAT = "flat"

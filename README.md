@@ -105,6 +105,23 @@ That installs `PyQt6`, `pypdfium2` (PDF rendering), `matplotlib` + `numpy`
 `pip install -e .` on its own also works and resolves the newest of each — the
 libraries it needs are declared in `pyproject.toml` either way.
 
+### The voice assistant (optional)
+
+Dictation needs two more packages — a speech recogniser and a microphone
+binding — which are left out of the base install because they are a different
+order of download from the six lean entries above. From the project folder,
+with your virtual environment active:
+
+```bash
+pip install -e ".[voice]"
+```
+
+Then switch it on under *Settings ▸ Tools ▸ Experimental*. The first time you
+open the orb (`Ctrl+Shift+A`) it asks before fetching the speech model, which
+is a further ~670 MB and is what makes transcription work offline — nothing you
+say ever leaves the machine. Without the packages the orb says so and offers
+you the command above.
+
 ### Updating
 
 Penultimate looks for a new version once a day, in the background. When one is
@@ -162,6 +179,9 @@ notebook conversion.
 | Action | How |
 | --- | --- |
 | Switch tools | Toolbar (Pen / Highlighter / Eraser / Select / Text / Image / PDF) |
+| Set the text size | Chevron on the **Text** tool — six sizes, or **Custom size…** to type one |
+| Change the page's paper | Paper dropdown on the toolbar, next to the background one |
+| Fullscreen | `F11`; the strip on the screen edge (or `F9`) brings the notebook sidebar back |
 | Start an equation | Select the **Text** tool, click to place a box, type `\` |
 | Accept a `\command` | `Tab` / `Enter` (navigate the popup with `↑` / `↓`, dismiss with `Esc`) |
 | Move around an equation | `Tab` / `Shift+Tab` between slots; arrow keys step in and out |

@@ -119,7 +119,13 @@ from ..model.section import Section
 from ..model.text_box import TextBox
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
-from ..core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_warn
+from ..core.glass_dialog import (
+    glass_choose,
+    glass_confirm,
+    glass_info,
+    glass_number,
+    glass_warn,
+)
 from ..ui.presentation_minimap import PresentationMinimap
 from ..ui.connections_popup import Candidate, ConnectionsPopup
 from ..ui.presentation_pacing import PacingBar
@@ -304,6 +310,7 @@ class MainWindow(QMainWindow):
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._voice_orb: VoiceOrb | None = None
         self._voice_setup: VoiceSetupCard | None = None
+        self._voice_needs_install = False
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_settings_panel: HistorySettingsPanel | None = None
@@ -412,6 +419,8 @@ class MainWindow(QMainWindow):
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
+        self._toolbar.text_size_custom_requested.connect(self._on_custom_text_size)
+        self._toolbar.page_layout_changed.connect(self._on_page_layout_changed)
         self._toolbar.background_style_changed.connect(
             self._on_background_style_changed
         )
@@ -707,6 +716,7 @@ class MainWindow(QMainWindow):
         reg("graph_plotter", self._open_graph_plotter)
         reg("find", self._open_search)
         reg("toggle_fullscreen", self._toggle_fullscreen)
+        reg("toggle_sidebar", self._on_sidebar_toggled)
         reg("next_page", lambda: self._cycle_page(True))
         reg("prev_page", lambda: self._cycle_page(False))
         reg("close_tab", self._close_active_tab)
@@ -873,15 +883,19 @@ class MainWindow(QMainWindow):
         speech.check_ready(self._on_voice_ready)
 
     def _on_voice_ready(self, payload: object) -> None:
-        if not isinstance(payload, tuple) or len(payload) != 2:
+        from ..core import speech
+
+        if not isinstance(payload, speech.Readiness):
             return
-        ready, size = payload
         orb = self._voice_orb
         if orb is None:
             return
-        orb.set_setup_required(not ready)
-        if not ready and orb.is_open():
-            self._show_voice_setup(int(size or 0))
+        # Whichever is missing, the orb is a dead end until it is dealt with —
+        # so both roads lead to the card rather than to a status line.
+        self._voice_needs_install = not payload.installed
+        orb.set_setup_required(not payload.ready)
+        if not payload.ready and orb.is_open():
+            self._show_voice_setup(int(payload.download_bytes or 0))
 
     def _show_voice_setup(self, size: int = 0) -> None:
         card = self._voice_setup
@@ -892,6 +906,9 @@ class MainWindow(QMainWindow):
             card.dismissed.connect(self._hide_voice_setup)
             card.ready.connect(self._on_voice_model_ready)
             self._voice_setup = card
+        else:
+            card.set_size(size)
+        card.set_needs_install(self._voice_needs_install)
         card.set_theme(self._theme_is_dark, self._palette)
         card.show()
         card.raise_()
@@ -2394,6 +2411,10 @@ class MainWindow(QMainWindow):
         if not self._is_fullscreen:
             self._enter_fullscreen()
         self._toolbar.hide()
+        # Fullscreen keeps the sidebar's hover strip for navigation; a talk has
+        # its own deck controls and wants nothing on the edge.
+        self._set_sidebar_visible(False, persist=False)
+        self._hover_strip.setVisible(False)
         # Open with the laser: a talk starts by pointing, not by writing, and
         # the pen is one flick at the bottom edge away.
         self._presentation_tool_type = ToolType.LASER
@@ -2438,6 +2459,7 @@ class MainWindow(QMainWindow):
         if not self._pre_presentation_fullscreen:
             self._exit_fullscreen()
         else:
+            self._hover_strip.setVisible(True)
             self._reposition_dock()
         # The in-run pen slider writes to the shared _pen_width, so the docked
         # slider has to be re-read from it or it would show a stale number.
@@ -2637,13 +2659,21 @@ class MainWindow(QMainWindow):
             )
 
     def _on_sidebar_toggled(self) -> None:
-        self._set_sidebar_visible(not self._sidebar.isVisible())
+        # A reveal in fullscreen is on loan for one errand, so it must not
+        # become the arrangement the next windowed launch starts from.
+        self._set_sidebar_visible(
+            not self._sidebar.isVisible(), persist=not self._is_fullscreen
+        )
 
     def _set_sidebar_visible(self, visible: bool, *, persist: bool = True) -> None:
         self._sidebar.setVisible(visible)
         self._hover_strip.set_sidebar_visible(visible)
         if persist:
             set_pref("sidebar_collapsed", not visible)
+        if getattr(self, "_is_fullscreen", False):
+            # The canvas just changed width under the floating dock; wait a tick
+            # for the layout to settle before re-centring on it.
+            QTimer.singleShot(0, self._reposition_dock)
 
     # ── Fullscreen / floating dock ───────────────────────────────────
 
@@ -2666,9 +2696,11 @@ class MainWindow(QMainWindow):
         if not self._pre_fullscreen_maximized:
             self._pre_fullscreen_geometry = self.geometry()
 
-        # Hide the chrome: sidebar + its hover strip yield the full canvas.
+        # Hide the sidebar for the full canvas, but leave its hover strip on the
+        # screen edge: it is the only way back to another page or section once
+        # the chrome is gone, and 16px of edge costs nothing.
         self._sidebar.setVisible(False)
-        self._hover_strip.setVisible(False)
+        self._hover_strip.set_sidebar_visible(False)
 
         # Lift the toolbar out of the top row so it floats over the canvas. It
         # already paints itself as an island, so nothing about its look changes
@@ -2720,8 +2752,19 @@ class MainWindow(QMainWindow):
             return
         self._toolbar.adjustSize()
         hint = self._toolbar.sizeHint()
-        width = min(hint.width(), self._central.width() - 32)
-        x = (self._central.width() - width) // 2
+        # Centred over the canvas, not the window. With the sidebar summoned
+        # the two are no longer the same, and a window-centred dock would lie
+        # across the top of the very list that was opened to be used.
+        area = self._center_stack.geometry()
+        if area.width() <= 0:
+            area = self._central.rect()
+        # Never below the bar's own floor: past that the controls overlap
+        # instead of collapsing, and overhanging the canvas is the lesser evil.
+        width = max(
+            min(hint.width(), area.width() - 32),
+            self._toolbar.minimumSizeHint().width(),
+        )
+        x = area.x() + (area.width() - width) // 2
         # y=6 on top of the toolbar's own 10px shadow margin.
         self._toolbar.setGeometry(x, 6, width, hint.height())
         self._toolbar.raise_()
@@ -3379,6 +3422,24 @@ class MainWindow(QMainWindow):
         self._scene.set_default_text_point_size(size)
         self._scene.apply_text_size(size)
 
+    def _on_custom_text_size(self) -> None:
+        size = glass_number(
+            self,
+            "Text size",
+            value=int(self._text_point_size),
+            minimum=ToolBar.TEXT_SIZE_MIN,
+            maximum=ToolBar.TEXT_SIZE_MAX,
+            compact=True,
+            confirm="Set",
+        )
+        if size is None:
+            return
+        self._toolbar.set_text_size(size)
+        # Picking a size is a request to type, exactly as the preset rows are.
+        if self._current_tool_type != ToolType.TEXT:
+            self._switch_tool(ToolType.TEXT)
+        self._on_text_size_changed(size)
+
     def _on_text_color_changed(self, color: str) -> None:
         self._scene.apply_text_color(color)
 
@@ -4020,12 +4081,15 @@ class MainWindow(QMainWindow):
     def _on_page_layout_changed(self, layout: PageLayout) -> None:
         page = self._scene.current_page
         if page is None or page.layout == layout:
+            self._sync_background_controls_from_current_page()
             return
         page.layout = layout
         self._notebook.touch()
+        self._save_current_page_metadata(page)
         self._scene.load_page(page)
         if page.size_px is not None:
             self._view.fit_to_page()
+        self._sync_background_controls_from_current_page()
         self._sync_settings_window_from_state()
 
     def _on_eraser_radius_changed(self, radius: float) -> None:
@@ -4056,12 +4120,17 @@ class MainWindow(QMainWindow):
             self._sync_settings_window_from_state()
             self._persist_session()
             self._maybe_show_tip()
+            # In fullscreen the sidebar is summoned for one errand; picking the
+            # page is the errand finishing, so give the canvas its width back.
+            if self._is_fullscreen and self._sidebar.isVisible():
+                self._set_sidebar_visible(False, persist=False)
 
     def _on_no_page_selected(self) -> None:
         if self._daily_pages_enabled:
             self._open_today_daily_page()
             return
         self._scene.clear_active_page()
+        self._sync_background_controls_from_current_page()
         self._sync_settings_window_from_state()
 
     def _on_new_section(self) -> None:
@@ -5742,7 +5811,11 @@ class MainWindow(QMainWindow):
                 border-right: 5px solid transparent;
                 border-top: 7px solid {palette["combo_arrow"]};
             }}
-            #topToolbar QComboBox#backgroundCombo::down-arrow {{
+            /* Every _ChevronComboBox paints its own chevron — leaving the CSS
+               triangle on too stacks the two into a grey box. */
+            #topToolbar QComboBox#backgroundCombo::down-arrow,
+            #topToolbar QComboBox#pageFormatCombo::down-arrow,
+            #topToolbar QComboBox#spellLanguageCombo::down-arrow {{
                 image: none;
                 width: 0px;
                 height: 0px;
@@ -5756,12 +5829,6 @@ class MainWindow(QMainWindow):
             #topToolbar QComboBox#spellLanguageCombo::drop-down {{
                 border-left: none;
                 background: transparent;
-            }}
-            #topToolbar QComboBox#spellLanguageCombo::down-arrow {{
-                image: none;
-                width: 0px;
-                height: 0px;
-                border: none;
             }}
             #topToolbar QPushButton {{
                 border: 1px solid {palette["control_border"]};
@@ -6157,8 +6224,10 @@ class MainWindow(QMainWindow):
     def _sync_background_controls_from_current_page(self) -> None:
         page = self._scene.current_page
         if page is None:
+            self._toolbar.set_page_layout(None)
             return
         self._toolbar.set_background_style(page.background)
+        self._toolbar.set_page_layout(page.layout)
 
     def _create_default_notebook(self, title: str) -> Notebook:
         notebook = Notebook(title=title)

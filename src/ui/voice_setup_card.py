@@ -1,4 +1,4 @@
-"""The card that asks before downloading the speech model.
+"""The card that gets dictation working: the packages, then the model.
 
 Tour material, one beat — the same move ``TourTip`` makes, and for the same
 reason: the glass card already reads as "the app is telling you something", so
@@ -11,18 +11,29 @@ download starting, silently, with nothing on screen but "Thinking…" for a minu
 or more. An unexplained pause that long is indistinguishable from a hang. So the
 size is stated, the download is asked for, and once it is running the bar is
 filled from real bytes rather than a spinner.
+
+The install face is the same idea one step earlier. The voice extras are not in
+the base install, so a fresh checkout answered the orb with "Voice not
+installed" and stopped there — true, and no help at all. Now it says which
+packages and hands over the command that gets them.
 """
 
 from __future__ import annotations
 
 from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
+from PyQt6.QtWidgets import QLabel, QWidget
 
 from ..core import speech
+from ..core.glass_popup import css_color, css_radius
 from .tour_overlay import TourCard, _palette_colors
 
 _POLL_MS = 100  # the bar is pulled, not pushed; ten times a second is plenty
+
+# Run from the checkout, with the environment the app was installed into
+# active. Both packages live in one extra, so one command covers either
+# being missing — and it is the same line the README gives.
+INSTALL_COMMAND = 'pip install -e ".[voice]"'
 
 
 def _megabytes(byte_count: int) -> str:
@@ -74,10 +85,11 @@ class _ProgressLine(QWidget):
 
 
 class VoiceSetupCard(TourCard):
-    """Explains the one-time download, then runs it.
+    """Explains what dictation still needs, then does the part it can.
 
-    Three faces, in the order they are met: the offer, the bar, and — only if
-    it goes wrong — the reason and a way to try again.
+    Four faces: the missing packages (which only a terminal can fix), the
+    download offer, the bar, and — if that goes wrong — the reason and a way
+    to try again.
     """
 
     dismissed = pyqtSignal()
@@ -95,9 +107,16 @@ class VoiceSetupCard(TourCard):
 
         self._progress = _ProgressLine(self)
         self._progress.hide()
+        self._command = QLabel(INSTALL_COMMAND, self)
+        self._command.setObjectName("voiceCommand")
+        self._command.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._command.hide()
         layout = self.layout()
         if layout is not None:
             layout.insertWidget(3, self._progress)
+            layout.insertWidget(4, self._command)
 
         self._counter.hide()
         self._back_btn.hide()
@@ -108,15 +127,53 @@ class VoiceSetupCard(TourCard):
         self._skip_all_btn.clicked.connect(self.dismissed.emit)
         self._next_btn.setText("Download")
         self._next_btn.clicked.disconnect()
-        self._next_btn.clicked.connect(self._start_download)
+        self._next_btn.clicked.connect(self._on_primary)
 
         self._poll = QTimer(self)
         self._poll.setInterval(_POLL_MS)
         self._poll.timeout.connect(self._refresh_progress)
 
+        self._needs_install = False
         self._show_offer()
 
     # ── Faces ────────────────────────────────────────────────────────
+
+    def set_needs_install(self, needs_install: bool) -> None:
+        """Which problem the card is here for, re-asked every time it opens."""
+        self._needs_install = needs_install
+        if needs_install:
+            self._show_install()
+        elif not self._downloading:
+            self._show_offer()
+
+    def _on_primary(self) -> None:
+        if self._needs_install:
+            self._copy_command()
+        else:
+            self._start_download()
+
+    def _show_install(self) -> None:
+        self._title.setText("Dictation needs two packages")
+        self._body.setText(
+            "The speech recogniser and the microphone binding are not part of "
+            "the base install. From the Penultimate folder, with its "
+            "environment active, run:"
+        )
+        self._command.setText(INSTALL_COMMAND)
+        self._command.show()
+        self._next_btn.setText("Copy command")
+        self._next_btn.show()
+        self._skip_all_btn.setText("Not now")
+        self._progress.hide()
+        self.adjustSize()
+
+    def _copy_command(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(INSTALL_COMMAND)
+        # Reopening the orb re-asks, so nothing here has to detect the install
+        # landing — the button only has to admit it did something.
+        self._next_btn.setText("Copied")
 
     def _show_offer(self) -> None:
         # The size may not have been obtainable — no network, or a hub that did
@@ -130,6 +187,7 @@ class VoiceSetupCard(TourCard):
         )
         self._next_btn.setText("Download")
         self._next_btn.show()
+        self._command.hide()
         self._progress.hide()
         self.adjustSize()
 
@@ -137,6 +195,7 @@ class VoiceSetupCard(TourCard):
         self._downloading = True
         self._title.setText("Downloading")
         self._body.setText("Starting…")
+        self._command.hide()
         self._next_btn.hide()
         self._skip_all_btn.setText("Hide")
         self._progress.set_fraction(0.0)
@@ -180,6 +239,14 @@ class VoiceSetupCard(TourCard):
     def downloading(self) -> bool:
         return self._downloading
 
+    def set_size(self, size: int) -> None:
+        """A price that was not known when the card was built."""
+        if size == self._size:
+            return
+        self._size = size
+        if not self._downloading and not self._needs_install:
+            self._show_offer()
+
     # ── Appearance ───────────────────────────────────────────────────
 
     def set_theme(self, dark: bool, palette: dict) -> None:
@@ -187,3 +254,19 @@ class VoiceSetupCard(TourCard):
         colors = _palette_colors(dark, palette)
         track = QColor(255, 255, 255, 34) if dark else QColor(0, 0, 0, 34)
         self._progress.set_colors(track, QColor(colors["accent"]))
+        # The card's own sheet is rebuilt from scratch above, so the one rule
+        # it does not know about has to be re-appended each time.
+        well = QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 16)
+        self.setStyleSheet(
+            self.styleSheet()
+            + f"""
+            QLabel#voiceCommand {{
+                background: {css_color(well)};
+                border-radius: {css_radius(8)}px;
+                padding: 8px 10px;
+                font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+                font-size: 12px;
+                color: {colors["text"]};
+            }}
+        """
+        )

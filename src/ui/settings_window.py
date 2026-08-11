@@ -67,7 +67,7 @@ from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling
-from ..model.page import PageLayout
+from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 
 # Fallbacks used until the host's first set_theme() supplies the live palette.
 _DEFAULTS = {
@@ -566,16 +566,7 @@ class SettingsWindow(QWidget):
         menu = GlassMenu(self._layout_btn)
         group = QActionGroup(menu)
         group.setExclusive(True)
-        for label, layout_value in [
-            ("Infinite", PageLayout.INFINITE),
-            ("Semi-Infinite", PageLayout.SEMI_INFINITE),
-            ("A4 Infinite", PageLayout.A4_INFINITE),
-            ("A5 Infinite", PageLayout.A5_INFINITE),
-            ("A4", PageLayout.A4),
-            ("A5", PageLayout.A5),
-            ("Letter", PageLayout.LETTER),
-            ("Legal", PageLayout.LEGAL),
-        ]:
+        for label, layout_value in PAGE_LAYOUT_CHOICES:
             action = QAction(label, menu)
             action.setCheckable(True)
             action.triggered.connect(
@@ -594,6 +585,7 @@ class SettingsWindow(QWidget):
         layout.addWidget(
             self._hint(
                 page,
+                "The same picker sits on the toolbar, next to the background one. "
                 "A fixed page can hold more than one sheet: the + under it stacks "
                 "another of the same size.",
             )

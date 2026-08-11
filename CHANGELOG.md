@@ -10,6 +10,25 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **A page's paper is on the toolbar now.** Changing a page from infinite to A4
+  meant the hamburger, then Settings, then Page, then the picker — four steps
+  for something you do while you are looking at the page. The same picker now
+  sits on the toolbar next to the background one, which is the other half of
+  the same thought. The two stay in step whichever you use, and on a narrow
+  window the toolbar hands it to the **…** menu rather than dropping it.
+- **Any text size, not just the seven on offer.** The list under the Text tool
+  is six sizes now — a footnote, three for body text and two for headings —
+  and **Custom size…** under them takes any number, in a small card that is
+  the field and its two buttons and nothing else. A size off the list is not
+  hidden away either: it rides that row wearing its own number, so the menu
+  always says what you are typing at.
+- **Fullscreen can reach the rest of the notebook.** `F11` used to take the
+  sidebar away and the strip that summons it back, leaving `Ctrl+Tab` through
+  already-open pages as the only way to move — and no way at all to another
+  section. The strip stays on the screen edge now: one click brings the
+  notebook in, picking a page sends it away again, and the floating toolbar
+  steps aside instead of sitting on top of the list. `F9` does the same from
+  the keyboard, and it is rebindable like every other shortcut.
 - **Penultimate tells you when there is a new version.** It looks once a day in
   the background, and when something is waiting a dot appears on the ☰ button —
   nothing interrupts you, and nothing is ever installed without being asked for.
@@ -25,6 +44,21 @@ the git history and are summaries rather than complete lists.
   update that would then refuse to apply.
 
 ### Fixed
+- **The voice assistant now tells you how to install it.** Opening it on a
+  machine that has never had the voice extras said "Voice not installed" and
+  stopped there — true, and no help at all. It now explains that the speech
+  recogniser and the microphone binding are not part of the base install, shows
+  the one command that gets them, and hands it to your clipboard so you can
+  paste it into a terminal. Once they are there, the usual card offers the
+  model download as before.
+- **The colour swatch has left the toolbar for tools that have no colour.** The
+  eraser, select and the laser pointer each showed a stroke colour that did
+  nothing whatever you set it to.
+- **The wheel no longer scrolls the page behind an open panel.** Flicking the
+  wheel over search, history, the trash, shortcuts or settings — the reflex,
+  even when their list has nothing left to scroll — used to fall through and
+  pan the canvas underneath, moving the page you were looking at and repainting
+  the whole view to do it. The panel keeps the wheel to itself now.
 - **Deleting a section now takes the whole section to the trash.** A section can
   quietly own a second folder on disk — one left behind by a rename, or one a
   sync brought back. The notebook showed those pages as a single section, but a

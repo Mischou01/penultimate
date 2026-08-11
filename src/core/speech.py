@@ -26,7 +26,7 @@ from typing import Callable
 import numpy as np
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from src.core.voice_capture import SAMPLE_RATE
+from src.core import voice_capture
 
 _ONNX_ASR_UNSET = object()
 _ONNX_ASR = _ONNX_ASR_UNSET
@@ -58,6 +58,21 @@ _model_error: str | None = None
 class Transcription:
     text: str
     error: str | None = None
+
+
+@dataclass
+class Readiness:
+    """What the worker found out about dictation's chances.
+
+    ``installed`` is the two packages; ``ready`` is those *and* a model on disk.
+    They are kept apart because the fixes are nothing alike — one is a pip
+    command, the other a 670 MB download — and offering the wrong one sends
+    somebody after a problem they do not have.
+    """
+
+    ready: bool
+    download_bytes: int = 0
+    installed: bool = True
 
 
 @dataclass
@@ -201,23 +216,23 @@ def _quiet_tqdm(count: bool = False):
     return _Quiet
 
 
-def _check_ready_now(want_size: bool = False) -> tuple[bool, int]:
+def _check_ready_now(want_size: bool = False) -> Readiness:
     """Whether dictation can happen, and what it would cost to make it so.
 
-    Always called on the worker: loading the model touches the disk and pricing
-    the download touches the network, and the size is only worth asking for
-    when somebody is waiting to be told.
+    Always called on the worker: loading the model touches the disk, pricing the
+    download touches the network, and even asking whether the packages are here
+    imports them — none of which the GUI thread should be waiting on. The size
+    is only worth asking for when somebody is waiting to be told.
     """
     with _LOCK:
-        if _get_onnx_asr() is None:
-            # No recogniser installed at all. Downloading a model would not
-            # help, and offering to is worse than saying nothing — the orb
-            # reports the missing package itself, with the fix that applies.
-            return True, 0
+        if _get_onnx_asr() is None or not voice_capture.is_installed():
+            # No recogniser, or no way to record. Downloading a model would not
+            # help; the card says which package is missing and how to get it.
+            return Readiness(ready=False, installed=False)
         ready = _model is not None or (
             model_is_cached() and _load_model_locked() is not None
         )
-    return ready, (0 if ready or not want_size else download_size())
+    return Readiness(ready, 0 if ready or not want_size else download_size())
 
 
 def _run_download() -> str | None:
@@ -276,7 +291,7 @@ def _transcribe_locked(audio: np.ndarray) -> Transcription:
     # No language to declare — v3 identifies it per utterance — and no VAD,
     # because the capture is push-to-talk and the user already said when to
     # start and stop. One array in, one finished string out.
-    text = model.recognize(audio, sample_rate=SAMPLE_RATE)
+    text = model.recognize(audio, sample_rate=voice_capture.SAMPLE_RATE)
     return Transcription(str(text).strip())
 
 
@@ -365,10 +380,10 @@ def preload() -> None:
 def check_ready(deliver: Callable[[object], None]) -> None:
     """Ask whether dictation can happen yet, and load the model if it can.
 
-    Delivers ``(ready, bytes_to_download)`` on the GUI thread. Both halves of
-    that question touch the filesystem and possibly the network, which is why
-    it is asked here rather than inline: this is the same work :func:`preload`
-    does, with the answer kept instead of thrown away.
+    Delivers a :class:`Readiness` on the GUI thread. Every part of that question
+    touches the filesystem and possibly the network, which is why it is asked
+    here rather than inline: this is the same work :func:`preload` does, with
+    the answer kept instead of thrown away.
     """
     _submit(_Job(audio=None, stale=lambda: False, deliver=deliver))
 

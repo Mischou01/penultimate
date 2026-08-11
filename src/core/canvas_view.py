@@ -246,6 +246,10 @@ class CanvasView(QGraphicsView):
         self._smooth_scroller = attach_smooth_scrolling(
             self, px_per_notch=90.0, smoothing=0.22
         )
+        # Installed *after* the scroller so it is asked first: filters run in
+        # reverse order of installation, and this one's whole job is to get
+        # there before anything starts scrolling the canvas (see eventFilter).
+        self.viewport().installEventFilter(self)
 
         # Pan deltas arrive per input event (120-240 Hz stylus/touch), but each
         # scrollbar write costs a backing-store blit + strip repaint; coalesce
@@ -1762,6 +1766,28 @@ class CanvasView(QGraphicsView):
         p.drawPixmap(0, 0, pm)
         p.end()
         return True
+
+    def eventFilter(self, a0, a1):  # noqa: N802 (Qt override)
+        """Stop a wheel from falling out of a floating panel onto the canvas.
+
+        The panels — search, history, trash, shortcuts, settings, presentation —
+        are children of the viewport, so a list of theirs with nothing left to
+        scroll ignores the wheel and Qt walks it up to us. The reflex flick over
+        an open card then pans the page behind it and repaints the whole view,
+        which is both a surprise and the most expensive thing the app does.
+        """
+        if (
+            a1 is not None
+            and a1.type() == QEvent.Type.Wheel
+            and a0 is self.viewport()
+            and isinstance(a1, QWheelEvent)
+            # childAt skips hidden and click-through children, so an overlay
+            # that is merely painted over the canvas does not block anything.
+            and self.viewport().childAt(a1.position().toPoint()) is not None
+        ):
+            a1.accept()
+            return True
+        return super().eventFilter(a0, a1)
 
     def wheelEvent(self, event: QWheelEvent | None) -> None:
         if event is None:

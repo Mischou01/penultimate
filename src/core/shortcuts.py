@@ -54,6 +54,9 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+P"),
     ShortcutDef("toggle_fullscreen", "Toggle fullscreen", "View & Zoom", "F11"),
     ShortcutDef("find", "Find in notebook", "Navigation", "Ctrl+F"),
+    # A bare F-key so it still works in fullscreen, where the notebook sidebar
+    # is the only way to another page or section.
+    ShortcutDef("toggle_sidebar", "Show/hide the notebook sidebar", "Navigation", "F9"),
     ShortcutDef("next_page", "Next page", "Navigation", "Ctrl+Tab"),
     ShortcutDef("prev_page", "Previous page", "Navigation", "Shift+Tab"),
     ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),

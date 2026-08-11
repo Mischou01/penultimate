@@ -530,15 +530,16 @@ class VoiceOrb(QWidget):
         if self._state is OrbState.WORKING:
             return  # it is already thinking about the last one
 
+        if self._setup_required:
+            # Recording a sentence there is nothing to transcribe it with would
+            # only fail slowly. Ask for the missing piece instead — the card
+            # knows whether that is the packages or the model.
+            self.setup_requested.emit()
+            return
+
         missing = self._missing_dependency()
         if missing is not None:
             self._say(missing)
-            return
-
-        if self._setup_required:
-            # Recording a sentence there is no model to transcribe would only
-            # fail slowly. Ask for the download instead.
-            self.setup_requested.emit()
             return
 
         if self._capture is None:
@@ -717,7 +718,9 @@ class VoiceOrb(QWidget):
     def _missing_dependency(self) -> str | None:
         # The package being absent and the machine having no microphone are
         # different problems with different fixes, so they get different lines —
-        # and both have to fit the status area, which is 118 px wide.
+        # and both have to fit the status area, which is 118 px wide. A missing
+        # package normally reaches the setup card before this ever runs; this
+        # is what answers a click that beats the worker to the answer.
         if not voice_capture.is_installed() or not speech.is_available():
             return "Voice not installed"
         if not voice_capture.is_available():

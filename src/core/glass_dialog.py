@@ -77,6 +77,9 @@ __all__ = [
 ]
 
 CARD_W = 400
+# One field and its two buttons, nothing else — a card the width of a prose
+# paragraph would be a window pretending a number is a question.
+COMPACT_CARD_W = 236
 RADIUS = 16.0
 _FADE_MS = 150
 _RISE = 10
@@ -203,6 +206,8 @@ class GlassDialog(QWidget):
         cancel_value: Any = None,
         tone: str = "normal",
         path: str = "",
+        compact: bool = False,
+        confirm: str = "Go",
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -210,6 +215,8 @@ class GlassDialog(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._host = host
+        self._compact = compact
+        self._confirm = confirm
         self._cancel_value = cancel_value
         self._result = cancel_value
         self._loop: QEventLoop | None = None
@@ -263,7 +270,7 @@ class GlassDialog(QWidget):
 
         card = QWidget(self)
         card.setObjectName("glassCard")
-        card.setFixedWidth(CARD_W)
+        card.setFixedWidth(COMPACT_CARD_W if self._compact else CARD_W)
         self._card = card
 
         row = QHBoxLayout()
@@ -276,8 +283,12 @@ class GlassDialog(QWidget):
         root.addStretch(5)  # a touch above centre: the eye reads it as centred
 
         inner = QVBoxLayout(card)
-        inner.setContentsMargins(22, 20, 22, 18)
-        inner.setSpacing(9)
+        if self._compact:
+            inner.setContentsMargins(16, 13, 16, 13)
+            inner.setSpacing(8)
+        else:
+            inner.setContentsMargins(22, 20, 22, 18)
+            inner.setSpacing(9)
 
         heading = QLabel(title, card)
         heading.setObjectName("dlgTitle")
@@ -328,13 +339,18 @@ class GlassDialog(QWidget):
             box.setValue(value)
             box.setAlignment(Qt.AlignmentFlag.AlignCenter)
             box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-            inner.addWidget(box)
             self._spin = box
+            # Compact puts the field on the button row instead of above it —
+            # that one change is most of what makes the card small.
+            if self._compact:
+                box.setFixedWidth(64)
+            else:
+                inner.addWidget(box)
 
         actions: list[tuple[str, Any, str]] = list(buttons)
         if spin is not None:
             actions = [("Cancel", self._cancel_value, "ghost"),
-                       ("Go", _SPIN_PICK, "primary")]
+                       (self._confirm, _SPIN_PICK, "primary")]
         elif listed:
             actions = [("Cancel", self._cancel_value, "ghost"),
                        ("Select", _LIST_PICK, "primary")]
@@ -347,6 +363,8 @@ class GlassDialog(QWidget):
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
+        if self._compact and self._spin is not None:
+            bar.addWidget(self._spin)
         bar.addStretch(1)
         for index, (label, value, style) in enumerate(actions):
             button = QPushButton(label, card)
@@ -741,14 +759,20 @@ def glass_choose(
 def glass_number(
     parent: QWidget | None,
     title: str,
-    message: str,
+    message: str = "",
     *,
     value: int,
     minimum: int,
     maximum: int,
     detail: str = "",
+    compact: bool = False,
+    confirm: str = "Go",
 ) -> int | None:
-    """Ask for a number in ``[minimum, maximum]``; ``None`` if backed out."""
+    """Ask for a number in ``[minimum, maximum]``; ``None`` if backed out.
+
+    *compact* shrinks the card to the field and its buttons — for a number that
+    needs no explaining, where a full-width card would overstate the question.
+    """
     result = _run(
         parent,
         title=title,
@@ -756,5 +780,7 @@ def glass_number(
         detail=detail,
         spin=(value, minimum, maximum),
         cancel_value=None,
+        compact=compact,
+        confirm=confirm,
     )
     return result if isinstance(result, int) else None

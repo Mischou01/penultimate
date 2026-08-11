@@ -460,7 +460,7 @@ class PresentationToolbar(QWidget):
             self._slider.setRange(1, 30)
             self._slider.setValue(int(self._pen_width * 2))
         else:
-            self._slider.setRange(8, 48)
+            self._slider.setRange(8, 72)
             self._slider.setValue(int(self._text_size))
         del blocker
         self._sync_slider_label()

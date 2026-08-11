@@ -47,7 +47,12 @@ from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import SlidingPill
 from ..core.spell_checker import available_languages, resolve_language
 from ..core.tools import ToolType
-from ..model.page import BackgroundStyle, RulerStyle
+from ..model.page import (
+    PAGE_LAYOUT_CHOICES,
+    BackgroundStyle,
+    PageLayout,
+    RulerStyle,
+)
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
@@ -446,7 +451,11 @@ class ToolBar(QWidget):
     text_style_changed = pyqtSignal(bool, bool, bool)
     text_color_changed = pyqtSignal(str)
     text_size_changed = pyqtSignal(int)
+    # The window owns the prompt (it has the glass dialog host) and answers by
+    # calling set_text_size + emitting the size back through text_size_changed.
+    text_size_custom_requested = pyqtSignal()
 
+    page_layout_changed = pyqtSignal(PageLayout)
     ruler_style_changed = pyqtSignal(RulerStyle)
     background_style_changed = pyqtSignal(BackgroundStyle)
     custom_background_requested = pyqtSignal()
@@ -454,6 +463,14 @@ class ToolBar(QWidget):
     pdf_insert_requested = pyqtSignal()
     settings_requested = pyqtSignal()
     fullscreen_toggle_requested = pyqtSignal()
+
+    # Six rungs, not every whole number: a footnote, three body sizes and two
+    # headings is the whole of what gets picked, and "Custom size…" takes the
+    # rest. It has to contain the default text size, or a fresh install opens
+    # reading "Custom size… (16)" for a size nobody chose.
+    TEXT_SIZE_PRESETS = [10, 12, 14, 16, 24, 32]
+    TEXT_SIZE_MIN = 4
+    TEXT_SIZE_MAX = 200
 
     COLOR_CHOICES = [
         ("Black", "#000000"),
@@ -484,6 +501,8 @@ class ToolBar(QWidget):
         self._select_style_actions: dict[str, QAction] = {}
         self._text_size = 14
         self._text_size_actions: dict[int, QAction] = {}
+        self._custom_text_size_action: QAction | None = None
+        self._text_size_button: QToolButton | None = None
         self._spell_check_enabled = False
         self._spell_language = resolve_language(get_pref("spell_language"))
         self._fullscreen_active = False
@@ -681,6 +700,18 @@ class ToolBar(QWidget):
         spell_group.addWidget(self._spell_language_combo)
 
         page_group = self._create_group(layout)
+
+        # Paper size sits beside the background picker because they are the same
+        # kind of thing — the two properties of the page you are looking at.
+        self._page_format_combo = _ChevronComboBox()
+        self._page_format_combo.setObjectName("pageFormatCombo")
+        for label, layout_value in PAGE_LAYOUT_CHOICES:
+            self._page_format_combo.addItem(label, layout_value)
+        self._page_format_combo.setToolTip("Paper size and scrolling for this page")
+        self._page_format_combo.currentIndexChanged.connect(
+            self._on_page_format_changed
+        )
+        page_group.addWidget(self._page_format_combo)
 
         self._background_combo = _ChevronComboBox()
         self._background_combo.setObjectName("backgroundCombo")
@@ -1004,6 +1035,7 @@ class ToolBar(QWidget):
             ("insert", [self._insert_image_btn, self._insert_pdf_btn]),
             ("history", [self._undo_btn, self._redo_btn]),
             ("spell", [self._spell_group_widget]),
+            ("format", [self._page_format_combo]),
             ("background", [self._background_combo]),
         ]
 
@@ -1084,6 +1116,16 @@ class ToolBar(QWidget):
     def _build_overflow_menu(self) -> None:
         menu = self._overflow_menu
         menu.clear()
+        if "format" in self._collapsed:
+            paper = add_glass_submenu(menu, "Paper")
+            for index in range(self._page_format_combo.count()):
+                entry = QAction(self._page_format_combo.itemText(index), paper)
+                entry.setCheckable(True)
+                entry.setChecked(index == self._page_format_combo.currentIndex())
+                entry.triggered.connect(
+                    lambda checked, i=index: self._page_format_combo.setCurrentIndex(i)
+                )
+                paper.addAction(entry)
         if "background" in self._collapsed:
             background = add_glass_submenu(menu, "Background")
             for index in range(self._background_combo.count()):
@@ -1159,6 +1201,9 @@ class ToolBar(QWidget):
             ToolType.SELECT,
             ToolType.LASER,
         }
+        # Only the tools that lay down ink carry a colour. The eraser takes it
+        # away, select and laser never touch it, and text has its own swatch.
+        color_mode = self._active_tool in {ToolType.PEN, ToolType.HIGHLIGHTER}
 
         # Hide entire stroke, text and spell group containers based on mode
         # This prevents empty placeholder boxes from appearing
@@ -1169,9 +1214,8 @@ class ToolBar(QWidget):
         if hasattr(self, "_spell_group_widget"):
             self._spell_group_widget.setVisible(text_mode)
 
-        # Hide color and width controls when in text mode
         if hasattr(self, "_color_group_widget"):
-            self._color_group_widget.setVisible(not text_mode)
+            self._color_group_widget.setVisible(color_mode)
         for widget in [self._width_slider, self._width_label]:
             widget.setVisible(width_mode)
 
@@ -1394,7 +1438,7 @@ class ToolBar(QWidget):
         group = QActionGroup(menu)
         group.setExclusive(True)
 
-        for size in [10, 12, 14, 16, 20, 24, 32]:
+        for size in self.TEXT_SIZE_PRESETS:
             action = QAction(str(size), menu)
             action.setCheckable(True)
             action.triggered.connect(
@@ -1403,6 +1447,15 @@ class ToolBar(QWidget):
             group.addAction(action)
             menu.addAction(action)
             self._text_size_actions[size] = action
+
+        menu.addSeparator()
+        custom = QAction("Custom size…", menu)
+        custom.setCheckable(True)
+        custom.triggered.connect(self._request_custom_text_size)
+        group.addAction(custom)
+        menu.addAction(custom)
+        self._custom_text_size_action = custom
+        self._text_size_button = button
 
         button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         button.setMenu(menu)
@@ -1472,8 +1525,14 @@ class ToolBar(QWidget):
         }
 
     def set_text_size(self, size: int) -> None:
-        """Reflect a size chosen elsewhere (restored preference) in the menu."""
-        if size not in self._text_size_actions or size == self._text_size:
+        """Reflect a size chosen elsewhere (restored preference, custom entry).
+
+        Any size is accepted, not just a preset — one off the ladder rides the
+        "Custom size…" row, which wears the number so the menu still says what
+        is in force.
+        """
+        size = int(size)
+        if size == self._text_size:
             return
         self._text_size = size
         self._sync_text_size_menu_checked()
@@ -1488,6 +1547,13 @@ class ToolBar(QWidget):
             self.sync_active_tool(ToolType.TEXT)
             self.tool_changed.emit(ToolType.TEXT)
         self.text_size_changed.emit(size)
+
+    def _request_custom_text_size(self) -> None:
+        # The prompt runs a nested event loop, so by the time this returns the
+        # window has already fed any new size back through set_text_size. The
+        # re-sync is what puts the check back when the prompt was cancelled.
+        self.text_size_custom_requested.emit()
+        self._sync_text_size_menu_checked()
 
     def _sync_line_style_menu_checked(self, tool: ToolType) -> None:
         for style, action in self._line_style_actions.get(tool, {}).items():
@@ -1506,6 +1572,16 @@ class ToolBar(QWidget):
             blocker = QSignalBlocker(action)
             action.setChecked(size == self._text_size)
             del blocker
+        is_custom = self._text_size not in self._text_size_actions
+        if self._custom_text_size_action is not None:
+            blocker = QSignalBlocker(self._custom_text_size_action)
+            self._custom_text_size_action.setChecked(is_custom)
+            self._custom_text_size_action.setText(
+                f"Custom size… ({self._text_size})" if is_custom else "Custom size…"
+            )
+            del blocker
+        if self._text_size_button is not None:
+            self._text_size_button.setToolTip(f"Text tool — {self._text_size} pt")
 
     def _emit_text_style(self) -> None:
         self.text_style_changed.emit(
@@ -1535,6 +1611,21 @@ class ToolBar(QWidget):
                 return
             self.background_style_changed.emit(style)
 
+    def _on_page_format_changed(self, index: int) -> None:
+        layout_value = self._page_format_combo.itemData(index)
+        if isinstance(layout_value, PageLayout):
+            self.page_layout_changed.emit(layout_value)
+
+    def set_page_layout(self, layout: PageLayout | None) -> None:
+        """Reflect the open page's paper without echoing the change back."""
+        self._page_format_combo.setEnabled(layout is not None)
+        index = self._page_format_combo.findData(layout)
+        if index < 0 or index == self._page_format_combo.currentIndex():
+            return
+        blocker = QSignalBlocker(self._page_format_combo)
+        self._page_format_combo.setCurrentIndex(index)
+        del blocker
+
     def set_zoom_text(self, factor: float) -> None:
         self._zoom_label.setText(f"{int(factor * 100)}%")
 
@@ -1561,6 +1652,7 @@ class ToolBar(QWidget):
 
     def set_background_combo_arrow_color(self, color: str) -> None:
         self._background_combo.set_chevron_color(color)
+        self._page_format_combo.set_chevron_color(color)
         self._spell_language_combo.set_chevron_color(color)
         for button in self._menu_tool_buttons:
             button.set_chevron_color(color)
