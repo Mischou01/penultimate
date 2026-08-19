@@ -25,6 +25,7 @@ from PyQt6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
 from PyQt6.QtWidgets import QListWidget, QWidget
 
 from .glass_popup import is_plain, radius_for
+from .smooth_scroll import hide_scrollbars
 
 _DURATION_MS = 280
 _HOVER_MS = 170
@@ -187,7 +188,7 @@ class PillListWidget(QListWidget):
         self._radius = radius
         self.setUniformItemSizes(True)
         self.setMouseTracking(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        hide_scrollbars(self)
 
         self._fill = QColor(120, 110, 95, 150)
         self._edge = QColor(255, 255, 255, 60)

@@ -541,11 +541,6 @@ class PresentationPanel(QWidget):
                 background: transparent; border: none; outline: none;
             }}
             QListWidget#frameList::item {{ border: none; background: transparent; }}
-            QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-            QScrollBar::handle:vertical {{
-                background: {c['border']}; border-radius: {r(4)}px; min-height: 24px;
-            }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
         """)
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)

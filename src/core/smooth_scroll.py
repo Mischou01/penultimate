@@ -162,3 +162,16 @@ def attach_smooth_scrolling(
     return SmoothScroller(
         area, px_per_notch=px_per_notch, smoothing=smoothing, parent=area
     )
+
+
+def hide_scrollbars(area: QAbstractScrollArea) -> None:
+    """Scroll ``area`` on the wheel and the finger, with no bar down its side.
+
+    The floating cards are short columns you read top to bottom, and a groove
+    pinned to their glass reads as a seam in it — the wheel and the touch
+    gesture are how anyone gets down them anyway. The bars themselves stay
+    alive and Qt keeps scrolling through them; they are simply never drawn, and
+    the width they were reserving goes back to the content.
+    """
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

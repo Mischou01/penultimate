@@ -41,7 +41,7 @@ from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, t
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, spring_curve
-from ..core.smooth_scroll import attach_smooth_scrolling
+from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 
 _DEFAULTS = {
     True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757"),
@@ -142,7 +142,7 @@ class TrashPanel(QWidget):
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        hide_scrollbars(scroll)
         scroll.viewport().setAutoFillBackground(False)
         attach_smooth_scrolling(scroll, px_per_notch=55.0, smoothing=0.25)
         content = QWidget()
@@ -344,7 +344,6 @@ class TrashPanel(QWidget):
         chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
         row_fill = QColor(hover_fill)
         row_fill.setAlpha(round(hover_fill.alpha() * 0.35))
-        scroll_handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
 
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
@@ -386,22 +385,6 @@ class TrashPanel(QWidget):
                 color: {text}; background: {css_color(hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
-            QScrollBar:vertical {{
-                border: none;
-                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-                border-radius: {r(4)}px;
-                width: 8px;
-                margin: 0px;
-            }}
-            QScrollBar::handle:vertical {{
-                background: {scroll_handle}; min-height: 20px; border-radius: {r(4)}px;
-            }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent;
-            }}
         """)
         self.update()
 

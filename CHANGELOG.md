@@ -55,10 +55,15 @@ the git history and are summaries rather than complete lists.
   eraser, select and the laser pointer each showed a stroke colour that did
   nothing whatever you set it to.
 - **The wheel no longer scrolls the page behind an open panel.** Flicking the
-  wheel over search, history, the trash, shortcuts or settings — the reflex,
-  even when their list has nothing left to scroll — used to fall through and
-  pan the canvas underneath, moving the page you were looking at and repainting
-  the whole view to do it. The panel keeps the wheel to itself now.
+  wheel with search, history, the trash, shortcuts or settings open — the
+  reflex, even when their list has nothing left to scroll — used to fall
+  through and pan the canvas underneath, moving the page you were looking at
+  and repainting the whole view to do it. Worse over the canvas beside the
+  card than over the card itself: these panels are glass holding one blurred
+  snapshot of what is behind them, so the page slid out from under a blur that
+  stayed put. While one of them is open the canvas now holds still, wherever
+  the pointer is; the panels you are meant to work on the canvas alongside —
+  presentation frames, the in-run toolbar — are left as they were.
 - **Deleting a section now takes the whole section to the trash.** A section can
   quietly own a second folder on disk — one left behind by a rename, or one a
   sync brought back. The notebook showed those pages as a single section, but a
@@ -68,6 +73,13 @@ the git history and are summaries rather than complete lists.
   lands in the trash is everything that was on screen.
 
 ### Changed
+- **The scrollbar is gone from the side of the floating cards.** Settings and
+  its neighbours — shortcuts, the trash, page history, find, connections,
+  presentation frames — scroll on the wheel and on a finger, and the groove
+  pinned down their right-hand edge only read as a seam in the glass. The
+  width it was holding goes back to the content. The notebook sidebar and the
+  plotter, which are long lists you drag through rather than cards you read,
+  keep theirs.
 - **Installing now pins the versions the app was last tested against**, instead
   of whatever happened to be released that morning — a Qt point release has
   broken this app before. `./install.sh` uses `requirements.lock` by default,

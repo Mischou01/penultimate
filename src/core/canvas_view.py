@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import time
 import math
-from typing import cast
+from typing import Callable, cast
 
 # Opt-in cursor diagnostics: run with CURSOR_DEBUG=1 to trace which branch
 # _apply_tool_cursor takes and whether the canvas is receiving stylus hover
@@ -246,6 +246,9 @@ class CanvasView(QGraphicsView):
         self._smooth_scroller = attach_smooth_scrolling(
             self, px_per_notch=90.0, smoothing=0.22
         )
+        # Asked, on every wheel that is not over a panel, whether some open card
+        # is holding the wheel anyway. The host installs it; see set_wheel_guard.
+        self._wheel_guard: Callable[[], bool] | None = None
         # Installed *after* the scroller so it is asked first: filters run in
         # reverse order of installation, and this one's whole job is to get
         # there before anything starts scrolling the canvas (see eventFilter).
@@ -1767,23 +1770,44 @@ class CanvasView(QGraphicsView):
         p.end()
         return True
 
-    def eventFilter(self, a0, a1):  # noqa: N802 (Qt override)
-        """Stop a wheel from falling out of a floating panel onto the canvas.
+    def set_wheel_guard(self, guard: Callable[[], bool] | None) -> None:
+        """Install the host's answer to "is a card open right now?".
 
-        The panels — search, history, trash, shortcuts, settings, presentation —
-        are children of the viewport, so a list of theirs with nothing left to
-        scroll ignores the wheel and Qt walks it up to us. The reflex flick over
-        an open card then pans the page behind it and repaints the whole view,
-        which is both a surprise and the most expensive thing the app does.
+        Called on every wheel that is not already over a panel; see
+        :meth:`_wheel_is_spoken_for`.
         """
+        self._wheel_guard = guard
+
+    def _wheel_is_spoken_for(self, event: QWheelEvent) -> bool:
+        """True when this wheel belongs to something other than the page.
+
+        Over an open panel it is the panel's. The panels — search, history,
+        trash, shortcuts, settings, presentation — are children of the viewport,
+        so a list of theirs with nothing left to scroll ignores the wheel and Qt
+        walks it up to us.
+
+        Anywhere else it is nobody's, as long as a card an outside click would
+        dismiss is open. Scrolling is a reflex, and the cards are glass: they
+        hold one blurred snapshot of the canvas rather than reading it live, so
+        panning the page slides it out from under a blur that stays put, and
+        repaints the whole view to do it — the most expensive thing the app
+        does, in service of a flick nobody meant as navigation. The cards that
+        want the canvas to keep moving underneath them (the presentation
+        authoring panel, the in-run toolbar) are left out of the host's list.
+        """
+        # childAt skips hidden and click-through children, so an overlay that is
+        # merely painted over the canvas does not block anything.
+        if self.viewport().childAt(event.position().toPoint()) is not None:
+            return True
+        return self._wheel_guard is not None and self._wheel_guard()
+
+    def eventFilter(self, a0, a1):  # noqa: N802 (Qt override)
         if (
             a1 is not None
             and a1.type() == QEvent.Type.Wheel
             and a0 is self.viewport()
             and isinstance(a1, QWheelEvent)
-            # childAt skips hidden and click-through children, so an overlay
-            # that is merely painted over the canvas does not block anything.
-            and self.viewport().childAt(a1.position().toPoint()) is not None
+            and self._wheel_is_spoken_for(a1)
         ):
             a1.accept()
             return True

@@ -66,7 +66,7 @@ from .glass_popup import (
 from .emoji_font import font_stack_css
 from .island import paint_shadow
 from .sliding_pill import hover_colors, spring_curve
-from .smooth_scroll import attach_smooth_scrolling
+from .smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 
 __all__ = [
     "glass_info",
@@ -318,7 +318,7 @@ class GlassDialog(QWidget):
             picker = QListWidget(card)
             picker.setObjectName("dlgList")
             picker.setFrameShape(QFrame.Shape.NoFrame)
-            picker.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            hide_scrollbars(picker)
             picker.viewport().setAutoFillBackground(False)
             picker.setMaximumHeight(280)
             attach_smooth_scrolling(picker, px_per_notch=55.0, smoothing=0.25)
@@ -552,18 +552,6 @@ class GlassDialog(QWidget):
             }}
             QListWidget#dlgList::item:selected {{
                 background: {accent}; color: #fffaf6;
-            }}
-            QScrollBar:vertical {{
-                border: none; width: 8px; margin: 0px; border-radius: {r(4)}px;
-                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-            }}
-            QScrollBar::handle:vertical {{
-                background: {"rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"};
-                min-height: 20px; border-radius: {r(4)}px;
-            }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent;
             }}
             QSpinBox#dlgSpin {{
                 background: {css_color(hover_fill)};

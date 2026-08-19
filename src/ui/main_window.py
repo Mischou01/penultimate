@@ -399,6 +399,9 @@ class MainWindow(QMainWindow):
         self._presentation_minimap: PresentationMinimap | None = None
         self._save_panel: PresentationSavePanel | None = None
         self._pacing_bar: PacingBar | None = None
+        # An open card holds the wheel wherever the pointer is, not just over
+        # itself — the same cards an outside click dismisses.
+        self._view.set_wheel_guard(lambda: bool(self._open_overlays()))
         self._presentation.index_changed.connect(self._on_presentation_index)
         self._view.flight_finished.connect(self._on_flight_finished)
         self._presentation.minimap_toggled.connect(self._toggle_minimap)
@@ -6065,35 +6068,8 @@ class MainWindow(QMainWindow):
                 border-color: {palette["checked_border"]};
                 color: {palette["chip_checked_text"]};
             }}
-            #settingsPopup QScrollArea {{
-                border: none;
-                background: transparent;
-                border-radius: {r(14)}px;
-            }}
-            #settingsPopup #settingsPopupViewport {{
-                background: transparent;
-                border-radius: {r(12)}px;
-            }}
             #settingsPopup #settingsPopupContent {{
                 background: transparent;
-            }}
-            #settingsPopup QScrollBar:vertical {{
-                background: transparent;
-                width: 8px;
-                margin: 6px 4px;
-            }}
-            #settingsPopup QScrollBar::handle:vertical {{
-                background: {palette["control_border"]};
-                border-radius: {r(4)}px;
-                min-height: 24px;
-            }}
-            #settingsPopup QScrollBar::add-line:vertical,
-            #settingsPopup QScrollBar::sub-line:vertical,
-            #settingsPopup QScrollBar::add-page:vertical,
-            #settingsPopup QScrollBar::sub-page:vertical {{
-                background: transparent;
-                border: none;
-                height: 0px;
             }}
             QMenu {{
                 background: {palette["group"]};

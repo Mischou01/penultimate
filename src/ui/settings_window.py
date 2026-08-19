@@ -66,7 +66,7 @@ from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
-from ..core.smooth_scroll import attach_smooth_scrolling
+from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 
 # Fallbacks used until the host's first set_theme() supplies the live palette.
@@ -302,7 +302,7 @@ class SettingsWindow(QWidget):
         scroll.setObjectName("swScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        hide_scrollbars(scroll)
         scroll.viewport().setAutoFillBackground(False)
         QScroller.grabGesture(
             scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture
@@ -1186,7 +1186,6 @@ class SettingsWindow(QWidget):
         for swatch in self._accent_buttons.values():
             swatch.set_ring_color(QColor(text))
 
-        scroll_handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
         r = css_radius
@@ -1266,24 +1265,6 @@ class SettingsWindow(QWidget):
                 color: {text}; background: {_css(hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
-            QScrollBar:vertical {{
-                border: none;
-                /* "transparent" would expose the palette pre-fill, not the
-                   glass — paint a deliberate groove instead. */
-                background: {"rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"};
-                border-radius: {r(4)}px;
-                width: 8px;
-                margin: 0px;
-            }}
-            QScrollBar::handle:vertical {{
-                background: {scroll_handle}; min-height: 20px; border-radius: {r(4)}px;
-            }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
-                background: transparent;
-            }}
         """)
         self._reserve_checked_widths()
         self.update()
