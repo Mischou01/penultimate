@@ -56,6 +56,7 @@ from PyQt6.QtWidgets import (
 
 from .glass_popup import (
     blur_pixmap,
+    close_active_popups,
     css_color,
     css_radius,
     is_plain,
@@ -385,6 +386,9 @@ class GlassDialog(QWidget):
     # ── running ──────────────────────────────────────────────────────
     def exec(self) -> Any:
         """Show the prompt and block until it is answered."""
+        # Nothing can be clicked while a popup holds the grab (see there).
+        close_active_popups()
+
         self.setGeometry(self._host.rect())
         layout = self.layout()
         if layout is not None:

@@ -68,6 +68,13 @@ the git history and are summaries rather than complete lists.
   delete: it is a change you did not make.
 
 ### Fixed
+- **Print from the ☰ menu no longer locks the app up.** Choosing **Print…**
+  brought up the "what would you like to print?" card while the menu it was
+  chosen from was still open — and an open menu holds on to the mouse and the
+  keyboard, so the card could not be answered, escaped or clicked away from.
+  The only way out was to close the app, losing whatever was unsaved. The menu
+  now closes when you pick something from it, as a menu should, and no card of
+  ours will open with one still up.
 - **Tab in the middle of a line no longer shoves the whole line.** Pressing it
   with the caret partway through a paragraph indented the entire block, moving
   the words you had already typed along with the ones you had not. It now moves

@@ -25,7 +25,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 RIM = 9.0  # width of the refracting edge band, in px
 RIM_MAGNIFY = 0.05  # how much the rim blows the backdrop up
@@ -37,6 +37,23 @@ PLAIN_RADIUS_SCALE = 0.5
 _PLAIN_RADIUS_MIN = 2.0
 
 _plain = False
+
+
+def close_active_popups() -> None:
+    """Take down any Qt popup that is up — a menu, or the burger card.
+
+    A popup holds the mouse and keyboard grab for as long as it is open. A
+    surface drawn *inside* the window and answered by a nested event loop —
+    our dialogs — cannot receive a single click while one is held, so opening
+    from a menu that stayed up freezes the app until it is killed. Whoever
+    opens such a dialog should close their own menu first; this is the
+    backstop, because that symptom costs the user their unsaved work.
+    """
+    popup = QApplication.activePopupWidget()
+    while popup is not None:
+        popup.close()
+        following = QApplication.activePopupWidget()
+        popup = following if following is not popup else None
 
 
 def set_ui_style(plain: bool) -> None:

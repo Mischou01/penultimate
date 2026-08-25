@@ -64,6 +64,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import (
     blur_pixmap,
+    close_active_popups,
     css_color,
     css_radius,
     is_plain,
@@ -1173,6 +1174,9 @@ class PrintDialog(QWidget):
     # ── running ──────────────────────────────────────────────────────
     def exec(self) -> PrintRequest | None:
         """Show the dialog and block until it is answered."""
+        # Nothing can be clicked while a popup holds the grab (see there).
+        close_active_popups()
+
         self.setGeometry(self._host.rect())
         # As much of the window as can be had without the card stopping being
         # a card: the sheet is what people are here to look at.

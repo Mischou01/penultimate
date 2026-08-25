@@ -139,7 +139,7 @@ class SettingsPopup(QFrame):
 
         new_btn = self._chip("New")
         new_btn.setToolTip("Pick or create an empty folder to start a new notebook")
-        new_btn.clicked.connect(self.new_notebook_requested.emit)
+        new_btn.clicked.connect(lambda: self._fire(self.new_notebook_requested))
         grid.addWidget(new_btn, 0, 0)
 
         open_btn = self._chip("Open")
@@ -147,20 +147,20 @@ class SettingsPopup(QFrame):
             "Open an existing notebook folder, or select an empty one to "
             "create a new notebook there"
         )
-        open_btn.clicked.connect(self.open_notebook_requested.emit)
+        open_btn.clicked.connect(lambda: self._fire(self.open_notebook_requested))
         grid.addWidget(open_btn, 0, 1)
 
         save_btn = self._chip("Save")
-        save_btn.clicked.connect(self.save_notebook_requested.emit)
+        save_btn.clicked.connect(lambda: self._fire(self.save_notebook_requested))
         grid.addWidget(save_btn, 1, 0)
 
         save_as_btn = self._chip("Save As")
-        save_as_btn.clicked.connect(self.save_as_notebook_requested.emit)
+        save_as_btn.clicked.connect(lambda: self._fire(self.save_as_notebook_requested))
         grid.addWidget(save_as_btn, 1, 1)
 
         export_pdf_btn = self._chip("Export…")
         export_pdf_btn.setToolTip("Save the notebook as a PDF, PNG or SVG")
-        export_pdf_btn.clicked.connect(self.export_pdf_requested.emit)
+        export_pdf_btn.clicked.connect(lambda: self._fire(self.export_pdf_requested))
         grid.addWidget(export_pdf_btn, 2, 0)
 
         export_copy_btn = self._chip("Export Copy")
@@ -168,12 +168,12 @@ class SettingsPopup(QFrame):
             "Zip the whole notebook folder — pages, assets and trash — as a "
             "backup you can put anywhere"
         )
-        export_copy_btn.clicked.connect(self.export_copy_requested.emit)
+        export_copy_btn.clicked.connect(lambda: self._fire(self.export_copy_requested))
         grid.addWidget(export_copy_btn, 2, 1)
 
         print_btn = self._chip("Print…")
         print_btn.setToolTip("Choose a page, a section or the notebook, then preview it")
-        print_btn.clicked.connect(self.print_requested.emit)
+        print_btn.clicked.connect(lambda: self._fire(self.print_requested))
         grid.addWidget(print_btn, 3, 0, 1, 2)
 
         root.addLayout(grid)
@@ -205,8 +205,20 @@ class SettingsPopup(QFrame):
             button = self._chip(label)
             button.setToolTip(tooltip)
             button.setProperty("door", True)
-            button.clicked.connect(signal.emit)
+            button.clicked.connect(lambda _=False, s=signal: self._fire(s))
             root.addWidget(button)
+
+    def _fire(self, signal) -> None:
+        """Close, then act.
+
+        This card is a ``Qt.Popup``, which holds the mouse and keyboard grab
+        the whole time it is up. An action that opens a surface drawn *inside*
+        the window — the print chooser — would come up unable to receive a
+        single click, with a nested event loop already running behind it, and
+        the app would look frozen. Hiding hands the grab back first.
+        """
+        self.hide()
+        signal.emit()
 
     def _chip(self, text: str) -> QPushButton:
         # No chip carries a keyboard mnemonic, so an "&" in a label is always a
