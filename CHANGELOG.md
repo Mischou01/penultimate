@@ -42,6 +42,30 @@ the git history and are summaries rather than complete lists.
   The button is offered only when it would actually work. A copy with
   uncommitted changes in it says so instead, rather than quitting to apply an
   update that would then refuse to apply.
+- **Your notebook can be handed to an AI assistant.** `penultimate-mcp` serves
+  the workspace folder over MCP, so Claude, Cursor, Zed or anything else that
+  speaks it can look something up in your notes, search them, and write a page
+  or a paragraph back. It is a separate program you start yourself, the app
+  does not have to be running, and nothing leaves the machine on its own. It
+  can create pages and add to them; it cannot delete, move or draw, and it
+  reads only typed text — handwriting is counted, never transcribed. A note it
+  writes arrives the way another device's edit does, so an open app picks it up
+  by itself. `pip install -e '.[mcp]'`, then point your client at
+  `penultimate-mcp`; the README has the details.
+
+  **Settings › Assistants** is where it is switched on, and until it is, the
+  server refuses everything with a sentence saying so — a config file
+  mentioning your notebook is not the same as you agreeing to it. The same page
+  has a **Read-only** switch for looking without touching, says which notebook
+  would be served, and sets a client up for you: one button adds it to Claude
+  Code, the other two put the command or the config on your clipboard.
+
+  **Nothing an assistant writes is anonymous.** Every edit it makes is
+  snapshotted on both sides, so **Page History…** shows the version it left —
+  tinted, and labelled *From an assistant* — with the state it replaced sitting
+  right underneath, one **Restore** away. That happens whatever your history
+  interval is set to, for the same reason the app snapshots before a bulk
+  delete: it is a change you did not make.
 
 ### Fixed
 - **The voice assistant now tells you how to install it.** Opening it on a

@@ -33,6 +33,11 @@ from pathlib import Path
 from . import sync
 
 HISTORY_DIR_NAME = ".history"
+# Snapshot labels for an edit made through the MCP server, either side of the
+# write. Shared so the history panel can mark the version an assistant wrote:
+# a change nobody at this machine made must not read as one they did.
+ASSISTANT_LABEL = "assistant"
+ASSISTANT_BEFORE_LABEL = "pre-assistant"
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_MAX_BYTES = 500 * 1024 * 1024
 EXTERNAL_ROOT = Path.home() / ".local" / "share" / "penultimate" / "history"
@@ -333,6 +338,9 @@ def page_versions(
                 "size": int(meta.get("size", 0)),
                 "title": meta.get("title", "Untitled"),
                 "section_uid": meta.get("section_uid"),
+                # Of the snapshot this content first appeared in — i.e. what
+                # was going on when the page came to look like this.
+                "label": manifest.get("label", ""),
             }
         )
     runs.reverse()

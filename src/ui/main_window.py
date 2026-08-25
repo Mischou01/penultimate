@@ -8,7 +8,9 @@ from pathlib import Path
 from math import ceil
 from typing import TYPE_CHECKING, Any, cast
 import hashlib
+import importlib.util
 import shutil
+import subprocess
 import time
 import uuid
 
@@ -59,7 +61,7 @@ from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
-from ..core.preferences import get_pref, set_pref
+from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
@@ -3045,6 +3047,85 @@ class MainWindow(QMainWindow):
         if self._graph_plotter is not None:
             self._graph_plotter.set_experimental_3d(self._plots_3d_enabled)
 
+    # ── Assistant access (MCP) ───────────────────────────────────────
+    def _on_mcp_access_toggled(self, enabled: bool) -> None:
+        # The server process reads the preference on every call, so there is
+        # nothing here to start or stop — the switch *is* the door. It has to
+        # be on disk before this returns, though: another process cannot see a
+        # QSettings write that is still sitting in memory.
+        set_pref("mcp_enabled", bool(enabled))
+        flush_prefs()
+
+    def _on_mcp_read_only_toggled(self, enabled: bool) -> None:
+        set_pref("mcp_read_only", bool(enabled))
+        flush_prefs()
+
+    def _add_mcp_to_claude_code(self) -> None:
+        """Register the server with the Claude Code CLI, at user scope.
+
+        User scope rather than the default per-project one: a notebook is not
+        one project's business, and someone who asks for this once should not
+        have to ask again in the next folder they open.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        from ..mcp_server import client_command
+
+        try:
+            done = subprocess.run(
+                [
+                    "claude",
+                    "mcp",
+                    "add",
+                    "--scope",
+                    "user",
+                    "penultimate",
+                    "--",
+                    client_command(),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            window.set_mcp_message(f"Could not run the Claude Code CLI: {exc}")
+            return
+        if done.returncode == 0:
+            window.set_mcp_message(
+                "Added to Claude Code. Start a new session there and ask it "
+                "about your notes."
+            )
+            return
+        # The CLI says why far better than we could guess — already added,
+        # not logged in, no config to write to.
+        detail = (done.stderr or done.stdout or "").strip().splitlines()
+        window.set_mcp_message(detail[-1] if detail else "The CLI refused.")
+
+    def _push_mcp_state(self) -> None:
+        """Tell the settings page what is true right now.
+
+        Everything here is measured rather than remembered: whether the extras
+        are installed, whether the Claude Code CLI exists, and which notebook a
+        client would be handed — all of which can change between two openings
+        of this window.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        from ..mcp_server import client_command, client_config_json
+
+        command = client_command()
+        window.set_mcp_state(
+            enabled=bool(get_pref("mcp_enabled")),
+            read_only=bool(get_pref("mcp_read_only")),
+            command=command,
+            config=client_config_json(command),
+            workspace=str(self.current_workspace_path or ""),
+            installed=importlib.util.find_spec("mcp") is not None,
+            claude_cli=shutil.which("claude") is not None,
+        )
+
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
@@ -3822,6 +3903,9 @@ class MainWindow(QMainWindow):
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
         window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        window.mcp_access_toggled.connect(self._on_mcp_access_toggled)
+        window.mcp_read_only_toggled.connect(self._on_mcp_read_only_toggled)
+        window.mcp_add_to_claude_requested.connect(self._add_mcp_to_claude_code)
         window.update_check_requested.connect(self._on_update_check_requested)
         window.update_apply_requested.connect(self._on_update_apply_requested)
         window.update_check_on_launch_toggled.connect(
@@ -6188,6 +6272,7 @@ class MainWindow(QMainWindow):
         # has to show.
         self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
         window.set_experimental(self._voice_enabled, self._plots_3d_enabled)
+        self._push_mcp_state()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
         self._push_update_status()
 

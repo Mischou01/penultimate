@@ -35,6 +35,7 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QLinearGradient,
     QPainter,
     QPen,
@@ -190,6 +191,9 @@ class SettingsWindow(QWidget):
     daily_pages_toggled = pyqtSignal(bool)
     voice_assistant_toggled = pyqtSignal(bool)
     plots_3d_toggled = pyqtSignal(bool)
+    mcp_access_toggled = pyqtSignal(bool)
+    mcp_read_only_toggled = pyqtSignal(bool)
+    mcp_add_to_claude_requested = pyqtSignal()
     update_check_requested = pyqtSignal()
     update_apply_requested = pyqtSignal()
     update_check_on_launch_toggled = pyqtSignal(bool)
@@ -225,6 +229,10 @@ class SettingsWindow(QWidget):
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
         self._render_mode_buttons: dict[str, QPushButton] = {}
+        # Set before _build_ui: the Assistants page's copy buttons read these,
+        # and the host may not have pushed the real ones yet.
+        self._mcp_command = ""
+        self._mcp_config = ""
         # Set before _build_ui: showing the About page asks the host for a
         # check, and the page can be selected the moment it is built.
         self._update_status: object | None = None
@@ -321,6 +329,7 @@ class SettingsWindow(QWidget):
         self._add_page("behaviour", "Behaviour", self._build_behaviour)
         self._add_page("tools", "Tools", self._build_tools)
         self._add_page("saving", "Saving", self._build_saving)
+        self._add_page("assistants", "Assistants", self._build_assistants)
         self._add_page("help", "Help", self._build_help)
         self._add_page("about", "About", self._build_about)
         self._rail_layout.addStretch()
@@ -800,6 +809,141 @@ class SettingsWindow(QWidget):
         row.addWidget(button)
         row.addStretch()
         layout.addLayout(row)
+
+    def _build_assistants(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """The door an assistant comes in by, and the switch that opens it.
+
+        The server is a separate program a client starts for itself, so there
+        is nothing here to run — what this page decides is whether the notebook
+        answers when one does, and it hands over the two lines of setup a
+        client needs rather than sending anyone to the README for them.
+        """
+        layout.addWidget(self._caption(page, "Assistant access"))
+        layout.addWidget(
+            self._wrapping(
+                self._hint(
+                    page,
+                    "Let an assistant that speaks MCP — Claude, Cursor, Zed — "
+                    "read this notebook and write in it. It runs on this "
+                    "machine, reads only typed text, and can add pages and "
+                    "paragraphs but never delete, move or draw. Anything it "
+                    "writes is marked as its own in the page's history.",
+                )
+            )
+        )
+
+        toggles = QHBoxLayout()
+        toggles.setSpacing(8)
+        self._mcp_access_btn = self._toggle_chip(page, "Allow access")
+        self._mcp_access_btn.setToolTip(
+            "Off means the server refuses every request, even one already "
+            "connected."
+        )
+        self._mcp_access_btn.toggled.connect(self._on_mcp_access_chip)
+        toggles.addWidget(self._mcp_access_btn)
+
+        self._mcp_read_only_btn = self._toggle_chip(page, "Read-only")
+        self._mcp_read_only_btn.setToolTip(
+            "Let it look things up, but not write anything back."
+        )
+        self._mcp_read_only_btn.toggled.connect(self.mcp_read_only_toggled.emit)
+        toggles.addWidget(self._mcp_read_only_btn)
+        toggles.addStretch()
+        layout.addLayout(toggles)
+
+        self._mcp_workspace_hint = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._mcp_workspace_hint)
+
+        layout.addWidget(self._caption(page, "Set up a client"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._mcp_claude_btn = self._chip(page, "Add to Claude Code")
+        self._mcp_claude_btn.clicked.connect(self.mcp_add_to_claude_requested.emit)
+        row.addWidget(self._mcp_claude_btn)
+
+        self._mcp_command_btn = self._chip(page, "Copy command")
+        self._mcp_command_btn.setToolTip(
+            "The command a client spawns to talk to this notebook"
+        )
+        self._mcp_command_btn.clicked.connect(
+            lambda: self._copy_mcp(self._mcp_command_btn, self._mcp_command)
+        )
+        row.addWidget(self._mcp_command_btn)
+
+        self._mcp_config_btn = self._chip(page, "Copy config")
+        self._mcp_config_btn.setToolTip(
+            "The mcpServers entry, for a client that keeps its servers in a file"
+        )
+        self._mcp_config_btn.clicked.connect(
+            lambda: self._copy_mcp(self._mcp_config_btn, self._mcp_config)
+        )
+        row.addWidget(self._mcp_config_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+        self._mcp_message = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._mcp_message)
+
+    def _on_mcp_access_chip(self, enabled: bool) -> None:
+        # Read-only says nothing while nothing is being let in at all.
+        self._mcp_read_only_btn.setEnabled(enabled)
+        self.mcp_access_toggled.emit(enabled)
+
+    def _copy_mcp(self, button: QPushButton, text: str) -> None:
+        if not text:
+            return
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        # Like the voice card's: the button only has to admit it did something,
+        # and set_mcp_state puts its name back the next time the page is shown.
+        button.setText("Copied")
+
+    def set_mcp_state(
+        self,
+        *,
+        enabled: bool,
+        read_only: bool,
+        command: str,
+        config: str,
+        workspace: str,
+        installed: bool,
+        claude_cli: bool,
+    ) -> None:
+        self._mcp_command = command
+        self._mcp_config = config
+        for button, value in (
+            (self._mcp_access_btn, enabled),
+            (self._mcp_read_only_btn, read_only),
+        ):
+            blocker = QSignalBlocker(button)
+            button.setChecked(value)
+            del blocker
+        self._mcp_read_only_btn.setEnabled(enabled)
+        self._mcp_command_btn.setText("Copy command")
+        self._mcp_config_btn.setText("Copy config")
+        self._mcp_claude_btn.setEnabled(claude_cli)
+        self._mcp_claude_btn.setToolTip(
+            "Adds it to Claude Code for every project"
+            if claude_cli
+            else "The Claude Code CLI was not found on this machine"
+        )
+        self._mcp_workspace_hint.setText(
+            f"Serves whichever notebook is open here — right now {workspace}."
+            if workspace
+            else "Open a notebook and it is the one that gets served."
+        )
+        self.set_mcp_message(
+            ""
+            if installed
+            else "The MCP extras are not installed yet — run "
+            "pip install -e '.[mcp]' in the app's folder."
+        )
+
+    def set_mcp_message(self, text: str) -> None:
+        """Say how the last setup attempt went, or what is still missing."""
+        self._mcp_message.setText(text)
+        self._mcp_message.setVisible(bool(text))
 
     def _build_help(self, page: QWidget, layout: QVBoxLayout) -> None:
         """The two "show me how" doors: the key map and the tour chapters."""

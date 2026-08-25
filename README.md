@@ -373,12 +373,86 @@ has to have been running.
 
 ---
 
+## Notes in an assistant (MCP)
+
+The workspace folder can be handed to any assistant that speaks MCP — Claude
+Code, Claude Desktop, Cursor, Zed, or your own — so it can look things up in
+your notes and write into them. It is a separate little program that talks over
+stdin/stdout; the app does not have to be running, and there is no account, no
+server and nothing leaving the machine on its own.
+
+**Settings → Assistants** is the switch. Until *Allow access* is on the server
+refuses every request with a sentence saying where to turn it on, so nothing
+can reach your notes because a config file somewhere still mentions it. The
+same page carries a **Read-only** switch, says which notebook would be served,
+and does the setup for you: **Add to Claude Code**, **Copy command**, **Copy
+config**.
+
+```bash
+pip install 'mcp>=1.9'        # or: pip install -e '.[mcp]'
+penultimate-mcp               # serves the workspace the app last opened
+penultimate-mcp --workspace ~/Documents/penultimate_workspace
+```
+
+To do it by hand instead — for Claude Code:
+
+```bash
+claude mcp add penultimate -- penultimate-mcp
+```
+
+or, in a client that keeps its servers in a JSON file:
+
+```json
+{
+  "mcpServers": {
+    "penultimate": { "command": "penultimate-mcp" }
+  }
+}
+```
+
+That is what **Copy config** puts on your clipboard, with the full path to the
+command filled in. Left like that it serves whichever notebook the app last had
+open, which is usually what you want; add
+`"env": { "PENULTIMATE_WORKSPACE": "/home/you/notes" }` to pin it to one. What
+it can do:
+
+| Tool | |
+|---|---|
+| `list_sections`, `list_pages`, `recent_pages` | what is in the notebook |
+| `read_page` | a page's text, tags, links, and what else is on it |
+| `search_notes` | full-text search, with a snippet per hit |
+| `create_page`, `create_section` | make somewhere new to write |
+| `append_to_page` | add paragraphs to the end of a page |
+| `rename_page` | retitle a page |
+
+Nothing there deletes, moves, or draws — the write surface is deliberately
+additive, since a notebook is the one thing here you cannot re-derive. Only
+typed text is readable: handwriting is counted, never transcribed.
+
+Writes go through the same code the app saves with, so one arrives exactly like
+an edit from another device: if the app is open it picks the page up by itself,
+and a page you happen to be editing at that moment is protected by the same
+conflict copy described above rather than being overwritten.
+
+Nothing it writes is anonymous. Every edit is snapshotted on both sides, so
+**Page History…** on that page shows the version it left — tinted, and labelled
+*From an assistant* — with the state it replaced sitting right underneath,
+one **Restore** away. That happens whatever your history interval is set to,
+for the same reason the app snapshots before a bulk delete: this is a change
+you did not make.
+
+On a machine with no app to switch anything on — a server, a container —
+`PENULTIMATE_MCP_ALLOW=1` stands in for the switch.
+
+---
+
 ## Project structure
 
 ```
 src/
   main.py            App entry point
   cli_convert.py     Command-line notebook converter
+  mcp_server.py      MCP server over a workspace folder (see above)
   ui/                Main window, toolbar, sidebar, settings menu + window,
                      graph plotter, search panel, voice orb, presentation
                      panels (presentation_*.py)

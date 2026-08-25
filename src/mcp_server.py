@@ -1,0 +1,597 @@
+"""MCP server over a Penultimate workspace folder.
+
+Speaks stdio, so any MCP client can mount the notebook: read its sections and
+pages, search the text, and add to it. Every write goes through the same
+``src/io`` calls the app saves with, which means it lands exactly like an edit
+from another device — the running app's workspace watcher picks it up rather
+than fighting it, and the sync guard in ``src/io/sync.py`` covers the case
+where the page was open and dirty at the time.
+
+Deliberately absent: deleting, moving, and anything touching ink. A notebook
+is the one thing here a person cannot re-derive, so the write surface stays
+additive.
+
+Kept free of Qt, like the model and io layers it sits on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html as _html
+import json
+import os
+import shutil
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .core.text_search import search_notebook
+from .io import file_io, history
+from .model.notebook import Notebook
+from .model.page import Page
+from .model.section import Section
+from .model.text_box import TextBox
+
+# Where the desktop app files its QSettings. The workspace it last opened is
+# what a person means by "my notes", so it is the default here too.
+_SETTINGS_RELPATH = ("Penultimate", "NoteTaking.conf")
+_SETTINGS_KEY = "last_workspace_path"
+
+# Qt writes its own paragraph margins into every text box it saves; a bare <p>
+# appends with a gap the rest of the box does not have.
+_P_STYLE = (
+    ' style="margin-top:0px; margin-bottom:0px; margin-left:0px;'
+    ' margin-right:0px; -qt-block-indent:0; text-indent:0px;"'
+)
+# A blank line is not an empty <p> — Qt drops those on the way back in — and a
+# bare <br /> reads back as two breaks. This marker is what Qt itself writes
+# for one, and the only spelling that survives the round trip.
+_EMPTY_P = (
+    '<p style="-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px;'
+    ' margin-left:0px; margin-right:0px; -qt-block-indent:0;'
+    ' text-indent:0px;"><br /></p>'
+)
+_TEXT_MARGIN = 60.0  # where a page's first text box goes
+_TEXT_WIDTH = 520.0  # the width auto-width caps itself at, so text stays readable
+_LINE_HEIGHT = 22.0
+_CHARS_PER_LINE = 70  # only ever used to guess a box's height
+
+
+# ── Finding the workspace ────────────────────────────────────────────
+
+
+def _setting(key: str) -> str | None:
+    """One value out of the app's QSettings ini.
+
+    Parsed by hand rather than through QSettings so this server still runs
+    where PyQt6 is not installed. Read afresh every time: the switch in
+    Settings must reach a client that is already connected.
+    """
+    root = os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
+    try:
+        lines = Path(root, *_SETTINGS_RELPATH).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == key:
+            return value.strip().strip('"')
+    return None
+
+
+def _setting_bool(key: str, default: bool = False) -> bool:
+    value = _setting(key)
+    if value is None:
+        return default
+    return value.strip().lower() in {"true", "1", "yes", "on"}
+
+
+def _settings_workspace() -> str | None:
+    return _setting(_SETTINGS_KEY) or None
+
+
+class AccessDenied(Exception):
+    """The notebook is not open to assistants, or not open for writing."""
+
+
+def _check_access(*, write: bool) -> None:
+    """Refuse unless the app's Assistants switch says otherwise.
+
+    The gate lives in the app's own preferences rather than in a flag here,
+    because the person deciding is at the app, not at the client's config file.
+    ``PENULTIMATE_MCP_ALLOW`` is the way past it on a machine with no app
+    installed to switch it on with.
+    """
+    if os.environ.get("PENULTIMATE_MCP_ALLOW", "").strip().lower() in {"1", "true", "yes"}:
+        return
+    if not _setting_bool("mcp_enabled"):
+        raise AccessDenied(
+            "This notebook is not open to assistants. Turn on Settings › "
+            "Assistants › Allow access in Penultimate."
+        )
+    if write and _setting_bool("mcp_read_only"):
+        raise AccessDenied(
+            "This notebook is open to assistants read-only. Switch off "
+            "Settings › Assistants › Read-only in Penultimate to allow writing."
+        )
+
+
+def resolve_workspace(explicit: str | None = None) -> Path:
+    """The workspace to serve: the flag, then the env var, then the app's own.
+
+    A path given explicitly is never fallen back from — quietly serving a
+    different notebook than the one asked for is worse than refusing.
+    """
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not (path / "workspace.json").is_file():
+            raise FileNotFoundError(f"Not a workspace (no workspace.json): {path}")
+        return path.resolve()
+
+    tried: list[str] = []
+    for candidate in (
+        os.environ.get("PENULTIMATE_WORKSPACE"),
+        _settings_workspace(),
+    ):
+        if not candidate:
+            continue
+        path = Path(candidate).expanduser()
+        if (path / "workspace.json").is_file():
+            return path.resolve()
+        tried.append(str(path))
+    detail = f" Tried: {', '.join(tried)}." if tried else ""
+    raise FileNotFoundError(
+        "No workspace found. Pass --workspace with a folder that has a "
+        f"workspace.json in it, or set PENULTIMATE_WORKSPACE.{detail}"
+    )
+
+
+def client_command() -> str:
+    """The command a client should be told to spawn.
+
+    An absolute path where one can be found: the app is usually installed in a
+    virtualenv whose ``bin`` is not on the PATH of whatever launches the
+    client, and a bare name that resolves for us but not for them is the least
+    helpful thing to put on a clipboard.
+    """
+    candidate = Path(sys.executable).with_name("penultimate-mcp")
+    if candidate.exists():
+        return str(candidate)
+    return shutil.which("penultimate-mcp") or "penultimate-mcp"
+
+
+def client_config_json(command: str | None = None) -> str:
+    """The `mcpServers` entry for a client that keeps its servers in a file."""
+    entry = {"mcpServers": {"penultimate": {"command": command or client_command()}}}
+    return json.dumps(entry, indent=2)
+
+
+class Workspace:
+    """The folder, re-read whenever it changed under us.
+
+    The app is usually running on the same folder, so a notebook cached for the
+    life of the process would answer with pages that have since moved — and
+    save that stale copy back over someone's edit.
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self._notebook: Notebook | None = None
+        self._stamp: tuple = ()
+
+    def _fingerprint(self) -> tuple:
+        # Every writer lands a file by renaming a temp over it, which touches
+        # the containing directory's mtime — so watching directories catches
+        # edits to page bodies as well as pages coming and going.
+        stamps: list[tuple[str, float]] = []
+        try:
+            for child in sorted(self.path.iterdir()):
+                if child.name.startswith(".") or child.name == "assets":
+                    continue
+                if child.name == "workspace.json" or child.is_dir():
+                    stamps.append((child.name, child.stat().st_mtime))
+        except OSError:
+            return ()
+        return tuple(stamps)
+
+    def notebook(self) -> Notebook:
+        stamp = self._fingerprint()
+        if self._notebook is None or stamp != self._stamp:
+            self._notebook = file_io.load_workspace(self.path)
+            self._stamp = stamp
+        return self._notebook
+
+    def load(self, page: Page) -> Page:
+        """Fill in a lazy stub's content. Pages arrive as stubs; text lives here."""
+        page.load_content(str(self.path))
+        if not page.is_loaded:
+            raise ValueError(f"Could not read the content of page {page.title!r}.")
+        return page
+
+
+# ── Resolving what the caller named ──────────────────────────────────
+
+
+def _pick(candidates: list[tuple[str, str, Any]], ref: str, kind: str) -> Any:
+    """Resolve a uid-or-title against ``(uid, title, value)`` candidates.
+
+    A client passes on whatever the person said, so a title is at least as
+    likely as a uid. Exact beats substring, and an ambiguous title is an error
+    naming the uids rather than a coin flip.
+    """
+    needle = ref.strip()
+    if not needle:
+        raise ValueError(f"No {kind} given.")
+    folded = needle.casefold()
+    exact = [c for c in candidates if c[0] == needle or c[1].casefold() == folded]
+    partial = [c for c in candidates if folded in c[1].casefold()]
+    for matches in (exact, partial):
+        if len(matches) == 1:
+            return matches[0][2]
+        if len(matches) > 1:
+            listing = ", ".join(f"{c[1]!r} ({c[0]})" for c in matches[:8])
+            raise ValueError(f"{needle!r} matches several {kind}s: {listing}")
+    raise ValueError(f"No {kind} matches {needle!r}.")
+
+
+def _resolve_section(notebook: Notebook, ref: str) -> Section:
+    return _pick([(s.uid, s.title, s) for s in notebook.sections], ref, "section")
+
+
+def _resolve_page(
+    notebook: Notebook, ref: str, section_ref: str | None = None
+) -> tuple[Section, Page]:
+    sections = (
+        [_resolve_section(notebook, section_ref)] if section_ref else notebook.sections
+    )
+    candidates = [(p.uid, p.title, (s, p)) for s in sections for p in s.pages]
+    return _pick(candidates, ref, "page")
+
+
+# ── Reading ──────────────────────────────────────────────────────────
+
+
+def _stamp(ts: float | None) -> str | None:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else None
+
+
+def _page_mtime(page: Page) -> float:
+    """When the page was last written. A Page carries no modified_at of its own."""
+    try:
+        return Path(page.file_path).stat().st_mtime if page.file_path else 0.0
+    except OSError:
+        return 0.0
+
+
+def _page_summary(section: Section, page: Page) -> dict:
+    return {
+        "uid": page.uid,
+        "title": page.title,
+        "section": section.title,
+        "section_uid": section.uid,
+        "created": _stamp(page.created_at),
+        "modified": _stamp(_page_mtime(page)),
+        "tags": list(page.tags),
+    }
+
+
+def _link_title(notebook: Notebook, link) -> str | None:
+    """What a connection chip points at. Links are stored by uid, never by title."""
+    if link.kind == "section":
+        match = next((s for s in notebook.sections if s.uid == link.uid), None)
+        return match.title if match else None
+    for section in notebook.sections:
+        for page in section.pages:
+            if page.uid == link.uid:
+                return page.title
+    return None
+
+
+def _page_text(page: Page) -> str:
+    """Every text box on the page, top to bottom, as plain text."""
+    boxes = sorted(page.text_boxes, key=lambda b: (round(b.y, 1), round(b.x, 1)))
+    return "\n\n".join(text for text in (b.plain_text() for b in boxes) if text)
+
+
+# ── Writing ──────────────────────────────────────────────────────────
+
+
+def _paragraphs(text: str) -> str:
+    """Plain text as the html a text box stores."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "".join(
+        f"<p{_P_STYLE}>{_html.escape(line)}</p>" if line.strip() else _EMPTY_P
+        for line in lines
+    )
+
+
+def _append_html(html: str, text: str) -> str:
+    """Add paragraphs to a text box's stored html.
+
+    Qt wraps what it saves in <body>; anything after the closing tag is dropped
+    on the way back in, so the new paragraphs go inside it.
+    """
+    addition = _paragraphs(text)
+    close = html.lower().rfind("</body>")
+    if close == -1:
+        return (html + addition) if html.strip() else addition
+    return html[:close] + addition + html[close:]
+
+
+def _estimate_height(text: str) -> float:
+    """Roughly how tall the text will lay out. The app recomputes it on open."""
+    lines = sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
+    return max(1, lines) * _LINE_HEIGHT + 8.0
+
+
+def _new_text_box(text: str, *, x: float = _TEXT_MARGIN, y: float = _TEXT_MARGIN):
+    return TextBox(
+        x=x,
+        y=y,
+        width=_TEXT_WIDTH,
+        height=_estimate_height(text),
+        auto_width=False,  # a note written in from outside wraps at a fixed width
+        html=_paragraphs(text),
+    )
+
+
+def _bottom_box(page: Page) -> TextBox | None:
+    return max(page.text_boxes, key=lambda b: (b.y + b.height, b.y)) if page.text_boxes else None
+
+
+def _next_y(page: Page) -> float:
+    """Below everything already written. Ink is not consulted — only text is."""
+    bottom = _bottom_box(page)
+    return bottom.y + bottom.height + 24.0 if bottom is not None else _TEXT_MARGIN
+
+
+def _snapshot(workspace: Workspace, label: str) -> None:
+    """Record the workspace in version history under *label*. Never fatal.
+
+    History is derived data — the pages themselves are untouched either way —
+    so a failure here must not lose the write it was accompanying. Note the
+    stderr: anything printed to stdout would be read as protocol.
+    """
+    try:
+        history.snapshot(
+            workspace.path, label=label, external=_setting_bool("history_external")
+        )
+    except Exception as exc:  # pragma: no cover - defensive, like the app's own
+        print(f"Snapshot failed: {exc}", file=sys.stderr)
+
+
+@contextmanager
+def _assistant_edit(workspace: Workspace):
+    """Bracket a write with the two snapshots that make it undoable and legible.
+
+    The one before is what a person rewinds *to* — without it an edit made
+    between autosave snapshots would have no earlier version to go back to.
+    The one after is the version the history panel marks as an assistant's.
+    Taken whatever the history interval says, for the same reason the app
+    snapshots before a bulk delete: this is a change nobody here made.
+    """
+    _snapshot(workspace, history.ASSISTANT_BEFORE_LABEL)
+    yield
+    _snapshot(workspace, history.ASSISTANT_LABEL)
+
+
+def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
+    conflict = file_io.save_page(workspace.path, section.title, page, section.uid)
+    result = _page_summary(section, page)
+    if conflict is not None:
+        # Another device's copy of this page arrived while we held it; it was
+        # set aside rather than overwritten.
+        result["conflict_copy"] = str(conflict)
+    return result
+
+
+# ── The server ───────────────────────────────────────────────────────
+
+
+_INSTRUCTIONS = """\
+A Penultimate notebook: sections hold pages, pages hold handwriting and text
+boxes. Only the text is readable here — ink is not transcribed. Writes are
+additive (create and append); nothing here deletes or moves anything.
+"""
+
+
+def build_server(workspace: Workspace, name: str = "penultimate"):
+    """Wire the tools onto a FastMCP server over *workspace*."""
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ModuleNotFoundError as exc:  # pragma: no cover - import guard
+        raise SystemExit(
+            "The MCP SDK is missing. Install it with: pip install 'penultimate[mcp]'"
+        ) from exc
+
+    server = FastMCP(name, instructions=_INSTRUCTIONS)
+
+    @server.tool()
+    def list_sections() -> list[dict]:
+        """List the notebook's sections, in the order the sidebar shows them."""
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        return [
+            {
+                "uid": section.uid,
+                "title": section.title,
+                "pages": len(section.pages),
+                "modified": _stamp(section.modified_at),
+                # Storage-only sections (daily notes) are kept out of the
+                # sidebar but are still notes, so they are listed and flagged.
+                "hidden": section.hidden,
+            }
+            for section in notebook.sections
+        ]
+
+    @server.tool()
+    def list_pages(section: str | None = None, limit: int = 200) -> list[dict]:
+        """List pages, newest first. *section* is a section title or uid."""
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        sections = (
+            [_resolve_section(notebook, section)] if section else notebook.sections
+        )
+        pages = [(s, p) for s in sections for p in s.pages]
+        pages.sort(key=lambda pair: _page_mtime(pair[1]), reverse=True)
+        return [_page_summary(s, p) for s, p in pages[: max(1, limit)]]
+
+    @server.tool()
+    def read_page(page: str, section: str | None = None) -> dict:
+        """Read one page: its text, its tags and links, and what else is on it.
+
+        *page* is a page title or uid; pass *section* to disambiguate a title
+        used in more than one section.
+        """
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        summary = _page_summary(found_section, found_page)
+        summary.update(
+            {
+                "text": _page_text(found_page),
+                "links": [
+                    {
+                        "kind": link.kind,
+                        "uid": link.uid,
+                        "title": _link_title(notebook, link),
+                    }
+                    for link in found_page.links
+                ],
+                "strokes": len(found_page.strokes),
+                "media": len(found_page.media_items),
+                "layout": found_page.layout.value,
+            }
+        )
+        return summary
+
+    @server.tool()
+    def search_notes(query: str, limit: int = 20) -> list[dict]:
+        """Full-text search across every page, with a snippet per hit."""
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        for sec in notebook.sections:
+            for pg in sec.pages:
+                pg.load_content(str(workspace.path))
+        hits = search_notebook(notebook.sections, query, limit=max(1, limit))
+        return [
+            {
+                "page": hit.page_title,
+                "page_uid": hit.page_uid,
+                "section": hit.section_title,
+                "snippet": hit.snippet,
+                "matches": hit.match_count,
+            }
+            for hit in hits
+        ]
+
+    @server.tool()
+    def recent_pages(limit: int = 10) -> list[dict]:
+        """The pages written to most recently, across all sections."""
+        return list_pages(limit=limit)
+
+    @server.tool()
+    def create_page(section: str, title: str, text: str = "") -> dict:
+        """Create a page in *section*, optionally with a first note written on it."""
+        _check_access(write=True)
+        notebook = workspace.notebook()
+        found_section = _resolve_section(notebook, section)
+        page = Page(title=title.strip() or "Untitled")
+        if text.strip():
+            page.text_boxes.append(_new_text_box(text))
+        found_section.add_page(page)
+        notebook.touch()
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, page)
+            # The page reaches the sidebar only once page_order names it.
+            file_io.save_workspace_metadata_checkpoint(workspace.path, notebook)
+        return result
+
+    @server.tool()
+    def append_to_page(
+        page: str,
+        text: str,
+        section: str | None = None,
+        new_text_box: bool = False,
+    ) -> dict:
+        """Add paragraphs to the end of a page's text.
+
+        They join the lowest text box on the page, so a note reads as one piece;
+        pass *new_text_box* to drop them into a box of their own underneath.
+        Handwriting is not considered when placing it.
+        """
+        _check_access(write=True)
+        body = text.strip()
+        if not body:
+            raise ValueError("Nothing to append.")
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        target = None if new_text_box else _bottom_box(found_page)
+        if target is None:
+            found_page.text_boxes.append(_new_text_box(body, y=_next_y(found_page)))
+        else:
+            target.html = _append_html(target.html, body)
+            # Kept roughly right so a second append still lands below the first;
+            # the app replaces it with the real layout height when it opens.
+            target.height += _estimate_height(body)
+            target.modified_at = time.time()
+        with _assistant_edit(workspace):
+            return _save_page(workspace, found_section, found_page)
+
+    @server.tool()
+    def rename_page(page: str, new_title: str, section: str | None = None) -> dict:
+        """Retitle a page."""
+        _check_access(write=True)
+        title = new_title.strip()
+        if not title:
+            raise ValueError("A page needs a title.")
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        found_page.title = title
+        with _assistant_edit(workspace):
+            file_io.rename_page(
+                workspace.path, found_section.title, found_page, found_section.uid
+            )
+        return _page_summary(found_section, found_page)
+
+    @server.tool()
+    def create_section(title: str) -> dict:
+        """Add a section to the notebook."""
+        _check_access(write=True)
+        name = title.strip()
+        if not name:
+            raise ValueError("A section needs a title.")
+        notebook = workspace.notebook()
+        section = notebook.add_section(Section(title=name))
+        with _assistant_edit(workspace):
+            file_io.save_workspace_metadata_checkpoint(workspace.path, notebook)
+        return {"uid": section.uid, "title": section.title, "pages": 0}
+
+    return server
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="MCP server exposing a Penultimate workspace over stdio"
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="Workspace folder to serve (default: $PENULTIMATE_WORKSPACE, "
+        "else the folder the app last opened)",
+    )
+    args = parser.parse_args()
+    try:
+        path = resolve_workspace(args.workspace)
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
+    build_server(Workspace(path)).run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

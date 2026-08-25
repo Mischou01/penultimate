@@ -30,9 +30,16 @@ voice = [
     "sounddevice>=0.4",
 ]
 
+# The MCP server (src/mcp_server.py) only. It is a separate process that never
+# opens a window, so the SDK is no use to anyone running just the app.
+mcp = [
+    "mcp>=1.9",
+]
+
 [project.scripts]
 penultimate = "src.main:main"
 penultimate-convert = "src.cli_convert:main"
+penultimate-mcp = "src.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

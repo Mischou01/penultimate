@@ -45,6 +45,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from ..io.history import ASSISTANT_LABEL
 
 _DEFAULTS = {
     True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757"),
@@ -288,7 +289,7 @@ class HistoryPanel(QWidget):
                     # copy is decides nothing, and the row only has one line to
                     # spend — better spent on where it came from.
                     conflict.get("origin", ""),
-                    synced=True,
+                    kind="conflict",
                 )
             )
         if conflicts:
@@ -297,11 +298,18 @@ class HistoryPanel(QWidget):
         if versions:
             self._empty_label.setVisible(False)
             for version in versions:
+                # A version an assistant wrote through the MCP server sits in
+                # the timeline where it happened — it *is* part of this page's
+                # past, unlike a conflict copy — but it says so, and wears the
+                # same tint, because nobody at this machine typed it.
+                by_assistant = version.get("label") == ASSISTANT_LABEL
+                size = _size_label(int(version.get("size", 0)))
                 self._body.addWidget(
                     self._build_row(
                         version["hash"],
                         format_when(version.get("created_at", 0.0)),
-                        _size_label(int(version.get("size", 0))),
+                        f"From an assistant · {size}" if by_assistant else size,
+                        kind="assistant" if by_assistant else "version",
                     )
                 )
         else:
@@ -320,10 +328,15 @@ class HistoryPanel(QWidget):
         when: str,
         detail: str,
         *,
-        synced: bool = False,
+        # "version" (this device's own past), "assistant" (a version written
+        # through the MCP server) or "conflict" (a copy from another device).
+        # The last two are tinted, because neither is something the person at
+        # this machine typed — but only a conflict copy is a *file* sitting in
+        # the folder waiting to be kept or thrown away.
+        kind: str = "version",
     ) -> QWidget:
         row = QWidget(self)
-        row.setObjectName("hiRowSynced" if synced else "hiRow")
+        row.setObjectName("hiRow" if kind == "version" else "hiRowSynced")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(10)
@@ -348,13 +361,13 @@ class HistoryPanel(QWidget):
         layout.addLayout(labels, 1)
 
         if digest is not None:
-            restore = QPushButton("Keep this" if synced else "Restore")
+            restore = QPushButton("Keep this" if kind == "conflict" else "Restore")
             restore.setCursor(Qt.CursorShape.PointingHandCursor)
             restore.clicked.connect(
                 lambda _checked, h=digest: self.restore_requested.emit(h)
             )
             layout.addWidget(restore)
-            if synced:
+            if kind == "conflict":
                 discard = QToolButton(row)
                 discard.setObjectName("hiDiscard")
                 discard.setText("✕")

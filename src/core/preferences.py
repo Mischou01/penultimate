@@ -97,6 +97,12 @@ _SPEC: dict[str, tuple[object, type]] = {
     # path than anything else in a notes app. Neither should arrive unasked.
     "experimental_voice": (False, bool),
     "experimental_3d_plots": (False, bool),
+    # Assistant access over MCP (src/mcp_server.py). Off until asked for: the
+    # server is a door into the whole notebook, and the process reads these on
+    # every call rather than at startup, so switching access off reaches a
+    # client that is already connected.
+    "mcp_enabled": (False, bool),
+    "mcp_read_only": (False, bool),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window
@@ -163,3 +169,14 @@ def set_pref(key: str, value) -> None:
     if key not in _SPEC:
         raise KeyError(f"unknown preference: {key}")
     _settings().setValue(key, value)
+
+
+def flush() -> None:
+    """Write pending preferences to disk now.
+
+    QSettings writes when it gets round to it — on destruction, or whenever the
+    event loop next idles. Fine for a preference only this process reads; the
+    MCP server is a *different* process, and a switch that reaches it a minute
+    after it was flipped is a switch nobody would trust.
+    """
+    _settings().sync()
