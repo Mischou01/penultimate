@@ -68,6 +68,13 @@ the git history and are summaries rather than complete lists.
   delete: it is a change you did not make.
 
 ### Fixed
+- **Tab in the middle of a line no longer shoves the whole line.** Pressing it
+  with the caret partway through a paragraph indented the entire block, moving
+  the words you had already typed along with the ones you had not. It now moves
+  only what follows the caret, which is what a tab has always meant; Tab at the
+  start of a line still indents the paragraph, and Shift+Tab takes back either
+  one. Bullets and numbered items are unchanged — Tab nests them wherever the
+  caret is.
 - **The voice assistant now tells you how to install it.** Opening it on a
   machine that has never had the voice extras said "Voice not installed" and
   stopped there — true, and no help at all. It now explains that the speech

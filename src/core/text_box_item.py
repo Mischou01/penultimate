@@ -470,7 +470,9 @@ class TextBoxItem(QGraphicsTextItem):
 
         Falling through to Qt inserts a literal tab, which in a bullet reads as
         an extra indent level while the item itself stays put — so every context
-        Tab can land in, tables included, is answered here.
+        Tab can land in, tables included, is answered here. From inside a
+        paragraph what's wanted is a tab stop, not a block indent — see
+        ``_caret_tab_stop``.
         """
         cursor = self.textCursor()
         scene_obj: Any = self.scene()
@@ -479,6 +481,9 @@ class TextBoxItem(QGraphicsTextItem):
         if cursor.currentTable() is not None:
             move_cell = getattr(scene_obj, "move_text_table_cell", None)
             return bool(move_cell(forward)) if callable(move_cell) else False
+        if self._caret_tab_stop(cursor, forward=forward):
+            self._last_tab_keypress_monotonic = 0.0
+            return True
 
         now = time.monotonic()
         quick_repeat = (now - self._last_tab_keypress_monotonic) <= 0.45
@@ -492,6 +497,31 @@ class TextBoxItem(QGraphicsTextItem):
         if not callable(method):
             return False
         return bool(method())
+
+    def _caret_tab_stop(self, cursor: QTextCursor, *, forward: bool) -> bool:
+        """Tab from inside a paragraph moves only the text after the caret.
+
+        Indenting the block would shove the whole line along, words already
+        typed before the caret included. List items are exempt: nesting is the
+        whole point of Tab there, and a literal tab in a bullet indents nothing.
+        """
+        block = cursor.block()
+        if cursor.hasSelection() or block.textList() is not None:
+            return False
+        offset = cursor.position() - block.position()
+        if offset <= 0:
+            return False
+        if forward:
+            cursor.insertText("\t")
+            self.setTextCursor(cursor)
+            return True
+        # Shift+Tab takes back a tab stop; with none behind the caret it falls
+        # through to outdenting the block.
+        if block.text()[offset - 1] != "\t":
+            return False
+        cursor.deletePreviousChar()
+        self.setTextCursor(cursor)
+        return True
 
     def _tab_table_gesture(self, scene_obj: Any, cursor: QTextCursor) -> bool:
         """Tab-Tab on a blank plain line drops in a 2-column table.
