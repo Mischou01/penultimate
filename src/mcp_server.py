@@ -23,10 +23,12 @@ import os
 import shutil
 import sys
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .core import mcp_presence
 from .core.text_search import search_notebook
 from .io import file_io, history
 from .model.notebook import Notebook
@@ -103,7 +105,12 @@ def _check_access(*, write: bool) -> None:
     because the person deciding is at the app, not at the client's config file.
     ``PENULTIMATE_MCP_ALLOW`` is the way past it on a machine with no app
     installed to switch it on with.
+
+    Every tool calls this before doing anything, which makes it the one place
+    that sees a session is alive — including a call that is about to be
+    refused, since being turned away is still being here.
     """
+    mcp_presence.touch()
     if os.environ.get("PENULTIMATE_MCP_ALLOW", "").strip().lower() in {"1", "true", "yes"}:
         return
     if not _setting_bool("mcp_enabled"):
@@ -148,24 +155,36 @@ def resolve_workspace(explicit: str | None = None) -> Path:
     )
 
 
-def client_command() -> str:
-    """The command a client should be told to spawn.
+def client_command() -> list[str]:
+    """The argv a client should be told to spawn.
 
-    An absolute path where one can be found: the app is usually installed in a
-    virtualenv whose ``bin`` is not on the PATH of whatever launches the
-    client, and a bare name that resolves for us but not for them is the least
-    helpful thing to put on a clipboard.
+    Absolute wherever it can be: the app is usually installed in a virtualenv
+    whose ``bin`` is not on the PATH of whatever launches the client, and a
+    bare name that resolves for us but not for them is the least helpful thing
+    to put on a clipboard.
+
+    The console script only exists if the install is new enough to have been
+    made after this server was added, and an editable install does not grow one
+    on its own. So the last resort is the interpreter we are already running,
+    which can import the package by definition — never a name that nothing on
+    the machine answers to, which a client can only report as "no such file".
     """
     candidate = Path(sys.executable).with_name("penultimate-mcp")
     if candidate.exists():
-        return str(candidate)
-    return shutil.which("penultimate-mcp") or "penultimate-mcp"
+        return [str(candidate)]
+    found = shutil.which("penultimate-mcp")
+    if found:
+        return [found]
+    return [sys.executable, "-m", "src.mcp_server"]
 
 
-def client_config_json(command: str | None = None) -> str:
+def client_config_json(command: Sequence[str] | None = None) -> str:
     """The `mcpServers` entry for a client that keeps its servers in a file."""
-    entry = {"mcpServers": {"penultimate": {"command": command or client_command()}}}
-    return json.dumps(entry, indent=2)
+    argv = list(command) if command is not None else client_command()
+    entry: dict[str, Any] = {"command": argv[0]}
+    if argv[1:]:
+        entry["args"] = argv[1:]
+    return json.dumps({"mcpServers": {"penultimate": entry}}, indent=2)
 
 
 class Workspace:
@@ -324,6 +343,17 @@ def _estimate_height(text: str) -> float:
     """Roughly how tall the text will lay out. The app recomputes it on open."""
     lines = sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
     return max(1, lines) * _LINE_HEIGHT + 8.0
+
+
+def _column_x(page: Page, width: float = _TEXT_WIDTH) -> float:
+    """Where a column that wide goes: under the page's heading, not beside it.
+
+    A fixed sheet and an infinite canvas put their heading in different
+    places, and a note that ignored that sat visibly off-centre on one of
+    them — so the page is asked rather than told (Page.content_anchor_x).
+    """
+    anchor, centered = page.content_anchor_x()
+    return anchor - width * 0.5 if centered else anchor + _TEXT_MARGIN
 
 
 def _new_text_box(text: str, *, x: float = _TEXT_MARGIN, y: float = _TEXT_MARGIN):
@@ -501,7 +531,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
         found_section = _resolve_section(notebook, section)
         page = Page(title=title.strip() or "Untitled")
         if text.strip():
-            page.text_boxes.append(_new_text_box(text))
+            page.text_boxes.append(_new_text_box(text, x=_column_x(page)))
         found_section.add_page(page)
         notebook.touch()
         with _assistant_edit(workspace):
@@ -532,7 +562,11 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
         workspace.load(found_page)
         target = None if new_text_box else _bottom_box(found_page)
         if target is None:
-            found_page.text_boxes.append(_new_text_box(body, y=_next_y(found_page)))
+            found_page.text_boxes.append(
+                _new_text_box(
+                    body, x=_column_x(found_page), y=_next_y(found_page)
+                )
+            )
         else:
             target.html = _append_html(target.html, body)
             # Kept roughly right so a second append still lands below the first;
@@ -589,7 +623,11 @@ def main() -> int:
         path = resolve_workspace(args.workspace)
     except FileNotFoundError as exc:
         parser.error(str(exc))
-    build_server(Workspace(path)).run()
+    mcp_presence.announce(path)
+    try:
+        build_server(Workspace(path)).run()
+    finally:
+        mcp_presence.retire()
     return 0
 
 

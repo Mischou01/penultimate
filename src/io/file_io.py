@@ -272,6 +272,7 @@ def save_page(
     page.file_path = str(page_file.resolve())
     page.disk_stamp = sync.file_stamp(page_file)
     page.disk_digest = sync.digest_bytes(raw)
+    page.note_disk_text()
     return conflict
 
 

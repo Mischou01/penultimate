@@ -205,20 +205,20 @@ def stash_conflict(page_file: Path, *, when: float | None = None) -> Path | None
 
 
 def _origin(name: str) -> str:
-    """How this copy came to be sitting here, in words.
+    """How this copy came to be sitting here, short enough for a subtitle.
 
     Never "from this device": our own marker means *we* wrote the file, but
     what is in it came from somewhere else — it is the version that was on
     disk when a save found the page had moved underneath it.
     """
     if CONFLICT_MARKER in name:
-        return "set aside when you saved"
+        return "⇄ Synced"
     if ".sync-conflict-" in name:
-        return "left by Syncthing"
+        return "⇄ Left by Syncthing"
     if "conflicted copy" in name or "case conflict" in name:
-        return "left by Dropbox"
+        return "⇄ Left by Dropbox"
     if "_conflict-" in name:
-        return "left by Nextcloud"
+        return "⇄ Left by Nextcloud"
     return ""
 
 

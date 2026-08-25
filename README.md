@@ -430,9 +430,21 @@ additive, since a notebook is the one thing here you cannot re-derive. Only
 typed text is readable: handwriting is counted, never transcribed.
 
 Writes go through the same code the app saves with, so one arrives exactly like
-an edit from another device: if the app is open it picks the page up by itself,
-and a page you happen to be editing at that moment is protected by the same
-conflict copy described above rather than being overwritten.
+an edit from another device: if the app is open it picks the page up by itself.
+You need not stop typing for it, either — a note landing in the very page you
+are working on is merged into what you have written rather than parked as a
+conflict copy, because an assistant only ever adds text and never touches the
+words you are in the middle of. If something else about the page has moved
+underneath as well — a stroke drawn on another device — the conflict copy
+described above still stands in, since that is no longer a change anything here
+can safely take on your behalf.
+
+What arrives is marked while you look at it: a slim bar in the margin beside
+the new lines, the way a shared document marks a change. Nothing flashes, and
+nothing moves under your eyes. There is no timer on the bar either — it stays
+as long as it takes you to notice it, and goes when you next edit that page.
+**Settings → Assistants** also says whether one is connected right now, and
+when it last did something.
 
 Nothing it writes is anonymous. Every edit is snapshotted on both sides, so
 **Page History…** on that page shows the version it left — tinted, and labelled

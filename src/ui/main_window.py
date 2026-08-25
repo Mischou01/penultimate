@@ -9,6 +9,8 @@ from math import ceil
 from typing import TYPE_CHECKING, Any, cast
 import hashlib
 import importlib.util
+import json
+import shlex
 import shutil
 import subprocess
 import time
@@ -62,6 +64,8 @@ from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
+from ..core.text_box_item import canonical_html
+from ..core.undo import TEXT
 from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
@@ -278,6 +282,21 @@ class SidebarHoverStrip(QWidget):
         path.lineTo(center_x + tip, center_y)
         path.lineTo(center_x - tip, center_y + 5)
         painter.drawPath(path)
+
+
+def _same_text(one: str, other: str) -> bool:
+    """Whether two spellings of a box's html mean the same text."""
+    return one == other or canonical_html(one) == canonical_html(other)
+
+
+def _page_without_text(page: Page) -> dict:
+    """*page* as it would be written, minus its text boxes.
+
+    Everything an assistant cannot touch. Comparing this across two versions
+    of a page answers "is text the only thing that differs", which is the
+    whole question behind adopting one into the other.
+    """
+    return {k: v for k, v in page.to_dict().items() if k != "text_boxes"}
 
 
 class MainWindow(QMainWindow):
@@ -1343,17 +1362,119 @@ class MainWindow(QMainWindow):
                 continue
             if page is current:
                 # The one page that cannot be swapped out from under the user.
-                # If there is anything of theirs not yet on disk, leave it be:
-                # the write guard parks the other version at the next save, and
-                # it becomes a conflict to resolve rather than a surprise.
+                before = self._scene.text_snapshot()
                 if self._has_unsaved_edits(page):
-                    continue
-                self._reload_current_page(page)
+                    # Unless all it did was add text, which collides with
+                    # nothing of theirs and can simply be taken.
+                    if not self._adopt_external_text(page, Path(raw)):
+                        continue
+                else:
+                    self._reload_current_page(page)
+                # Words appearing with nobody typing are worth pointing at.
+                self._scene.mark_text_arrivals(before)
             else:
                 self._restub_page(page, Path(raw))
             refreshed = True
         if refreshed:
             self._sidebar.refresh()
+
+    def _adopt_external_text(self, page: Page, path: Path) -> bool:
+        """Take an external edit that only *added* text into the open page.
+
+        The write guard would otherwise park it as a conflict copy at our next
+        save — precisely when someone is working alongside an assistant, which
+        is the one time the two edits are certain not to collide. An assistant
+        only ever appends, so there is nothing to reconcile: what it wrote is
+        text nobody here was touching.
+
+        Only additions are taken. Anything else on the page differing — a
+        stroke drawn on the other device, a box removed, a title changed — is
+        a real conflict and stays the guard's business, so someone who was
+        drawing rather than typing still gets the copy parked for them.
+
+        Returns whether the page now holds what the file does.
+        """
+        # What the user has typed may still be sitting in the items; the
+        # comparison below is against the models.
+        self._scene.sync_text_items_to_model()
+        try:
+            disk = Page.from_dict(json.loads(path.read_bytes()))
+        except (OSError, ValueError, TypeError):
+            return False
+
+        additions = self._mergeable_text(page, disk)
+        if additions is None:
+            return False
+
+        for held, incoming in additions:
+            if held is None:
+                self._scene.adopt_text_box(incoming)
+            else:
+                held.html = incoming.html
+                held.equations = incoming.equations
+                self._scene.refresh_text_box(held)
+
+        # The guard compares these against the file; without them our next
+        # save would still park the version we just took as a conflict. The
+        # baseline follows the file too, not us — the boxes we kept are still
+        # ahead of what is written there.
+        page.disk_stamp = sync.file_stamp(path)
+        page.disk_digest = sync.file_digest(path)
+        page.note_disk_text(disk.text_boxes)
+        return True
+
+    def _mergeable_text(self, page: Page, disk: Page) -> list[tuple[Any, Any]] | None:
+        """The file's text we can take, or None if taking any of it would lose
+        something.
+
+        Three-way, against what the file held when we last agreed with it
+        (``Page.disk_text``). Per box: if the file's html is the one we started
+        from, the writer left that box alone and ours — typed since, unsaved —
+        is the newer of the two. If ours is the one we started from, we are the
+        ones who left it alone, and the file's version is simply taken. If
+        neither is, both sides wrote in the same box and no rule here can say
+        whose words come first.
+
+        Compared through :func:`canonical_html`, never raw: a box's html is
+        rewritten by Qt the moment an item is built from it, so the same text
+        is spelled one way in the file and another in memory.
+
+        A baseline is required. Without one there is no way to tell an edit of
+        ours from an edit of theirs, and guessing would defeat the guard this
+        stands in front of.
+        """
+        if _page_without_text(page) != _page_without_text(disk):
+            return None
+        base = page.disk_text()
+        if not base and page.text_boxes:
+            return None
+
+        held = {box.uid: box for box in page.text_boxes}
+        mergeable: list[tuple[Any, Any]] = []
+        for incoming in disk.text_boxes:
+            mine = held.pop(incoming.uid, None)
+            if mine is None:
+                mergeable.append((None, incoming))
+                continue
+            if mine.html == incoming.html:
+                continue
+            origin = base.get(mine.uid)
+            if origin is None:
+                return None
+            if _same_text(incoming.html, origin):
+                continue  # untouched there; ours is the newer
+            if not _same_text(mine.html, origin):
+                return None  # both of us wrote in this box
+            item = self._scene.item_for(TEXT, mine)
+            if item is not None and item.is_editing():
+                return None  # replacing the document would eat the caret
+            mergeable.append((mine, incoming))
+        if held:
+            # A box we hold that the file does not: either one the user has
+            # just made, or one deleted on another device. Nothing here can
+            # tell those apart, and guessing wrong loses somebody's work.
+            return None
+        return mergeable
 
     def _reload_current_page(self, page: Page) -> None:
         """Re-read the open page off disk and put it back on the canvas."""
@@ -3082,7 +3203,7 @@ class MainWindow(QMainWindow):
                     "user",
                     "penultimate",
                     "--",
-                    client_command(),
+                    *client_command(),
                 ],
                 capture_output=True,
                 text=True,
@@ -3115,12 +3236,12 @@ class MainWindow(QMainWindow):
             return
         from ..mcp_server import client_command, client_config_json
 
-        command = client_command()
+        argv = client_command()
         window.set_mcp_state(
             enabled=bool(get_pref("mcp_enabled")),
             read_only=bool(get_pref("mcp_read_only")),
-            command=command,
-            config=client_config_json(command),
+            command=shlex.join(argv),
+            config=client_config_json(argv),
             workspace=str(self.current_workspace_path or ""),
             installed=importlib.util.find_spec("mcp") is not None,
             claude_cli=shutil.which("claude") is not None,

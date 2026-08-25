@@ -308,7 +308,7 @@ class HistoryPanel(QWidget):
                     self._build_row(
                         version["hash"],
                         format_when(version.get("created_at", 0.0)),
-                        f"From an assistant · {size}" if by_assistant else size,
+                        f"❖ MCP · {size}" if by_assistant else size,
                         kind="assistant" if by_assistant else "version",
                     )
                 )

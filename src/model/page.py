@@ -139,6 +139,13 @@ class Page:
         default=None, repr=False, compare=False
     )
     disk_digest: str | None = field(default=None, repr=False, compare=False)
+    # {text box uid: html} as of that same read or write. A stamp says the file
+    # changed; this says what it changed *from*, which is what lets an edit
+    # that arrived while the page was open be merged rather than parked as a
+    # conflict. Same bookkeeping status as the two above.
+    _disk_text: dict[str, str] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # (key, rects) for sheet_rects(), keyed on its inputs so no writer has to
     # remember to clear it. init=False keeps it out of the constructor,
     # compare=False out of equality, and to_dict names its keys explicitly.
@@ -161,6 +168,15 @@ class Page:
         self.links = self._parse_links(d.get("links"))
         self.sheet_count = d.get("sheet_count", 1)
         self.sheet_layouts = self._parse_sheet_layouts(d.get("sheet_layouts"))
+
+    def note_disk_text(self, boxes: list | None = None) -> None:
+        """Record the text the file holds — *boxes* when it is not ours yet."""
+        source = self.text_boxes if boxes is None else boxes
+        self._disk_text = {box.uid: box.html for box in source}
+
+    def disk_text(self) -> dict[str, str]:
+        """What the file held for each text box when we last agreed with it."""
+        return self._disk_text
 
     def load_content(self, workspace_path: str | object) -> None:
         """Load the full content of the page from file_path."""
@@ -199,6 +215,7 @@ class Page:
 
         self.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         self.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]
+        self.note_disk_text()
         self.media_items = [MediaItem.from_dict(md) for md in d.get("media_items", [])]
         self.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         self.presentation_minutes = self._parse_minutes(d.get("presentation_minutes"))
@@ -300,6 +317,31 @@ class Page:
             max(x + w for x, _, w, _ in rects),
             max(y + h for _, y, _, h in rects),
         )
+
+    def content_anchor_x(self) -> tuple[float, bool]:
+        """(x, centred) — the axis this page lays its content out against.
+
+        Centred on the sheet's middle where there is a sheet, and on the spine
+        at zero where the canvas runs both ways from it. Not centred only for
+        the layout that grows rightwards alone, where the anchor is the page's
+        left edge and the caller adds whatever margin it wants.
+
+        The title, the connections row under it and any text written in from
+        outside all measure from here, so a note sits square under its own
+        heading whatever the page format is.
+        """
+        if self.layout == PageLayout.SEMI_INFINITE:
+            return 0.0, False
+        if self.layout == PageLayout.INFINITE:
+            return 0.0, True
+        if self.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+            template = self.layout_template_size_px
+            if template is not None:
+                return float(template[0]) * 0.5, True
+        size = self.size_px
+        if size is not None:
+            return float(size[0]) * 0.5, True
+        return 0.0, False
 
     @property
     def layout_template_size_px(self) -> tuple[float, float] | None:

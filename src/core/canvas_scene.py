@@ -15,7 +15,15 @@ import uuid
 from contextlib import contextmanager
 from typing import Any
 
-from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QLineF,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -50,6 +58,7 @@ from ..model.page import (
 from ..model.stroke import Stroke
 from ..model.text_box import TextBox
 from . import pdf_render
+from .accent import accent
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
@@ -93,6 +102,17 @@ _RULER_HALF_LENGTH = 480.0
 _RULER_GRAB_RADIUS = 9.0
 _NON_FIXED_INITIAL_HALF_SPAN = 5000.0
 _NON_FIXED_SCENE_MARGIN = 220.0
+# Someone else's writing landing in the open page — an assistant over MCP,
+# a sync from another device — is marked by a slim bar in the margin beside
+# the new lines, the way a collaborative editor marks a change. Sizes are in
+# screen pixels: an indicator is chrome, and does not grow with the zoom.
+_ARRIVAL_BAR_PX = 3.0
+_ARRIVAL_GAP_PX = 8.0
+_ARRIVAL_IN_MS = 200  # appearing with the text
+_ARRIVAL_OUT_MS = 900  # stepping aside once the page is worked on again
+# A mark is on screen at least this long before an edit can dismiss it.
+_ARRIVAL_MIN_S = 4.0
+
 _HEADER_TOP_MARGIN = 34.0
 _HEADER_LEFT_MARGIN = 26.0
 
@@ -129,6 +149,33 @@ _SCENE_THEME_DARK = {
     "music": "#45443d",
     "text_default": "#ece9e1",
 }
+
+
+def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
+    """The run of *after* that was not in *before*, as (start, end).
+
+    Common prefix and suffix, which is all an append or an insertion needs:
+    whatever is left in the middle is what appeared. A box that is new to
+    the page is new all through, and text that only shrank marks nothing —
+    there is no line left to put a bar beside.
+    """
+    if before is None:
+        return (0, len(after)) if after else None
+    if before == after:
+        return None
+    limit = min(len(before), len(after))
+    head = 0
+    while head < limit and before[head] == after[head]:
+        head += 1
+    tail = 0
+    while tail < limit - head and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    end = len(after) - tail
+    # A run starting at a paragraph break is text in the block *after* it —
+    # keeping the break would put a bar beside the line above the new one.
+    while head < end and after[head] == "\n":
+        head += 1
+    return (head, end) if end > head else None
 
 
 class CanvasScene(QGraphicsScene):
@@ -168,6 +215,16 @@ class CanvasScene(QGraphicsScene):
         self._selection_guide_color = QColor(0, 120, 215, 200)
         self._theme_is_dark = False
         self._adopt_theme_colors(_SCENE_THEME_LIGHT)
+        # {text box uid: (start, end)} for text that arrived from outside,
+        # and the one fade they share. Held by uid rather than by item so a
+        # page reload does not take them with it.
+        self._arrivals: dict[str, tuple[int, int]] = {}
+        self._arrival_page: str | None = None
+        self._arrival_born = 0.0
+        self._arrival_alpha = 0.0
+        self._arrival_anim: QVariantAnimation | None = None
+        self._arrival_dismissing = False
+        self._arrival_dismiss_timer: QTimer | None = None
         self._suppress_interactive_foreground = False
         # Export-only: drops UI affordances that are not page content (the
         # connections row's "+" chip). Distinct from the foreground flag, which
@@ -241,6 +298,10 @@ class CanvasScene(QGraphicsScene):
         """Clear the scene and load all strokes from *page*."""
         if self.current_page is not None:
             self.sync_text_items_to_model()
+        # Marks belong to the page they were made on. A reload of the same
+        # one keeps them — that is the whole reason they are held by uid.
+        if page.uid != self._arrival_page:
+            self.clear_text_arrivals()
         self.clear()
         self.current_page = page
         self._ruler_handle_hovered = False
@@ -349,18 +410,10 @@ class CanvasScene(QGraphicsScene):
         )
 
     def _header_anchor_x_for_page(self, page: Page) -> tuple[float, bool]:
-        if page.layout == PageLayout.SEMI_INFINITE:
-            return _HEADER_LEFT_MARGIN, False
-        if page.layout == PageLayout.INFINITE:
-            return 0.0, True
-        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
-            template_size = page.layout_template_size_px
-            if template_size is not None:
-                return float(template_size[0]) * 0.5, True
-        size = page.size_px
-        if size is not None:
-            return float(size[0]) * 0.5, True
-        return _HEADER_LEFT_MARGIN, False
+        # The same axis text written in from outside is placed on, so the
+        # title is never off to one side of the note beneath it.
+        anchor, centered = page.content_anchor_x()
+        return (anchor if centered else anchor + _HEADER_LEFT_MARGIN), centered
 
     def _header_width_for_page(self, page: Page) -> float:
         if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
@@ -1334,6 +1387,224 @@ class CanvasScene(QGraphicsScene):
         item = self.active_text_item()
         return item is not None and item.is_editing()
 
+    def adopt_text_box(self, text_box: TextBox) -> Any:
+        """Put a text box that arrived from outside onto the open page.
+
+        Built through the same path a page load uses, so a box that appeared
+        while someone was looking at the page is indistinguishable from one
+        that had been there all along.
+        """
+        page = self.current_page
+        if page is None:
+            return None
+        # By uid, never identity: this one was just parsed off disk.
+        if not any(existing.uid == text_box.uid for existing in page.text_boxes):
+            page.text_boxes.append(text_box)
+        return self._build_item(TEXT, text_box)
+
+    def refresh_text_box(self, text_box: TextBox) -> Any:
+        """Re-read a box whose html changed under its item."""
+        item = self.item_for(TEXT, text_box)
+        if item is None:
+            return None
+        item.reload_html_from_model()
+        item.apply_theme_text_color(self._theme_colors["text_default"])
+        item.set_theme_mode(self._theme_is_dark)
+        return item
+
+    # ── Marking text that arrived from outside ───────────────────────
+    #
+    # The marks are *data*, not references to the items they sit beside: an
+    # external change to a page with nothing unsaved reloads it wholesale, and
+    # a mark holding an item would be thrown away with the item it held — so
+    # the second assistant note in a row would erase the first one's bar.
+
+    def text_snapshot(self) -> dict[str, str]:
+        """What every box on the page reads right now, by uid.
+
+        Taken before an external change is applied and handed back to
+        :meth:`mark_text_arrivals` after, which is the only way to know
+        which words are the new ones.
+        """
+        return {
+            item.text_box.uid: item.toPlainText()
+            for item in self.items()
+            if isinstance(item, TextBoxItem)
+        }
+
+    def mark_text_arrivals(self, before: dict[str, str]) -> None:
+        """Mark whatever the page gained since *before* was taken."""
+        marked = False
+        for item in self.items():
+            if not isinstance(item, TextBoxItem):
+                continue
+            span = _arrived_span(
+                before.get(item.text_box.uid), item.toPlainText()
+            )
+            if span is not None:
+                self._record_arrival(item.text_box.uid, span)
+                marked = True
+        if marked:
+            self._show_arrivals()
+
+    def mark_text_arrival(self, item: TextBoxItem, start: int, end: int) -> None:
+        """Mark [start, end) of *item* as text that arrived from elsewhere."""
+        if end <= start:
+            return
+        self._record_arrival(item.text_box.uid, (start, end))
+        self._show_arrivals()
+
+    def _record_arrival(self, uid: str, span: tuple[int, int]) -> None:
+        """Union with what that box is already marked for.
+
+        A box written into twice holds one span covering both: the whole of
+        what an assistant put there stays marked, rather than only its last
+        sentence.
+        """
+        held = self._arrivals.get(uid)
+        if held is not None:
+            span = (min(held[0], span[0]), max(held[1], span[1]))
+        self._arrivals[uid] = span
+
+    def _show_arrivals(self) -> None:
+        page = self.current_page
+        self._arrival_page = page.uid if page is not None else None
+        self._arrival_born = time.monotonic()
+        self._cancel_arrival_dismissal()
+        self._fade_arrivals(1.0, _ARRIVAL_IN_MS)
+
+    def dismiss_text_arrivals(self) -> None:
+        """Let the marks go: the page is being worked on again.
+
+        Nothing here is on a timer. A bar that timed out was the one thing
+        the user could miss by looking away, so it stays until they make an
+        edit of their own — held on screen for a moment first, or a stroke
+        landing as the text does would wipe it before it was ever seen.
+        """
+        if not self._arrivals or self._arrival_dismissing:
+            return
+        waited = time.monotonic() - self._arrival_born
+        if waited < _ARRIVAL_MIN_S:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._begin_arrival_dismissal)
+            self._arrival_dismiss_timer = timer
+            timer.start(int((_ARRIVAL_MIN_S - waited) * 1000))
+            return
+        self._begin_arrival_dismissal()
+
+    def _begin_arrival_dismissal(self) -> None:
+        if not self._arrivals:
+            return
+        self._arrival_dismissing = True
+        self._fade_arrivals(0.0, _ARRIVAL_OUT_MS, then=self.clear_text_arrivals)
+
+    def _cancel_arrival_dismissal(self) -> None:
+        timer = self._arrival_dismiss_timer
+        self._arrival_dismiss_timer = None
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+        self._arrival_dismissing = False
+
+    def clear_text_arrivals(self) -> None:
+        self._stop_arrival_fade()
+        self._cancel_arrival_dismissal()
+        if not self._arrivals:
+            return
+        dirty = self._arrival_dirty_rect()
+        self._arrivals = {}
+        self._arrival_page = None
+        self._arrival_alpha = 0.0
+        if dirty is not None:
+            self.update(dirty)
+
+    def _fade_arrivals(self, target: float, ms: int, then=None) -> None:
+        self._stop_arrival_fade()
+        anim = QVariantAnimation(self)
+        anim.setDuration(ms)
+        anim.setStartValue(self._arrival_alpha)
+        anim.setEndValue(target)
+        anim.valueChanged.connect(self._on_arrival_value)
+        if then is not None:
+            anim.finished.connect(then)
+        self._arrival_anim = anim
+        anim.start()
+
+    def _stop_arrival_fade(self) -> None:
+        anim = self._arrival_anim
+        self._arrival_anim = None
+        if anim is None:
+            return
+        # Disconnected before it is stopped: stopping can announce itself as
+        # finished, and what hangs off that clears the marks a second arrival
+        # is in the middle of adding to.
+        anim.valueChanged.disconnect()
+        try:
+            anim.finished.disconnect()
+        except TypeError:
+            pass  # an appearing fade has nothing hanging off it
+        anim.stop()
+        anim.deleteLater()
+
+    def _on_arrival_value(self, value) -> None:
+        alpha = float(value)
+        if abs(alpha - self._arrival_alpha) < 0.01:
+            return
+        self._arrival_alpha = alpha
+        dirty = self._arrival_dirty_rect()
+        if dirty is not None:
+            self.update(dirty)
+
+    def _live_arrivals(self) -> list[tuple[TextBoxItem, int, int]]:
+        """The marks whose box is on the page now, resolved to their items."""
+        live: list[tuple[TextBoxItem, int, int]] = []
+        for uid, (start, end) in self._arrivals.items():
+            item = self._items_by_uid.get(uid)
+            if (
+                isinstance(item, TextBoxItem)
+                and not sip.isdeleted(item)
+                and item.scene() is self
+            ):
+                live.append((item, start, end))
+        return live
+
+    def _arrival_dirty_rect(self) -> QRectF | None:
+        rect: QRectF | None = None
+        for item, _start, _end in self._live_arrivals():
+            # Left of the box: the bar hangs outside its bounds.
+            box = item.sceneBoundingRect().adjusted(-40.0, -4.0, 4.0, 4.0)
+            rect = box if rect is None else rect.united(box)
+        return rect
+
+    def _draw_arrival_marks(self, painter: QPainter) -> None:
+        if self._arrival_alpha <= 0.0 or not self._arrivals:
+            return
+        colour = QColor(accent("border"))
+        colour.setAlpha(int(215 * self._arrival_alpha))
+        per_px = self._scene_per_pixel(painter)
+        width = _ARRIVAL_BAR_PX * per_px
+        for item, start, end in self._live_arrivals():
+            band = item.text_span_bounds(start, end)
+            if band is None:
+                continue
+            top, bottom = band
+            painter.save()
+            # In the box's own frame, so the bar follows a rotated one.
+            painter.setTransform(item.sceneTransform(), True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colour)
+            painter.drawRoundedRect(
+                QRectF(
+                    -(_ARRIVAL_GAP_PX * per_px) - width,
+                    top,
+                    width,
+                    bottom - top,
+                ),
+                width / 2.0,
+                width / 2.0,
+            )
+            painter.restore()
     def sync_text_items_to_model(self) -> None:
         for item in self.items():
             if isinstance(item, TextBoxItem):
@@ -2636,6 +2907,9 @@ class CanvasScene(QGraphicsScene):
 
     def push_command(self, command: Command) -> None:
         """Record an edit that has already been applied to the scene."""
+        # The one place every edit passes through, and so where "they are
+        # working on this page again" is known.
+        self.dismiss_text_arrivals()
         if self._undo is not None:
             self._undo.push(command)
 
@@ -3050,6 +3324,7 @@ class CanvasScene(QGraphicsScene):
             return
         if self._suppress_interactive_foreground:
             return
+        self._draw_arrival_marks(painter)
         page = self.current_page
 
         button_rect = self.add_page_button_rect()

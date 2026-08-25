@@ -67,6 +67,22 @@ the git history and are summaries rather than complete lists.
   interval is set to, for the same reason the app snapshots before a bulk
   delete: it is a change you did not make.
 
+  **You can keep typing while it writes.** A note landing in the page you are
+  working on is merged into what you have written, instead of being set aside
+  as a conflict copy for you to reconcile afterwards — which is what used to
+  happen, in the one situation where the two edits could not possibly clash.
+  Sitting there working alongside an assistant is now the ordinary case rather
+  than the one that costs you something. Anything else moving underneath at the
+  same time — a stroke drawn on another device — is still a conflict, and is
+  still kept.
+
+  **And you can see what it wrote.** New lines are marked with a slim bar in
+  the margin beside them, the way a shared document marks a change: nothing
+  flashes, and no words move under your eyes. There is no timer on it, either —
+  the bar stays as long as it takes you to notice, and goes when you next edit
+  that page. **Settings › Assistants** says whether one is connected right now,
+  and when it last did anything.
+
 ### Fixed
 - **Print from the ☰ menu no longer locks the app up.** Choosing **Print…**
   brought up the "what would you like to print?" card while the menu it was
@@ -75,6 +91,13 @@ the git history and are summaries rather than complete lists.
   The only way out was to close the app, losing whatever was unsaved. The menu
   now closes when you pick something from it, as a menu should, and no card of
   ours will open with one still up.
+- **A note written in by an assistant sits under the page's heading.** On an
+  infinite canvas the heading is centred on the middle of the page while a
+  written-in note started at a fixed margin to the right of it, so the two were
+  visibly out of line — worse the longer the title. The heading and the text
+  below it are now placed against the same axis on every page format, and on a
+  fixed sheet that means the note is centred on the sheet rather than tucked
+  against its left edge. Text already on a page is left exactly where it is.
 - **Tab in the middle of a line no longer shoves the whole line.** Pressing it
   with the caret partway through a paragraph indented the entire block, moving
   the words you had already typed along with the ones you had not. It now moves

@@ -94,6 +94,21 @@ _CHECKBOX_TOGGLE = {"☐": "☑", "☑": "☐"}
 _CHECKBOX_HIT_PAD = 2.0
 
 
+def canonical_html(html: str) -> str:
+    """*html* as Qt would write it back.
+
+    Two versions of the same text reach us in different dialects: what a box
+    holds has been through a QTextDocument (which rewrites a fragment into a
+    whole document the moment an item is built from it), while what is in the
+    file may be the fragment an assistant composed by hand. Comparing them
+    raw says "changed" about text nobody touched, so both sides come through
+    here first.
+    """
+    doc = QTextDocument()
+    doc.setHtml(html)
+    return doc.toHtml()
+
+
 class TextBoxItem(QGraphicsTextItem):
     # Marks a block formatted as a markdown blockquote so Enter can exit it.
     _QUOTE_PROPERTY = QTextFormat.Property.UserProperty + 7
@@ -2429,6 +2444,40 @@ class TextBoxItem(QGraphicsTextItem):
         top = block_rect.top() + line.y()
         return QRectF(x0, top, max(2.0, x1 - x0), line.height())
 
+    def text_span_bounds(self, start: int, end: int) -> tuple[float, float] | None:
+        """Item-space top and bottom of the lines holding [start, end).
+
+        Vertical only. What marks a run of text out in the margin is which
+        lines it occupies; a bar stopping partway down because that is where
+        the last word ends would read as a ragged edge rather than a span.
+        """
+        doc = cast(QTextDocument, self.document())
+        last = doc.characterCount() - 1
+        if last <= 0 or start < 0 or start > last or end <= start:
+            return None
+        first = self._line_band(start)
+        # end is exclusive: the line *at* it belongs to the block after a run
+        # that finishes with a paragraph break.
+        final = self._line_band(min(end - 1, last))
+        if first is None or final is None:
+            return None
+        return min(first[0], final[0]), max(first[1], final[1])
+
+    def _line_band(self, pos: int) -> tuple[float, float] | None:
+        """(top, bottom) of the laid-out line document position *pos* sits on."""
+        doc = cast(QTextDocument, self.document())
+        block = doc.findBlock(pos)
+        if not block.isValid():
+            return None
+        layout = block.layout()
+        if layout is None:
+            return None
+        line = layout.lineForTextPosition(pos - block.position())
+        if not line.isValid():
+            return None
+        top = doc.documentLayout().blockBoundingRect(block).top() + line.y()
+        return top, top + line.height()
+
     def flash_search_match(self, start: int, length: int) -> None:
         """Briefly highlight a match so the eye can find it after navigation."""
         if self._search_flash_anim is not None:
@@ -2546,6 +2595,16 @@ class TextBoxItem(QGraphicsTextItem):
         if self._sync_in_progress:
             return
         self._sync_timer.start()
+
+    def reload_html_from_model(self) -> None:
+        """Take up html the model gained from outside this item.
+
+        The document is replaced wholesale, so the caret and selection do not
+        survive — callers leave a box alone while it is being edited. The sync
+        back afterwards is what re-measures the box around its new text.
+        """
+        self.setHtml(self.text_box.html)
+        self.sync_to_model()
 
     def sync_to_model(self) -> None:
         if self._sync_in_progress:

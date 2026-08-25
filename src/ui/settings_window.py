@@ -26,6 +26,7 @@ from PyQt6.QtCore import (
     QRectF,
     QSignalBlocker,
     Qt,
+    QTimer,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -60,6 +61,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core import mcp_presence
 from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
@@ -233,6 +235,10 @@ class SettingsWindow(QWidget):
         # and the host may not have pushed the real ones yet.
         self._mcp_command = ""
         self._mcp_config = ""
+        # Only ticks while this window is on screen — see _refresh_mcp_presence.
+        self._mcp_presence_timer = QTimer(self)
+        self._mcp_presence_timer.setInterval(2000)
+        self._mcp_presence_timer.timeout.connect(self._refresh_mcp_presence)
         # Set before _build_ui: showing the About page asks the host for a
         # check, and the page can be selected the moment it is built.
         self._update_status: object | None = None
@@ -851,6 +857,12 @@ class SettingsWindow(QWidget):
         toggles.addStretch()
         layout.addLayout(toggles)
 
+        self._mcp_presence = self._wrapping(self._hint(page, ""))
+        self._mcp_presence.setToolTip(
+            "Whether a client has the server running on this machine right now"
+        )
+        layout.addWidget(self._mcp_presence)
+
         self._mcp_workspace_hint = self._wrapping(self._hint(page, ""))
         layout.addWidget(self._mcp_workspace_hint)
 
@@ -933,12 +945,32 @@ class SettingsWindow(QWidget):
             if workspace
             else "Open a notebook and it is the one that gets served."
         )
+        self._refresh_mcp_presence()
         self.set_mcp_message(
             ""
             if installed
             else "The MCP extras are not installed yet — run "
             "pip install -e '.[mcp]' in the app's folder."
         )
+
+    def _refresh_mcp_presence(self) -> None:
+        """Who is connected, read off disk — see core.mcp_presence.
+
+        Polled rather than pushed: the servers are other processes that come
+        and go without telling anyone, and there is nothing here worth a
+        watcher when the answer is one directory listing.
+        """
+        active, text = mcp_presence.describe(mcp_presence.sessions())
+        self._mcp_presence.setText(f"{'●' if active else '○'}  {text}")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_mcp_presence()
+        self._mcp_presence_timer.start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._mcp_presence_timer.stop()
 
     def set_mcp_message(self, text: str) -> None:
         """Say how the last setup attempt went, or what is still missing."""
