@@ -21,6 +21,7 @@ import math
 import random
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Dict, List, Optional, Set
 
 import numpy as np
@@ -39,6 +40,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QIcon,
     QLinearGradient,
     QNativeGestureEvent,
@@ -106,6 +108,27 @@ LABEL_MIN_SCALE = 0.50  # below this zoom, labels would be unreadable anyway
 DIM_STRENGTH = 0.80  # how far unrelated nodes fade when something is focused
 
 _FONT_FAMILY = "Segoe UI"
+
+
+@lru_cache(maxsize=2)
+def _label_font(bold: bool) -> QFont:
+    font = with_emoji(QFont(_FONT_FAMILY))
+    font.setPointSizeF(8.5)
+    if bold:
+        font.setWeight(QFont.Weight.DemiBold)
+    return font
+
+
+def _elided_label(title: str, bold: bool) -> str:
+    """Trim a title to what the label box can actually hold.
+
+    Cutting at a character count is blind to how wide those characters are:
+    ``drawText`` clips to its rect, so a title that overruns loses letters off
+    *both* ends rather than gaining an ellipsis.
+    """
+    return QFontMetricsF(_label_font(bold)).elidedText(
+        title, Qt.TextElideMode.ElideRight, 2 * _LABEL_HALF - 6.0
+    )
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -189,7 +212,7 @@ class GraphNode(QGraphicsItem):
 
         self._theme = theme
         self._hovered = False
-        self._display = title if len(title) <= 22 else title[:21] + "…"
+        self._display = _elided_label(title, node_type == "section")
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setAcceptHoverEvents(True)
@@ -285,11 +308,7 @@ class GraphNode(QGraphicsItem):
         painter.save()
         painter.translate(0.0, self.radius + 5.0)
         painter.scale(k, k)
-        font = with_emoji(QFont(_FONT_FAMILY))
-        font.setPointSizeF(8.5)
-        if self.node_type == "section":
-            font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
+        painter.setFont(_label_font(self.node_type == "section"))
         painter.setPen(self._theme.ink if lit else self._theme.muted)
         painter.drawText(
             QRectF(-_LABEL_HALF, 0.0, 2 * _LABEL_HALF, 16.0),
