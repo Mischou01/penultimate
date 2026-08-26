@@ -1423,10 +1423,24 @@ class CanvasView(QGraphicsView):
 
     # ── Mouse fallback ───────────────────────────────────────────────
 
+    def _overlay_under_click(self, event: QMouseEvent) -> QWidget | None:
+        """_overlay_under for a mouse event, which is positioned in the viewport."""
+        return self._overlay_under(
+            self.mapFrom(self.viewport(), event.position().toPoint())
+        )
+
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
             return
-        
+        # A press a floating panel makes no use of propagates *up* to this view,
+        # which would take it for canvas input and ink under the panel — ink
+        # nothing draws while the panel covers it, and that appears out of
+        # nowhere the moment it is closed. The panel has already had this
+        # event; the canvas is not next in line for it.
+        if self._overlay_under_click(event) is not None:
+            event.accept()
+            return
+
         if _CURSOR_DEBUG:
             _cdebug(
                 f"mousePress: button={event.button()!r} "
@@ -1580,6 +1594,10 @@ class CanvasView(QGraphicsView):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
+            return
+        # As in mousePressEvent: a panel's own click is not the canvas's.
+        if self._overlay_under_click(event) is not None:
+            event.accept()
             return
         if self._suppress_mouse_for_tablet_activity(event):
             event.accept()
