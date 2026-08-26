@@ -3,8 +3,9 @@
 Hidden until the pointer is driven into the bottom edge of the screen, then a
 glass island springs up with the four tools a presenter actually reaches for —
 pen, eraser, text, laser. Hovering the pen or the text button grows the island
-upward to reveal a size slider, so the sizes are one gesture away but never on
-screen while you are talking.
+upward to reveal that tool's options — a size slider, and for the pen the ink
+colours — so they are one gesture away but never on screen while you are
+talking.
 
 The edge is watched with an event filter on the viewport rather than a hot-zone
 widget: a widget there would sit on top of the canvas and swallow ink along the
@@ -34,10 +35,11 @@ from PyQt6.QtCore import (
     QTimer,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QCursor, QPainter
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPen
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QToolButton,
@@ -50,7 +52,7 @@ from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
 from ..core.sliding_pill import SlidingPill, spring_curve
 from ..core.tools import ToolType
-from .toolbar import tool_icon, release_pen_hover
+from .toolbar import ToolBar, tool_icon, release_pen_hover
 
 # Tools offered mid-talk. The highlighter and select tool are authoring tools —
 # nobody reaches for them while presenting, and every extra button is a wider
@@ -62,7 +64,20 @@ PRESENTATION_TOOLS: tuple[ToolType, ...] = (
     ToolType.LASER,
 )
 
-_SLIDER_TOOLS = {ToolType.PEN, ToolType.TEXT}
+_OPTION_TOOLS = {ToolType.PEN, ToolType.TEXT}
+
+# The whole docked palette, borrowed rather than restated so the two can never
+# drift: a colour picked mid-talk is the one the docked swatch wears afterwards.
+# Nothing is dropped for being redundant with the theme — a white PDF card on a
+# dark canvas needs black ink, and the theme is no guide to what is under the
+# pen right now.
+PRESENTATION_COLORS: tuple[tuple[str, str], ...] = tuple(ToolBar.COLOR_CHOICES)
+
+# Laid out four across rather than one long row. The rows all sit in the layout
+# whatever their height, so the widest of them sets the island's width for good
+# — and eight in a line would stretch the resting island, the one actually on
+# screen during the talk, half again as wide as its four buttons need.
+_SWATCH_COLS = 4
 
 _TOOLTIPS = {
     ToolType.PEN: "Pen",
@@ -73,6 +88,11 @@ _TOOLTIPS = {
 
 _BTN = 38
 _SLIDER_ROW_H = 34
+_SWATCH_BTN = 26
+_SWATCH_DOT = 18
+_SWATCH_GAP = 6
+_SWATCH_ROWS = -(-len(PRESENTATION_COLORS) // _SWATCH_COLS)
+_SWATCH_ROW_H = _SWATCH_ROWS * _SWATCH_BTN + (_SWATCH_ROWS - 1) * _SWATCH_GAP + 4
 _REVEAL_MS = 200
 _GROW_MS = 190
 # Hysteresis: the pointer must reach the bottom band to summon the island, but
@@ -98,11 +118,11 @@ _GRACE_MS = 420
 _PEN_ZONE = 64
 _PEN_DWELL_MS = 300
 
-# The slider costs a glance to notice and a beat to settle, so it is not worth
-# paying for a pointer that was only ever passing over the pen on its way to
-# the laser. Long enough that crossing a button never opens it, short enough
-# that meaning to open it doesn't feel like waiting.
-_SLIDER_DWELL_MS = 450
+# The options cost a glance to notice and a beat to settle, so they are not
+# worth paying for a pointer that was only ever passing over the pen on its way
+# to the laser. Long enough that crossing a button never opens them, short
+# enough that meaning to open them doesn't feel like waiting.
+_OPTIONS_DWELL_MS = 450
 
 _DEFAULTS = {
     True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
@@ -131,6 +151,37 @@ class _ToolButton(QToolButton):
         super().leaveEvent(event)
 
 
+class _SwatchButton(QToolButton):
+    """One ink colour, drawn rather than iconised.
+
+    The rim is what keeps white ink visible on the light island and black ink
+    on the dark one, so it has to flip with the theme — an icon would mean
+    re-rendering a pixmap per swatch on every theme change.
+    """
+
+    def __init__(self, color: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.color = color
+        self._rim = QColor(0, 0, 0, 60)
+        self.setCheckable(True)
+        self.setFixedSize(_SWATCH_BTN, _SWATCH_BTN)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_rim(self, rim: QColor) -> None:
+        self._rim = QColor(rim)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dot = QRectF(0.0, 0.0, _SWATCH_DOT, _SWATCH_DOT)
+        dot.moveCenter(QRectF(self.rect()).center())
+        p.setBrush(QColor(self.color))
+        p.setPen(QPen(self._rim, 1.0))
+        p.drawEllipse(dot)
+        p.end()
+
+
 class PresentationToolbar(QWidget):
     """Floating tool island for a running presentation.
 
@@ -141,6 +192,7 @@ class PresentationToolbar(QWidget):
 
     tool_changed = pyqtSignal(object)  # ToolType
     width_changed = pyqtSignal(float)
+    color_changed = pyqtSignal(str)
     text_size_changed = pyqtSignal(int)
     # The island changes height when a slider is revealed, and it is anchored
     # to the bottom edge — so the window has to re-place it, not just repaint.
@@ -156,9 +208,10 @@ class PresentationToolbar(QWidget):
 
         self._view = view
         self._active_tool = ToolType.LASER
-        self._slider_tool: ToolType | None = None
-        self._pending_slider: ToolType | None = None
+        self._options_tool: ToolType | None = None
+        self._pending_options: ToolType | None = None
         self._pen_width = 2.5
+        self._pen_color = "#ffffff"
         self._text_size = 16
         self._dark = True
         self._tint = QColor(38, 38, 36, 210)
@@ -178,10 +231,10 @@ class PresentationToolbar(QWidget):
         self._dwell.setInterval(_PEN_DWELL_MS)
         self._dwell.timeout.connect(self._reveal)
 
-        self._slider_dwell = QTimer(self)
-        self._slider_dwell.setSingleShot(True)
-        self._slider_dwell.setInterval(_SLIDER_DWELL_MS)
-        self._slider_dwell.timeout.connect(self._on_slider_dwell)
+        self._options_dwell = QTimer(self)
+        self._options_dwell.setSingleShot(True)
+        self._options_dwell.setInterval(_OPTIONS_DWELL_MS)
+        self._options_dwell.timeout.connect(self._on_options_dwell)
 
         self._fade_effect = QGraphicsOpacityEffect(self)
         self._fade_effect.setOpacity(1.0)
@@ -201,6 +254,13 @@ class PresentationToolbar(QWidget):
         self._grow.valueChanged.connect(lambda _: self._on_grow())
         self._grow.finished.connect(self._on_grow_done)
 
+        self._grow_colors = QPropertyAnimation(
+            self._swatch_row, b"maximumHeight", self
+        )
+        self._grow_colors.setDuration(_GROW_MS)
+        self._grow_colors.valueChanged.connect(lambda _: self._on_grow())
+        self._grow_colors.finished.connect(self._on_grow_done)
+
         self.set_theme(True, {})
         self.hide()
 
@@ -208,6 +268,27 @@ class PresentationToolbar(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(self.PAD + 8, self.PAD + 6, self.PAD + 8, self.PAD + 6)
         outer.setSpacing(4)
+
+        # ── ink colours, revealed by hovering the pen ─────────────────
+        # Above the slider rather than below it, so the slider keeps the same
+        # seat over the buttons whichever tool is being hovered.
+        self._swatch_row = QWidget(self)
+        self._swatch_row.setMaximumHeight(0)
+        swatches = QGridLayout(self._swatch_row)
+        swatches.setContentsMargins(6, 0, 6, 0)
+        swatches.setSpacing(_SWATCH_GAP)
+        # Not exclusive: an exclusive group refuses to let go of its checked
+        # button, and a custom pen colour has to leave every swatch unchecked.
+        self._swatch_group = QButtonGroup(self)
+        self._swatch_group.setExclusive(False)
+        self._swatches: dict[str, _SwatchButton] = {}
+        for index, (name, color) in enumerate(PRESENTATION_COLORS):
+            swatch = _SwatchButton(color, self._swatch_row)
+            swatch.setToolTip(name)
+            self._swatch_group.addButton(swatch)
+            swatches.addWidget(swatch, index // _SWATCH_COLS, index % _SWATCH_COLS)
+            self._swatches[color] = swatch
+        outer.addWidget(self._swatch_row)
 
         # ── size slider, revealed by hovering the pen or the text button ──
         self._slider_row = QWidget(self)
@@ -254,6 +335,12 @@ class PresentationToolbar(QWidget):
         self._pill = SlidingPill(self._tools_row, self._active_tool_rect, radius=15.0)
         self._group.buttonClicked.connect(self._on_tool_clicked)
 
+        self._swatch_pill = SlidingPill(
+            self._swatch_row, self._active_swatch_rect, radius=_SWATCH_BTN / 2
+        )
+        self._swatch_group.buttonClicked.connect(self._on_swatch_clicked)
+        self._sync_swatches()
+
     # ── overlay contract ─────────────────────────────────────────────
     def card_rect(self) -> QRect:
         return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
@@ -279,7 +366,7 @@ class PresentationToolbar(QWidget):
             if viewport is not None:
                 viewport.installEventFilter(self)
                 self._watching = True
-        self._collapse_slider(animate=False)
+        self._collapse_options(animate=False)
 
     def end(self) -> None:
         if self._watching:
@@ -289,7 +376,7 @@ class PresentationToolbar(QWidget):
             self._watching = False
         self._grace.stop()
         self._dwell.stop()
-        self._slider_dwell.stop()
+        self._options_dwell.stop()
         self._reveal_anim.stop()
         self._revealed = False
         self._fade_effect.setEnabled(False)
@@ -402,7 +489,7 @@ class PresentationToolbar(QWidget):
         if not self._revealed:
             return
         self._revealed = False
-        self._collapse_slider(animate=False)
+        self._collapse_options(animate=False)
         self._reveal_anim.stop()
         self._fade_effect.setEnabled(True)
         start = self.pos()
@@ -420,39 +507,39 @@ class PresentationToolbar(QWidget):
         if not self._revealed:
             self.hide()
 
-    # ── size slider ──────────────────────────────────────────────────
+    # ── tool options ─────────────────────────────────────────────────
     def _on_button_hovered(self, ttype: ToolType) -> None:
-        if ttype not in _SLIDER_TOOLS:
-            self._collapse_slider()
+        if ttype not in _OPTION_TOOLS:
+            self._collapse_options()
             return
-        if self._slider_tool is ttype:
-            self._slider_dwell.stop()
+        if self._options_tool is ttype:
+            self._options_dwell.stop()
             return
-        # The dwell guards the slider *appearing*. Once one is up the presenter
-        # has already looked down at it, and making them wait again to see the
-        # other number would just read as lag.
-        if self._slider_tool is not None:
-            self._expand_slider(ttype)
+        # The dwell guards the options *appearing*. Once they are up the
+        # presenter has already looked down at them, and making them wait again
+        # to see the other tool's would just read as lag.
+        if self._options_tool is not None:
+            self._expand_options(ttype)
             return
-        self._pending_slider = ttype
-        self._slider_dwell.start()
+        self._pending_options = ttype
+        self._options_dwell.start()
 
     def _on_button_unhovered(self) -> None:
-        # Only ever cancels a pending reveal: a slider already on screen has to
-        # survive the pointer leaving the button, because reaching up to the
-        # slider *is* leaving the button.
-        self._slider_dwell.stop()
-        self._pending_slider = None
+        # Only ever cancels a pending reveal: options already on screen have to
+        # survive the pointer leaving the button, because reaching up to a
+        # colour or the slider *is* leaving the button.
+        self._options_dwell.stop()
+        self._pending_options = None
 
-    def _on_slider_dwell(self) -> None:
-        if self._pending_slider is not None:
-            self._expand_slider(self._pending_slider)
-            self._pending_slider = None
+    def _on_options_dwell(self) -> None:
+        if self._pending_options is not None:
+            self._expand_options(self._pending_options)
+            self._pending_options = None
 
-    def _expand_slider(self, ttype: ToolType) -> None:
-        if self._slider_tool is ttype:
+    def _expand_options(self, ttype: ToolType) -> None:
+        if self._options_tool is ttype:
             return
-        self._slider_tool = ttype
+        self._options_tool = ttype
         blocker = QSignalBlocker(self._slider)
         if ttype == ToolType.PEN:
             # The docked toolbar's encoding: QSlider is integer-only, so
@@ -464,30 +551,45 @@ class PresentationToolbar(QWidget):
             self._slider.setValue(int(self._text_size))
         del blocker
         self._sync_slider_label()
-        self._animate_slider_to(_SLIDER_ROW_H)
+        self._animate_row(self._grow, self._slider_row, _SLIDER_ROW_H)
+        # Only ink has a colour; the text tool takes the docked toolbar's.
+        self._animate_row(
+            self._grow_colors,
+            self._swatch_row,
+            _SWATCH_ROW_H if ttype == ToolType.PEN else 0,
+        )
 
-    def _collapse_slider(self, animate: bool = True) -> None:
-        self._slider_dwell.stop()
-        self._pending_slider = None
-        self._slider_tool = None
+    def _collapse_options(self, animate: bool = True) -> None:
+        self._options_dwell.stop()
+        self._pending_options = None
+        self._options_tool = None
         if animate:
-            self._animate_slider_to(0)
+            self._animate_row(self._grow, self._slider_row, 0)
+            self._animate_row(self._grow_colors, self._swatch_row, 0)
             return
         self._grow.stop()
+        self._grow_colors.stop()
         self._slider_row.setMaximumHeight(0)
+        self._swatch_row.setMaximumHeight(0)
         self.adjustSize()
         self.geometry_changed.emit()
 
-    def _animate_slider_to(self, height: int) -> None:
-        if self._slider_row.maximumHeight() == height:
+    def _animate_row(
+        self, anim: QPropertyAnimation, row: QWidget, height: int
+    ) -> None:
+        # Where the row is *going*, not where it is: crossing from the pen to
+        # the text button inside the 190 ms leaves the colour row still on its
+        # way up, and comparing against its current height would read that as
+        # "already shut" and let it finish opening under the text options.
+        running = anim.state() == QAbstractAnimation.State.Running
+        current = anim.endValue() if running else row.maximumHeight()
+        if current == height:
             return
-        self._grow.stop()
-        self._grow.setStartValue(self._slider_row.maximumHeight())
-        self._grow.setEndValue(height)
-        self._grow.setEasingCurve(
-            spring_curve() if height else QEasingCurve.Type.InCubic
-        )
-        self._grow.start()
+        anim.stop()
+        anim.setStartValue(row.maximumHeight())
+        anim.setEndValue(height)
+        anim.setEasingCurve(spring_curve() if height else QEasingCurve.Type.InCubic)
+        anim.start()
 
     def _on_grow(self) -> None:
         # The island grows upward off a bottom anchor, so every frame has to
@@ -499,19 +601,19 @@ class PresentationToolbar(QWidget):
         self._on_grow()
 
     def _on_slider_moved(self, value: int) -> None:
-        if self._slider_tool == ToolType.PEN:
+        if self._options_tool == ToolType.PEN:
             self._pen_width = value / 2.0
             self._sync_slider_label()
             self.width_changed.emit(self._pen_width)
-        elif self._slider_tool == ToolType.TEXT:
+        elif self._options_tool == ToolType.TEXT:
             self._text_size = int(value)
             self._sync_slider_label()
             self.text_size_changed.emit(self._text_size)
 
     def _sync_slider_label(self) -> None:
-        if self._slider_tool == ToolType.PEN:
+        if self._options_tool == ToolType.PEN:
             self._slider_label.setText(f"{self._pen_width:.1f}")
-        elif self._slider_tool == ToolType.TEXT:
+        elif self._options_tool == ToolType.TEXT:
             self._slider_label.setText(f"{self._text_size}")
 
     # ── state in ─────────────────────────────────────────────────────
@@ -530,15 +632,49 @@ class PresentationToolbar(QWidget):
     def set_pen_width(self, width: float) -> None:
         """Mirror the window's pen width without echoing it back."""
         self._pen_width = width
-        if self._slider_tool == ToolType.PEN:
+        if self._options_tool == ToolType.PEN:
             blocker = QSignalBlocker(self._slider)
             self._slider.setValue(int(width * 2))
             del blocker
             self._sync_slider_label()
 
+    def set_pen_color(self, color: str) -> None:
+        """Mirror the window's pen colour without echoing it back."""
+        self._pen_color = QColor(color).name()
+        self._sync_swatches()
+
+    def _sync_swatches(self) -> None:
+        for value, swatch in self._swatches.items():
+            wanted = value == self._pen_color
+            if swatch.isChecked() != wanted:
+                blocker = QSignalBlocker(swatch)
+                swatch.setChecked(wanted)
+                del blocker
+        pill = getattr(self, "_swatch_pill", None)  # may fire mid-build
+        if pill is not None:
+            pill.sync()
+
+    def _active_swatch_rect(self):
+        # A custom colour matches nothing, and the pill hides rather than lie
+        # about which swatch the ink came from.
+        swatch = self._swatches.get(self._pen_color)
+        return swatch.geometry() if swatch is not None else None
+
+    def _on_swatch_clicked(self, swatch) -> None:
+        self._pen_color = swatch.color
+        self._sync_swatches()
+        release_pen_hover(swatch)
+        self.color_changed.emit(swatch.color)
+        # Reaching for an ink colour is reaching for the pen: picking red from
+        # under the laser and then having to aim at the pen button too would be
+        # two gestures for one intention.
+        if self._active_tool is not ToolType.PEN:
+            self.set_active_tool(ToolType.PEN)
+            self.tool_changed.emit(ToolType.PEN)
+
     def set_text_size(self, size: int) -> None:
         self._text_size = int(size)
-        if self._slider_tool == ToolType.TEXT:
+        if self._options_tool == ToolType.TEXT:
             blocker = QSignalBlocker(self._slider)
             self._slider.setValue(int(size))
             del blocker
@@ -577,7 +713,12 @@ class PresentationToolbar(QWidget):
 
         fill = QColor(c["accent"])
         fill.setAlpha(70 if dark else 55)
-        self._pill.set_colors(fill, QColor(255, 255, 255, 70 if dark else 130))
+        edge = QColor(255, 255, 255, 70 if dark else 130)
+        self._pill.set_colors(fill, edge)
+        self._swatch_pill.set_colors(fill, edge)
+        rim = QColor(255, 255, 255, 90) if dark else QColor(0, 0, 0, 60)
+        for swatch in self._swatches.values():
+            swatch.set_rim(rim)
         self._slider.set_theme(
             QColor(c["border"]), QColor(c["accent"]), dark
         )

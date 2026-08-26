@@ -2630,6 +2630,7 @@ class MainWindow(QMainWindow):
         toolbar = self._ensure_presentation_toolbar()
         toolbar.set_active_tool(self._presentation_tool_type)
         toolbar.set_pen_width(self._pen_width)
+        toolbar.set_pen_color(self._pen_color)
         toolbar.set_text_size(self._text_point_size)
         toolbar.begin()
 
@@ -2664,8 +2665,9 @@ class MainWindow(QMainWindow):
         else:
             self._hover_strip.setVisible(True)
             self._reposition_dock()
-        # The in-run pen slider writes to the shared _pen_width, so the docked
-        # slider has to be re-read from it or it would show a stale number.
+        # The in-run pen options write to the shared _pen_width/_pen_color, so
+        # the docked slider and swatch have to be re-read from them or they
+        # would show stale ones.
         self._sync_toolbar_for_tool(self._current_tool_type)
         self._apply_tool()
         self._view.setFocus()
@@ -2692,6 +2694,7 @@ class MainWindow(QMainWindow):
             bar = PresentationToolbar(self._view, self._view.viewport())
             bar.tool_changed.connect(self._on_presentation_tool_changed)
             bar.width_changed.connect(self._on_presentation_width_changed)
+            bar.color_changed.connect(self._on_presentation_color_changed)
             bar.text_size_changed.connect(self._on_presentation_text_size_changed)
             bar.geometry_changed.connect(self._position_presentation_toolbar)
             self._presentation_toolbar = bar
@@ -2714,6 +2717,15 @@ class MainWindow(QMainWindow):
 
     def _on_presentation_width_changed(self, width: float) -> None:
         self._pen_width = width
+        if self._presentation_tool_type == ToolType.PEN:
+            self._apply_presentation_tool()
+
+    def _on_presentation_color_changed(self, color: str) -> None:
+        # Session-only, like the in-run width: the talk's ink carries back to
+        # the docked toolbar on the way out, but a colour reached for because
+        # one slide's diagram was red is not a preference worth persisting.
+        self._pen_color = color
+        self._pen_color_auto = False
         if self._presentation_tool_type == ToolType.PEN:
             self._apply_presentation_tool()
 
