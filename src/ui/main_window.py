@@ -63,6 +63,7 @@ from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
+from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.text_box_item import canonical_html
 from ..core.undo import TEXT
@@ -285,6 +286,66 @@ class SidebarHoverStrip(QWidget):
         painter.drawPath(path)
 
 
+class ToolHeader(QWidget):
+    """The 'back to notes' strip above an embedded tool (graph, plotter).
+
+    Drawn as one floating island hugging its own contents, the way the toolbar
+    and the sidebar are: a full-width bar with a hairline under it reads as
+    another program's chrome dropped into the window, and the tools already
+    open into the same window background the island floats on.
+    """
+
+    PAD = 8  # room around the island for the shadow it sheds
+    RADIUS = 15.0
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("embeddedToolHeader")
+        self._island_tint = QColor(250, 249, 245)
+        self._island_dark = False
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(2, 0, 2, 0)
+        outer.setSpacing(0)
+
+        chrome = QWidget(self)
+        chrome.setObjectName("embeddedToolChrome")
+        self._chrome = chrome
+        row = QHBoxLayout(chrome)
+        row.setContentsMargins(self.PAD + 4, self.PAD + 4, self.PAD + 12, self.PAD + 4)
+        row.setSpacing(10)
+
+        self.back = QPushButton("←  Notes", chrome)
+        self.back.setObjectName("embeddedToolBack")
+        self.back.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.addWidget(self.back)
+
+        separator = QFrame(chrome)
+        separator.setObjectName("embeddedToolSep")
+        separator.setFixedSize(1, 16)
+        row.addWidget(separator)
+
+        label = QLabel(title, chrome)
+        label.setObjectName("embeddedToolTitle")
+        row.addWidget(label)
+
+        outer.addWidget(chrome)
+        outer.addStretch(1)
+
+    def set_island_theme(self, tint: QColor, dark: bool) -> None:
+        self._island_tint = QColor(tint)
+        self._island_dark = dark
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        rect = QRectF(self._chrome.geometry()).adjusted(
+            self.PAD + 0.5, self.PAD + 0.5, -self.PAD - 0.5, -self.PAD - 0.5
+        )
+        paint_island(p, rect, self._island_tint, self._island_dark, self.RADIUS)
+        p.end()
+
+
 def _same_text(one: str, other: str) -> bool:
     """Whether two spellings of a box's html mean the same text."""
     return one == other or canonical_html(one) == canonical_html(other)
@@ -343,6 +404,7 @@ class MainWindow(QMainWindow):
         self._tour: TourController | None = None
         self._graph_window: GraphWindow | None = None
         self._graph_plotter: GraphPlotterWindow | None = None
+        self._tool_headers: list[ToolHeader] = []
 
         # ── Layout ───────────────────────────────────────────────────
         central = QWidget()
@@ -1978,26 +2040,18 @@ class MainWindow(QMainWindow):
             text_item.reanchor_math_suggestions()
 
     def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
-        """Wrap an embedded tool in a page with a slim 'back to notes' header."""
+        """Wrap an embedded tool in a page with a floating 'back to notes' island."""
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        header = QWidget()
-        header.setObjectName("embeddedToolHeader")
-        hl = QHBoxLayout(header)
-        hl.setContentsMargins(10, 6, 10, 6)
-        hl.setSpacing(8)
-        back = QPushButton("←  Notes")
-        back.setObjectName("embeddedToolBack")
-        back.setCursor(Qt.CursorShape.PointingHandCursor)
-        back.clicked.connect(self._show_canvas)
-        hl.addWidget(back)
-        lbl = QLabel(title)
-        lbl.setObjectName("embeddedToolTitle")
-        hl.addWidget(lbl)
-        hl.addStretch()
+        header = ToolHeader(title)
+        header.back.clicked.connect(self._show_canvas)
+        header.set_island_theme(
+            QColor(self._palette.get("toolbar", "#262624")), self._theme_is_dark
+        )
+        self._tool_headers.append(header)
         lay.addWidget(header)
         lay.addWidget(widget, 1)
         return page
@@ -5841,6 +5895,8 @@ class MainWindow(QMainWindow):
             island_tint = QColor(palette["toolbar"])
             self._toolbar.set_island_theme(island_tint, dark)
             self._sidebar.set_island_theme(island_tint, dark)
+            for header in self._tool_headers:
+                header.set_island_theme(island_tint, dark)
 
             # The canvas view is styled directly, never through QSS. Any
             # stylesheet rule matching QGraphicsView — even `border: none`
@@ -6046,22 +6102,28 @@ class MainWindow(QMainWindow):
                 outline: none;
             }}
             #topToolbar QPushButton:hover {{ background: {palette["hover"]}; }}
-            #embeddedToolHeader {{
-                background: {palette["toolbar"]};
-                border-bottom: 1px solid {palette["group_border"]};
+            /* The header paints its own island; a background here would be a
+               bar behind it, which is exactly what it stopped being. */
+            #embeddedToolHeader, #embeddedToolChrome {{
+                background: transparent;
+                border: none;
             }}
             #embeddedToolBack {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(13)}px;
-                background: {palette["control"]};
+                border: 1px solid transparent;
+                border-radius: {r(11)}px;
+                background: transparent;
                 color: {palette["text"]};
-                padding: 4px 14px;
+                padding: 5px 12px;
                 font-size: 13px;
                 outline: none;
             }}
             #embeddedToolBack:hover {{
-                background: {palette["hover"]};
+                background: {palette["tool_hover"]};
                 border-color: {palette["checked_border"]};
+            }}
+            #embeddedToolSep {{
+                background: {palette["group_border"]};
+                border: none;
             }}
             #embeddedToolTitle {{
                 color: {palette["muted_text"]};
