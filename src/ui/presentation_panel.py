@@ -40,6 +40,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -179,9 +180,11 @@ class PresentationPanel(QWidget):
 
     closed = pyqtSignal()
     present_requested = pyqtSignal()
+    auto_frame_requested = pyqtSignal()  # build the deck the page already holds
     frame_activated = pyqtSignal(str)  # uid — fly there without presenting
     frame_selected = pyqtSignal(object)  # Frame | None
     delete_requested = pyqtSignal(str)  # uid
+    duplicate_requested = pyqtSignal(str)  # uid — same size, new frame
     reorder_requested = pyqtSignal(int, int)
     title_edited = pyqtSignal(str, str)  # uid, title
     reveal_toggled = pyqtSignal(str, str)  # uid, reveal
@@ -256,6 +259,20 @@ class PresentationPanel(QWidget):
         head.addWidget(close, 0)
         outer.addLayout(head)
 
+        # Offered only when the page is already a stack of pages — an inserted
+        # PDF, or a note stacked out of sheets. Text comes from the caller,
+        # which knows how many and what to call them.
+        self._auto_btn = QToolButton(self)
+        self._auto_btn.setObjectName("presAuto")
+        self._auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_btn.setMinimumHeight(32)
+        self._auto_btn.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self._auto_btn.clicked.connect(self.auto_frame_requested)
+        self._auto_btn.hide()
+        outer.addWidget(self._auto_btn)
+
         self._hint = QLabel("Drag the canvas to add a frame.", self)
         self._hint.setObjectName("presHint")
         self._hint.setWordWrap(True)
@@ -320,22 +337,40 @@ class PresentationPanel(QWidget):
         time_row.addWidget(self._duration_suffix, 0)
         editor_layout.addLayout(time_row)
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
         self._replay_btn = QToolButton(self._editor)
         self._replay_btn.setObjectName("presReplay")
         self._replay_btn.setText("↻  Replay writing")
         self._replay_btn.setCheckable(True)
         self._replay_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._replay_btn.toggled.connect(self._on_replay_toggled)
-        row.addWidget(self._replay_btn, 1)
+        editor_layout.addWidget(self._replay_btn)
+
+        # Two actions of equal weight, so they share the row evenly rather than
+        # being squeezed in beside the replay chip.
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._duplicate_btn = QToolButton(self._editor)
+        self._duplicate_btn.setObjectName("presDuplicate")
+        self._duplicate_btn.setText("⧉  Duplicate")
+        self._duplicate_btn.setToolTip(
+            "A new frame the same size, beside this one"
+        )
+        self._duplicate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._duplicate_btn.clicked.connect(self._on_duplicate_clicked)
+        row.addWidget(self._duplicate_btn, 1)
 
         self._delete_btn = QToolButton(self._editor)
         self._delete_btn.setObjectName("presDelete")
         self._delete_btn.setText("Delete")
         self._delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._delete_btn.clicked.connect(self._on_delete_clicked)
-        row.addWidget(self._delete_btn, 0)
+        row.addWidget(self._delete_btn, 1)
+        # Tool buttons sit at their text width by default, which leaves the
+        # row floating in the middle of the card.
+        for button in (self._replay_btn, self._duplicate_btn, self._delete_btn):
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
         editor_layout.addLayout(row)
         outer.addWidget(self._editor)
 
@@ -406,6 +441,7 @@ class PresentationPanel(QWidget):
         frames: list[Frame],
         selected_uid: str | None,
         total_minutes: float = 0.0,
+        deck_offer: str = "",
     ) -> None:
         """Rebuild the filmstrip. Cheap enough to call on every edit."""
         self._frames = list(frames)
@@ -428,6 +464,8 @@ class PresentationPanel(QWidget):
 
         count = len(frames)
         self._count.setText(f"{count} frame{'' if count == 1 else 's'}")
+        self._auto_btn.setText(deck_offer)
+        self._auto_btn.setVisible(count == 0 and bool(deck_offer))
         self._hint.setVisible(count == 0)
         self._present_btn.setEnabled(count > 0)
         self._list.setVisible(count > 0)
@@ -495,6 +533,15 @@ class PresentationPanel(QWidget):
             }}
             QLabel#presCount {{ color: {c['muted']}; font-size: 12px; }}
             QLabel#presHint {{ color: {c['muted']}; font-size: 12px; }}
+            QToolButton#presAuto {{
+                background: transparent;
+                border: 1px solid {c['accent']};
+                border-radius: {r(9)}px;
+                padding: 6px 10px;
+                color: {c['accent']};
+                font-size: 12px;
+            }}
+            QToolButton#presAuto:hover {{ background: {c['checked']}; }}
             QLabel#presFieldLabel {{ color: {c['text']}; font-size: 12px; }}
             QLabel#presFieldSuffix {{ color: {c['muted']}; font-size: 12px; }}
             QToolButton#presClose {{
@@ -515,7 +562,8 @@ class PresentationPanel(QWidget):
                 selection-color: #fffaf6;
             }}
             QLineEdit#presField:focus {{ border: 1px solid {c['accent']}; }}
-            QToolButton#presReplay, QToolButton#presDelete {{
+            QToolButton#presReplay, QToolButton#presDelete,
+            QToolButton#presDuplicate {{
                 background: transparent;
                 border: 1px solid {c['border']};
                 border-radius: {r(9)}px;
@@ -523,7 +571,8 @@ class PresentationPanel(QWidget):
                 color: {c['muted']};
                 font-size: 12px;
             }}
-            QToolButton#presReplay:hover, QToolButton#presDelete:hover {{
+            QToolButton#presReplay:hover, QToolButton#presDelete:hover,
+            QToolButton#presDuplicate:hover {{
                 color: {c['text']};
             }}
             QToolButton#presReplay:checked {{
@@ -646,6 +695,10 @@ class PresentationPanel(QWidget):
         self.reveal_toggled.emit(
             self._selected_uid, REVEAL_REPLAY if checked else REVEAL_INSTANT
         )
+
+    def _on_duplicate_clicked(self) -> None:
+        if self._selected_uid is not None:
+            self.duplicate_requested.emit(self._selected_uid)
 
     def _on_delete_clicked(self) -> None:
         if self._selected_uid is not None:

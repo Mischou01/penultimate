@@ -337,6 +337,40 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 if not pix.isNull():
                     self._base_pixmap = pix
 
+    def ensure_preview_render(self, target_px_width: float) -> None:
+        """Raster a card that has never been painted, for a thumbnail of it.
+
+        The lazy path only queues a render from ``paint``, and skips even that
+        for an offscreen target — so a card no one has scrolled to yet has
+        nothing but its "Loading PDF…" placeholder to give a previewer, which
+        will then cache the placeholder. A page at thumbnail size costs about
+        2 ms. Cards already rendered, and anything that is not a PDF, cost
+        nothing.
+
+        Having no picture is the whole test, in-flight requests included: a
+        render that has not landed yet is exactly a card that would hand over
+        the placeholder, and when it does land it replaces this raster with
+        its own. The request width is left alone, so a card first seen here
+        still sizes itself properly the first time it is really shown.
+        """
+        if self.media_item.kind != "pdf" or self._render_failed:
+            return
+        if not self._base_pixmap.isNull():
+            return
+        result = pdf_render.render_page_sync(
+            self._pdf_cache_key(),
+            self._resolve_source_bytes(),
+            self.media_item.source_path,
+            self.media_item.page_index,
+            max(target_px_width, _MIN_TARGET_PX_W),
+        )
+        if result.error or result.image is None:
+            return
+        self._base_pixmap = QPixmap.fromImage(result.image)
+        self._rendered_px_width = float(self._base_pixmap.width())
+        if result.page_count > 0:
+            self.media_item.pdf_page_count = max(1, result.page_count)
+
     def _placeholder_pixmap(self) -> QPixmap:
         """The "Loading PDF…" card, memoised on everything it draws from.
 

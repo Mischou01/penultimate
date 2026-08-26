@@ -28,6 +28,7 @@ from PyQt6.QtGui import QGuiApplication
 from ..model.frame import REVEAL_REPLAY, Frame
 from .frame_item import FrameItem, SpotlightItem
 from .frame_tool import FrameTool
+from .page_deck import Deck, read_deck
 
 if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
@@ -47,6 +48,11 @@ _REPLAY_BEAT = 0.09
 # However long a frame took to write, it has to fit inside the sentence the
 # presenter is saying over it. Past this the whole timeline is scaled to fit.
 _REPLAY_MAX_MS = 15000
+
+# Where a duplicated frame lands, as a fraction of the original's width past
+# its right edge. Beside it, not on top of it: a copy you cannot see the edge
+# of is one you cannot grab.
+_DUPLICATE_GAP = 0.06
 
 # Number keys jump straight to a frame; only the first nine get one.
 _NUMBER_KEYS = {
@@ -85,6 +91,7 @@ class PresentationController(QObject):
         self._spotlight: SpotlightItem | None = None
         self._dark = False
         self._accent = "#c96442"
+        self._badges_were_suppressed = False
         # Annotation bookkeeping for the run: uids present when the current
         # frame opened, and the uids each frame has gained so far.
         self._seen_uids: set[str] = set()
@@ -282,18 +289,90 @@ class PresentationController(QObject):
         self.frames_changed.emit()
         return item
 
+    def deck_offer(self) -> Deck | None:
+        """The repeat the page already holds, when it could be the deck.
+
+        Only ever offered to a page with no frames on it: once the presenter
+        has drawn even one, the deck is theirs and a dozen frames arriving from
+        under it is a mess to undo one row at a time.
+        """
+        page = self._scene.current_page
+        if page is None or page.frames:
+            return None
+        return read_deck(page)
+
+    def frame_deck(self) -> int:
+        """Lay a frame over each page-shaped region. Returns how many."""
+        deck = self.deck_offer()
+        page = self._scene.current_page
+        if deck is None or page is None:
+            return 0
+        for title, rect in zip(deck.titles(), deck.rects):
+            frame = Frame(
+                title=title,
+                x=rect.x(),
+                y=rect.y(),
+                width=rect.width(),
+                height=rect.height(),
+            )
+            page.frames.append(frame)
+            if self._authoring:
+                self._add_item(frame)
+        self._resync_indices()
+        # One emit for the lot: the panel rebuilds its whole filmstrip on each.
+        self.frames_changed.emit()
+        return len(deck.rects)
+
+    def duplicate_frame(self, uid: str) -> Frame | None:
+        """A second frame the same size as *uid*, laid beside it in the deck.
+
+        A deck's format is a rectangle, and drawing the same one twice by hand
+        never quite matches — so the way to a second slide of the first one's
+        shape is to copy it. It lands one width to the right, next in the
+        order, and selected: click it again and again and you have a row.
+
+        The reveal comes along (it is part of the format), the running time
+        does not (that is a budget for the slide, not the shape of it), and
+        the title does not — this is a new slide, not the old one twice.
+        """
+        page = self._scene.current_page
+        frame = self._frame_by_uid(uid)
+        if page is None or frame is None:
+            return None
+        copy = Frame(
+            x=frame.x + frame.width * (1.0 + _DUPLICATE_GAP),
+            y=frame.y,
+            width=frame.width,
+            height=frame.height,
+            reveal=frame.reveal,
+        )
+        page.frames.insert(page.frames.index(frame) + 1, copy)
+        if self._authoring:
+            self._add_item(copy)
+        self._resync_indices()
+        self.select_frame(copy)
+        self.frames_changed.emit()
+        return copy
+
     def delete_frame(self, uid: str) -> None:
         page = self._scene.current_page
         if page is None:
             return
-        page.frames[:] = [f for f in page.frames if f.uid != uid]
+        index = next((i for i, f in enumerate(page.frames) if f.uid == uid), -1)
+        if index < 0:
+            return
+        del page.frames[index]
         item = self._items.pop(uid, None)
         if item is not None and item.scene() is not None:
             dirty = item.sceneBoundingRect()
             self._scene.removeItem(item)
             self._scene.update(dirty)
         if self._selected is not None and self._selected.uid == uid:
-            self.select_frame(None)
+            # Land on the slide that took its place, or on the new last one:
+            # deleting from the middle of a deck is a pass down it, and having
+            # to re-pick a row by hand after every delete is what makes that
+            # pass a chore. An empty deck selects nothing, as before.
+            self.select_index(min(index, len(page.frames) - 1))
         self._resync_indices()
         self.frames_changed.emit()
 
@@ -488,6 +567,12 @@ class PresentationController(QObject):
         self._spotlight.set_dim(0.0)
         self._scene.addItem(self._spotlight)
 
+        # A card inserted in the last half minute still wears its "PDF 1/3"
+        # badge, and a PDF presented straight after importing it is the whole
+        # point — the badge would sit in the corner of the first slides.
+        self._badges_were_suppressed = self._scene._suppress_media_badges
+        self._scene._suppress_media_badges = True
+
         self._view.set_max_zoom(self._view.PRESENTATION_MAX_ZOOM)
         app = QGuiApplication.instance()
         if app is not None:
@@ -522,6 +607,8 @@ class PresentationController(QObject):
         app = QGuiApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+
+        self._scene._suppress_media_badges = self._badges_were_suppressed
 
         self._dim_anim.stop()
         spotlight = self._spotlight

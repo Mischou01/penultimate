@@ -123,6 +123,7 @@ from ..model.page import (
 )
 from ..model.section import Section
 from ..model.text_box import TextBox
+from ..core import page_deck
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
 from ..core.glass_dialog import (
@@ -2436,8 +2437,10 @@ class MainWindow(QMainWindow):
                 lambda: self._start_presentation(from_here=False)
             )
             panel.frame_selected.connect(self._presentation.select_frame)
+            panel.auto_frame_requested.connect(self._on_auto_frame_requested)
             panel.frame_activated.connect(self._on_frame_activated)
             panel.delete_requested.connect(self._presentation.delete_frame)
+            panel.duplicate_requested.connect(self._on_duplicate_requested)
             panel.reorder_requested.connect(self._presentation.move_frame)
             panel.title_edited.connect(self._presentation.set_frame_title)
             panel.reveal_toggled.connect(self._presentation.set_frame_reveal)
@@ -2476,10 +2479,12 @@ class MainWindow(QMainWindow):
             return
         selected = self._presentation.selected_frame()
         page = self._scene.current_page
+        deck = self._presentation.deck_offer()
         panel.set_frames(
             self._presentation.frames(),
             selected.uid if selected is not None else None,
             page.presentation_minutes if page is not None else 0.0,
+            f"Frame each {deck.noun}  ·  {len(deck.rects)}" if deck else "",
         )
         self._position_presentation_panel()
 
@@ -2495,6 +2500,24 @@ class MainWindow(QMainWindow):
     def _on_frames_changed(self) -> None:
         self._mark_dirty()
         self._refresh_presentation_panel()
+
+    def _on_auto_frame_requested(self) -> None:
+        """Make the page's own repeat — its PDF cards or its sheets — the deck."""
+        if self._presentation.frame_deck() == 0:
+            return
+        self._presentation.select_frame(self._presentation.frames()[0])
+
+    def _on_duplicate_requested(self, uid: str) -> None:
+        """Reuse a frame's exact size for the next slide, and go to it.
+
+        Flying there is what makes repeated clicks a layout tool: the copy is
+        the selection, so the next one lands beside *it*, and you watch the row
+        being laid out rather than filling the filmstrip with frames you would
+        then have to hunt down on the canvas.
+        """
+        copy = self._presentation.duplicate_frame(uid)
+        if copy is not None:
+            self._presentation.reveal_frame(copy)
 
     def _on_frame_selected(self, frame) -> None:
         if self._presentation_panel is not None:
@@ -5156,37 +5179,13 @@ class MainWindow(QMainWindow):
             for index in range(count)
         ]
 
-    # How far a card may reach into the one above and still be read as the next
-    # one down. Cards nudged together by a drag are still a column; a card
-    # sitting a quarter of the way up its neighbour is a collage.
-    _PDF_CARD_OVERLAP_TOLERANCE = 0.25
-
     @classmethod
     def _pdf_card_column(cls, page: Page) -> list[MediaItem] | None:
         """The inserted-PDF cards of *page* top to bottom, if it is a column.
 
-        ``None`` for anything else: no PDF, a single card, cards from different
-        PDFs, rotated cards, or a layout the user has arranged into something
-        that is not one card under another. Reads no content — a page still
-        waiting on ``load_content()`` simply has no media to find.
+        Shared with presentation, which reads the same column as a deck.
         """
-        cards = [
-            item
-            for item in page.media_items
-            if item.kind == "pdf" and item.pdf_source_uid
-        ]
-        if len(cards) < 2 or len({item.pdf_source_uid for item in cards}) != 1:
-            return None
-        if any(item.rotation for item in cards):
-            return None
-
-        cards.sort(key=lambda item: item.y)
-        for above, below in zip(cards, cards[1:]):
-            overlap = above.y + above.height - below.y
-            slack = cls._PDF_CARD_OVERLAP_TOLERANCE * min(above.height, below.height)
-            if overlap > slack:
-                return None
-        return cards
+        return page_deck.pdf_card_column(page)
 
     @classmethod
     def _pdf_card_sheet_rects(

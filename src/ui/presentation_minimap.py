@@ -12,6 +12,10 @@ us at screen resolution, and a mid-talk reload of a dense page would be a
 visible stall at exactly the wrong moment. Everything the presenter must not
 see in a thumbnail — frame outlines, the spotlight, the laser trail — sits at
 ``z >= FRAME_Z`` above the content, so one threshold hides the lot.
+
+The grid is fitted to the viewport rather than the other way round: a deck can
+be an imported PDF thirty pages long, and a fixed thumbnail size put the last
+rows below the bottom of the screen — the one place a map must not put them.
 """
 
 from __future__ import annotations
@@ -36,12 +40,21 @@ from ..core.frame_item import FRAME_Z
 from ..core.glass_popup import mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, paint_pill, spring_curve
+from ..core.undo import MEDIA
 from ..model.frame import Frame
 
-_THUMB_W = 208.0
+_THUMB_W_MAX = 208.0
+# The floor exists only so a degenerate case cannot ask for a zero-sized
+# pixmap. It is deliberately far below the size at which a thumbnail stops
+# being a picture: a map that runs off the bottom of the screen is the bug
+# being fixed here, so fitting always wins over legibility.
+_THUMB_W_MIN = 32.0
+# A title under a thumbnail narrower than this elides to nothing useful, so the
+# compact grid drops the labels and numbers the thumbnails in the corner.
+_LABEL_MIN_W = 132.0
 _GAP = 12.0
 _LABEL_H = 18.0
-_MAX_COLS = 4
+_MARGIN = 24.0  # air between the card and the edges of the viewport
 _FADE_MS = 160
 _RISE = 8
 
@@ -82,7 +95,9 @@ class PresentationMinimap(QWidget):
         self._hover = -1
         self._cols = 1
         self._rows = 1
-        self._thumb_h = _THUMB_W * 9 / 16
+        self._thumb_w = _THUMB_W_MAX
+        self._thumb_h = _THUMB_W_MAX * 9 / 16
+        self._label_h = _LABEL_H
         self._closing = False
 
         self._backdrop: QPixmap | None = None
@@ -214,23 +229,76 @@ class PresentationMinimap(QWidget):
         if not self._frames:
             return
         first = self._frames[0]
-        aspect = (first.width / first.height) if first.height > 0 else 16 / 9
-        self._thumb_h = _THUMB_W / max(0.2, aspect)
+        aspect = max(0.2, (first.width / first.height) if first.height > 0 else 16 / 9)
+        self._fit_grid(len(self._frames), aspect)
 
-        signature = self._page_signature()
+        # The thumbnail size is part of the signature: the window can be resized
+        # between two looks at the map, and a cached pixmap redrawn at another
+        # size is the one thing a *preview* may not be.
+        signature = (round(self._thumb_w), self._page_signature())
         if signature != self._signature:
             self._thumbs.clear()
             self._signature = signature
         self._render_thumbs()
 
-        count = len(self._frames)
-        self._cols = max(1, min(_MAX_COLS, math.ceil(math.sqrt(count))))
-        self._rows = math.ceil(count / self._cols)
-        inner_w = self._cols * _THUMB_W + (self._cols - 1) * _GAP
-        inner_h = self._rows * (self._thumb_h + _LABEL_H) + (self._rows - 1) * _GAP
         inset = self.PAD + 16
+        inner_w = self._cols * self._thumb_w + (self._cols - 1) * _GAP
+        inner_h = (
+            self._rows * (self._thumb_h + self._label_h) + (self._rows - 1) * _GAP
+        )
         self.setFixedSize(
             round(inner_w + 2 * inset), round(inner_h + 2 * inset)
+        )
+
+    def _fit_grid(self, count: int, aspect: float) -> None:
+        """The grid that makes the thumbnails as large as will still fit.
+
+        Costing every column count and keeping the widest is the whole of it —
+        a square-ish grid is only the right answer when the cells are square,
+        and a deck of portrait pages wants far more columns than rows.
+        """
+        avail_w, avail_h = self._available()
+        shape = avail_w / max(1.0, avail_h)
+        best = (0.0, 0, 0.0, _THUMB_W_MAX, 1, count, _LABEL_H)
+        for label_h in (_LABEL_H, 0.0):
+            for cols in range(1, count + 1):
+                rows = math.ceil(count / cols)
+                by_width = (avail_w - (cols - 1) * _GAP) / cols
+                by_height = (
+                    (avail_h - (rows - 1) * _GAP) / rows - label_h
+                ) * aspect
+                width = min(_THUMB_W_MAX, by_width, by_height)
+                height = width / aspect + label_h
+                # Bigger wins. Among the many that tie at the cap: a full last
+                # row over a stray, then the grid shaped most like the screen
+                # it is drawn on — without that a three-slide deck comes out
+                # as one tall column.
+                fit = -abs(
+                    math.log(
+                        max(1e-6, (cols * width) / max(1e-6, rows * height))
+                        / shape
+                    )
+                )
+                key = (round(width, 1), count - cols * rows, fit)
+                if key > best[:3]:
+                    best = (*key, width, cols, rows, label_h)
+            # A title is only worth its room while it can be read. Costing the
+            # grid a second time without one is what turns a thirty-page deck
+            # from a column of slivers into a wall of numbered pages.
+            if best[0] >= _LABEL_MIN_W:
+                break
+        self._thumb_w = max(_THUMB_W_MIN, best[3])
+        self._thumb_h = self._thumb_w / aspect
+        self._cols, self._rows, self._label_h = best[4], best[5], best[6]
+
+    def _available(self) -> tuple[float, float]:
+        """Room for the grid itself, inside the card, inside the viewport."""
+        parent = self.parentWidget()
+        size = parent.size() if parent is not None else self._view.viewport().size()
+        inset = 2 * (self.PAD + 16 + _MARGIN)
+        return (
+            max(_THUMB_W_MIN, size.width() - inset),
+            max(_THUMB_W_MIN, size.height() - inset),
         )
 
     def _render_thumbs(self) -> None:
@@ -238,6 +306,7 @@ class PresentationMinimap(QWidget):
         if not missing:
             return
         dpr = self.devicePixelRatioF()
+        self._wake_media(self._thumb_w * dpr)
         # Hide everything the presentation put on top of the page. Content
         # lives below FRAME_Z; frame outlines, spotlight and laser sit above.
         hidden = [
@@ -264,8 +333,26 @@ class PresentationMinimap(QWidget):
             for item in hidden:
                 item.setVisible(True)
 
+    def _wake_media(self, target_px_width: float) -> None:
+        """Give a card the talk hasn't reached yet something to be a picture of.
+
+        Thumbnails are rendered with the offscreen flag up, which deliberately
+        queues nothing — so a PDF page that has never been on screen would hand
+        back its "Loading PDF…" placeholder, and the cache would keep that for
+        the rest of the run. Rasterising one at thumbnail size costs about 2 ms
+        and is exactly what the card does for itself on its first paint.
+        """
+        page = self._scene.current_page
+        if page is None:
+            return
+        for media in page.media_items:
+            item = self._scene.item_for(MEDIA, media)
+            wake = getattr(item, "ensure_preview_render", None)
+            if wake is not None:
+                wake(target_px_width)
+
     def _render_one(self, frame: Frame, dpr: float) -> QPixmap:
-        pix = QPixmap(round(_THUMB_W * dpr), round(self._thumb_h * dpr))
+        pix = QPixmap(round(self._thumb_w * dpr), round(self._thumb_h * dpr))
         pix.setDevicePixelRatio(dpr)
         pix.fill(Qt.GlobalColor.transparent)
         source = QRectF(frame.x, frame.y, frame.width, frame.height)
@@ -276,7 +363,7 @@ class PresentationMinimap(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self._scene.render(
             painter,
-            QRectF(0, 0, _THUMB_W, self._thumb_h),
+            QRectF(0, 0, self._thumb_w, self._thumb_h),
             source,
             Qt.AspectRatioMode.IgnoreAspectRatio,
         )
@@ -289,15 +376,15 @@ class PresentationMinimap(QWidget):
         col = index % self._cols
         row = index // self._cols
         return QRectF(
-            inset + col * (_THUMB_W + _GAP),
-            inset + row * (self._thumb_h + _LABEL_H + _GAP),
-            _THUMB_W,
+            inset + col * (self._thumb_w + _GAP),
+            inset + row * (self._thumb_h + self._label_h + _GAP),
+            self._thumb_w,
             self._thumb_h,
         )
 
     def _index_at(self, pos: QPointF) -> int:
         for i in range(len(self._frames)):
-            if self._cell_rect(i).adjusted(0, 0, 0, _LABEL_H).contains(pos):
+            if self._cell_rect(i).adjusted(0, 0, 0, self._label_h).contains(pos):
                 return i
         return -1
 
@@ -371,7 +458,7 @@ class PresentationMinimap(QWidget):
                 # as nothing at all on the light theme's pale glass.
                 fill, edge = hover_colors(self._dark)
                 paint_pill(
-                    p, cell.adjusted(-5, -5, 5, _LABEL_H + 1), 10.0, fill, edge
+                    p, cell.adjusted(-5, -5, 5, self._label_h + 1), 10.0, fill, edge
                 )
 
             thumb = self._thumbs.get(frame.uid)
@@ -389,13 +476,40 @@ class PresentationMinimap(QWidget):
             )
             p.drawRoundedRect(cell.adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0)
 
+            if not self._label_h:
+                self._paint_number(p, cell, i, label_font, is_current)
+                continue
+
             p.setFont(label_font)
             p.setPen(QColor(self._c["text"] if is_current else self._c["muted"]))
             title = (frame.title or "").strip() or f"Frame {i + 1}"
             label = f"{i + 1}  {title}"
             p.drawText(
-                QRectF(cell.left(), cell.bottom() + 1, cell.width(), _LABEL_H),
+                QRectF(cell.left(), cell.bottom() + 1, cell.width(), self._label_h),
                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                 metrics.elidedText(label, Qt.TextElideMode.ElideRight, cell.width()),
             )
         p.end()
+
+    def _paint_number(
+        self, p: QPainter, cell: QRectF, index: int, font: QFont, current: bool
+    ) -> None:
+        """The compact grid's stand-in for a title: which one this is.
+
+        Sat on the thumbnail rather than under it — the room that used to hold
+        the label is what the thumbnails grew into.
+        """
+        text = str(index + 1)
+        p.setFont(font)
+        metrics = QFontMetricsF(font)
+        chip = QRectF(
+            cell.left() + 3.0,
+            cell.top() + 3.0,
+            max(16.0, metrics.horizontalAdvance(text) + 10.0),
+            15.0,
+        )
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self._c["accent"]) if current else QColor(0, 0, 0, 150))
+        p.drawRoundedRect(chip, 4.0, 4.0)
+        p.setPen(QColor("#fffaf6"))
+        p.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), text)

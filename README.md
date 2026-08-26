@@ -28,8 +28,10 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
 - **Presentation mode** — save views of a page as frames (`Ctrl+Shift+P`) and
   present them (`F5`): the view flies between them, a frame can *replay* itself
   at the speed it was written, and you can annotate mid-talk with a laser, pen
-  or text. Minimap, presenter pacing bar, and a prompt to keep or drop your
-  annotations at the end.
+  or text. Import a PDF and the panel offers to frame every page of it, so it
+  can be presented as it stands; **Duplicate** reuses a frame's exact size for
+  the next slide. Minimap of the whole deck, presenter pacing bar, and a prompt
+  to keep or drop your annotations at the end.
 - **Rich text and media** — per-character formatting and spell-checking,
   markdown-style autoformatting, plus images and multi-page PDFs you can move,
   scale, rotate and copy text out of.
@@ -188,7 +190,7 @@ notebook conversion.
 | Snap a shape | Draw it, then hold the pen still — drag to resize before lifting |
 | Search the notebook | `Ctrl+F`, then click a result to jump to it |
 | Notebook graph / daily notes | `Ctrl+G` / `Ctrl+D` |
-| Edit presentation frames | `Ctrl+Shift+P`, then drag on empty canvas to add one |
+| Edit presentation frames | `Ctrl+Shift+P`, then drag on empty canvas to add one (or **Frame each page** on an imported PDF) |
 | Present | `F5` from the start, `Shift+F5` from the selected frame |
 | While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
 | Zoom / pan | `Ctrl` + wheel or pinch; middle-mouse drag or hold `Space` |
