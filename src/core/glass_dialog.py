@@ -33,6 +33,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QColor,
     QDesktopServices,
+    QFont,
     QFontMetrics,
     QIcon,
     QPainter,
@@ -86,6 +87,11 @@ _FADE_MS = 150
 _RISE = 10
 # Above this many choices a row of buttons stops being readable.
 _MAX_BUTTON_CHOICES = 3
+# The card's own button metrics, quoted from the style sheet below.
+_BUTTON_PAD_X = 16
+_BUTTON_FONT_PX = 13
+# Room left between a widened card and the window edge.
+_CARD_INSET = 48
 
 # Fallbacks used when the host window exposes no live palette.
 _DEFAULTS = {
@@ -225,6 +231,9 @@ class GlassDialog(QWidget):
         self._spin: QSpinBox | None = None
         self._path_button: _PathButton | None = None
         self._default_button: QPushButton | None = None
+        self._action_buttons: list[QPushButton] = []
+        self._action_row: QHBoxLayout | None = None
+        self._action_column: QVBoxLayout | None = None
         self._default_value: Any = cancel_value
         self._backdrop: QPixmap | None = None
         self._backdrop_mean: QColor | None = None
@@ -237,6 +246,7 @@ class GlassDialog(QWidget):
 
         self._build(title, message, detail, choices, buttons, spin, default_index, path)
         self._apply_theme(dark, palette)
+        self._fit_actions()
 
         self._fade_effect = QGraphicsOpacityEffect(self)
         self._fade_effect.setOpacity(1.0)
@@ -362,8 +372,15 @@ class GlassDialog(QWidget):
                 for index, (label, value) in enumerate(choices)
             ]
 
+        # A column around the row: too-wide labels move down into it rather
+        # than being sliced by a button that cannot shrink (see _fit_actions).
+        column = QVBoxLayout()
+        column.setSpacing(8)
         bar = QHBoxLayout()
         bar.setSpacing(8)
+        column.addLayout(bar)
+        self._action_row = bar
+        self._action_column = column
         if self._compact and self._spin is not None:
             bar.addWidget(self._spin)
         bar.addStretch(1)
@@ -376,12 +393,57 @@ class GlassDialog(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, v=value: self._pick(v))
             bar.addWidget(button)
+            self._action_buttons.append(button)
             if style in {"primary", "danger"}:
                 self._default_button = button
                 self._default_value = value
         if self._default_button is None and actions:
             self._default_value = actions[-1][1]
-        inner.addLayout(bar)
+        inner.addLayout(column)
+
+    # ── fitting ──────────────────────────────────────────────────────
+    @staticmethod
+    def _button_width(button: QPushButton) -> int:
+        """What the label needs, in px, padding included.
+
+        The wider of the hint and the label's own measurement: the card is
+        sized before the buttons are ever polished, so the style sheet's
+        padding is not reliably in ``sizeHint`` yet.
+        """
+        font = QFont(button.font())
+        font.setPixelSize(_BUTTON_FONT_PX)
+        text = QFontMetrics(font).horizontalAdvance(button.text())
+        return max(button.sizeHint().width(), text + 2 * _BUTTON_PAD_X + 2)
+
+    def _fit_actions(self) -> None:
+        """Give the buttons the room their labels need.
+
+        A ``QPushButton`` clips its text rather than eliding or wrapping it, so
+        a row that overruns the card silently loses letters off both ends of
+        every label. Widen the card to fit; past what the window can hold, put
+        the buttons in a column, where the label is never the constraint.
+        """
+        row, column = self._action_row, self._action_column
+        if row is None or column is None or not self._action_buttons:
+            return
+
+        widths = [self._button_width(b) for b in self._action_buttons]
+        needed = sum(widths) + row.spacing() * (len(widths) - 1)
+        if self._compact and self._spin is not None:
+            needed += self._spin.sizeHint().width() + row.spacing()
+
+        margins = self._card.layout().contentsMargins()
+        side = margins.left() + margins.right()
+        room = max(self._card.width(), self._host.width() - 2 * _CARD_INSET)
+        width = max(self._card.width(), min(needed + side, room))
+        if width != self._card.width():
+            self._card.setFixedWidth(int(width))
+        if needed + side <= width:
+            return
+
+        for button in self._action_buttons:
+            row.removeWidget(button)
+            column.addWidget(button)
 
     # ── running ──────────────────────────────────────────────────────
     def exec(self) -> Any:
