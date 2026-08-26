@@ -12,6 +12,7 @@ import importlib.util
 import json
 import shlex
 import shutil
+import tempfile
 import subprocess
 import time
 import uuid
@@ -67,11 +68,13 @@ from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.text_box_item import canonical_html
 from ..core.undo import TEXT
+from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
 from ..core.workspace_watcher import WorkspaceWatcher, read_metadata
+from .page_html import render_page
 from ..core.tools import (
     EraserTool,
     HighlighterTool,
@@ -81,6 +84,16 @@ from ..core.tools import (
     ToolType,
 )
 from ..io import sync
+from ..io.publish import (
+    DEFAULT_BRANCH,
+    PublishError,
+    Target,
+    gh_account,
+    has_gh,
+    repo_name_for,
+    unpublish,
+)
+from ..io.site import RenderedSection, build_site
 from ..io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
@@ -371,6 +384,14 @@ class MainWindow(QMainWindow):
         self.current_workspace_path: str | None = None
         self._notebook = None  # Will be initialized in _init_workspace
         self._dirty = False  # Unsaved-changes flag driving the save indicator
+        # Preview sites built this session. Kept until quit rather than
+        # deleted on the next preview: the browser tab showing one is still
+        # open, and pulling the files out from under it is worse than the
+        # few MB they cost in a temporary folder.
+        self._preview_dirs: list[Path] = []
+        self._publisher = Publisher(self)
+        self._publisher.step.connect(self._on_publish_step)
+        self._publisher.finished.connect(self._on_publish_finished)
         # What the last autosave actually put on disk, so a tick that would
         # rewrite the same bytes can skip the work entirely (see _autosave).
         self._saved_page_token: tuple | None = None
@@ -3336,6 +3357,57 @@ class MainWindow(QMainWindow):
             claude_cli=shutil.which("claude") is not None,
         )
 
+    def _push_publish_state(self) -> None:
+        """Tell the Publishing page what is true right now.
+
+        The account is *measured* every time rather than remembered: a token can
+        be revoked between one publish and the next, and a page claiming a login
+        that no longer works sends the user looking in the wrong place.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        window.set_publish_state(
+            account=gh_account(),
+            gh_installed=has_gh(),
+            text_mode=str(get_pref("publish_text_mode")),
+            last_url=str(get_pref("publish_last_url")),
+            busy=self._publisher.busy(),
+        )
+
+    def _on_publish_text_mode_changed(self, mode: str) -> None:
+        set_pref("publish_text_mode", mode)
+        flush_prefs()
+
+    def _unpublish_site(self) -> None:
+        """Stop serving the site, leaving the files where they are."""
+        account = gh_account()
+        repo = str(get_pref("publish_repo"))
+        if account is None or not repo:
+            return
+        target = Target(
+            owner=account,
+            repo=repo,
+            branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+        )
+        if not glass_confirm(
+            self,
+            "Take it down",
+            "Stop serving this site?",
+            detail=f"{target.url} will stop answering. The pages stay on GitHub.",
+            confirm="Take it down",
+        ):
+            return
+        try:
+            unpublish(target)
+        except PublishError as exc:
+            glass_warn(self, "Take it down", "Could not take it down:", detail=str(exc))
+            return
+        set_pref("publish_last_url", "")
+        flush_prefs()
+        self._push_publish_state()
+        glass_info(self, "Take it down", "The site is no longer being served.")
+
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
@@ -3386,6 +3458,7 @@ class MainWindow(QMainWindow):
             if self._dirty:
                 self._autosave()
             self._snapshot_history("quit")
+            self._discard_previews()
         except Exception:
             pass
         # The microphone has to be handed back explicitly. The orb is a child of
@@ -4116,6 +4189,10 @@ class MainWindow(QMainWindow):
         window.mcp_access_toggled.connect(self._on_mcp_access_toggled)
         window.mcp_read_only_toggled.connect(self._on_mcp_read_only_toggled)
         window.mcp_add_to_claude_requested.connect(self._add_mcp_to_claude_code)
+        window.publish_requested.connect(self._publish_to_web)
+        window.publish_preview_requested.connect(self._preview_site)
+        window.unpublish_requested.connect(self._unpublish_site)
+        window.publish_text_mode_changed.connect(self._on_publish_text_mode_changed)
         window.update_check_requested.connect(self._on_update_check_requested)
         window.update_apply_requested.connect(self._on_update_apply_requested)
         window.update_check_on_launch_toggled.connect(
@@ -4902,9 +4979,10 @@ class MainWindow(QMainWindow):
     _EXPORT_FILTERS = (
         "PDF document (*.pdf);;"
         "PNG image (*.png);;"
-        "SVG vector image (*.svg)"
+        "SVG vector image (*.svg);;"
+        "Web page (*.html)"
     )
-    _FILTER_SUFFIX = {"PDF": ".pdf", "PNG": ".png", "SVG": ".svg"}
+    _FILTER_SUFFIX = {"PDF": ".pdf", "PNG": ".png", "SVG": ".svg", "Web": ".html"}
 
     def _export_pages_to_pdf(
         self, pages: list[Page], default_name: str, dialog_title: str
@@ -4926,7 +5004,7 @@ class MainWindow(QMainWindow):
         output_path = Path(path)
         # An explicit extension wins; otherwise the picked filter names it.
         suffix = output_path.suffix.lower()
-        if suffix not in {".pdf", ".png", ".svg"}:
+        if suffix not in {".pdf", ".png", ".svg", ".html"}:
             suffix = self._FILTER_SUFFIX.get(chosen.split(" ")[0], ".pdf")
             output_path = output_path.with_suffix(suffix)
 
@@ -4934,6 +5012,8 @@ class MainWindow(QMainWindow):
             if suffix == ".pdf":
                 self._write_pages_pdf(output_path, pages)
                 written = [output_path]
+            elif suffix == ".html":
+                written = [self._write_pages_site(output_path, pages)]
             else:
                 written = self._write_pages_images(output_path, pages, suffix)
         except Exception as exc:
@@ -4979,6 +5059,53 @@ class MainWindow(QMainWindow):
         finally:
             export_scene.clear_active_page()
         return written
+
+    def _write_pages_site(
+        self, output_path: Path, pages: list[Page], *, text_mode: str | None = None
+    ) -> Path:
+        """Every page as a small static website, returning its index.
+
+        A website is a folder, not a file, so the name picked in the save dialog
+        names the *folder* and the link to open is the ``index.html`` inside it.
+
+        Pages are grouped back into their sections rather than published as a
+        flat list: the section is how the notebook is organised, so it is what
+        the contents page should show.
+        """
+        if text_mode is None:
+            text_mode = str(get_pref("publish_text_mode"))
+
+        wanted = {page.uid for page in pages}
+        export_scene = self._build_export_scene()
+        sections: list[RenderedSection] = []
+        try:
+            for section in self._notebook.sections:
+                rendered = [
+                    render_page(
+                        export_scene,
+                        page,
+                        self._load_page_into(export_scene, page),
+                        text_mode=text_mode,
+                        workspace=self.current_workspace_path,
+                    )
+                    for page in section.pages
+                    if page.uid in wanted
+                ]
+                if rendered:
+                    sections.append(
+                        RenderedSection(section.uid, section.title, rendered)
+                    )
+        finally:
+            export_scene.clear_active_page()
+
+        root = output_path.with_suffix("")
+        build_site(
+            root,
+            title=self._notebook.title,
+            sections=sections,
+            text_mode=text_mode,
+        )
+        return root / "index.html"
 
     # 2x keeps ink crisp when the PNG is zoomed or dropped into a document,
     # while staying well clear of any single-image memory cliff.
@@ -5029,6 +5156,194 @@ class MainWindow(QMainWindow):
             )
         finally:
             painter.end()
+
+    # ── publishing to the web ─────────────────────────────────────────
+
+    def _publish_scope_pages(self, dialog_title: str) -> list[Page] | None:
+        """Ask what to publish, the way printing asks what to print.
+
+        The whole notebook is never the default and never the only option: a
+        notebook holds whatever its owner put in it, and this is the one action
+        in the app that makes something public.
+        """
+        self._scene.sync_text_items_to_model()
+
+        page = self._scene.current_page
+        location = self._find_page_location(page.uid) if page is not None else None
+        section = self._find_section(location[0]) if location is not None else None
+        visible = [s for s in self._notebook.sections if not s.hidden]
+        all_pages = [p for s in visible for p in s.pages]
+        if not all_pages:
+            glass_info(self, dialog_title, "There are no pages to publish.")
+            return None
+
+        choices: list[tuple[str, str]] = []
+        if page is not None:
+            choices.append(("This page", "page"))
+        if section is not None and len(section.pages) > 1:
+            choices.append((f"This section ({len(section.pages)})", "section"))
+        choices.append((f"Whole notebook ({len(all_pages)})", "notebook"))
+
+        scope = glass_choose(
+            self,
+            dialog_title,
+            "What would you like to publish?",
+            choices,
+            detail="Anyone with the link can read it.",
+            cancel_value=None,
+        )
+        if scope is None:
+            return None
+        if scope == "page" and page is not None:
+            return [page]
+        if scope == "section" and section is not None:
+            return list(section.pages)
+
+        # The whole notebook is the one scope that can publish something the
+        # user has forgotten is in there, so it is asked about twice.
+        named = ", ".join(s.title for s in visible[:4])
+        if len(visible) > 4:
+            named += f" and {len(visible) - 4} more"
+        if not glass_confirm(
+            self,
+            dialog_title,
+            f"All {len(all_pages)} pages?",
+            detail=named,
+            confirm="Publish everything",
+            destructive=False,
+        ):
+            return None
+        return all_pages
+
+    def _discard_previews(self) -> None:
+        """Throw away the preview sites built this session."""
+        for directory in self._preview_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+        self._preview_dirs.clear()
+
+    def _preview_site(self) -> None:
+        """Build the site into a scratch folder and open it in a browser.
+
+        Where you find out whether the words sit where they should, and exactly
+        what would become public, before any of it does.
+        """
+        pages = self._publish_scope_pages("Preview")
+        if pages is None:
+            return
+
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+
+        target = Path(tempfile.mkdtemp(prefix="penultimate-preview-"))
+        try:
+            index = self._write_pages_site(target / "preview.html", pages)
+        except Exception as exc:
+            glass_warn(self, "Preview", f"Could not build the preview:\n{exc}")
+            return
+
+        self._preview_dirs.append(target)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
+        glass_info(
+            self,
+            "Preview",
+            f"Built {len(pages)} page{'s' if len(pages) != 1 else ''}. "
+            "Nothing has been published.",
+            path=str(index),
+        )
+
+    def _publish_to_web(self) -> None:
+        """Build the chosen pages and push them to GitHub Pages."""
+        if not has_gh():
+            glass_warn(
+                self,
+                "Publish",
+                "Publishing needs the GitHub CLI, which is not installed.",
+                detail="Install it from cli.github.com, then run `gh auth login`.",
+            )
+            return
+
+        account = gh_account()
+        if account is None:
+            glass_warn(
+                self,
+                "Publish",
+                "The GitHub CLI is installed but not signed in.",
+                detail="Run `gh auth login` in a terminal, then try again.",
+            )
+            return
+
+        if self._publisher.busy():
+            glass_info(self, "Publish", "A publish is already running.")
+            return
+
+        pages = self._publish_scope_pages("Publish")
+        if pages is None:
+            return
+
+        repo = str(get_pref("publish_repo")) or repo_name_for(self._notebook.title)
+        target = Target(
+            owner=account,
+            repo=repo,
+            branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+        )
+
+        # The last thing said before it becomes public, and the one place the
+        # address is shown before it exists.
+        if not glass_confirm(
+            self,
+            "Publish",
+            f"Publish {len(pages)} page{'s' if len(pages) != 1 else ''} to the web?",
+            detail=f"Anyone with the link can read them: {target.url}",
+            confirm="Publish",
+            destructive=False,
+        ):
+            return
+
+        staging = Path(tempfile.mkdtemp(prefix="penultimate-publish-"))
+        self._preview_dirs.append(staging)
+        try:
+            self._write_pages_site(staging / "site.html", pages)
+        except Exception as exc:
+            glass_warn(self, "Publish", f"Could not build the site:\n{exc}")
+            return
+
+        set_pref("publish_repo", target.repo)
+        flush_prefs()
+        self._publisher.start(staging / "site", target)
+
+    def _on_publish_step(self, message: str) -> None:
+        if self._settings_window is not None:
+            self._settings_window.set_publish_message(message)
+
+    def _on_publish_finished(self, result: object) -> None:
+        if self._settings_window is not None:
+            self._settings_window.set_publish_message("")
+        if not result.ok:
+            glass_warn(self, "Publish", "Could not publish:", detail=result.error)
+            return
+
+        set_pref("publish_last_url", result.url or "")
+        flush_prefs()
+        self._sync_settings_window_from_state()
+
+        if result.pages_declined:
+            glass_info(
+                self,
+                "Publish",
+                "The site is uploaded, but GitHub would not turn the web page on.",
+                detail=(
+                    "Pages needs a public repo on a free plan. The files are "
+                    f"in {result.target.slug}."
+                ),
+            )
+            return
+
+        glass_info(
+            self,
+            "Publish",
+            "Published. It can take a minute for the address to answer.",
+            detail=result.url or result.target.url,
+        )
 
     # ── printing ──────────────────────────────────────────────────────
 
@@ -5772,6 +6087,7 @@ class MainWindow(QMainWindow):
             self._theme_is_dark = dark
             # Publish the accent first: the tool glyphs are drawn in it.
             accent_roles = set_accent(self._accent, dark)
+            self._toolbar.set_tool_icon_theme(dark)
             if dark:
                 palette = {
                     "window": "#1f1e1d",
@@ -6467,6 +6783,7 @@ class MainWindow(QMainWindow):
         self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
         window.set_experimental(self._voice_enabled, self._plots_3d_enabled)
         self._push_mcp_state()
+        self._push_publish_state()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
         self._push_update_status()
 

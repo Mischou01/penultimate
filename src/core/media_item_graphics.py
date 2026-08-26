@@ -371,6 +371,15 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if result.page_count > 0:
             self.media_item.pdf_page_count = max(1, result.page_count)
 
+    def export_pixmap(self) -> QPixmap:
+        """The picture this card would paint, for an exporter that wants it.
+
+        Not ``pixmap()``: the base class's pixmap is never set, because ``paint``
+        draws ``_base_pixmap`` itself. Call ``ensure_export_render`` first or a
+        PDF card hands back a null one.
+        """
+        return self._base_pixmap
+
     def _placeholder_pixmap(self) -> QPixmap:
         """The "Loading PDF…" card, memoised on everything it draws from.
 

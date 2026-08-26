@@ -43,7 +43,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("open", "Open notebook", "File", "Ctrl+O"),
     ShortcutDef("save", "Save", "File", "Ctrl+S"),
     ShortcutDef("save_as", "Save as", "File", "Ctrl+Shift+S"),
-    ShortcutDef("export_pdf", "Export (PDF, PNG, SVG)", "File", "Ctrl+E"),
+    ShortcutDef("export_pdf", "Export (PDF, PNG, SVG, web)", "File", "Ctrl+E"),
     # The conventional Ctrl+P is the graph plotter and Ctrl+Shift+P edits
     # presentation frames — both predate this. Rebindable in Settings.
     ShortcutDef("print", "Print", "File", "Ctrl+Alt+P"),

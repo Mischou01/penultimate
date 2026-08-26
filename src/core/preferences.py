@@ -103,6 +103,16 @@ _SPEC: dict[str, tuple[object, type]] = {
     # client that is already connected.
     "mcp_enabled": (False, bool),
     "mcp_read_only": (False, bool),
+    # Publishing a notebook as a small website. A published site is public —
+    # GitHub Pages has no access control below Enterprise — so nothing here is
+    # remembered that would let a publish happen without being asked for. The
+    # text mode decides whether words are laid over the ink as real HTML or
+    # painted into it; "svg" is the pixel-exact fallback when a browser's line
+    # breaking does not agree with Qt's.
+    "publish_text_mode": ("html", str),
+    "publish_repo": ("", str),
+    "publish_branch": ("gh-pages", str),
+    "publish_last_url": ("", str),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window

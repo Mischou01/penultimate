@@ -159,7 +159,7 @@ class SettingsPopup(QFrame):
         grid.addWidget(save_as_btn, 1, 1)
 
         export_pdf_btn = self._chip("Export…")
-        export_pdf_btn.setToolTip("Save the notebook as a PDF, PNG or SVG")
+        export_pdf_btn.setToolTip("Save the notebook as a PDF, PNG, SVG or web page")
         export_pdf_btn.clicked.connect(lambda: self._fire(self.export_pdf_requested))
         grid.addWidget(export_pdf_btn, 2, 0)
 

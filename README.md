@@ -276,11 +276,44 @@ anywhere; *Look for printers again* at the bottom of the list picks up one that
 was switched on after the app started.
 
 **Settings → Notebook → Export…** (Ctrl+E) writes PDF,
-PNG or SVG; the format is the save dialog's file-type list, so naming the file
-and choosing the format are one step. PNG renders at 2x so ink stays crisp when
-it is zoomed or dropped into a document, and since neither image format has
-pages, exporting several writes numbered files beside the name you picked.
-Right-click a page or section in the sidebar to export or print just that one.
+PNG, SVG or a web page; the format is the save dialog's file-type list, so
+naming the file and choosing the format are one step. PNG renders at 2x so ink
+stays crisp when it is zoomed or dropped into a document, and since neither
+image format has pages, exporting several writes numbered files beside the name
+you picked. Right-click a page or section in the sidebar to export or print
+just that one.
+
+**Web page** is a folder rather than a file, so the name you pick names the
+folder and `index.html` inside it is the thing to open. Ink becomes vector
+graphics, typed words stay real text you can select and search, equations come
+along as their own small images, and pictures and PDF pages are written beside
+the pages as ordinary image files. Pages keep their sections, so anything
+longer than a single page gets a contents page in front of it.
+
+### Publishing to the web
+
+**Settings → Tools → Publish…** puts pages on the internet as that same small
+site, hosted on GitHub Pages. It asks whether you mean this page, this section
+or the notebook — the whole notebook asks twice, because it is the one that can
+publish something you had forgotten was in there.
+
+**A published site can be read by anyone with the address.** GitHub Pages has
+no password, and a private repository only keeps the *files* private, not the
+site it serves — turning Pages on for a private repository needs a paid plan at
+all. **Preview…** builds the site and opens it in your browser without
+publishing anything, which is the way to see exactly what would become public.
+
+Publishing needs the [GitHub CLI](https://cli.github.com); run `gh auth login`
+once and the app borrows that login. It never stores a token of its own. Each
+publish replaces the site rather than adding to it, so a page you delete stops
+being served, and the repository stays the size of one site no matter how many
+times you publish. **Take it down** stops serving it and leaves the files
+alone.
+
+If your browser breaks lines differently from the app, **Typed words → Part of
+the picture** paints the words into the graphics instead. The page is then
+pixel-exact and no longer selectable; everything else about the site is
+identical.
 
 ---
 

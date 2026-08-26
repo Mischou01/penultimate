@@ -196,6 +196,10 @@ class SettingsWindow(QWidget):
     mcp_access_toggled = pyqtSignal(bool)
     mcp_read_only_toggled = pyqtSignal(bool)
     mcp_add_to_claude_requested = pyqtSignal()
+    publish_requested = pyqtSignal()
+    publish_preview_requested = pyqtSignal()
+    unpublish_requested = pyqtSignal()
+    publish_text_mode_changed = pyqtSignal(str)
     update_check_requested = pyqtSignal()
     update_apply_requested = pyqtSignal()
     update_check_on_launch_toggled = pyqtSignal(bool)
@@ -222,6 +226,7 @@ class SettingsWindow(QWidget):
         self._rail_buttons: dict[str, QPushButton] = {}
         self._rail_pages: dict[str, int] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
+        self._publish_text_mode_buttons: dict[str, QPushButton] = {}
         self._ui_style_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
@@ -793,6 +798,55 @@ class SettingsWindow(QWidget):
             )
         )
 
+        layout.addWidget(
+            self._caption(
+                page,
+                "Publishing",
+                "A published site can be read by anyone with the address.",
+            )
+        )
+        publish = QHBoxLayout()
+        publish.setSpacing(8)
+
+        self._publish_preview_btn = self._chip(page, "Preview…")
+        self._publish_preview_btn.setToolTip("Build it and open it, without publishing")
+        self._publish_preview_btn.clicked.connect(self.publish_preview_requested.emit)
+        publish.addWidget(self._publish_preview_btn)
+
+        self._publish_btn = self._chip(page, "Publish…")
+        self._publish_btn.setToolTip("Put pages on the web as a small site")
+        self._publish_btn.clicked.connect(self.publish_requested.emit)
+        publish.addWidget(self._publish_btn)
+
+        self._unpublish_btn = self._chip(page, "Take it down")
+        self._unpublish_btn.setToolTip("Stop serving it; the pages stay on GitHub")
+        self._unpublish_btn.clicked.connect(self.unpublish_requested.emit)
+        publish.addWidget(self._unpublish_btn)
+
+        publish.addStretch()
+        layout.addLayout(publish)
+
+        self._publish_account = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._publish_account)
+
+        self._publish_url = self._wrapping(self._hint(page, ""))
+        self._publish_url.setOpenExternalLinks(True)
+        layout.addWidget(self._publish_url)
+
+        self._add_chip_row(
+            page,
+            layout,
+            "Typed words",
+            [("Real text", "html"), ("Part of the picture", "svg")],
+            self._publish_text_mode_buttons,
+            self.publish_text_mode_changed,
+            "Real text can be selected and searched. Painting it into the "
+            "picture reproduces the page exactly.",
+        )
+
+        self._publish_message = self._wrapping(self._hint(page, ""))
+        layout.addWidget(self._publish_message)
+
     def _build_saving(self, page: QWidget, layout: QVBoxLayout) -> None:
         """One door, not a row of intervals plus a row of numbers.
 
@@ -830,10 +884,9 @@ class SettingsWindow(QWidget):
                 self._hint(
                     page,
                     "Let an assistant that speaks MCP — Claude, Cursor, Zed — "
-                    "read this notebook and write in it. It runs on this "
-                    "machine, reads only typed text, and can add pages and "
-                    "paragraphs but never delete, move or draw. Anything it "
-                    "writes is marked as its own in the page's history.",
+                    "read this notebook and add to it. It runs on this machine, "
+                    "reads only typed text, and never deletes, moves or draws; "
+                    "what it writes is marked in the page's history.",
                 )
             )
         )
@@ -976,6 +1029,53 @@ class SettingsWindow(QWidget):
         """Say how the last setup attempt went, or what is still missing."""
         self._mcp_message.setText(text)
         self._mcp_message.setVisible(bool(text))
+
+    def set_publish_state(
+        self,
+        *,
+        account: str | None,
+        gh_installed: bool,
+        text_mode: str,
+        last_url: str,
+        busy: bool,
+    ) -> None:
+        """Push what the host measured; nothing here is remembered."""
+        for value, button in self._publish_text_mode_buttons.items():
+            blocker = QSignalBlocker(button)
+            button.setChecked(value == text_mode)
+            del blocker
+
+        ready = gh_installed and account is not None and not busy
+        self._publish_btn.setEnabled(ready)
+        self._unpublish_btn.setEnabled(ready and bool(last_url))
+        self._publish_preview_btn.setEnabled(not busy)
+
+        if not gh_installed:
+            self._publish_account.setText("○  Needs the GitHub CLI (cli.github.com).")
+        elif account is None:
+            self._publish_account.setText("○  Not signed in — run `gh auth login`.")
+        else:
+            self._publish_account.setText(f"●  Signed in as {account}")
+
+        self._publish_last_url = last_url
+        self._refresh_publish_url()
+
+    def _refresh_publish_url(self) -> None:
+        """Draw the published address in the accent rather than Qt's link blue."""
+        label = getattr(self, "_publish_url", None)
+        if label is None:
+            return
+        url = getattr(self, "_publish_last_url", "")
+        if url:
+            colour = getattr(self, "_link_colour", "")
+            style = f' style="color:{colour}"' if colour else ""
+            label.setText(f'<a href="{url}"{style}>{url}</a>')
+        label.setVisible(bool(url))
+
+    def set_publish_message(self, text: str) -> None:
+        """Say what the running publish is doing, or how the last one went."""
+        self._publish_message.setText(text)
+        self._publish_message.setVisible(bool(text))
 
     def _build_help(self, page: QWidget, layout: QVBoxLayout) -> None:
         """The two "show me how" doors: the key map and the tour chapters."""
@@ -1342,6 +1442,8 @@ class SettingsWindow(QWidget):
         text = p("text", d["text"])
         muted = p("muted_text", d["muted"])
         accent = p("checked_border", d["accent"])
+        self._link_colour = accent
+        self._refresh_publish_url()
         checked = p("checked", d["checked"])
         checked_text = p("checked_text", d["checked_text"])
 
