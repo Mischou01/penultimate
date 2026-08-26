@@ -491,6 +491,7 @@ class ToolBar(QWidget):
         self._current_width = 2.5
         self._active_tool = ToolType.PEN
         self._icons_dark = False
+        self._icons_accent = ""
         # Only the pen carries a dash style; a dashed highlighter reads as a
         # mistake rather than a mark-up, so that tool is solid, full stop.
         self._line_styles: dict[ToolType, str] = {ToolType.PEN: "solid"}
@@ -1230,9 +1231,14 @@ class ToolBar(QWidget):
         self._spell_language_combo.setVisible(text_mode)
 
     def set_tool_icon_theme(self, dark: bool) -> None:
-        if self._icons_dark == dark and self._tool_buttons:
+        # The pen and marquee glyphs are drawn in the live accent, so a
+        # colourway change has to repaint them even when the mode holds.
+        ink = accent("border")
+        painted = self._icons_dark == dark and self._icons_accent == ink
+        if painted and self._tool_buttons:
             return
         self._icons_dark = dark
+        self._icons_accent = ink
         for tool_type, button in self._tool_buttons.items():
             button.setIcon(tool_icon(tool_type, dark=dark))
         if hasattr(self, "_ruler_style_btn"):

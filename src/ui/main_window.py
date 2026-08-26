@@ -5704,7 +5704,7 @@ class MainWindow(QMainWindow):
             dark = self._resolved_theme_is_dark()
             theme_changed = dark != self._theme_is_dark
             self._theme_is_dark = dark
-            self._toolbar.set_tool_icon_theme(dark)
+            # Publish the accent first: the tool glyphs are drawn in it.
             accent_roles = set_accent(self._accent, dark)
             if dark:
                 palette = {
