@@ -32,6 +32,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+#: Where the project lives, spelled once. The Help page links to it and the
+#: reinstall hint below clones from it.
+PROJECT_URL = "https://github.com/Mischou01/penultimate"
+
 USAGE = """\
 Usage: penultimate update [--check] [--yes]
 
@@ -409,7 +413,7 @@ def run_update(args: list[str]) -> int:
     if status.state == "not-git":
         print(
             f"{status.message}\nReinstall over it with:\n"
-            "    git clone https://github.com/Mischou01/penultimate.git\n"
+            f"    git clone {PROJECT_URL}.git\n"
             "    cd penultimate && ./install.sh",
             file=sys.stderr,
         )

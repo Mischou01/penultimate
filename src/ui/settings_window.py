@@ -27,6 +27,7 @@ from PyQt6.QtCore import (
     QSignalBlocker,
     Qt,
     QTimer,
+    QUrl,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -34,6 +35,7 @@ from PyQt6.QtGui import (
     QActionGroup,
     QBrush,
     QColor,
+    QDesktopServices,
     QFont,
     QFontMetrics,
     QGuiApplication,
@@ -277,6 +279,8 @@ class SettingsWindow(QWidget):
         self._rail_pages: dict[str, int] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
         self._publish_text_mode_buttons: dict[str, QPushButton] = {}
+        self._publish_private_buttons: dict[bool, QPushButton] = {}
+        self._lead_labels: list[QLabel] = []
         self._ui_style_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
@@ -322,6 +326,9 @@ class SettingsWindow(QWidget):
         self._closing = False
 
         self._dark = True
+        #: The stylesheet currently on the window, so set_theme can tell when
+        #: it would be applying the same one twice.
+        self._applied_sheet = ""
         self.set_theme(True, {})
 
     # ── construction ─────────────────────────────────────────────────
@@ -473,6 +480,37 @@ class SettingsWindow(QWidget):
         label.setWordWrap(True)
         return label
 
+    def _lead(self, parent: QWidget, text: str, tooltip: str = "") -> QLabel:
+        """The name of one option, at the head of its own row.
+
+        For rows that share a caption: two settings that answer the same
+        question deserve one heading between them, not one each, and a row
+        named where it starts reads as a line rather than a section. Every
+        lead in the window is widened to the same width once the stylesheet
+        settles, so the chips they introduce line up (see _align_leads).
+        """
+        label = QLabel(text, parent)
+        label.setProperty("hint", True)
+        if tooltip:
+            label.setToolTip(tooltip)
+        self._lead_labels.append(label)
+        return label
+
+    def _align_leads(self) -> None:
+        """Give every lead label the width of the longest, so chips align.
+
+        Called with _reserve_checked_widths, for the same reason: the
+        stylesheet is what settles the font these metrics are read from.
+        """
+        if not self._lead_labels:
+            return
+        width = max(
+            QFontMetrics(label.font()).horizontalAdvance(label.text())
+            for label in self._lead_labels
+        )
+        for label in self._lead_labels:
+            label.setMinimumWidth(width + 10)
+
     def _wrapping(self, label: QLabel) -> QLabel:
         """Let a label take the width it is given instead of asking for one.
 
@@ -531,11 +569,20 @@ class SettingsWindow(QWidget):
         registry: dict,
         signal,
         tooltip: str = "",
+        *,
+        lead: bool = False,
     ) -> None:
-        """A captioned row of mutually exclusive chips wearing the sliding pill."""
-        layout.addWidget(self._caption(page, label, tooltip))
+        """A labelled row of mutually exclusive chips wearing the sliding pill.
+
+        *lead* puts the label at the head of the row instead of above it, for
+        an option that sits under a caption it shares with its neighbours.
+        """
         row = QHBoxLayout()
         row.setSpacing(6)
+        if lead:
+            row.addWidget(self._lead(page, label, tooltip))
+        else:
+            layout.addWidget(self._caption(page, label, tooltip))
 
         group = QButtonGroup(self)
         group.setExclusive(True)
@@ -698,6 +745,9 @@ class SettingsWindow(QWidget):
             "Turn a held stroke into a clean line, box, circle or arrow",
         )
 
+        # Its own caption, short as the section is: left under the one above
+        # it, a switch about *touch* read as a third setting for shape snapping.
+        layout.addWidget(self._caption(page, "Touch"))
         row = QHBoxLayout()
         row.setSpacing(8)
         self._ignore_touch_while_pen_active_btn = self._toggle_chip(
@@ -856,36 +906,46 @@ class SettingsWindow(QWidget):
 
         opt_ins.addStretch()
         layout.addLayout(opt_ins)
-        layout.addWidget(
-            self._hint(
-                page,
-                "",
-            )
-        )
 
         # Handwriting search is the one opt-in with work to report: a model to
-        # fetch, then a pass over the notebook that takes a while. The rest of
-        # this section only appears once it is switched on.
-        self._handwriting_status = self._wrapping(self._hint(page, ""))
-        self._handwriting_status.hide()
-        layout.addWidget(self._handwriting_status)
+        # fetch, then a pass over the notebook that takes a while. Its line and
+        # its buttons live in one panel, close enough together to read as a
+        # sentence and its answer, and the panel is gone entirely while the
+        # switch is off rather than leaving a gap where it would have been.
+        self._handwriting_panel = QWidget(page)
+        handwriting = QVBoxLayout(self._handwriting_panel)
+        handwriting.setContentsMargins(0, 0, 0, 0)
+        handwriting.setSpacing(4)
+        self._handwriting_panel.hide()
+        layout.addWidget(self._handwriting_panel)
 
-        self._handwriting_command = QLabel(HANDWRITING_INSTALL_COMMAND, page)
+        self._handwriting_status = self._wrapping(
+            self._hint(self._handwriting_panel, "")
+        )
+        handwriting.addWidget(self._handwriting_status)
+
+        self._handwriting_command = QLabel(
+            HANDWRITING_INSTALL_COMMAND, self._handwriting_panel
+        )
         self._handwriting_command.setObjectName("setupCommand")
         self._handwriting_command.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self._handwriting_command.hide()
-        layout.addWidget(self._handwriting_command)
+        handwriting.addWidget(self._handwriting_command)
 
         handwriting_actions = QHBoxLayout()
         handwriting_actions.setSpacing(6)
-        self._handwriting_copy_btn = self._chip(page, "Copy command")
+        self._handwriting_copy_btn = self._chip(
+            self._handwriting_panel, "Copy command"
+        )
         self._handwriting_copy_btn.clicked.connect(self._copy_handwriting_command)
         self._handwriting_copy_btn.hide()
         handwriting_actions.addWidget(self._handwriting_copy_btn)
 
-        self._handwriting_reindex_btn = self._chip(page, "Read everything again")
+        self._handwriting_reindex_btn = self._chip(
+            self._handwriting_panel, "Read everything again"
+        )
         self._handwriting_reindex_btn.setToolTip(
             "Throw the index away and read every page from scratch. Only worth "
             "it after an upgrade, or if search is missing things it should find."
@@ -896,7 +956,7 @@ class SettingsWindow(QWidget):
         self._handwriting_reindex_btn.hide()
         handwriting_actions.addWidget(self._handwriting_reindex_btn)
         handwriting_actions.addStretch()
-        layout.addLayout(handwriting_actions)
+        handwriting.addLayout(handwriting_actions)
 
         layout.addWidget(
             self._caption(
@@ -933,32 +993,46 @@ class SettingsWindow(QWidget):
         self._publish_url.setOpenExternalLinks(True)
         layout.addWidget(self._publish_url)
 
+        # Two questions about the same site, so one heading over both and a
+        # name at the head of each row: as separate captions they read as
+        # separate subjects, and the second — which is about who can see the
+        # files — looked like a footnote to the first.
+        layout.addWidget(
+            self._caption(
+                page,
+                "Site options",
+                "What the pages on the site are made of, and where the files "
+                "that make it up are kept.",
+            )
+        )
         self._add_chip_row(
             page,
             layout,
-            "Typed words",
+            "Your writing",
             [("Real text", "html"), ("Part of the picture", "svg")],
             self._publish_text_mode_buttons,
             self.publish_text_mode_changed,
-            "Real text can be selected and searched. Painting it into the "
-            "picture reproduces the page exactly.",
+            "Real text can be selected and searched on the site. Painting it "
+            "into the picture reproduces the page exactly.",
+            lead=True,
         )
-
-        self._publish_private_btn = self._toggle_chip(page, "Private repository")
-        self._publish_private_btn.setToolTip(
-            "Keep the files that make up the site out of public view"
+        self._add_chip_row(
+            page,
+            layout,
+            "Repository",
+            [("Public", False), ("Private", True)],
+            self._publish_private_buttons,
+            self.publish_private_toggled,
+            "Where the files that make up the site are kept. The site itself "
+            "is readable by anyone with the address either way.",
+            lead=True,
         )
-        self._publish_private_btn.toggled.connect(self.publish_private_toggled.emit)
-        private_row = QHBoxLayout()
-        private_row.setSpacing(8)
-        private_row.addWidget(self._publish_private_btn)
-        private_row.addStretch()
-        layout.addLayout(private_row)
         layout.addWidget(
             self._wrapping(
                 self._hint(
                     page,
-                    "Serving from a private repository usually requires a paid plan.",
+                    "Serving a site from a private repository usually requires "
+                    "a paid GitHub plan.",
                 )
             )
         )
@@ -1002,9 +1076,9 @@ class SettingsWindow(QWidget):
             self._wrapping(
                 self._hint(
                     page,
-                    "A locally-running MCP server that allows for integration"
-		    "with LLMs. Changes are marked in the history as well as "
-		    "in the canvas itself.",
+                    "A locally-running MCP server that allows for integration "
+                    "with LLMs. Changes are marked in the history as well as "
+                    "in the canvas itself.",
                 )
             )
         )
@@ -1162,6 +1236,7 @@ class SettingsWindow(QWidget):
         last_url: str,
         busy: bool,
         private: bool = False,
+        checking: bool = False,
     ) -> None:
         """Push what the host measured; nothing here is remembered."""
         for value, button in self._publish_text_mode_buttons.items():
@@ -1169,22 +1244,29 @@ class SettingsWindow(QWidget):
             button.setChecked(value == text_mode)
             del blocker
 
-        blocker = QSignalBlocker(self._publish_private_btn)
-        self._publish_private_btn.setChecked(private)
-        del blocker
+        for is_private, button in self._publish_private_buttons.items():
+            blocker = QSignalBlocker(button)
+            button.setChecked(is_private == private)
+            del blocker
 
         ready = gh_installed and account is not None and not busy
         self._publish_btn.setEnabled(ready)
         self._unpublish_btn.setEnabled(ready and bool(last_url))
         self._publish_preview_btn.setEnabled(not busy)
-        self._publish_private_btn.setEnabled(not busy)
+        for button in self._publish_private_buttons.values():
+            button.setEnabled(not busy)
 
         if not gh_installed:
             self._publish_account.setText("○  Needs the GitHub CLI (cli.github.com).")
-        elif account is None:
-            self._publish_account.setText("○  Not signed in — run `gh auth login`.")
-        else:
+        elif account is not None:
             self._publish_account.setText(f"●  Signed in as {account}")
+        elif checking:
+            # The account is looked up off the GUI thread, so for the moment
+            # before it lands, say so rather than accusing them of being
+            # signed out.
+            self._publish_account.setText("○  Checking who is signed in…")
+        else:
+            self._publish_account.setText("○  Not signed in — run `gh auth login`.")
 
         self._publish_last_url = last_url
         self._refresh_publish_url()
@@ -1207,7 +1289,8 @@ class SettingsWindow(QWidget):
         self._publish_message.setVisible(bool(text))
 
     def _build_help(self, page: QWidget, layout: QVBoxLayout) -> None:
-        """The two "show me how" doors: the key map and the tour chapters."""
+        """The "show me how" doors — the key map and the tour — and the repo."""
+        from ..updater import PROJECT_URL
         from .tour_content import ALL_CHAPTERS
 
         layout.addWidget(self._caption(page, "Keyboard"))
@@ -1233,6 +1316,25 @@ class SettingsWindow(QWidget):
             grid.addWidget(chip, index // 3, index % 3)
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
+
+        layout.addWidget(self._caption(page, "Project"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        for label, url, tip in (
+            ("Source on GitHub", PROJECT_URL, "The code this copy was built from"),
+            ("Report an issue", f"{PROJECT_URL}/issues", "Say what went wrong"),
+        ):
+            chip = self._chip(page, label)
+            chip.setToolTip(tip)
+            chip.clicked.connect(
+                lambda _checked=False, target=url: QDesktopServices.openUrl(
+                    QUrl(target)
+                )
+            )
+            row.addWidget(chip)
+        row.addStretch()
+        layout.addLayout(row)
+        layout.addWidget(self._hint(page, PROJECT_URL))
 
     def _build_about(self, page: QWidget, layout: QVBoxLayout) -> None:
         """What you are running, and the one button that changes it.
@@ -1425,6 +1527,7 @@ class SettingsWindow(QWidget):
             enabled and state in {"working", "done"}
         )
         self._handwriting_status.setVisible(enabled)
+        self._handwriting_panel.setVisible(enabled)
         if not enabled:
             return
         self._handwriting_status.setText(
@@ -1632,7 +1735,7 @@ class SettingsWindow(QWidget):
         self._tint = QColor(p("settings_bg", d["bg"]))
         self._tint.setAlpha(208 if dark else 200)
         r = css_radius
-        self.setStyleSheet(f"""
+        sheet = f"""
             QWidget#settingsWindow, QWidget#swRail, QWidget#swStack,
             QWidget#swPage {{
                 background: transparent;
@@ -1708,8 +1811,17 @@ class SettingsWindow(QWidget):
                 color: {text}; background: {_css(hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
-        """)
+        """
+        # Re-applying an identical sheet still repolishes every widget on all
+        # ten pages, and this runs on every opening of the window. The string
+        # is the whole input — palette, radius, style — so comparing it is
+        # enough to know nothing would move.
+        if sheet == self._applied_sheet:
+            return
+        self._applied_sheet = sheet
+        self.setStyleSheet(sheet)
         self._reserve_checked_widths()
+        self._align_leads()
         self.update()
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)

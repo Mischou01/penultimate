@@ -30,6 +30,20 @@ from ..io.publish import (
 )
 
 
+def _answer(signals: QObject, name: str, *args) -> None:
+    """Emit *signals.name* unless the window that asked has gone.
+
+    These questions outlive their asker: someone opens the settings window,
+    closes it and quits inside the second the network takes, and the carrier
+    the answer was going to arrive on has been deleted underneath us. Reaching
+    for the signal is itself what raises, so the lookup is inside the guard.
+    """
+    try:
+        getattr(signals, name).emit(*args)
+    except RuntimeError:
+        pass
+
+
 @dataclass
 class PublishResult:
     """What happened, in a form the window can show without interpreting."""
@@ -108,14 +122,39 @@ class _StatusTask(QRunnable):
         try:
             owner = gh_account()
             if owner is None:
-                self._signals.checked.emit(False, "")
+                _answer(self._signals, "checked", False, "")
                 return
             known, url = live_site(
                 Target(owner=owner, repo=self._repo, branch=self._branch)
             )
         except Exception:  # noqa: BLE001 - nothing may escape a pool thread
             known, url = False, ""
-        self._signals.checked.emit(known, url)
+        _answer(self._signals, "checked", known, url)
+
+
+class _AccountSignals(QObject):
+    found = pyqtSignal(str)  # the login, or "" for nobody
+
+
+class _AccountTask(QRunnable):
+    """Who is signed in to the GitHub CLI.
+
+    `gh api user` is a network round-trip — a third of a second on a good
+    connection — so asking it on the GUI thread stalls whatever the user was
+    doing. The answer is still measured rather than remembered; it just
+    arrives a moment after the page it fills in.
+    """
+
+    def __init__(self, signals: _AccountSignals) -> None:
+        super().__init__()
+        self._signals = signals
+
+    def run(self) -> None:
+        try:
+            login = gh_account() or ""
+        except Exception:  # noqa: BLE001 - nothing may escape a pool thread
+            login = ""
+        _answer(self._signals, "found", login)
 
 
 class Publisher(QObject):
@@ -125,10 +164,12 @@ class Publisher(QObject):
     finished = pyqtSignal(object)  # PublishResult
     busy_changed = pyqtSignal(bool)
     site_checked = pyqtSignal(bool, str)  # could we tell, the address served
+    account_found = pyqtSignal(str)  # the login, or "" for nobody
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._busy = False
+        self._asking_account = False
 
     def busy(self) -> bool:
         return self._busy
@@ -158,6 +199,20 @@ class Publisher(QObject):
         signals.checked.connect(self.site_checked)
         self._status_signals = signals
         QThreadPool.globalInstance().start(_StatusTask(signals, repo, branch))
+
+    def check_account(self) -> None:
+        """Ask who is signed in; answer on account_found. One at a time."""
+        if self._asking_account:
+            return
+        self._asking_account = True
+        signals = _AccountSignals()
+        signals.found.connect(self._on_account_found)
+        self._account_signals = signals
+        QThreadPool.globalInstance().start(_AccountTask(signals))
+
+    def _on_account_found(self, login: str) -> None:
+        self._asking_account = False
+        self.account_found.emit(login)
 
     def _on_finished(self, result: PublishResult) -> None:
         self._busy = False

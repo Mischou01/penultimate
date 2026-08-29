@@ -13,7 +13,7 @@ from dataclasses import replace
 from enum import Enum, auto
 from typing import Any, TYPE_CHECKING, TypeAlias
 
-from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt
+from PyQt6.QtCore import QPointF, QRect, QRectF, QTimer, Qt
 from PyQt6.QtGui import (
     QColor,
     QPainter,
@@ -589,18 +589,45 @@ class PenTool(CanvasTool):
                 self._ink_overlay = False
         self._repaint_ink_overlay()
 
-    def _repaint_ink_overlay(self) -> None:
+    def _repaint_ink_overlay(self, *, only: QRectF | None = None) -> None:
         """The item is hidden, so its own update() is a no-op — tell the view.
 
-        Whole-viewport, which is what the view's update mode does for a visible
-        item anyway: the ink path has a long history of artifacts that only
-        show up on real hardware, and this changes what draws the stroke, not
-        how much of the screen it is allowed to touch.
+        *only* is the region the stroke actually moved this frame, in the
+        item's coordinates — the same region the item would have dirtied were
+        the scene drawing it. Passing it makes the repaint cost the ink rather
+        than the window, which is most of what a long stroke spends. Anything
+        that changes the whole picture — the overlay itself turning on or off —
+        omits it and repaints everything. The ink path has a long history of
+        artifacts that only show on real hardware, so the region has to cover
+        every pixel the stroke could have moved, not only its newest points.
         """
         view = self._view()
         viewport = view.viewport() if view is not None else None
-        if viewport is not None:
+        if viewport is None:
+            return
+        rect = self._overlay_viewport_rect(view, only) if only is not None else None
+        if rect is None:
             viewport.update()
+        else:
+            viewport.update(rect)
+
+    def _overlay_viewport_rect(self, view, only: QRectF) -> QRect | None:
+        """*only*, in item coordinates, as a viewport rectangle to repaint.
+
+        None whenever that cannot be worked out, which asks for the whole
+        viewport: a region that is wrong is a stroke with holes in it, and the
+        saving is not worth guessing for.
+        """
+        item = self._current_item
+        if item is None or only.isNull():
+            return None
+        try:
+            scene_rect = item.mapRectToScene(only)
+        except RuntimeError:  # the scene took the item out from under us
+            return None
+        # Two device pixels of slack for the antialiased edge, on top of the
+        # margin _preview_dirty_rect already leaves in item coordinates.
+        return view.mapFromScene(scene_rect).boundingRect().adjusted(-2, -2, 2, 2)
 
     def _ink_color(self) -> str:
         """What the next stroke will look like, not what the pen is set to.
@@ -923,7 +950,7 @@ class PenTool(CanvasTool):
         self._preview_dirty = False
         item.update_path(preview=True)
         if self._ink_overlay:
-            self._repaint_ink_overlay()
+            self._repaint_ink_overlay(only=item.preview_paint_rect())
 
     def _append_point(self, pos: QPointF, pressure: float) -> None:
         if self._current_stroke is None:

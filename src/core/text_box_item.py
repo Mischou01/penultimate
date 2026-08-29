@@ -1922,17 +1922,19 @@ class TextBoxItem(QGraphicsTextItem):
             self._completer_popup.setFrameShape(QFrame.Shape.StyledPanel)
             self._completer_popup.itemClicked.connect(self._on_completer_item_clicked)
         
-        # Apply theme-appropriate styling
-        is_dark = False
-        if self._spell_highlighter is not None:
-            # Try to get theme from highlighter if available
-            is_dark = getattr(self._spell_highlighter, "_dark", False)
-        
-        # Use colors that work for both themes, will be overridden by set_theme_mode if needed
-        bg_color = "#262624"
-        border_color = "#3e3e38"
-        text_color = "#e8e5dc"
-        hover_color = "#383836"
+        # The theme this box was told about, not the dark one this list was
+        # written in: it is a list of page titles shown over the page, and a
+        # dark card on white paper reads as something gone wrong.
+        if self._dark:
+            bg_color = "#262624"
+            border_color = "#3e3e38"
+            text_color = "#e8e5dc"
+            hover_color = "#383836"
+        else:
+            bg_color = "#fdfcf8"
+            border_color = "#cbc9bf"
+            text_color = "#3d3929"
+            hover_color = "#efece2"
         selected_bg = accent_color("border")
         selected_text = "#fffaf6"
         

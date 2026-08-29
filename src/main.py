@@ -85,6 +85,14 @@ def main() -> None:
     app.setApplicationName("penultimate")
     app.setOrganizationName("penultimate")
 
+    # Before anything is built: PyQt answers an unhandled exception by aborting
+    # the process, which in a note-taking app means the window disappearing
+    # with the last few minutes of writing in it. Installed here, a failure is
+    # written down and reported instead (see core/crash_guard).
+    from .core import crash_guard
+
+    crash_guard.install()
+
     # Emoji: named on the application font before any widget or canvas item is
     # built, so everything that inherits it (page titles, notes, sidebar names)
     # can draw them. Must happen before the first layout — see core/emoji_font.

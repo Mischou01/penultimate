@@ -12,6 +12,7 @@ import importlib.util
 import json
 import shlex
 import shutil
+import sys
 import tempfile
 import subprocess
 import time
@@ -66,7 +67,14 @@ from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_tooltip import set_theme as set_tooltip_theme
-from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
+from ..core.glass_popup import (
+    blur_pixmap,
+    close_active_popups,
+    css_radius,
+    is_plain,
+    set_ui_style,
+)
+from ..core import crash_guard
 from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.text_box_item import canonical_html
@@ -175,6 +183,12 @@ if TYPE_CHECKING:
     from ..ui.voice_orb import VoiceOrb
     from ..ui.voice_setup_card import VoiceSetupCard
 
+
+#: How long after a workspace opens its history snapshot is taken. Long enough
+#: that the window is up and drawn first — the snapshot compresses the whole
+#: notebook, which is the single biggest thing between launch and a usable
+#: window.
+_HISTORY_ON_OPEN_DELAY_MS = 1_200
 
 # Open tabs are a "what am I working on right now" list, not history: a gap this
 # long (app closed, or machine asleep) means the next launch starts fresh.
@@ -389,6 +403,11 @@ class MainWindow(QMainWindow):
         self.current_workspace_path: str | None = None
         self._notebook = None  # Will be initialized in _init_workspace
         self._dirty = False  # Unsaved-changes flag driving the save indicator
+        # Set while a write to the workspace is failing, cleared by the next
+        # one that works. Read on the way out: it is the difference between
+        # quitting and quitting without the last hour.
+        self._autosave_failure: str | None = None
+        self._closing = False
         # Preview sites built this session. Kept until quit rather than
         # deleted on the next preview: the browser tab showing one is still
         # open, and pulling the files out from under it is worse than the
@@ -398,6 +417,12 @@ class MainWindow(QMainWindow):
         self._publisher.step.connect(self._on_publish_step)
         self._publisher.finished.connect(self._on_publish_finished)
         self._publisher.site_checked.connect(self._on_site_checked)
+        self._publisher.account_found.connect(self._on_gh_account)
+        # Who is signed in to the GitHub CLI, as last measured off the GUI
+        # thread. `gh api user` is a third of a second of network, and it used
+        # to be paid on every pane switch and every page click.
+        self._gh_account: str | None = None
+        self._gh_account_known = False
         # What the last autosave actually put on disk, so a tick that would
         # rewrite the same bytes can skip the work entirely (see _autosave).
         # The page half of it lives on each pane; this is the notebook's.
@@ -728,6 +753,11 @@ class MainWindow(QMainWindow):
         # Deferred: the tour spotlights widgets, and their geometry is only
         # real once the window has been shown and laid out.
         QTimer.singleShot(0, self._maybe_start_tour)
+
+        # Registered last, so a failure never finds a half-built window: from
+        # here on an unhandled exception saves the page and says so instead of
+        # aborting the process (see core/crash_guard).
+        crash_guard.on_crash(self._on_unexpected_failure)
 
     # ── Helpers ──────────────────────────────────────────────────────
 
@@ -1932,17 +1962,31 @@ class MainWindow(QMainWindow):
             print(f"History prune failed: {exc}")
 
     def _on_workspace_ready(self) -> None:
-        """Housekeeping for a workspace that has just been opened or created.
-
-        Snapshot *then* prune: the other order expires the whole history of a
-        notebook left alone for a fortnight before it records what it looks like
-        now.
-        """
+        """Housekeeping for a workspace that has just been opened or created."""
         self._purge_expired_trash()
-        self._snapshot_history("open")
-        self._prune_history()
         self._watcher.set_workspace(self.current_workspace_path or None)
         self._refresh_conflicts()
+        workspace = self.current_workspace_path
+        QTimer.singleShot(
+            _HISTORY_ON_OPEN_DELAY_MS, lambda: self._snapshot_opened(workspace)
+        )
+
+    def _snapshot_opened(self, workspace: Path | str | None) -> None:
+        """Record and tidy the history of a workspace that has just opened.
+
+        Deferred rather than done in _on_workspace_ready: compressing a large
+        notebook is a good fraction of a second, and paying it before the first
+        frame makes launch feel slow for a file nobody has looked at yet.
+        Skipped when the workspace moved on while we waited.
+
+        Snapshot *then* prune: the other order expires the whole history of a
+        notebook left alone for a fortnight before it records what it looks
+        like now.
+        """
+        if workspace is None or workspace != self.current_workspace_path:
+            return
+        self._snapshot_history("open")
+        self._prune_history()
 
     # ── The folder changing under us ─────────────────────────────────
     # The workspace is a directory of small files precisely so it can be put
@@ -4248,21 +4292,48 @@ class MainWindow(QMainWindow):
     def _push_publish_state(self) -> None:
         """Tell the Publishing page what is true right now.
 
-        The account is *measured* every time rather than remembered: a token can
-        be revoked between one publish and the next, and a page claiming a login
-        that no longer works sends the user looking in the wrong place.
+        The account is still *measured* rather than remembered — a token can be
+        revoked between one publish and the next — but the measuring happens on
+        a pool thread (see _refresh_gh_account) and lands here through
+        _on_gh_account. This method only reads what came back, because it is
+        reached from every pane switch and every page click.
         """
         window = self._settings_window
         if window is None:
             return
         window.set_publish_state(
-            account=gh_account(),
+            account=self._gh_account,
             gh_installed=has_gh(),
             text_mode=str(get_pref("publish_text_mode")),
             last_url=str(get_pref("publish_last_url")),
             busy=self._publisher.busy(),
             private=bool(get_pref("publish_private")),
+            checking=not self._gh_account_known,
         )
+
+    def _refresh_gh_account(self) -> None:
+        """Re-measure the signed-in account in the background."""
+        self._publisher.check_account()
+
+    def _measure_gh_account(self) -> str | None:
+        """Ask now, and wait for the answer.
+
+        Only for the two moments the user has asked us to touch their GitHub
+        account — publishing and unpublishing — where acting on a stale login
+        would push to the wrong place. Everywhere else reads the cache.
+        """
+        account = gh_account()
+        self._on_gh_account(account or "")
+        return account
+
+    def _on_gh_account(self, login: str) -> None:
+        """Adopt the login the pool thread found, and redraw if it moved."""
+        account = login or None
+        changed = not self._gh_account_known or account != self._gh_account
+        self._gh_account = account
+        self._gh_account_known = True
+        if changed:
+            self._push_publish_state()
 
     def _check_published_site(self) -> None:
         """Ask GitHub whether the address we remember is still being served.
@@ -4306,7 +4377,7 @@ class MainWindow(QMainWindow):
 
     def _unpublish_site(self) -> None:
         """Stop serving the site, leaving the files where they are."""
-        account = gh_account()
+        account = self._measure_gh_account()
         repo = str(get_pref("publish_repo"))
         if account is None or not repo:
             return
@@ -4378,6 +4449,7 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
+        self._closing = True
         try:
             self._persist_session()
             self._save_window_geometry()
@@ -4386,6 +4458,28 @@ class MainWindow(QMainWindow):
             # last edits first so the anchor is not the autosave from 20s ago.
             if self._dirty:
                 self._autosave()
+        except Exception:
+            pass
+        self._closing = False
+
+        # The last moment anything can be done about a write that never landed:
+        # after this the window is gone, and with it whatever the disk never
+        # took. Asked before the teardown below, so a cancelled quit leaves a
+        # window that is still entirely usable.
+        if self._autosave_failure is not None and not glass_confirm(
+            self,
+            "Could not save",
+            "Quit anyway?",
+            detail=(
+                f"The last changes could not be written to "
+                f"{self.current_workspace_path}.\n{self._autosave_failure}"
+            ),
+            confirm="Quit without saving",
+        ):
+            event.ignore()
+            return
+
+        try:
             self._snapshot_history("quit")
             self._discard_previews()
         except Exception:
@@ -5171,6 +5265,7 @@ class MainWindow(QMainWindow):
         already_open = window.is_open()
         window.set_theme(self._theme_is_dark, self._palette)
         self._sync_settings_window_from_state()
+        self._refresh_gh_account()
         if category:
             window.show_category(category)
         window.open_animated()
@@ -6318,7 +6413,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        account = gh_account()
+        account = self._measure_gh_account()
         if account is None:
             glass_warn(
                 self,
@@ -7153,7 +7248,60 @@ class MainWindow(QMainWindow):
                 self._maybe_snapshot_history()
             self._mark_clean()
         except Exception as exc:
-            print(f"Autosave failed: {exc}")
+            self._on_autosave_failed(exc)
+        else:
+            self._autosave_failure = None
+
+    def _on_autosave_failed(self, exc: Exception) -> None:
+        """Say it, rather than write "Autosave failed" to a terminal nobody has open.
+
+        A save that cannot happen is the one failure this app must not keep to
+        itself: the pages look saved, the window goes on accepting ink, and the
+        notebook on disk quietly stops being the one on screen — a folder on an
+        unplugged drive or a full disk is all it takes. Said once per run of
+        bad luck and not again until a write works; repeating it every thirty
+        seconds would only teach the user to dismiss it.
+        """
+        first = self._autosave_failure is None
+        self._autosave_failure = str(exc)
+        print(f"Autosave failed: {exc}", file=sys.stderr)
+        if not first or self._closing:
+            return
+        close_active_popups()
+        glass_warn(
+            self,
+            "Could not save",
+            "Your notebook could not be written to disk, so the last few "
+            "changes exist only in this window.",
+            detail=(
+                f"{self.current_workspace_path}\n{exc}\n\n"
+                "Check the folder is still there and the disk has room. "
+                "Saving keeps being tried."
+            ),
+        )
+
+    def _on_unexpected_failure(self, summary: str, detail: str) -> None:
+        """Something failed where nothing expected it to.
+
+        Registered with :mod:`core.crash_guard`, which is why the window is
+        still standing to run this at all. Two things are worth doing and no
+        more: get what is open onto the disk before the next failure, and say
+        plainly that something went wrong — a window that starts behaving
+        oddly with no explanation is worse than one that admits it.
+        """
+        self._autosave()
+        saved = self._autosave_failure is None
+        close_active_popups()
+        glass_warn(
+            self,
+            "Something went wrong",
+            (
+                "Your work has been saved and the app is still running."
+                if saved
+                else "The app is still running, but your work could not be saved."
+            ),
+            detail=f"{summary}\n\nWritten down in {crash_guard.log_path()}",
+        )
 
     # ── Theming ──────────────────────────────────────────────────────
 

@@ -368,6 +368,9 @@ class StrokeItem(QGraphicsItem):
         self._transform_preview: bool = False
         self._fixed_bounds: QRectF | None = None
         self._prev_tail_rect: QRectF | None = None
+        #: The region the last preview frame dirtied, for a tool drawing this
+        #: stroke somewhere other than the scene (see preview_paint_rect).
+        self._preview_paint_rect: QRectF | None = None
         self._last_commit_rect: QRectF | None = None
         # Flattened committed-ink raster used during live drawing (opaque ink).
         self._committed_pixmap: QPixmap | None = None
@@ -662,6 +665,7 @@ class StrokeItem(QGraphicsItem):
         self.prepareGeometryChange()
         self._preview_active = True
         self._prev_tail_rect = None
+        self._preview_paint_rect = None
         self._last_commit_rect = None
         self._committed_pixmap = None
         self._committed_px_rect = QRectF()
@@ -687,6 +691,7 @@ class StrokeItem(QGraphicsItem):
         self._preview_active = False
         self._fixed_bounds = None
         self._prev_tail_rect = None
+        self._preview_paint_rect = None
         self._last_commit_rect = None
         self._committed_pixmap = None
         self._committed_px_rect = QRectF()
@@ -790,6 +795,14 @@ class StrokeItem(QGraphicsItem):
         painter.drawPath(seg_poly)
         painter.end()
 
+    def preview_paint_rect(self) -> QRectF | None:
+        """What the last preview frame actually dirtied, in item coordinates.
+
+        None when the last rebuild was a full one, which has to repaint
+        everything.
+        """
+        return self._preview_paint_rect
+
     def _preview_dirty_rect(self) -> QRectF:
         """Region to repaint this frame: the whole tail (it re-smooths each
         frame, so all its pixels shift) unioned with last frame's tail and any
@@ -813,8 +826,13 @@ class StrokeItem(QGraphicsItem):
         ):
             self._rebuild(preview=True)
             self._grow_fixed_bounds()
-            self.update(self._preview_dirty_rect())
+            # Kept as well as used: _preview_dirty_rect consumes the previous
+            # tail, so it may only be asked once per frame. A tool drawing the
+            # stroke in the view's foreground instead needs this same region.
+            self._preview_paint_rect = self._preview_dirty_rect()
+            self.update(self._preview_paint_rect)
             return
+        self._preview_paint_rect = None
         self.prepareGeometryChange()
         self._rebuild(preview=preview)
         self.refresh_cache_mode()
