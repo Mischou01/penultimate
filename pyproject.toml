@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penultimate"
-version = "0.11.0"
+version = "0.12.0"
 description = "A fast, lightweight, infinite-canvas note-taking app"
 requires-python = ">=3.12"
 dependencies = [
@@ -30,16 +30,39 @@ voice = [
     "sounddevice>=0.4",
 ]
 
+# Handwriting search only (src/core/handwriting.py). Out of the base install
+# for the same reason voice is: it fetches a model, though a much smaller one —
+# 77 MB against the speech model's 670.
+#
+# No paddleocr, no paddlepaddle. The model is one ONNX graph with a CTC head:
+# resize the line, run it, walk the output. Its framework would be some 700 MB
+# of Python for that, and everything it would do for us is the twenty lines of
+# _to_array() and _decode(). PyYAML is there for the model's own label list,
+# which is the one file in the download this app cannot read without it.
+ocr = [
+    "onnxruntime>=1.17",
+    "pyyaml>=6",
+    "huggingface_hub>=0.23",
+]
+
 # The MCP server (src/mcp_server.py) only. It is a separate process that never
 # opens a window, so the SDK is no use to anyone running just the app.
+# <2 is not caution: mcp 2 renamed FastMCP to MCPServer and changed the tool
+# API with it, so build_server() does not run on it at all.
 mcp = [
-    "mcp>=1.9",
+    "mcp>=1.9,<2",
 ]
 
 [project.scripts]
 penultimate = "src.main:main"
 penultimate-convert = "src.cli_convert:main"
 penultimate-mcp = "src.mcp_server:main"
+
+# Confine collection to tests/. Without this, pytest walks the repo root and
+# picks up any stray test_*.py scratch file, which runs outside tests/conftest.py
+# and so throws real windows onto the display instead of rendering offscreen.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 where = ["."]

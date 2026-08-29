@@ -24,8 +24,9 @@ venv/
 /tests/
 /test.pdf
 /plan.md
-/perf_backlog.md
-/voice_orb_*.md
+
+# Local scratch notes and archived planning docs (kept on disk, not published)
+/docs/
 
 # Logs
 *.log

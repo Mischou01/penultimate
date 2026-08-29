@@ -71,6 +71,34 @@ from ..core.island import paint_shadow
 from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
+from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
+
+
+def _handwriting_message(state: str, done: int, total: int) -> str:
+    """One line saying where the handwriting pass has got to.
+
+    Deliberately counts *pages*, not lines or percent: a page is the unit
+    somebody can picture, and it is what the walker actually works through.
+    """
+    if state == "not_installed":
+        return (
+            "The recogniser is not installed yet. From the Penultimate folder, "
+            "with its environment active, run:"
+        )
+    if state == "needs_model":
+        return "Waiting for the handwriting model to finish downloading."
+    if state == "failed":
+        return "The handwriting model could not be loaded."
+    if state == "working":
+        if total:
+            return f"Reading your pages — {done} of {total} done so far."
+        return "Reading your pages…"
+    if state == "done":
+        if total:
+            return f"All {total} pages read. Ctrl+F finds handwriting too."
+        return "Nothing to read yet."
+    return "Ink is read on this machine; your pages are never changed."
+
 
 # Fallbacks used until the host's first set_theme() supplies the live palette.
 _DEFAULTS = {
@@ -166,6 +194,24 @@ class _AccentSwatch(QAbstractButton):
         return QBrush(gradient)
 
 
+# The rail's order, and the one place it is written down — the command
+# palette lists these to open a category directly, without building the window
+# to ask it what it has. One entry per topic, never per control: a new setting
+# joins the page it belongs on.
+CATEGORIES: list[tuple[str, str]] = [
+    ("appearance", "Appearance"),
+    ("page", "Page"),
+    ("pen", "Pen & Stylus"),
+    ("canvas", "Canvas"),
+    ("behaviour", "Behaviour"),
+    ("tools", "Tools"),
+    ("saving", "Saving"),
+    ("assistants", "Assistants"),
+    ("help", "Help"),
+    ("about", "About"),
+]
+
+
 class SettingsWindow(QWidget):
     """Frosted card holding every preference, one category at a time."""
 
@@ -193,13 +239,17 @@ class SettingsWindow(QWidget):
     daily_pages_toggled = pyqtSignal(bool)
     voice_assistant_toggled = pyqtSignal(bool)
     plots_3d_toggled = pyqtSignal(bool)
+    handwriting_search_toggled = pyqtSignal(bool)
+    handwriting_reindex_requested = pyqtSignal()
     mcp_access_toggled = pyqtSignal(bool)
     mcp_read_only_toggled = pyqtSignal(bool)
     mcp_add_to_claude_requested = pyqtSignal()
     publish_requested = pyqtSignal()
     publish_preview_requested = pyqtSignal()
     unpublish_requested = pyqtSignal()
+    publish_status_requested = pyqtSignal()
     publish_text_mode_changed = pyqtSignal(str)
+    publish_private_toggled = pyqtSignal(bool)
     update_check_requested = pyqtSignal()
     update_apply_requested = pyqtSignal()
     update_check_on_launch_toggled = pyqtSignal(bool)
@@ -331,18 +381,20 @@ class SettingsWindow(QWidget):
         self._scroll = scroll
         body.addWidget(scroll, stretch=1)
 
-        # Order here is the rail's order. One entry per topic, never per
-        # control: a new setting joins the page it belongs on.
-        self._add_page("appearance", "Appearance", self._build_appearance)
-        self._add_page("page", "Page", self._build_paper)
-        self._add_page("pen", "Pen & Stylus", self._build_pen)
-        self._add_page("canvas", "Canvas", self._build_canvas)
-        self._add_page("behaviour", "Behaviour", self._build_behaviour)
-        self._add_page("tools", "Tools", self._build_tools)
-        self._add_page("saving", "Saving", self._build_saving)
-        self._add_page("assistants", "Assistants", self._build_assistants)
-        self._add_page("help", "Help", self._build_help)
-        self._add_page("about", "About", self._build_about)
+        builders = {
+            "appearance": self._build_appearance,
+            "page": self._build_paper,
+            "pen": self._build_pen,
+            "canvas": self._build_canvas,
+            "behaviour": self._build_behaviour,
+            "tools": self._build_tools,
+            "saving": self._build_saving,
+            "assistants": self._build_assistants,
+            "help": self._build_help,
+            "about": self._build_about,
+        }
+        for uid, label in CATEGORIES:
+            self._add_page(uid, label, builders[uid])
         self._rail_layout.addStretch()
 
         self._rail_pill = SlidingPill(
@@ -393,6 +445,11 @@ class SettingsWindow(QWidget):
             and not self._update_busy
         ):
             self.update_check_requested.emit()
+        # Same idea on Tools: the published address is remembered here but
+        # lives on GitHub, where it can be taken away without us. Arriving at
+        # the page is the moment to ask whether it is still being served.
+        if index == self._rail_pages.get("tools"):
+            self.publish_status_requested.emit()
 
     def show_category(self, uid: str) -> None:
         """Select a rail entry by id. Unknown ids leave the selection alone."""
@@ -766,7 +823,7 @@ class SettingsWindow(QWidget):
             self._caption(
                 page,
                 "Experimental",
-                "Unfinished and heavier than the rest. Both are off until "
+                "Unfinished and heavier than the rest. All are off until "
                 "asked for.",
             )
         )
@@ -788,15 +845,58 @@ class SettingsWindow(QWidget):
         self._plots_3d_btn.toggled.connect(self.plots_3d_toggled.emit)
         opt_ins.addWidget(self._plots_3d_btn)
 
+        self._handwriting_btn = self._toggle_chip(page, "Handwriting search")
+        self._handwriting_btn.setToolTip(
+            "Read the handwriting on every page so Ctrl+F can find it, and "
+            "Ctrl+Shift+C can copy it. Needs the OCR extras and downloads a "
+            "77 MB model the first time. Your ink is never changed."
+        )
+        self._handwriting_btn.toggled.connect(self.handwriting_search_toggled.emit)
+        opt_ins.addWidget(self._handwriting_btn)
+
         opt_ins.addStretch()
         layout.addLayout(opt_ins)
         layout.addWidget(
             self._hint(
                 page,
-                "Switching one off stands its shortcut down too, so the key does "
-                "nothing until you switch it back on.",
+                "",
             )
         )
+
+        # Handwriting search is the one opt-in with work to report: a model to
+        # fetch, then a pass over the notebook that takes a while. The rest of
+        # this section only appears once it is switched on.
+        self._handwriting_status = self._wrapping(self._hint(page, ""))
+        self._handwriting_status.hide()
+        layout.addWidget(self._handwriting_status)
+
+        self._handwriting_command = QLabel(HANDWRITING_INSTALL_COMMAND, page)
+        self._handwriting_command.setObjectName("setupCommand")
+        self._handwriting_command.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._handwriting_command.hide()
+        layout.addWidget(self._handwriting_command)
+
+        handwriting_actions = QHBoxLayout()
+        handwriting_actions.setSpacing(6)
+        self._handwriting_copy_btn = self._chip(page, "Copy command")
+        self._handwriting_copy_btn.clicked.connect(self._copy_handwriting_command)
+        self._handwriting_copy_btn.hide()
+        handwriting_actions.addWidget(self._handwriting_copy_btn)
+
+        self._handwriting_reindex_btn = self._chip(page, "Read everything again")
+        self._handwriting_reindex_btn.setToolTip(
+            "Throw the index away and read every page from scratch. Only worth "
+            "it after an upgrade, or if search is missing things it should find."
+        )
+        self._handwriting_reindex_btn.clicked.connect(
+            self.handwriting_reindex_requested.emit
+        )
+        self._handwriting_reindex_btn.hide()
+        handwriting_actions.addWidget(self._handwriting_reindex_btn)
+        handwriting_actions.addStretch()
+        layout.addLayout(handwriting_actions)
 
         layout.addWidget(
             self._caption(
@@ -819,7 +919,7 @@ class SettingsWindow(QWidget):
         publish.addWidget(self._publish_btn)
 
         self._unpublish_btn = self._chip(page, "Take it down")
-        self._unpublish_btn.setToolTip("Stop serving it; the pages stay on GitHub")
+        self._unpublish_btn.setToolTip("Stop serving it; your notebook is untouched")
         self._unpublish_btn.clicked.connect(self.unpublish_requested.emit)
         publish.addWidget(self._unpublish_btn)
 
@@ -842,6 +942,25 @@ class SettingsWindow(QWidget):
             self.publish_text_mode_changed,
             "Real text can be selected and searched. Painting it into the "
             "picture reproduces the page exactly.",
+        )
+
+        self._publish_private_btn = self._toggle_chip(page, "Private repository")
+        self._publish_private_btn.setToolTip(
+            "Keep the files that make up the site out of public view"
+        )
+        self._publish_private_btn.toggled.connect(self.publish_private_toggled.emit)
+        private_row = QHBoxLayout()
+        private_row.setSpacing(8)
+        private_row.addWidget(self._publish_private_btn)
+        private_row.addStretch()
+        layout.addLayout(private_row)
+        layout.addWidget(
+            self._wrapping(
+                self._hint(
+                    page,
+                    "Serving from a private repository usually requires a paid plan.",
+                )
+            )
         )
 
         self._publish_message = self._wrapping(self._hint(page, ""))
@@ -883,10 +1002,9 @@ class SettingsWindow(QWidget):
             self._wrapping(
                 self._hint(
                     page,
-                    "Let an assistant that speaks MCP — Claude, Cursor, Zed — "
-                    "read this notebook and add to it. It runs on this machine, "
-                    "reads only typed text, and never deletes, moves or draws; "
-                    "what it writes is marked in the page's history.",
+                    "A locally-running MCP server that allows for integration"
+		    "with LLMs. Changes are marked in the history as well as "
+		    "in the canvas itself.",
                 )
             )
         )
@@ -1020,6 +1138,11 @@ class SettingsWindow(QWidget):
         super().showEvent(event)
         self._refresh_mcp_presence()
         self._mcp_presence_timer.start()
+        # Reopening on the page it was left on is not a rail click, so ask
+        # here too — otherwise the address is only ever re-measured by people
+        # who navigate away and back.
+        if self._stack.currentIndex() == self._rail_pages.get("tools"):
+            self.publish_status_requested.emit()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -1038,6 +1161,7 @@ class SettingsWindow(QWidget):
         text_mode: str,
         last_url: str,
         busy: bool,
+        private: bool = False,
     ) -> None:
         """Push what the host measured; nothing here is remembered."""
         for value, button in self._publish_text_mode_buttons.items():
@@ -1045,10 +1169,15 @@ class SettingsWindow(QWidget):
             button.setChecked(value == text_mode)
             del blocker
 
+        blocker = QSignalBlocker(self._publish_private_btn)
+        self._publish_private_btn.setChecked(private)
+        del blocker
+
         ready = gh_installed and account is not None and not busy
         self._publish_btn.setEnabled(ready)
         self._unpublish_btn.setEnabled(ready and bool(last_url))
         self._publish_preview_btn.setEnabled(not busy)
+        self._publish_private_btn.setEnabled(not busy)
 
         if not gh_installed:
             self._publish_account.setText("○  Needs the GitHub CLI (cli.github.com).")
@@ -1263,14 +1392,50 @@ class SettingsWindow(QWidget):
         self._daily_btn.setChecked(enabled)
         del blocker
 
-    def set_experimental(self, voice: bool, plots_3d: bool) -> None:
+    def set_experimental(
+        self, voice: bool, plots_3d: bool, handwriting: bool = False
+    ) -> None:
         for button, value in (
             (self._voice_btn, voice),
             (self._plots_3d_btn, plots_3d),
+            (self._handwriting_btn, handwriting),
         ):
             blocker = QSignalBlocker(button)
             button.setChecked(value)
             del blocker
+
+    def set_handwriting_state(
+        self,
+        *,
+        enabled: bool,
+        state: str,
+        done: int = 0,
+        total: int = 0,
+    ) -> None:
+        """What handwriting search is doing, in one line under its chip.
+
+        *state* is :class:`~src.core.ink_indexer.InkIndexer`'s: "off",
+        "not_installed", "needs_model", "working", "done" or "failed".
+        """
+        needs_install = enabled and state == "not_installed"
+        self._handwriting_command.setVisible(needs_install)
+        self._handwriting_copy_btn.setVisible(needs_install)
+        self._handwriting_copy_btn.setText("Copy command")
+        self._handwriting_reindex_btn.setVisible(
+            enabled and state in {"working", "done"}
+        )
+        self._handwriting_status.setVisible(enabled)
+        if not enabled:
+            return
+        self._handwriting_status.setText(
+            _handwriting_message(state, done, total)
+        )
+
+    def _copy_handwriting_command(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(HANDWRITING_INSTALL_COMMAND)
+        self._handwriting_copy_btn.setText("Copied")
 
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)

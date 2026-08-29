@@ -7,9 +7,96 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
-## [Unreleased]
+## [0.12.0] — 2026-08-29
 
 ### Added
+- **`Ctrl+F` finds your handwriting.** Search has only ever known about typed
+  text, which in a notebook you write in by hand is most of a search that
+  cannot answer. Switch on *Settings ▸ Tools ▸ Experimental ▸ Handwriting
+  search* and it reads through the notebook a page at a time, in the
+  background and only while you are not busy; from then on a search finds the
+  words you wrote as well as the ones you typed, and jumps to the line.
+  `Ctrl+Shift+C` copies selected handwriting to the clipboard as text.
+
+  Reading happens on your machine. The first use asks before fetching a 77 MB
+  recogniser — with the size on the button, rather than a silent download the
+  moment you switched it on — and nothing is sent anywhere after that. It
+  reads fifty languages, so a page in French or German is as findable as one
+  in English. A page of twenty lines takes about a second, the Tools page
+  counts them off as it goes, and quitting halfway costs nothing: it picks up
+  where it stopped.
+
+  **Your ink is never touched.** What the recogniser reads goes into `.index/`
+  beside `.trash/` and `.history/`, and not one stroke is rewritten — this is
+  search, not transcription. It is a small model reading handwriting, so it
+  will get words wrong, and searching allows for that: a query still finds a
+  line it spelt a letter or two off, and the result says so. Because the index
+  lives in the notebook folder it syncs with it, so reading a notebook on one
+  machine lets every other one search the handwriting without repeating the
+  work. `pip install -e '.[ocr]'` gets the packages, and the card that appears
+  when they are missing hands you that command.
+- **Run anything by name.** `Ctrl+K` opens one field over the canvas that
+  reaches everything you can *do*: every command in the shortcuts list, the
+  notebook actions that live behind the ☰ menu, and every page of settings,
+  each with a glyph for the family it came from. It is a filter over what the
+  app already has rather than a second list to keep in step, so a command you
+  have rebound, or one switched off along with its feature, reads here exactly
+  as it does everywhere else. Pages are deliberately not in it — `Ctrl+F` and
+  the sidebar find those, and putting them here would mean typing a page's
+  name and being offered a way to delete it.
+- **Two pages side by side.** `Ctrl+\` splits the canvas in two, and Ctrl+click
+  on a page in the sidebar — or right-click ▸ **Open Beside** — says what goes
+  in the other half. Both halves are real canvases: you write, select and zoom
+  in either, each keeps its own place on its own page, and the one you last
+  pressed in is the one the toolbar drives, with a hairline of accent along its
+  top saying which that is. A fixed-size sheet is fitted to the half it lands
+  in, so you get two whole pages rather than the middle of each. The seam is
+  not a wall either — select ink, text or a picture and drag it across into the
+  other page, or copy on one side and paste on the other.
+- **Publish your notebook as a website.** Export gains a *Web page* format, and
+  **Settings ▸ Tools ▸ Publish…** puts pages on the internet as that same small
+  site, hosted on GitHub Pages. A published page is layered rather than
+  flattened — ink and pictures become one SVG, and the text boxes sit over it
+  as real HTML — so a published note can be selected, searched, linked and
+  translated instead of being a picture of itself. Where a browser breaks lines
+  differently from the app, one setting paints the words into the picture
+  instead: pixel-exact, no longer selectable, everything else the same.
+
+  Because anyone with the address can read a published site, the scope is
+  always asked for and the whole notebook is asked about twice, and
+  **Preview…** builds the site and opens it locally so you can see exactly what
+  would become public before any of it is. **Take it down** stops it answering.
+  Signing in is left to the `gh` command-line tool, which already holds the
+  token, so the app keeps no secret of its own; each publish replaces the site
+  with a single commit, so a page you deleted stops being served and the
+  repository stays the size of one site however often you publish. **Private
+  repository** keeps the files the site is built from out of public view —
+  which is worth being exact about, since Pages serves the built pages to
+  anyone with the address either way, and will only serve them from a private
+  repository on a paid plan.
+- **A PDF can be presented as it is.** A page that is already a stack of pages —
+  an imported PDF, or a note stacked out of sheets — offers to frame each one,
+  so a deck can be imported and presented without drawing thirty frames by
+  hand. Where those pages are cut is the same reading printing uses to decide
+  where the paper folds. Presenting a long one turned up three more things: the
+  map on `m` picks the grid that makes its thumbnails as big as will still fit
+  instead of a fixed four columns, and numbers the pages in the corner where a
+  title would shorten to nothing; slides the talk has not flown to yet are
+  drawn rather than left saying *Loading PDF…*; and Delete lands on the next
+  slide instead of on nothing, while Duplicate makes a frame the same size
+  beside the one you picked.
+- **The pen changes colour without leaving a presentation.** Annotating a slide
+  only works if the ink stands out from what is under it, and the pen was stuck
+  with whatever colour it carried into the talk — a red diagram could not be
+  circled in anything but red. Hovering the pen already grew the island upward
+  to offer its size; it offers the full palette in the same panel now, four
+  across so the island standing on screen through a whole talk is no wider than
+  before, and picking a colour takes up the pen if it was not already in hand.
+  Like the in-run pen size, it is not written to settings: a colour reached for
+  because one slide was dark is not a preference.
+- **Drop a file onto the page.** An image or a PDF dragged in from a file
+  manager lands where you let go, sized the way the Image and PDF buttons would
+  have sized it, instead of having to be gone looking for through a file dialog.
 - **A page's paper is on the toolbar now.** Changing a page from infinite to A4
   meant the hamburger, then Settings, then Page, then the picker — four steps
   for something you do while you are looking at the page. The same picker now
@@ -67,6 +154,16 @@ the git history and are summaries rather than complete lists.
   interval is set to, for the same reason the app snapshots before a bulk
   delete: it is a change you did not make.
 
+  **It can file and cross-reference, too.** Alongside reading and writing, an
+  assistant can put `#tags` on a page, link one page to another or to a whole
+  section — the same chips you add by hand under a page title — ask which pages
+  point *here*, and list everything carrying a tag. So a term's notes can be
+  filed and cross-referenced into a graph you then walk in `Ctrl+G`.
+  Connections are the one thing it can take off as well as put on: they are an
+  index over your notes rather than notes, one click restores any of them, and
+  a linker that cannot correct itself only makes a mess. Nothing else it does
+  removes anything.
+
   **You can keep typing while it writes.** A note landing in the page you are
   working on is merged into what you have written, instead of being set aside
   as a conflict copy for you to reconcile afterwards — which is what used to
@@ -81,9 +178,49 @@ the git history and are summaries rather than complete lists.
   flashes, and no words move under your eyes. There is no timer on it, either —
   the bar stays as long as it takes you to notice, and goes when you next edit
   that page. **Settings › Assistants** says whether one is connected right now,
-  and when it last did anything.
+  and when the notebook was last used — which outlives any one connection,
+  since clients restart their servers freely and that says nothing about your
+  notes.
 
 ### Fixed
+- **Clicking a text box puts the caret in it.** With the text tool up, a click
+  on a box you had already written started a *new* box on top of it, and only a
+  second click got you inside — which is most of why typed notes felt
+  uneditable. And *which* box a click meant was settled by whatever happened to
+  be on top, so a stroke drawn across the words, or a wide box added after a
+  narrow one, took the click instead. Containment decides it now — the box you
+  pointed at, and the smaller one where two overlap — and the text tool, a
+  double-click with select up, and the canvas's own routing all give the same
+  answer, rather than three that disagreed at the edges.
+- **The page title no longer swallows clicks across the width of the page.**
+  The heading is centred inside a box as wide as the page, and all of that box
+  — nearly all of it empty — sat above the canvas taking presses. A text box
+  that crossed the title's band went half uneditable for no visible reason. The
+  title claims only the words it paints now, plus enough room to stay easy to
+  hit.
+- **A click on a floating panel no longer draws on the canvas underneath.**
+  Pressing on the search results or the history list let the press fall through
+  to the canvas, which took it for drawing: the ink went down under the panel
+  where nothing showed it, then appeared out of nowhere the moment the panel
+  was closed.
+- **The ruler's angle can be read on a dark theme.** The degrees beside the
+  rotation handle, and the protractor's own reading, were drawn in near-black
+  whatever colour the page was — so on a dark theme you were turning the ruler
+  by feel. They take the page's own text colour now, like everything else
+  written on it.
+- **Long page titles in the graph get an ellipsis.** The label was cut at 22
+  characters, which says nothing about how wide those characters are: anything
+  still too long for its circle was clipped, losing letters off both ends.
+  Titles are trimmed to what the circle can hold.
+- **Dialog buttons no longer lose the ends of their labels.** A button with a
+  long label — "Publish everything", "Take it down" — was clipped rather than
+  widened, so a row of them silently dropped letters off each end. The card
+  widens to fit its buttons now, and stacks them into a column when even the
+  window is not wide enough.
+- **The pen and marquee icons follow a colourway change.** Both glyphs are
+  drawn in the live accent, but the toolbar only repainted its icons when the
+  light/dark mode changed — so picking a new colourway left them in the old one
+  until the next theme switch.
 - **Print from the ☰ menu no longer locks the app up.** Choosing **Print…**
   brought up the "what would you like to print?" card while the menu it was
   chosen from was still open — and an open menu holds on to the mouse and the
@@ -134,6 +271,19 @@ the git history and are summaries rather than complete lists.
   lands in the trash is everything that was on screen.
 
 ### Changed
+- **Tooltips are the app's own now.** The platform's pale yellow label sat badly
+  against a frosted toolbar, and Qt keeps a two-second window after showing one
+  in which the next appears with no delay at all — so running the pointer along
+  a row of buttons flashed a label under it at every step. They are drawn in the
+  same material as the rest of the interface now, each one waits its turn, and
+  none appear at all while a stylus is in use: a pen leaves the pointer parked
+  where it last tapped, so the old ones woke up over a button the pen had long
+  since left.
+- **The graph and the plotter get a floating header rather than a bar.** A
+  full-width strip with a hairline under it read as another program's chrome
+  dropped into the window. It is one island hugging its own contents now, the
+  way the toolbar and the sidebar are, over the same background the tools
+  already open into.
 - **The scrollbar is gone from the side of the floating cards.** Settings and
   its neighbours — shortcuts, the trash, page history, find, connections,
   presentation frames — scroll on the wheel and on a finger, and the groove

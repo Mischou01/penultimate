@@ -6,7 +6,7 @@ from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from math import ceil
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 import hashlib
 import importlib.util
 import json
@@ -23,6 +23,7 @@ from PyQt6.QtCore import (
     QByteArray,
     QMarginsF,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSettings,
@@ -53,16 +54,18 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from ..core.accent import set_accent
+from ..core.accent import accent, set_accent
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
+from ..core.glass_tooltip import set_theme as set_tooltip_theme
 from ..core.glass_popup import blur_pixmap, css_radius, is_plain, set_ui_style
 from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
@@ -148,6 +151,8 @@ from ..core.glass_dialog import (
     glass_warn,
 )
 from ..ui.presentation_minimap import PresentationMinimap
+from ..ui.canvas_panes import CanvasPane, make_pane
+from ..ui.command_palette import Command, CommandPalette, key_note
 from ..ui.connections_popup import Candidate, ConnectionsPopup
 from ..ui.presentation_pacing import PacingBar
 from ..ui.presentation_panel import PresentationPanel
@@ -392,15 +397,24 @@ class MainWindow(QMainWindow):
         self._publisher = Publisher(self)
         self._publisher.step.connect(self._on_publish_step)
         self._publisher.finished.connect(self._on_publish_finished)
+        self._publisher.site_checked.connect(self._on_site_checked)
         # What the last autosave actually put on disk, so a tick that would
         # rewrite the same bytes can skip the work entirely (see _autosave).
-        self._saved_page_token: tuple | None = None
+        # The page half of it lives on each pane; this is the notebook's.
         self._saved_checkpoint_token: tuple | None = None
         self._init_workspace()
 
         # ── Core ─────────────────────────────────────────────────────
-        self._scene = CanvasScene()
-        self._view = CanvasView(self._scene)
+        # One canvas per pane, and the active one *is* self._scene /
+        # self._view (see the properties below). Split view adds a second;
+        # everything else in the window goes on addressing one canvas.
+        self._panes: list[CanvasPane] = [make_pane()]
+        self._active_pane = 0
+        # Opening or closing the split builds and destroys canvases, and can
+        # stop to ask a question on the way. Held while that runs so a second
+        # press of the shortcut waits for the first to land rather than
+        # re-entering it half-way through.
+        self._split_transition = False
 
         # ── UI pieces ────────────────────────────────────────────────
         self._toolbar = ToolBar()
@@ -411,6 +425,8 @@ class MainWindow(QMainWindow):
         self._settings_popup: SettingsPopup | None = None
         self._settings_window: SettingsWindow | None = None
         self._connections_popup: ConnectionsPopup | None = None
+        self._split_popup: ConnectionsPopup | None = None
+        self._command_palette: CommandPalette | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._voice_orb: VoiceOrb | None = None
         self._voice_setup: VoiceSetupCard | None = None
@@ -453,7 +469,15 @@ class MainWindow(QMainWindow):
         # Canvas and embedded tool views (plotter, graph) share this slot so
         # tools open inside the app instead of as separate windows.
         self._center_stack = QStackedWidget()
-        self._center_stack.addWidget(self._view)
+        # One pane fills it; a second joins it beside the first. A splitter
+        # even at one pane keeps the widget the stack shows the same either
+        # way, so nothing has to be swapped in and out to open a split.
+        self._canvas_split = QSplitter(Qt.Orientation.Horizontal)
+        self._canvas_split.setObjectName("canvasSplit")
+        self._canvas_split.setChildrenCollapsible(False)
+        self._canvas_split.setHandleWidth(2)
+        self._canvas_split.addWidget(self._panes[0].frame)
+        self._center_stack.addWidget(self._canvas_split)
         # Stands in for the canvas while no page is open, so an empty section
         # never shows a stale or half-painted canvas.
         self._empty_state = EmptyStateView()
@@ -480,11 +504,6 @@ class MainWindow(QMainWindow):
         self._search_panel.activated.connect(self._on_search_activated)
         # Emitted once the exit animation has finished, not when it starts.
         self._search_panel.closed.connect(self._on_search_closed)
-        self._view.viewport().installEventFilter(self)
-        # Overlays are children of the viewport, and scrolling it physically
-        # drags them along (resizes too, via AnchorViewCenter) — pin them back.
-        for bar in (self._view.horizontalScrollBar(), self._view.verticalScrollBar()):
-            bar.valueChanged.connect(self._on_canvas_scrolled)
 
         # ── Presentation (Ctrl+Shift+P / F5) ─────────────────────────
         self._presentation = PresentationController(self._view, self._scene, self)
@@ -493,7 +512,6 @@ class MainWindow(QMainWindow):
         self._presentation.selection_changed.connect(self._on_frame_selected)
         self._presentation.started.connect(self._on_presentation_started)
         self._presentation.stopped.connect(self._on_presentation_stopped)
-        self._scene.page_loaded.connect(self._on_page_loaded)
         self._pre_presentation_fullscreen = False
         # The presentation picks its own tool, independent of the docked
         # toolbar's: you present with the laser and reach for the pen, then
@@ -504,11 +522,7 @@ class MainWindow(QMainWindow):
         self._presentation_minimap: PresentationMinimap | None = None
         self._save_panel: PresentationSavePanel | None = None
         self._pacing_bar: PacingBar | None = None
-        # An open card holds the wheel wherever the pointer is, not just over
-        # itself — the same cards an outside click dismisses.
-        self._view.set_wheel_guard(lambda: bool(self._open_overlays()))
         self._presentation.index_changed.connect(self._on_presentation_index)
-        self._view.flight_finished.connect(self._on_flight_finished)
         self._presentation.minimap_toggled.connect(self._toggle_minimap)
         self._presentation.annotations_made.connect(self._on_annotations_made)
 
@@ -520,10 +534,10 @@ class MainWindow(QMainWindow):
         self._toolbar.pen_style_changed.connect(self._on_pen_style_changed)
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
         self._toolbar.ruler_style_changed.connect(self._on_ruler_style_changed)
-        self._toolbar.undo_requested.connect(self._scene.undo)
-        self._toolbar.redo_requested.connect(self._scene.redo)
-        self._scene.undo_availability_changed.connect(self._sync_history_buttons)
-        self._scene.tool_change_requested.connect(self._switch_tool)
+        # Through the property, not bound to one scene: undo belongs to
+        # whichever pane you are writing in.
+        self._toolbar.undo_requested.connect(lambda: self._scene.undo())
+        self._toolbar.redo_requested.connect(lambda: self._scene.redo())
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
@@ -540,9 +554,6 @@ class MainWindow(QMainWindow):
         self._toolbar.settings_requested.connect(self._open_settings_popup)
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
-        self._view.zoom_changed.connect(self._toolbar.set_zoom_text)
-        self._view.zoom_changed.connect(lambda _z: self._on_canvas_scrolled())
-        self._view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
         # Stylus side-button hold → temporary tool; release restores the
         # previous one. "eraser" is the pen's dedicated eraser button/end.
         self._stylus_hold_tools = {
@@ -552,25 +563,7 @@ class MainWindow(QMainWindow):
             "right": ToolType.SELECT,
         }
         self._stylus_hold_prev_tool: ToolType | None = None
-        self._scene.ruler_center_changed.connect(self._on_ruler_center_changed)
-        self._scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
-        self._scene.pdf_text_requested.connect(self._open_pdf_text_selector)
-        self._scene.page_title_changed.connect(self._on_scene_page_title_changed)
-        self._scene.add_page_below_requested.connect(self._on_add_page_below_requested)
-        self._scene.remove_last_sheet_requested.connect(self._on_remove_last_sheet_requested)
-        self._scene.delete_current_page_requested.connect(self._on_delete_current_page_from_canvas)
-        self._scene.text_format_changed.connect(self._toolbar.set_text_style)
-        self._scene.text_color_state_changed.connect(
-            self._toolbar.set_current_text_color
-        )
-        self._scene.navigation_requested.connect(self._on_navigation_requested)
-        self._scene.set_title_suggestion_provider(self._get_title_suggestions)
-        self._scene.set_connection_resolver(self._resolve_connection_title)
-        self._scene.connection_add_requested.connect(self._open_connections_picker)
-        # Save-status: any stroke, media or text edit flags unsaved changes.
-        self._scene.stroke_added.connect(self._mark_dirty)
-        self._scene.media_changed.connect(self._mark_dirty)
-        self._scene.content_changed.connect(self._mark_dirty)
+        self._wire_pane(self._panes[0])
         self._sidebar.page_selected.connect(self._on_page_selected)
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
         self._sidebar.new_page_requested.connect(self._on_new_page)
@@ -600,6 +593,7 @@ class MainWindow(QMainWindow):
         self._sidebar.open_trash_requested.connect(self._open_trash_panel)
         self._sidebar.open_conflicts_requested.connect(self._open_oldest_conflict)
         self._sidebar.page_history_requested.connect(self._open_history_panel)
+        self._sidebar.open_beside_requested.connect(self._open_page_beside)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
         self._shortcuts = ShortcutManager(self)
@@ -664,6 +658,14 @@ class MainWindow(QMainWindow):
         self._voice_enabled = get_pref("experimental_voice")
         self._plots_3d_enabled = get_pref("experimental_3d_plots")
         self._shortcuts.set_available("voice_orb", self._voice_enabled)
+        self._handwriting_enabled = get_pref("experimental_handwriting_search")
+        self._shortcuts.set_available("copy_ink_as_text", self._handwriting_enabled)
+        # Both stay None until the feature is switched on: importing the
+        # recogniser drags in onnxruntime, and "off" here has to mean absent
+        # rather than merely idle.
+        self._ink_indexer = None
+        self._ink_reader = None
+        self._handwriting_setup = None
 
         # ── Autosave timer ───────────────────────────────────────────
         self._autosave_timer = QTimer(self)
@@ -699,20 +701,9 @@ class MainWindow(QMainWindow):
         self._toolbar.set_current_color(self._pen_color)
         self._toolbar.set_color_is_auto(self._pen_color_auto)
         self._toolbar.set_current_width(self._pen_width)
-        self._scene.set_default_text_point_size(self._text_point_size)
-
-        # Restored render prefs have to be pushed at the view, which builds
-        # itself with its own defaults.
-        self._view.setRenderHint(
-            QPainter.RenderHint.Antialiasing, self._antialiasing_enabled
-        )
-        self._view.setRenderHint(
-            QPainter.RenderHint.SmoothPixmapTransform, self._smooth_images_enabled
-        )
-        self._apply_render_mode()
-        self._view.set_ignore_touch_while_pen_active(
-            self._ignore_touch_while_pen_active
-        )
+        # Restored prefs have to be pushed at the canvas, which builds itself
+        # with its own defaults.
+        self._refresh_canvas_settings()
 
         self._apply_style()
 
@@ -740,20 +731,567 @@ class MainWindow(QMainWindow):
 
     # ── Helpers ──────────────────────────────────────────────────────
 
+    # ── The active canvas ────────────────────────────────────────────
+    # Read 236 times across this file, from before there was more than one of
+    # them. Resolving them through the pane list rather than renaming every
+    # call site is what makes split view a change to where the canvas comes
+    # from instead of a change to everything that uses it.
+
+    @property
+    def _scene(self) -> CanvasScene:
+        return self._panes[self._active_pane].scene
+
+    @property
+    def _view(self) -> CanvasView:
+        return self._panes[self._active_pane].view
+
+    @property
+    def _pane(self) -> CanvasPane:
+        return self._panes[self._active_pane]
+
+    def _pane_of(self, scene: CanvasScene) -> CanvasPane | None:
+        return next((pane for pane in self._panes if pane.scene is scene), None)
+
+    def _pane_for_page(self, page: Page) -> CanvasPane | None:
+        """The pane showing *page*, or None — the "is anyone looking at it?"."""
+        return next(
+            (pane for pane in self._panes if pane.scene.current_page is page), None
+        )
+
+    def _wire_pane(self, pane: CanvasPane) -> None:
+        """Everything a canvas needs said to it, for one pane.
+
+        Called once per pane, so a second one arrives fully connected rather
+        than as a canvas the window half knows about. Wiring only: what a pane
+        is *set to* — the theme, the render preferences — comes from
+        ``_apply_canvas_settings``, which runs after the prefs are read.
+        Handlers that act on
+        "the current page" need no pane of their own: a signal only leaves a
+        canvas because someone was pressing on it, and the press made it the
+        active pane before the signal was emitted (see ``eventFilter``).
+        """
+        scene, view = pane.scene, pane.view
+
+        view.viewport().installEventFilter(self)
+        view.installEventFilter(self)
+        # Overlays are children of the viewport, and scrolling it physically
+        # drags them along (resizes too, via AnchorViewCenter) — pin them back.
+        for bar in (view.horizontalScrollBar(), view.verticalScrollBar()):
+            bar.valueChanged.connect(lambda _v, p=pane: self._on_pane_scrolled(p))
+        # An open card holds the wheel wherever the pointer is, not just over
+        # itself — the same cards an outside click dismisses.
+        view.set_wheel_guard(lambda: bool(self._open_overlays()))
+        view.flight_finished.connect(self._on_flight_finished)
+        view.zoom_changed.connect(lambda z, p=pane: self._on_pane_zoomed(p, z))
+        view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
+        view.files_dropped.connect(
+            lambda paths, pos, p=pane: self._on_files_dropped(p, paths, pos)
+        )
+        view.set_selection_handoff(
+            self._take_dragged_selection, self._hover_dragged_selection
+        )
+
+        scene.page_loaded.connect(lambda p=pane: self._on_page_loaded(p))
+        scene.undo_availability_changed.connect(self._sync_history_buttons)
+        scene.tool_change_requested.connect(self._switch_tool)
+        scene.ruler_center_changed.connect(self._on_ruler_center_changed)
+        scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
+        scene.pdf_text_requested.connect(self._open_pdf_text_selector)
+        scene.page_title_changed.connect(self._on_scene_page_title_changed)
+        scene.add_page_below_requested.connect(self._on_add_page_below_requested)
+        scene.remove_last_sheet_requested.connect(
+            self._on_remove_last_sheet_requested
+        )
+        scene.delete_current_page_requested.connect(
+            self._on_delete_current_page_from_canvas
+        )
+        scene.text_format_changed.connect(self._toolbar.set_text_style)
+        scene.text_color_state_changed.connect(self._toolbar.set_current_text_color)
+        scene.navigation_requested.connect(self._on_navigation_requested)
+        scene.set_title_suggestion_provider(self._get_title_suggestions)
+        scene.set_connection_resolver(self._resolve_connection_title)
+        scene.connection_add_requested.connect(self._open_connections_picker)
+        # Save-status: any stroke, media or text edit flags unsaved changes —
+        # on the pane it happened in, which is the pane autosave will write.
+        for signal in (scene.stroke_added, scene.media_changed, scene.content_changed):
+            signal.connect(lambda p=pane: self._mark_dirty_for(p))
+            # …and the same three tell the handwriting walker to stand back.
+            # Not _mark_dirty, which only fires on the *first* change since a
+            # save.
+            signal.connect(self._note_ink_activity)
+
+    def _apply_canvas_settings(self, pane: CanvasPane) -> None:
+        """Every window-level setting one canvas needs, as one list.
+
+        A pane builds itself with the library's defaults — light theme, its own
+        render hints — while the theme, the render preferences and the default
+        text size all live on the window. Pushing them per pane rather than at
+        "the canvas" is what stops a second one opening in the wrong palette,
+        and this is the list to add to when a new canvas-wide setting arrives.
+        """
+        scene, view = pane.scene, pane.view
+        scene.set_default_text_point_size(self._text_point_size)
+        view.setRenderHint(
+            QPainter.RenderHint.Antialiasing, self._antialiasing_enabled
+        )
+        view.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform, self._smooth_images_enabled
+        )
+        # Both modes repaint the whole viewport every frame; the buffer only
+        # decides whether that costs a blit or a live render — see CanvasView.
+        view.set_render_buffer_enabled(self._render_mode != "compatibility")
+        view.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
+        view.setFrameShape(QFrame.Shape.NoFrame)  # styled directly, never QSS
+        if not self._palette:
+            return  # the first pane exists before the first restyle
+        scene.set_theme_mode(dark=self._theme_is_dark)
+        scene.set_selection_theme_colors(
+            outline=QColor(self._palette["checked_border"]),
+            handle_fill=QColor(self._palette["control"]),
+            handle_border=QColor(self._palette["checked_border"]),
+            guide=QColor(self._palette["checked"]),
+        )
+        pane.frame.set_accent(QColor(accent("border")))
+
+    def _refresh_canvas_settings(self) -> None:
+        for pane in self._panes:
+            self._apply_canvas_settings(pane)
+
+    def _on_pane_scrolled(self, pane: CanvasPane) -> None:
+        """The overlays hang off one viewport; the other half moving is not news."""
+        if pane is self._pane:
+            self._on_canvas_scrolled()
+
+    def _on_pane_zoomed(self, pane: CanvasPane, zoom: float) -> None:
+        # The readout says one number, so it has to be the number for the
+        # canvas the toolbar is driving — a page framing itself in the other
+        # half must not overwrite it.
+        if pane is self._pane:
+            self._toolbar.set_zoom_text(zoom)
+            self._on_canvas_scrolled()
+
+    # ── Split view ───────────────────────────────────────────────────
+    def _is_split(self) -> bool:
+        return len(self._panes) > 1
+
+    def _toggle_split_view(self) -> None:
+        """Ctrl+\\: fold an open split away, or ask what to open beside.
+
+        Opening asks rather than guesses. Which page you want next to this one
+        is the whole reason to split, and no rule about open tabs or page
+        order can know it — so the shortcut leads to a picker, and the choice
+        is made once instead of corrected afterwards.
+        """
+        if self._is_split():
+            self._set_split(False)
+        else:
+            self._open_split_picker()
+
+    def _set_split(self, on: bool, target: tuple[str, str] | None = None) -> None:
+        if on == self._is_split() or self._split_transition:
+            return
+        if on and target is None:
+            return  # the other half is a page you chose, never a guess
+        self._split_transition = True
+        try:
+            self._dismiss_settings()
+            self._show_canvas()
+            if on:
+                self._open_split(target)
+            else:
+                self._close_split()
+        finally:
+            self._split_transition = False
+
+    def _split_candidates(self) -> list[Candidate]:
+        """Every page the other half could open on.
+
+        Never one already on a canvas: two live scenes over one Page model
+        would both be editing the same lists, and whichever saved last would
+        win.
+        """
+        on_screen = {
+            pane.scene.current_page.uid
+            for pane in self._panes
+            if pane.scene.current_page is not None
+        }
+        return [
+            Candidate("page", f"{section.uid}|{page.uid}", page.title, section.title)
+            for section in self._notebook.sections
+            if not getattr(section, "hidden", False)
+            for page in section.pages
+            if page.uid not in on_screen
+        ]
+
+    def _open_split_picker(self) -> None:
+        """The list Ctrl+\\ opens: which page goes in the other half."""
+        if self._scene.current_page is None:
+            glass_info(
+                self,
+                "Split view",
+                "Open a page first — the split puts a second one beside it.",
+            )
+            return
+        candidates = self._split_candidates()
+        if not candidates:
+            glass_info(
+                self,
+                "Split view",
+                "There is only one page to show. Add another and the second "
+                "half has something to open.",
+            )
+            return
+        if self._scene.is_text_editing_active():
+            self._scene.finalize_active_text_item()
+        self._dismiss_settings()
+        popup = self._split_popup
+        if popup is None:
+            popup = ConnectionsPopup(self)
+            popup.chosen.connect(self._on_split_page_chosen)
+            self._split_popup = popup
+        popup.set_theme(self._theme_is_dark, self._palette)
+        top_left = self.mapToGlobal(self.rect().topLeft())
+        anchor = QPoint(
+            top_left.x() + (self.width() - popup.CARD_W) // 2,
+            top_left.y() + max(48, int(self.height() * 0.13)),
+        )
+        popup.open_at(
+            anchor,
+            candidates,
+            set(),
+            placeholder="Open a page in the other half",
+            coin_tags=False,
+        )
+
+    def _on_split_page_chosen(self, _kind: str, token: str) -> None:
+        section_uid, _sep, page_uid = token.partition("|")
+        # Next tick: the popup still holds the mouse and keyboard grab, and
+        # anything this opens would come up frozen behind it.
+        QTimer.singleShot(0, lambda: self._open_page_beside(section_uid, page_uid))
+
+    def _open_page_beside(self, section_uid: str, page_uid: str) -> None:
+        """Show a page in the other half, keeping the one you are on.
+
+        The sidebar's "Open Beside", and the reason the split is worth having:
+        you pick both halves rather than taking whatever the split opened on.
+        """
+        page = self._notebook.find_page(section_uid, page_uid)
+        if page is None:
+            return
+        self._dismiss_settings()
+        if self._scene.current_page is None:
+            # Nothing to put it beside — just open it.
+            self._sidebar.select_page(section_uid, page_uid)
+            return
+        self._show_canvas()
+        if not self._is_split():
+            self._set_split(True, (section_uid, page_uid))
+            return
+        other = self._panes[1 - self._active_pane]  # only ever two halves
+        if other.scene.current_page is not page:
+            if self._scene.current_page is page:
+                return  # it is already the half you are writing in
+            self._load_page_into_pane(other, page)
+        self._set_active_pane(self._panes.index(other))
+
+    def _frame_page(self, pane: CanvasPane) -> None:
+        """Where a page sits when it arrives on a canvas.
+
+        Half the width is not half a page: at 1.0 a sheet that filled the
+        window is cropped down the middle, which is what a split that "zooms
+        wrong" looks like. Split, a fixed sheet is fitted to the half it landed
+        in; on one canvas the old 1.0 stands, because there it already fits.
+        """
+        page = pane.scene.current_page
+        if page is None or page.size_px is None:
+            pane.view.zoom_to(1.0)
+        elif self._is_split():
+            pane.view.fit_to_page()
+        else:
+            pane.view.center_on_page()
+
+    def _refit_pane(self, pane: CanvasPane) -> None:
+        """The pane's width changed under a page already on it.
+
+        Only a fixed sheet is re-framed: an infinite canvas has no width to
+        fit, so opening or closing the split beside it must leave the zoom
+        somebody chose exactly where they left it.
+        """
+        page = pane.scene.current_page
+        if page is not None and page.size_px is not None:
+            self._frame_page(pane)
+
+    def _load_page_into_pane(self, pane: CanvasPane, page: Page) -> None:
+        """Put *page* on *pane*'s canvas, having written what it held first."""
+        self._autosave_pane(pane)
+        if not page.is_loaded and self.current_workspace_path:
+            page.load_content(self.current_workspace_path)
+        pane.scene.load_page(page)
+        self._frame_page(pane)
+        # Opened, not edited: without this the next autosave tick would find no
+        # record of the page and rewrite a file nothing has changed.
+        pane.dirty = False
+        pane.saved_page_token = (
+            self.current_workspace_path,
+            page.save_state_token(),
+        )
+
+    def _open_split(self, target: tuple[str, str]) -> None:
+        current = self._scene.current_page
+        if current is None:
+            return
+        page = self._notebook.find_page(*target)
+        if page is None or page is current:
+            return
+        self._autosave()  # the first pane's page, before anything else moves
+
+        pane = make_pane()
+        self._panes.append(pane)
+        self._wire_pane(pane)
+        # A canvas arrives with the library's defaults and no tool. Both are
+        # settled before it is on screen, so the second half is never a frame
+        # of the wrong theme or a press with nothing to draw with.
+        self._apply_canvas_settings(pane)
+        self._apply_tool()
+        self._canvas_split.addWidget(pane.frame)
+        width = max(self._canvas_split.width(), 2)
+        self._canvas_split.setSizes([width // 2, width - width // 2])
+        self._load_page_into_pane(pane, page)
+        self._refit_pane(self._panes[0])  # it just lost half its width as well
+        self._set_active_pane(len(self._panes) - 1)
+        self._sync_pane_frames()
+
+    def _close_split(self) -> None:
+        """Fold back to one canvas, keeping the page you were last writing on.
+
+        Pane 0 is the one that survives, always: the presentation controller,
+        the search panel and the fullscreen dock were all handed its view when
+        the window was built, and re-seating them is a far worse trade than
+        moving one page across.
+        """
+        self._autosave()
+        keep = self._panes[self._active_pane]
+        primary = self._panes[0]
+        page = keep.scene.current_page
+        # An infinite canvas has no width to fit, so the magnification the page
+        # was being read at travels across with it. A fixed sheet is re-framed
+        # to the whole window instead — that is what it lost when the split
+        # opened.
+        carried = (
+            keep.view.zoom_level
+            if page is not None and page.size_px is None
+            else None
+        )
+        # The panels are children of *a* viewport, and the one they are
+        # sitting on may be the one about to be deleted — a child dies with
+        # its parent, and the next _reseat_overlays would then be asking a
+        # freed C++ object who its parent is. Move them home first.
+        self._active_pane = 0
+        self._reseat_overlays(closed=True)
+        for pane in self._panes[1:]:
+            pane.scene.clear_active_page()
+            pane.frame.setParent(None)
+            pane.frame.deleteLater()
+        del self._panes[1:]
+        if keep is not primary and page is not None:
+            self._load_page_into_pane(primary, page)
+            if carried is not None:
+                primary.view.zoom_to(carried)
+        else:
+            self._refit_pane(primary)  # a whole window to fill again
+        # …and _adopt_active_pane puts the sidebar highlight on whatever
+        # survived, along with everything else that follows the canvas.
+        self._adopt_active_pane()
+        self._sync_pane_frames()
+
+    def _drop_orphaned_pane(self) -> None:
+        """Fold the split when the half you are not in shows a page that is gone.
+
+        Deleting, moving or losing a page to another device leaves the pane
+        holding it pointing at something the notebook no longer has. The active
+        half is reselected by whoever did the deleting; the other half has
+        nothing to fall back to that would not be a guess, so it closes.
+        """
+        if not self._is_split():
+            return
+        for index, pane in enumerate(self._panes):
+            page = pane.scene.current_page
+            if index == self._active_pane or page is None:
+                continue
+            if self._find_page_location(page.uid) is None:
+                self._set_split(False)
+                return
+
+    # ── Dragging a selection across the seam ─────────────────────────
+
+    def _pane_under_global(self, global_pos: QPoint) -> CanvasPane | None:
+        for pane in self._panes:
+            viewport = pane.view.viewport()
+            if not viewport.isVisible():
+                continue
+            if viewport.rect().contains(viewport.mapFromGlobal(global_pos)):
+                return pane
+        return None
+
+    def _hover_dragged_selection(
+        self, view: CanvasView, global_pos: QPoint | None
+    ) -> None:
+        """Light the half a selection would land in if it were let go now."""
+        target = None if global_pos is None else self._pane_under_global(global_pos)
+        for pane in self._panes:
+            pane.frame.set_drop_target(
+                pane is target and pane.view is not view
+            )
+
+    def _take_dragged_selection(self, view: CanvasView, global_pos: QPoint) -> bool:
+        """Move a selection let go over the other half onto that half's page.
+
+        Two panes are two scenes with two undo stacks, so this is a lift and a
+        landing rather than one move: undo in the half it arrived in takes it
+        back off, undo in the half it left puts it back. The drag itself is
+        abandoned first — the page it is leaving must not record a move of
+        something that is no longer on it.
+        """
+        for pane in self._panes:
+            pane.frame.set_drop_target(False)
+        target = self._pane_under_global(global_pos)
+        source = next((pane for pane in self._panes if pane.view is view), None)
+        if source is None or target is None or target is source:
+            return False
+        if target.scene.current_page is None:
+            return False
+
+        view.abandon_selection_drag()
+        payload, bounds = source.scene.selection_payload()
+        if not payload:
+            view.refresh_selection_overlay()
+            return False
+        source.scene.delete_selected_items()
+        view.refresh_selection_overlay()
+
+        viewport = target.view.viewport()
+        at = target.view.mapToScene(viewport.mapFromGlobal(global_pos))
+        target.scene.drop_payload(payload, bounds, at)
+        self._mark_dirty_for(source)
+        self._mark_dirty_for(target)
+        # The landing decides where you are working next — you dragged it here
+        # to carry on with it — and the handles have to be the arriving canvas'.
+        self._set_active_pane(self._panes.index(target))
+        target.view.refresh_selection_overlay()
+        return True
+
+    def _sync_pane_frames(self) -> None:
+        split = self._is_split()
+        for index, pane in enumerate(self._panes):
+            pane.frame.set_split(split)
+            pane.frame.set_active(index == self._active_pane)
+
+    def _set_active_pane(self, index: int) -> None:
+        if not 0 <= index < len(self._panes) or index == self._active_pane:
+            return
+        # Nothing is written here on purpose. Both pages stay open, so nothing
+        # is being left with no one to save it, and a disk write per click into
+        # the other half is most of what made switching feel slow.
+        self._active_pane = index
+        self._sync_pane_frames()
+        self._adopt_active_pane()
+
+    def _adopt_active_pane(self) -> None:
+        """Point everything that follows "the canvas" at the pane now active."""
+        self._toolbar.scene = self._scene
+        self._reseat_overlays()
+        # No _apply_tool: every pane already holds the current tool, so that a
+        # press can become a stroke without waiting for one to be built.
+        self._sync_history_buttons()
+        self._sync_background_controls_from_current_page()
+        page = self._scene.current_page
+        if page is not None:
+            self._toolbar.set_ruler_style(page.ruler_style)
+            location = self._find_page_location(page.uid)
+            if location is not None:
+                self._sidebar.select_page(*location)
+        self._toolbar.set_zoom_text(self._view.zoom_level)
+        self._sync_settings_window_from_state()
+        self._position_overlays()
+        self._view.setFocus()
+
+    def _reseat_overlays(self, closed: bool = False) -> None:
+        """Move the floating panels onto the pane now active.
+
+        They are children of a viewport, and there is a different one now —
+        left where they were, the next Ctrl+F would open over the half you are
+        not writing in. Hidden on the way across: a panel's contents belong to
+        the page it was opened over, and re-pinning it mid-animation to a
+        widget of another size is not worth the code to get right.
+
+        A pane switch only moves what is on screen (*closed* False). Reparenting
+        a translucent panel costs its platform window, and paying for six of
+        them every time you click into the other half is most of a switch;
+        a closed panel is moved instead by the ``_show_canvas`` every opener
+        goes through.
+        """
+        viewport = self._view.viewport()
+        for panel in (
+            self._search_panel,
+            self._shortcuts_panel,
+            self._trash_panel,
+            self._history_panel,
+            self._history_settings_panel,
+            self._settings_window,
+        ):
+            # A panel outlives its viewport only if something deleted the pane
+            # it was sitting on without moving it off first — a bug, but one
+            # that must not be an abort: asking a freed wrapper anything at all
+            # takes the app down.
+            if panel is None or sip.isdeleted(panel):
+                continue
+            if panel.parent() is viewport:
+                continue
+            if panel.isVisible():
+                panel.hide()
+                if panel is self._search_panel:
+                    self._on_search_closed()
+            elif not closed:
+                continue
+            panel.setParent(viewport)
+            panel.hide()
+
+    def _mark_dirty_for(self, pane: CanvasPane) -> None:
+        """An edit landed in one pane. Only that pane's page has to be written."""
+        pane.dirty = True
+        self._note_unsaved()
+
     def _attach_dirty_callback(self) -> None:
         self._notebook.set_dirty_callback(self._mark_dirty)
         # A different notebook is in play, so what autosave last wrote says
         # nothing about what is on disk now.
-        self._saved_page_token = None
+        for pane in self._panes:
+            pane.saved_page_token = None
         self._saved_checkpoint_token = None
+        # …and a different notebook is a different index. Cheap: rescan only
+        # reads the index files and the page stubs already in memory.
+        self._ink_reader = None
+        self._start_ink_indexing()
+
+    def _note_ink_activity(self, *_args) -> None:
+        if self._ink_indexer is not None:
+            self._ink_indexer.note_activity()
 
     def _mark_dirty(self) -> None:
+        # Anything that reaches here without naming a pane changed the page
+        # being looked at — notebook metadata, a menu, a paste.
+        self._mark_dirty_for(self._pane)
+
+    def _note_unsaved(self) -> None:
+        """Light the save indicator. Says nothing about which page moved."""
         if not self._dirty:
             self._dirty = True
             self._toolbar.set_unsaved(True)
 
     def _mark_clean(self) -> None:
         self._dirty = False
+        for pane in self._panes:
+            pane.dirty = False
         self._toolbar.set_unsaved(False)
 
     def _init_workspace(self) -> None:
@@ -823,6 +1361,8 @@ class MainWindow(QMainWindow):
         reg("graph_view", self._open_graph_view)
         reg("graph_plotter", self._open_graph_plotter)
         reg("find", self._open_search)
+        reg("command_palette", self._open_command_palette)
+        reg("split_view", self._toggle_split_view)
         reg("toggle_fullscreen", self._toggle_fullscreen)
         reg("toggle_sidebar", self._on_sidebar_toggled)
         reg("next_page", lambda: self._cycle_page(True))
@@ -836,6 +1376,7 @@ class MainWindow(QMainWindow):
         reg("tool_text", lambda: self._switch_tool(ToolType.TEXT))
         reg("tool_laser", lambda: self._switch_tool(ToolType.LASER))
         reg("voice_orb", self._toggle_voice_orb)
+        reg("copy_ink_as_text", self._copy_ink_as_text)
         reg("presentation_panel", self._toggle_presentation_panel)
         reg("present_start", lambda: self._start_presentation(from_here=False))
         reg("present_here", lambda: self._start_presentation(from_here=True))
@@ -1431,38 +1972,42 @@ class MainWindow(QMainWindow):
         Deliberately the same rule autosave uses, dirty flag and save-state
         token both: metadata is assigned with no signal behind it.
         """
+        pane = self._pane_for_page(page)
+        if pane is None:
+            return False  # nobody is holding it, so nobody has edited it
         token = (self.current_workspace_path, page.save_state_token())
-        return self._dirty or token != self._saved_page_token
+        return pane.dirty or token != pane.saved_page_token
 
     def _on_pages_changed_externally(self, paths: list) -> None:
         """Pages we hold were rewritten by another device. Take what is safe."""
         if not self.current_workspace_path:
             return
-        current = self._scene.current_page
         refreshed = False
         for raw in paths:
             page = self._page_for_file(Path(raw))
             if page is None:
                 continue
-            if page is current:
-                # The one page that cannot be swapped out from under the user.
-                before = self._scene.text_snapshot()
+            pane = self._pane_for_page(page)
+            if pane is not None:
+                # A page somebody is looking at cannot be swapped out from
+                # under them — in either half of a split.
+                before = pane.scene.text_snapshot()
                 if self._has_unsaved_edits(page):
                     # Unless all it did was add text, which collides with
                     # nothing of theirs and can simply be taken.
-                    if not self._adopt_external_text(page, Path(raw)):
+                    if not self._adopt_external_text(pane, page, Path(raw)):
                         continue
                 else:
-                    self._reload_current_page(page)
+                    self._reload_open_page(pane, page)
                 # Words appearing with nobody typing are worth pointing at.
-                self._scene.mark_text_arrivals(before)
+                pane.scene.mark_text_arrivals(before)
             else:
                 self._restub_page(page, Path(raw))
             refreshed = True
         if refreshed:
             self._sidebar.refresh()
 
-    def _adopt_external_text(self, page: Page, path: Path) -> bool:
+    def _adopt_external_text(self, pane: CanvasPane, page: Page, path: Path) -> bool:
         """Take an external edit that only *added* text into the open page.
 
         The write guard would otherwise park it as a conflict copy at our next
@@ -1480,23 +2025,23 @@ class MainWindow(QMainWindow):
         """
         # What the user has typed may still be sitting in the items; the
         # comparison below is against the models.
-        self._scene.sync_text_items_to_model()
+        pane.scene.sync_text_items_to_model()
         try:
             disk = Page.from_dict(json.loads(path.read_bytes()))
         except (OSError, ValueError, TypeError):
             return False
 
-        additions = self._mergeable_text(page, disk)
+        additions = self._mergeable_text(pane, page, disk)
         if additions is None:
             return False
 
         for held, incoming in additions:
             if held is None:
-                self._scene.adopt_text_box(incoming)
+                pane.scene.adopt_text_box(incoming)
             else:
                 held.html = incoming.html
                 held.equations = incoming.equations
-                self._scene.refresh_text_box(held)
+                pane.scene.refresh_text_box(held)
 
         # The guard compares these against the file; without them our next
         # save would still park the version we just took as a conflict. The
@@ -1507,7 +2052,9 @@ class MainWindow(QMainWindow):
         page.note_disk_text(disk.text_boxes)
         return True
 
-    def _mergeable_text(self, page: Page, disk: Page) -> list[tuple[Any, Any]] | None:
+    def _mergeable_text(
+        self, pane: CanvasPane, page: Page, disk: Page
+    ) -> list[tuple[Any, Any]] | None:
         """The file's text we can take, or None if taking any of it would lose
         something.
 
@@ -1549,7 +2096,7 @@ class MainWindow(QMainWindow):
                 continue  # untouched there; ours is the newer
             if not _same_text(mine.html, origin):
                 return None  # both of us wrote in this box
-            item = self._scene.item_for(TEXT, mine)
+            item = pane.scene.item_for(TEXT, mine)
             if item is not None and item.is_editing():
                 return None  # replacing the document would eat the caret
             mergeable.append((mine, incoming))
@@ -1560,22 +2107,24 @@ class MainWindow(QMainWindow):
             return None
         return mergeable
 
-    def _reload_current_page(self, page: Page) -> None:
-        """Re-read the open page off disk and put it back on the canvas."""
+    def _reload_open_page(self, pane: CanvasPane, page: Page) -> None:
+        """Re-read an open page off disk and put it back on its canvas."""
         data = read_metadata(Path(page.file_path)) if page.file_path else None
         if data is None:
             return
         page.apply_stub_fields(data)
         page.is_loaded = False
         page.load_content(self.current_workspace_path)
-        self._scene.load_page(page)
-        self._saved_page_token = (
+        pane.scene.load_page(page)
+        pane.saved_page_token = (
             self.current_workspace_path,
             page.save_state_token(),
         )
-        self._mark_clean()
-        self._sync_background_controls_from_current_page()
-        self._toolbar.set_ruler_style(page.ruler_style)
+        pane.dirty = False
+        if pane is self._pane:
+            self._mark_clean()
+            self._sync_background_controls_from_current_page()
+            self._toolbar.set_ruler_style(page.ruler_style)
 
     def _restub_page(self, page: Page, path: Path) -> None:
         """Put a page nobody is looking at back to a lazy stub of the new file.
@@ -1639,8 +2188,8 @@ class MainWindow(QMainWindow):
         for section in list(self._notebook.sections):
             if section.uid in seen_sections:
                 continue
-            if any(page is self._scene.current_page for page in section.pages):
-                continue
+            if any(self._pane_for_page(page) is not None for page in section.pages):
+                continue  # a page on either canvas is not a page that has gone
             # A page with no file was made here and not written yet — it is not
             # missing from disk, it has never been there.
             if all(page.file_path for page in section.pages):
@@ -1654,6 +2203,7 @@ class MainWindow(QMainWindow):
 
         if changed:
             self._sidebar.refresh()
+            self._drop_orphaned_pane()
 
     def _reconcile_section_pages(
         self, section: Section, section_dir: Path, meta: dict
@@ -1700,8 +2250,8 @@ class MainWindow(QMainWindow):
         for page in list(section.pages):
             if page.uid in on_disk or not page.file_path:
                 continue
-            if page is self._scene.current_page:
-                continue
+            if self._pane_for_page(page) is not None:
+                continue  # somebody is looking at it, in either half
             section.pages.remove(page)
             changed = True
         return changed
@@ -2080,8 +2630,11 @@ class MainWindow(QMainWindow):
     def _show_canvas(self) -> None:
         page = self._scene.current_page
         self._center_stack.setCurrentWidget(
-            self._view if page is not None else self._empty_state
+            self._canvas_split if page is not None else self._empty_state
         )
+        # Every panel opens through here, which is where a panel left on the
+        # other half's viewport catches up — see _reseat_overlays.
+        self._reseat_overlays(closed=True)
 
     def _dismiss_settings(self) -> None:
         """Take the whole settings surface away — the menu and the window.
@@ -2298,6 +2851,96 @@ class MainWindow(QMainWindow):
         titles.sort(key=lambda t: (not t.lower().startswith(prefix), t))
         return titles[:10]
 
+    # ── Command palette (Ctrl+K) ─────────────────────────────────────
+    def _palette_extras(self) -> dict[str, tuple[str, str, Callable[[], None]]]:
+        """The things worth reaching by name that have no shortcut of their own.
+
+        Kept small on purpose: everything in the shortcut registry is already
+        in the palette, so this is only for doors that are otherwise behind a
+        menu — id → (label, the dim right-hand note, what it does).
+        """
+        return {
+            "shortcuts": ("Keyboard shortcuts", "Settings", self._open_shortcuts_dialog),
+            "trash": ("Trash", "Notebook", self._open_trash_panel),
+            "history": ("Page history", "Notebook", self._open_current_page_history),
+            "snapshot": ("Snapshot the notebook now", "Notebook", self._on_snapshot_now),
+            "publish": ("Publish to the web", "Notebook", self._publish_to_web),
+            "export_copy": ("Export a copy of the notebook", "Notebook", self._export_workspace_copy),
+            "import": ("Import a Xournal++ note", "Notebook", self._on_import_legacy),
+            "tour": ("Take the guided tour", "Help", lambda: self.start_tour_chapter("core")),
+        }
+
+    def _open_current_page_history(self) -> None:
+        page = self._scene.current_page
+        location = self._find_page_location(page.uid) if page is not None else None
+        if location is not None:
+            self._open_history_panel(*location)
+
+    def _palette_commands(self) -> list[Command]:
+        """Everything the palette can offer, in the order an empty field shows it.
+
+        Things to do, and nothing else: no pages. The sidebar and Ctrl+F are
+        both better at finding one, and in a notebook of any size the pages
+        outnumber the commands badly enough to bury them.
+        """
+        from ..ui.settings_window import CATEGORIES
+
+        commands: list[Command] = []
+        for definition in self._shortcuts.definitions():
+            if definition.id == "command_palette":
+                continue  # you are looking at it
+            if not self._shortcuts.is_available(definition.id):
+                continue  # the feature it belongs to is switched off
+            commands.append(
+                Command(
+                    "command",
+                    definition.id,
+                    definition.label,
+                    key_note(self._shortcuts.binding(definition.id)),
+                    (definition.category,),
+                    definition.category,
+                )
+            )
+
+        commands += [
+            Command("action", uid, label, note, (), note)
+            for uid, (label, note, _run) in self._palette_extras().items()
+        ]
+        commands += [
+            Command(
+                "settings",
+                uid,
+                f"Settings: {label}",
+                "settings",
+                ("preferences",),
+                "settings",
+            )
+            for uid, label in CATEGORIES
+        ]
+        return commands
+
+    def _open_command_palette(self) -> None:
+        if self._scene.is_text_editing_active():
+            self._scene.finalize_active_text_item()
+        self._dismiss_settings()
+        if self._command_palette is None:
+            self._command_palette = CommandPalette(self)
+            self._command_palette.chosen.connect(self._on_palette_chosen)
+        self._command_palette.set_theme(self._theme_is_dark, self._palette)
+        self._command_palette.open_over(self, self._palette_commands())
+
+    def _on_palette_chosen(self, kind: str, value: str) -> None:
+        if kind == "settings":
+            self._open_settings_window(value)
+            return
+        if kind == "action":
+            entry = self._palette_extras().get(value)
+            if entry is not None:
+                entry[2]()
+            return
+        if kind == "command":
+            self._shortcuts.trigger(value)
+
     # ── Notebook search (Ctrl+F) ─────────────────────────────────────
     def _open_search(self) -> None:
         self._dismiss_settings()
@@ -2386,19 +3029,36 @@ class MainWindow(QMainWindow):
             for page in section.pages:
                 if not page.is_loaded and self.current_workspace_path:
                     page.load_content(self.current_workspace_path)
-        self._search_panel.set_results(search_notebook(self._notebook.sections, query))
+        self._search_panel.set_results(
+            search_notebook(self._notebook.sections, query, ink=self._ink_lookup())
+        )
         self._position_search_panel()
 
     def _on_search_activated(
-        self, section_uid: str, page_uid: str, text_box_uid: str
+        self, section_uid: str, page_uid: str, text_box_uid: str, ink_rect
     ) -> None:
         query = self._search_panel.query()
         self._close_search()
         self._sidebar.select_page(section_uid, page_uid)
         self._show_canvas()
+        # Defer so the new page's items exist and are laid out.
         if text_box_uid and query:
-            # Defer so the new page's items exist and are laid out.
             QTimer.singleShot(0, lambda: self._focus_search_match(text_box_uid, query))
+        elif ink_rect:
+            rect = QRectF(*(float(v) for v in ink_rect))
+            QTimer.singleShot(0, lambda: self._focus_ink_match(rect))
+
+    def _focus_ink_match(self, rect: QRectF) -> None:
+        """Scroll to recognised handwriting and flash where it sits.
+
+        There is no item to ask, the way a text box can be asked for the
+        rectangle of a run: what the index holds is a rectangle in page
+        coordinates and nothing else. So the flash is painted by the scene
+        rather than by an item — which is also where every other transient
+        overlay in this app is drawn.
+        """
+        self._view.ensureVisible(rect, 90, 90)
+        self._scene.flash_region(rect)
 
     def _focus_search_match(self, text_box_uid: str, query: str) -> None:
         from ..core.text_box_item import TextBoxItem
@@ -2459,6 +3119,21 @@ class MainWindow(QMainWindow):
         etype = event.type()
         if obj is self._view.viewport() and etype == QtEvent.Type.Resize:
             self._position_overlays()
+        # Pressing in a pane is what makes it the one everything else means.
+        # Here rather than on focus, and before the view sees the press, so the
+        # tool, the undo stack and the page menus are already the right pane's
+        # by the time the press becomes a stroke.
+        if self._is_split() and etype in (
+            QtEvent.Type.MouseButtonPress,
+            QtEvent.Type.TabletPress,
+            # A pinch never arrives as a press, and zooming a half you are not
+            # in left the toolbar reading the other one's magnification.
+            QtEvent.Type.TouchBegin,
+        ):
+            for index, pane in enumerate(self._panes):
+                if obj is pane.view or obj is pane.view.viewport():
+                    self._set_active_pane(index)
+                    break
         # App-wide while an overlay is open: a press outside all of them
         # dismisses them. Swallow that press so it doesn't also land on the
         # canvas as a stroke.
@@ -2485,8 +3160,15 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     # ── Presentation ─────────────────────────────────────────────────
-    def _on_page_loaded(self) -> None:
-        """The scene cleared its items — rebuild anything we put there."""
+    def _on_page_loaded(self, pane: CanvasPane | None = None) -> None:
+        """The scene cleared its items — rebuild anything we put there.
+
+        Only for the primary pane: the presentation controller was handed that
+        view and that scene when the window was built, and a page arriving in
+        the split half is not its business.
+        """
+        if pane is not None and pane is not self._panes[0]:
+            return
         self._presentation.reload()
         self._refresh_presentation_panel()
         # Don't yank the user out of an embedded tool page (plotter, graph).
@@ -2502,6 +3184,7 @@ class MainWindow(QMainWindow):
         self._open_presentation_panel()
 
     def _open_presentation_panel(self) -> None:
+        self._set_split(False)  # frames are drawn on the pane the run uses
         self._dismiss_settings()
         self._show_canvas()
         if self._presentation_panel is None:
@@ -2611,6 +3294,10 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _start_presentation(self, *, from_here: bool) -> None:
+        # Presenting takes the whole screen, and the controller was handed the
+        # first pane's view and scene when the window was built. Fold back to
+        # one canvas rather than teach it about two.
+        self._set_split(False)
         if self._presentation.is_presenting():
             return
         if not self._presentation.can_present():
@@ -3270,6 +3957,201 @@ class MainWindow(QMainWindow):
         if self._voice_orb is not None and self._voice_orb.is_open():
             self._voice_orb.close_animated()  # abandons the capture with it
 
+    # ── Handwriting search ───────────────────────────────────────────
+    def _ensure_ink_indexer(self):
+        """Build the background walker on first need, never before.
+
+        Imported here rather than at the top of the module for the reason the
+        voice orb is: it pulls in onnxruntime and numpy, and an install that
+        never switches this on should not pay for either at launch.
+        """
+        if self._ink_indexer is None:
+            from ..core.ink_indexer import InkIndexer
+
+            indexer = InkIndexer(self)
+            indexer.progress.connect(self._on_ink_progress)
+            indexer.state_changed.connect(self._on_ink_state)
+            indexer.page_indexed.connect(self._on_page_indexed)
+            self._ink_indexer = indexer
+        return self._ink_indexer
+
+    def _ink_lookup(self):
+        """The recognised-handwriting reader for the open workspace, if any."""
+        if not (self._handwriting_enabled and self.current_workspace_path):
+            return None
+        path = str(self.current_workspace_path)
+        if self._ink_reader is None or str(self._ink_reader.workspace_path) != path:
+            from ..io import ink_index
+
+            self._ink_reader = ink_index.reader(path)
+        return self._ink_reader
+
+    def _start_ink_indexing(self) -> None:
+        if not self._handwriting_enabled or self._notebook is None:
+            return
+        indexer = self._ensure_ink_indexer()
+        page = self._scene.current_page
+        indexer.set_current_page(page.uid if page is not None else None)
+        indexer.set_enabled(True)
+        indexer.set_workspace(self._notebook, self.current_workspace_path)
+
+    def _on_handwriting_search_toggled(self, enabled: bool) -> None:
+        """Switch handwriting search on or off.
+
+        Switching it off stops the pass and stands the copy shortcut down, but
+        deliberately leaves ``.index/`` where it is: the work is expensive, the
+        files are small, and somebody who switches it back on next week should
+        not have to sit through the whole notebook again. "Read everything
+        again" is the button that throws it away, and it says so.
+        """
+        self._handwriting_enabled = bool(enabled)
+        set_pref("experimental_handwriting_search", self._handwriting_enabled)
+        self._shortcuts.set_available("copy_ink_as_text", self._handwriting_enabled)
+        if not self._handwriting_enabled:
+            self._hide_handwriting_setup()
+            if self._ink_indexer is not None:
+                self._ink_indexer.set_enabled(False)
+            self._ink_reader = None
+            self._push_handwriting_state()
+            return
+
+        from ..core import handwriting
+
+        handwriting.check_ready(self._on_handwriting_ready)
+        self._start_ink_indexing()
+        self._push_handwriting_state()
+
+    def _on_handwriting_ready(self, payload) -> None:
+        """The worker's answer about the packages and the model."""
+        if not self._handwriting_enabled:
+            return
+        ready = bool(getattr(payload, "ready", False))
+        installed = bool(getattr(payload, "installed", True))
+        if ready:
+            self._hide_handwriting_setup()
+            self._start_ink_indexing()
+            return
+        self._show_handwriting_setup(
+            int(getattr(payload, "download_bytes", 0) or 0), installed
+        )
+
+    def _show_handwriting_setup(self, size: int, installed: bool) -> None:
+        card = self._handwriting_setup
+        if card is None:
+            from ..ui.handwriting_setup_card import HandwritingSetupCard
+
+            card = HandwritingSetupCard(size, self)
+            card.dismissed.connect(self._hide_handwriting_setup)
+            card.ready.connect(self._on_handwriting_model_ready)
+            self._handwriting_setup = card
+        card.set_size(size)
+        card.set_needs_install(not installed)
+        card.set_theme(self._theme_is_dark, self._palette)
+        card.show()
+        card.raise_()
+        self._position_handwriting_setup()
+        card.play_in()
+
+    def _position_handwriting_setup(self) -> None:
+        card = self._handwriting_setup
+        if card is None or not card.isVisible():
+            return
+        geometry = card.card_geometry()
+        card.move_card(
+            max(16, (self.width() - geometry.width()) // 2),
+            max(16, self.height() - geometry.height() - 48),
+        )
+
+    def _hide_handwriting_setup(self) -> None:
+        # Hiding is not cancelling: a download already running stays running on
+        # the worker, exactly as the voice card's "Hide" behaves.
+        if self._handwriting_setup is not None:
+            self._handwriting_setup.hide()
+
+    def _on_handwriting_model_ready(self) -> None:
+        self._hide_handwriting_setup()
+        self._start_ink_indexing()
+
+    def _on_ink_progress(self, done: int, total: int) -> None:
+        self._push_handwriting_state(done=done, total=total)
+
+    def _on_ink_state(self, state: str) -> None:
+        if state == "needs_model" and self._handwriting_enabled:
+            from ..core import handwriting
+
+            handwriting.check_ready(self._on_handwriting_ready)
+        self._push_handwriting_state()
+
+    def _on_page_indexed(self, page_uid: str) -> None:
+        if self._ink_reader is not None:
+            self._ink_reader.invalidate(page_uid)
+
+    def _on_handwriting_reindex_requested(self) -> None:
+        if not self.current_workspace_path:
+            return
+        from ..io import ink_index
+
+        ink_index.clear(self.current_workspace_path)
+        self._ink_reader = None
+        if self._ink_indexer is not None:
+            self._ink_indexer.rescan()
+
+    def _push_handwriting_state(self, done: int = -1, total: int = -1) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+        indexer = self._ink_indexer
+        if done < 0 or total < 0:
+            done, total = indexer.counts() if indexer is not None else (0, 0)
+        state = indexer.state() if indexer is not None else "off"
+        window.set_handwriting_state(
+            enabled=self._handwriting_enabled,
+            state=state,
+            done=done,
+            total=total,
+        )
+
+    def _copy_ink_as_text(self) -> None:
+        """Put the recognised words for the selected ink on the clipboard.
+
+        Answered from the index wherever it can be — a selection whose page has
+        been read is instant, which is the common case and the reason each
+        indexed line remembers which strokes it came from. A page not read yet
+        says so rather than silently copying nothing.
+        """
+        if not self._handwriting_enabled:
+            return
+        from ..core.ink_indexer import lines_for_strokes
+        from ..core.stroke_item import StrokeItem
+
+        uids = {
+            item.stroke.uid
+            for item in self._scene.selectedItems()
+            if isinstance(item, StrokeItem)
+        }
+        if not uids:
+            glass_info(
+                self,
+                "Nothing selected",
+                "Select some handwriting with the select tool first.",
+            )
+            return
+        page = self._scene.current_page
+        lookup = self._ink_lookup()
+        lines = lookup(page.uid) if (lookup and page is not None) else []
+        text = lines_for_strokes(lines, uids)
+        if not text:
+            glass_info(
+                self,
+                "Not read yet",
+                "This page has not been read, or the recogniser could not make "
+                "out the selected handwriting. Pages are read in the "
+                "background; Settings \u203a Tools says how far along it is.",
+            )
+            return
+        # Silent on success, like every other copy: the paste is the feedback.
+        self._scene.copy_text_to_clipboard(text)
+
     def _on_plots_3d_toggled(self, enabled: bool) -> None:
         self._plots_3d_enabled = bool(enabled)
         set_pref("experimental_3d_plots", self._plots_3d_enabled)
@@ -3373,10 +4255,47 @@ class MainWindow(QMainWindow):
             text_mode=str(get_pref("publish_text_mode")),
             last_url=str(get_pref("publish_last_url")),
             busy=self._publisher.busy(),
+            private=bool(get_pref("publish_private")),
         )
+
+    def _check_published_site(self) -> None:
+        """Ask GitHub whether the address we remember is still being served.
+
+        A site can be taken down anywhere — the repository deleted from the
+        web, Pages switched off — and nothing tells us. Without this the page
+        offers a link that answers with a 404, so the address is re-measured
+        whenever the page carrying it opens. Off the GUI thread: it is a
+        network call, and the page is already on screen.
+        """
+        if not str(get_pref("publish_last_url")):
+            return
+        self._publisher.check_site(
+            str(get_pref("publish_repo")),
+            str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+        )
+
+    def _on_site_checked(self, known: bool, url: str) -> None:
+        """Adopt what GitHub actually serves — but only when it could say."""
+        remembered = str(get_pref("publish_last_url"))
+        if not known or not remembered or url == remembered:
+            return
+        set_pref("publish_last_url", url)
+        flush_prefs()
+        self._push_publish_state()
+        if not url and self._settings_window is not None:
+            self._settings_window.set_publish_message(
+                "That site is not being served any more. Publishing puts it back."
+            )
 
     def _on_publish_text_mode_changed(self, mode: str) -> None:
         set_pref("publish_text_mode", mode)
+        flush_prefs()
+
+    def _on_publish_private_toggled(self, private: bool) -> None:
+        # Remembered, not applied: the repository is brought to this visibility
+        # by the next publish, which is the only moment the user has agreed to
+        # us touching their GitHub account.
+        set_pref("publish_private", private)
         flush_prefs()
 
     def _unpublish_site(self) -> None:
@@ -3394,7 +4313,11 @@ class MainWindow(QMainWindow):
             self,
             "Take it down",
             "Stop serving this site?",
-            detail=f"{target.url} will stop answering. The pages stay on GitHub.",
+            detail=(
+                f"{target.url} will stop answering, and the published copy of "
+                "the pages is removed. Your notebook is untouched — publishing "
+                "again puts the site back."
+            ),
             confirm="Take it down",
         ):
             return
@@ -3631,9 +4554,7 @@ class MainWindow(QMainWindow):
             self._settings_window.set_ignore_touch_while_pen_active(
                 self._ignore_touch_while_pen_active
             )
-        self._view.set_ignore_touch_while_pen_active(
-            self._ignore_touch_while_pen_active
-        )
+        self._refresh_canvas_settings()
 
     def _on_ruler_style_changed(self, style: RulerStyle) -> None:
         page = self._scene.current_page
@@ -3670,12 +4591,20 @@ class MainWindow(QMainWindow):
             return
         self._notebook.touch()
 
-    def _make_tool(self, tt: ToolType):
-        """Build a live tool from the window's settings. Tools take their
-        colour and width at construction, so every change means a new one."""
+    def _make_tool(self, tt: ToolType, scene: CanvasScene | None = None):
+        """Build a live tool from the window's settings, bound to *scene*.
+
+        Tools take their colour and width at construction, so every change
+        means a new one — and they take their *canvas* there too. That is why
+        the caller must name it when building the other half's tool: a tool
+        holds the scene it edits, so a pane handed one built for its neighbour
+        goes on drawing into the neighbour until the tool is next rebuilt.
+        """
+        if scene is None:
+            scene = self._scene
         if tt == ToolType.PEN:
             return PenTool(
-                self._scene,
+                scene,
                 self._pen_color,
                 self._pen_width,
                 line_style=self._pen_style,
@@ -3685,7 +4614,7 @@ class MainWindow(QMainWindow):
             )
         if tt == ToolType.HIGHLIGHTER:
             return HighlighterTool(
-                self._scene,
+                scene,
                 self._highlighter_color,
                 self._highlighter_width,
                 line_style="solid",
@@ -3694,15 +4623,15 @@ class MainWindow(QMainWindow):
                 pressure_smoothing_strength=self._pressure_smoothing_strength,
             )
         if tt == ToolType.ERASER:
-            return EraserTool(self._scene, radius=self._eraser_radius)
+            return EraserTool(scene, radius=self._eraser_radius)
         if tt == ToolType.SELECT:
-            return SelectTool(self._scene, select_style=self._select_style)
+            return SelectTool(scene, select_style=self._select_style)
         if tt == ToolType.TEXT:
-            return TextTool(self._scene)
+            return TextTool(scene)
         if tt == ToolType.LASER:
             from ..core.laser_pointer import LaserPointerTool
 
-            return LaserPointerTool(self._scene)
+            return LaserPointerTool(scene)
         return None
 
     def _apply_tool(self) -> None:
@@ -3718,12 +4647,16 @@ class MainWindow(QMainWindow):
             return
         tt = self._current_tool_type
         self._toolbar.sync_active_tool(tt)
-        self._view.set_ignore_touch_while_pen_active(
-            self._ignore_touch_while_pen_active
-        )
-        tool = self._make_tool(tt)
-        if tool is not None:
-            self._view.set_tool(tool)
+        for pane in self._panes:
+            pane.view.set_ignore_touch_while_pen_active(
+                self._ignore_touch_while_pen_active
+            )
+            # One tool object per view: a tool holds the state of the drag it
+            # is in the middle of, and two canvases sharing one would each be
+            # halfway through the other's stroke.
+            tool = self._make_tool(tt, pane.scene)
+            if tool is not None:
+                pane.view.set_tool(tool)
 
     def _apply_presentation_tool(self) -> None:
         tool = self._make_tool(self._presentation_tool_type)
@@ -3786,8 +4719,8 @@ class MainWindow(QMainWindow):
         # default for text typed into newly created boxes.
         self._text_point_size = int(size)
         set_pref("text_point_size", self._text_point_size)
-        self._scene.set_default_text_point_size(size)
-        self._scene.apply_text_size(size)
+        self._refresh_canvas_settings()
+        self._scene.apply_text_size(size)  # the selection, on this canvas only
 
     def _on_custom_text_size(self) -> None:
         size = glass_number(
@@ -3883,7 +4816,84 @@ class MainWindow(QMainWindow):
         # known — and only when there is more than one page to choose between.
         self._insert_pdf_file(path)
 
-    def _insert_media_file(self, kind: str, path: str, *, page_index: int = 0) -> None:
+    # Extensions the canvas knows how to place. Kept next to the file-dialog
+    # filters they mirror: a format droppable but not insertable (or the other
+    # way round) is the kind of gap nobody notices until a user hits it.
+    _DROP_IMAGE_SUFFIXES = frozenset(
+        {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".svg"}
+    )
+    _DROP_PDF_SUFFIXES = frozenset({".pdf"})
+
+    def _on_files_dropped(
+        self, pane: CanvasPane, paths: list[str], scene_pos: QPointF
+    ) -> None:
+        """Files let go on a canvas land there, at the point they were dropped.
+
+        The drop chooses the half as well as the spot: letting go over the
+        other pane is a perfectly clear way of saying which page you meant, and
+        insertion goes through "the current page" like every other path.
+        """
+        index = self._panes.index(pane) if pane in self._panes else -1
+        if index >= 0:
+            self._set_active_pane(index)
+        if self._scene.current_page is None:
+            glass_info(
+                self, "Drop", "Open a page first — a drop needs somewhere to land."
+            )
+            return
+
+        images: list[str] = []
+        pdfs: list[str] = []
+        unsupported: list[str] = []
+        for path in paths:
+            suffix = Path(path).suffix.lower()
+            if suffix in self._DROP_IMAGE_SUFFIXES:
+                images.append(path)
+            elif suffix in self._DROP_PDF_SUFFIXES:
+                pdfs.append(path)
+            else:
+                unsupported.append(Path(path).name)
+
+        # Everything lands where it was dropped; a second file would sit exactly
+        # on the first, so step each one down and right by a card's corner.
+        cascade = 0.0
+        for path in images:
+            self._insert_media_file(
+                "image", path, page_index=0, at=scene_pos + QPointF(cascade, cascade)
+            )
+            cascade += 28.0
+        for path in pdfs:
+            # One PDF gets the usual "all pages?" question. Several would mean
+            # a dialog per file, so a multi-file drop takes the first page of
+            # each — the whole document is still one insert away.
+            self._insert_pdf_file(
+                path,
+                insert_all_pages=False if len(pdfs) > 1 else None,
+                at=scene_pos + QPointF(cascade, cascade),
+            )
+            cascade += 28.0
+
+        if unsupported:
+            listed = ", ".join(unsupported[:4])
+            if len(unsupported) > 4:
+                listed += f" and {len(unsupported) - 4} more"
+            glass_warn(
+                self,
+                "Drop",
+                f"Nothing to place from {listed}.",
+                detail="Images (PNG, JPEG, GIF, BMP, WebP, SVG) and PDFs can be "
+                "dropped onto a page.",
+            )
+
+    def _insert_media_file(
+        self,
+        kind: str,
+        path: str,
+        *,
+        page_index: int = 0,
+        at: QPointF | None = None,
+    ) -> None:
+        """Bring *path* onto the page, centred on *at* or on the viewport."""
         page = self._scene.current_page
         if page is None:
             return
@@ -3896,7 +4906,11 @@ class MainWindow(QMainWindow):
             return
 
         width, height = self._default_media_size(kind, path, page_index=page_index)
-        center = self._view.mapToScene(self._view.viewport().rect().center())
+        center = (
+            at
+            if at is not None
+            else self._view.mapToScene(self._view.viewport().rect().center())
+        )
         center = self._scene.clamp_point_to_page_bounds(center)
 
         media_item = MediaItem(
@@ -3917,7 +4931,13 @@ class MainWindow(QMainWindow):
         self._scene.add_media_item(media_item)
         self._notebook.touch()
 
-    def _insert_pdf_file(self, path: str, *, insert_all_pages: bool | None = None) -> None:
+    def _insert_pdf_file(
+        self,
+        path: str,
+        *,
+        insert_all_pages: bool | None = None,
+        at: QPointF | None = None,
+    ) -> None:
         """Bring *path* onto the page. ``None`` asks, but only if it matters."""
         page = self._scene.current_page
         if page is None:
@@ -3961,10 +4981,14 @@ class MainWindow(QMainWindow):
                 insert_all_pages = answer
 
         if not insert_all_pages:
-            self._insert_media_file("pdf", path, page_index=0)
+            self._insert_media_file("pdf", path, page_index=0, at=at)
             return
 
-        viewport_center = self._view.mapToScene(self._view.viewport().rect().center())
+        viewport_center = (
+            at
+            if at is not None
+            else self._view.mapToScene(self._view.viewport().rect().center())
+        )
         viewport_center = self._scene.clamp_point_to_page_bounds(viewport_center)
 
         if page_size_pt is not None:
@@ -4186,13 +5210,21 @@ class MainWindow(QMainWindow):
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
         window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        window.handwriting_search_toggled.connect(
+            self._on_handwriting_search_toggled
+        )
+        window.handwriting_reindex_requested.connect(
+            self._on_handwriting_reindex_requested
+        )
         window.mcp_access_toggled.connect(self._on_mcp_access_toggled)
         window.mcp_read_only_toggled.connect(self._on_mcp_read_only_toggled)
         window.mcp_add_to_claude_requested.connect(self._add_mcp_to_claude_code)
         window.publish_requested.connect(self._publish_to_web)
         window.publish_preview_requested.connect(self._preview_site)
         window.unpublish_requested.connect(self._unpublish_site)
+        window.publish_status_requested.connect(self._check_published_site)
         window.publish_text_mode_changed.connect(self._on_publish_text_mode_changed)
+        window.publish_private_toggled.connect(self._on_publish_private_toggled)
         window.update_check_requested.connect(self._on_update_check_requested)
         window.update_apply_requested.connect(self._on_update_apply_requested)
         window.update_check_on_launch_toggled.connect(
@@ -4432,17 +5464,15 @@ class MainWindow(QMainWindow):
     def _on_antialiasing_toggled(self, enabled: bool) -> None:
         self._antialiasing_enabled = enabled
         set_pref("antialiasing", enabled)
-        self._view.setRenderHint(QPainter.RenderHint.Antialiasing, enabled)
+        self._refresh_canvas_settings()
 
     def _on_smooth_images_toggled(self, enabled: bool) -> None:
         self._smooth_images_enabled = enabled
         set_pref("smooth_images", enabled)
-        self._view.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, enabled)
+        self._refresh_canvas_settings()
 
     def _apply_render_mode(self) -> None:
-        # Both modes repaint the whole viewport every frame; the buffer only
-        # decides whether that costs a blit or a live render — see CanvasView.
-        self._view.set_render_buffer_enabled(self._render_mode != "compatibility")
+        self._refresh_canvas_settings()
 
     def _on_render_mode_changed(self, mode: str) -> None:
         self._render_mode = mode
@@ -4475,20 +5505,34 @@ class MainWindow(QMainWindow):
 
     def _on_page_selected(self, section_uid: str, page_uid: str) -> None:
         page = self._notebook.find_page(section_uid, page_uid)
+        # Tell the walker before anything loads: it must never close the page
+        # somebody is about to look at.
+        if self._ink_indexer is not None:
+            self._ink_indexer.set_current_page(page_uid)
+            self._ink_indexer.note_activity()
         if page is not None:
-            # Write the page being left behind first. Autosave only ever writes
-            # the *current* page, so the edits of the last few seconds would
-            # otherwise sit in memory with nothing left to write them — and a
-            # page held unsaved is also a page another device cannot safely
-            # update underneath us.
-            self._autosave()
-            if not page.is_loaded and self.current_workspace_path:
-                page.load_content(self.current_workspace_path)
-            self._scene.load_page(page)
-            if page.size_px is not None:
-                self._view.center_on_page()
-            else:
-                self._view.zoom_to(1.0)
+            holder = self._pane_for_page(page)
+            if holder is not None and holder is not self._pane:
+                # The other half already has it. Go there, rather than put one
+                # Page model on two live canvases — both would edit the same
+                # lists and whichever saved last would win.
+                self._set_active_pane(self._panes.index(holder))
+                return
+            # Already on this canvas — re-selecting it in the sidebar, or the
+            # split handing the highlight back, must not rebuild the scene
+            # under a caret or a press in flight. Everything below still runs:
+            # the toolbar has to agree with the page either way.
+            if self._scene.current_page is not page:
+                # Write the page being left behind first. Autosave only ever
+                # writes what is open, so the edits of the last few seconds
+                # would otherwise sit in memory with nothing left to write
+                # them — and a page held unsaved is also a page another device
+                # cannot safely update underneath us.
+                self._autosave()
+                if not page.is_loaded and self.current_workspace_path:
+                    page.load_content(self.current_workspace_path)
+                self._scene.load_page(page)
+                self._frame_page(self._pane)
             self._sync_background_controls_from_current_page()
             self._toolbar.set_ruler_style(page.ruler_style)
             self._sync_settings_window_from_state()
@@ -4612,6 +5656,7 @@ class MainWindow(QMainWindow):
             keep_location = self._find_page_location(keep_page_uid)
             if keep_location is not None:
                 self._sidebar.select_page(*keep_location)
+                self._drop_orphaned_pane()
                 return
 
         if fallback_section_uid is not None and fallback_page_uid is not None:
@@ -4620,11 +5665,14 @@ class MainWindow(QMainWindow):
                 is not None
             ):
                 self._sidebar.select_page(fallback_section_uid, fallback_page_uid)
+                self._drop_orphaned_pane()
                 return
 
         if self._sidebar.select_first_page():
+            self._drop_orphaned_pane()
             return
         self._scene.clear_active_page()
+        self._drop_orphaned_pane()
         self._sync_settings_window_from_state()
 
     def _on_delete_page_requested(self, section_uid: str, page_uid: str) -> None:
@@ -4894,8 +5942,10 @@ class MainWindow(QMainWindow):
                 self._sidebar.select_page(*keep_location)
                 return
         if self._sidebar.select_first_page():
+            self._drop_orphaned_pane()
             return
         self._scene.clear_active_page()
+        self._drop_orphaned_pane()
         self._sync_settings_window_from_state()
 
     def _on_scene_page_title_changed(self, title: str) -> None:
@@ -5281,10 +6331,12 @@ class MainWindow(QMainWindow):
             return
 
         repo = str(get_pref("publish_repo")) or repo_name_for(self._notebook.title)
+        private = bool(get_pref("publish_private"))
         target = Target(
             owner=account,
             repo=repo,
             branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+            private=private,
         )
 
         # The last thing said before it becomes public, and the one place the
@@ -5293,7 +6345,11 @@ class MainWindow(QMainWindow):
             self,
             "Publish",
             f"Publish {len(pages)} page{'s' if len(pages) != 1 else ''} to the web?",
-            detail=f"Anyone with the link can read them: {target.url}",
+            detail=(
+                f"Anyone with the link can read them: {target.url}\n"
+                f"The files go to a {'private' if private else 'public'} "
+                f"repository, {target.slug}."
+            ),
             confirm="Publish",
             destructive=False,
         ):
@@ -5322,7 +6378,11 @@ class MainWindow(QMainWindow):
             glass_warn(self, "Publish", "Could not publish:", detail=result.error)
             return
 
-        set_pref("publish_last_url", result.url or "")
+        # A declined site has an address that does not answer, so it is not
+        # remembered as one: the page would offer a dead link, and "Take it
+        # down" — which is enabled by having published something — would offer
+        # to stop serving a site nobody is serving.
+        set_pref("publish_last_url", "" if result.pages_declined else result.url or "")
         flush_prefs()
         self._sync_settings_window_from_state()
 
@@ -5332,8 +6392,12 @@ class MainWindow(QMainWindow):
                 "Publish",
                 "The site is uploaded, but GitHub would not turn the web page on.",
                 detail=(
-                    "Pages needs a public repo on a free plan. The files are "
-                    f"in {result.target.slug}."
+                    "Serving a site from a private repository needs GitHub "
+                    "Pro. Switch the repository back to public, or upgrade the "
+                    f"plan. The files are in {result.target.slug}."
+                    if result.target.private
+                    else "The files are in "
+                    f"{result.target.slug}, ready for Pages to be turned on."
                 ),
             )
             return
@@ -6011,8 +7075,41 @@ class MainWindow(QMainWindow):
         self._mark_clean()
         self._on_workspace_ready()
 
+    def _autosave_pane(self, pane: CanvasPane) -> None:
+        """Write one pane's page, if it holds anything the last write did not.
+
+        Gated per pane rather than per window: with a split open, one global
+        "last written" would have every tick decide the other half's page had
+        moved and rewrite a file nobody touched.
+        """
+        pane.scene.sync_text_items_to_model()
+        page = pane.scene.current_page
+        if page is None:
+            return
+        token = (self.current_workspace_path, page.save_state_token())
+        if not (pane.dirty or token != pane.saved_page_token):
+            return
+        section = next(
+            (
+                candidate
+                for candidate in self._notebook.sections
+                if any(p.uid == page.uid for p in candidate.pages)
+            ),
+            None,
+        )
+        if section is None:
+            return
+        conflict = save_page(
+            self.current_workspace_path, section.title, page, section.uid
+        )
+        pane.saved_page_token = token
+        # Another device's copy of this page was parked rather than
+        # overwritten. Say so where it can be acted on.
+        if conflict is not None:
+            self._refresh_conflicts()
+
     def _autosave(self) -> None:
-        """Silent autosave of the current page to the workspace.
+        """Silent autosave of every open page to the workspace.
 
         Both writes are gated, because serialising a big page costs hundreds of
         milliseconds on the GUI thread and an idle app was paying it every tick.
@@ -6024,27 +7121,8 @@ class MainWindow(QMainWindow):
             if not self.current_workspace_path:
                 return
 
-            self._scene.sync_text_items_to_model()
-            page = self._scene.current_page
-            if page is not None:
-                page_token = (self.current_workspace_path, page.save_state_token())
-                if self._dirty or page_token != self._saved_page_token:
-                    # Find the section for the current page
-                    section = None
-                    for s in self._notebook.sections:
-                        if any(p.uid == page.uid for p in s.pages):
-                            section = s
-                            break
-
-                    if section is not None:
-                        conflict = save_page(
-                            self.current_workspace_path, section.title, page, section.uid
-                        )
-                        self._saved_page_token = page_token
-                        # Another device's copy of this page was parked rather
-                        # than overwritten. Say so where it can be acted on.
-                        if conflict is not None:
-                            self._refresh_conflicts()
+            for pane in self._panes:
+                self._autosave_pane(pane)
             checkpoint_token = (
                 self.current_workspace_path,
                 self._notebook.checkpoint_token(),
@@ -6155,8 +7233,11 @@ class MainWindow(QMainWindow):
 
             self._toolbar.set_background_combo_arrow_color(palette["combo_arrow"])
             set_glass_theme(dark)  # menus/combo popups are their own windows
+            set_tooltip_theme(dark, palette)
             self._palette = palette
-            self._scene.set_theme_mode(dark=dark)
+            # Both halves, not "the canvas": a pane left on the old palette is
+            # what a theme switch looked like with the split open.
+            self._refresh_canvas_settings()
             self._empty_state.set_theme(dark, palette)
 
             if self._settings_popup is not None:
@@ -6199,13 +7280,6 @@ class MainWindow(QMainWindow):
                     self._toolbar.set_current_color(self._pen_color)
                 self._apply_tool()
 
-            self._scene.set_selection_theme_colors(
-                outline=QColor(palette["checked_border"]),
-                handle_fill=QColor(palette["control"]),
-                handle_border=QColor(palette["checked_border"]),
-                guide=QColor(palette["checked"]),
-            )
-
             # Selection pills replace the checked-state backgrounds below.
             pill_fill = QColor(palette["checked"])
             pill_edge = QColor(palette["checked_border"])
@@ -6226,17 +7300,15 @@ class MainWindow(QMainWindow):
             for header in self._tool_headers:
                 header.set_island_theme(island_tint, dark)
 
-            # The canvas view is styled directly, never through QSS. Any
-            # stylesheet rule matching QGraphicsView — even `border: none`
-            # alone — puts the widget under QStyleSheetStyle, which repaints
-            # the full viewport on every scroll instead of blitting the old
-            # pixels and drawing only the newly exposed strip. Measured at
-            # 1152x824: 20.6 ms -> 0.39 ms of CPU per pan frame.
-            # No background brush here on purpose: QGraphicsView only defers to
-            # the scene's drawBackground while its own brush is NoBrush, and
-            # CanvasScene paints every pixel itself (sheets, surround, grid).
-            self._view.setFrameShape(QFrame.Shape.NoFrame)
-
+            # Nothing below may match QGraphicsView. Even `border: none`
+            # alone puts the widget under QStyleSheetStyle, which repaints the
+            # full viewport on every scroll instead of blitting the old pixels
+            # and drawing only the newly exposed strip — measured at 1152x824:
+            # 20.6 ms -> 0.39 ms of CPU per pan frame. The view is styled
+            # directly instead, in _apply_canvas_settings. No background brush
+            # either: QGraphicsView only defers to the scene's drawBackground
+            # while its own brush is NoBrush, and CanvasScene paints every
+            # pixel itself (sheets, surround, grid).
             self.setStyleSheet(
                 f"""
             QMainWindow {{ background: {palette["window"]}; }}
@@ -6781,7 +7853,10 @@ class MainWindow(QMainWindow):
         # itself, so the preference — not what we last heard — is what the chip
         # has to show.
         self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
-        window.set_experimental(self._voice_enabled, self._plots_3d_enabled)
+        window.set_experimental(
+            self._voice_enabled, self._plots_3d_enabled, self._handwriting_enabled
+        )
+        self._push_handwriting_state()
         self._push_mcp_state()
         self._push_publish_state()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))

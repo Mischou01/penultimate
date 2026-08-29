@@ -54,6 +54,16 @@ PAGE_LAYOUT_CHOICES: list[tuple[str, PageLayout]] = [
 ]
 
 
+# The title block the scene lays out above a page's content. Mirrored from
+# CanvasScene/_position_page_header_item and PageMetadataItem, which stay the
+# authority — test_mcp_placement pins these against a real rendered page.
+_HEADER_TOP_MARGIN = 34.0  # CanvasScene._HEADER_TOP_MARGIN
+_TITLE_LINE_HEIGHT = 41.0  # one line of the 18pt DemiBold header
+_CONNECTIONS_GAP = 10.0  # header bottom -> connections row
+_CONNECTIONS_HEIGHT = 22.0  # PageMetadataItem._HEIGHT
+_CONTENT_GAP = 24.0  # connections row -> the first note
+
+
 class RulerStyle(str, Enum):
     OFF = "off"
     FLAT = "flat"
@@ -316,6 +326,27 @@ class Page:
         return (
             max(x + w for x, _, w, _ in rects),
             max(y + h for _, y, _, h in rects),
+        )
+
+    def content_top_y(self) -> float:
+        """The y this page's own content starts at, clear of the title block.
+
+        The scene stacks a title and a connections row above every page
+        (``CanvasScene._position_page_header_item``). Anything written from
+        outside the app has no layout to measure, so the same stack is
+        described here — a note that used a bare margin instead started
+        halfway up the heading and printed straight through it.
+
+        A title long enough to wrap makes the real header taller than the one
+        line assumed here; the app never moves a box it loads, so a wrapped
+        title is the one case this sits slightly high for.
+        """
+        return (
+            _HEADER_TOP_MARGIN
+            + _TITLE_LINE_HEIGHT
+            + _CONNECTIONS_GAP
+            + _CONNECTIONS_HEIGHT
+            + _CONTENT_GAP
         )
 
     def content_anchor_x(self) -> tuple[float, bool]:

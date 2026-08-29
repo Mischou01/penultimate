@@ -2893,3 +2893,48 @@ class TextBoxItem(QGraphicsTextItem):
 
         # Show the menu at the event position
         self._exec_menu(menu, event.screenPos())
+
+
+# ─── Deciding which box a click meant ─────────────────────────────────
+
+
+def _rect_gap(rect: QRectF, point: QPointF) -> float:
+    """Distance from *point* to *rect*; 0 inside it."""
+    dx = max(rect.left() - point.x(), 0.0, point.x() - rect.right())
+    dy = max(rect.top() - point.y(), 0.0, point.y() - rect.bottom())
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def text_box_at(scene: Any, pos: QPointF, tolerance: float = 0.0) -> TextBoxItem | None:
+    """The text box a click at *pos* (scene coords) meant, or None.
+
+    ``itemAt`` answers "what is on top", which is the wrong question for text:
+    a stroke drawn across the words, or a wide box added after a narrow one,
+    both hide the box the click was aimed at. So containment beats stacking,
+    and among boxes that all contain the point the *smallest* wins — a box laid
+    over another is the one being pointed at. Only when nothing contains the
+    point does *tolerance* (scene units) let a near miss count, nearest first.
+    """
+    reach = max(float(tolerance), 0.0)
+    # A zero-size rect selects nothing, so the search area always has extent.
+    search = QRectF(
+        pos.x() - reach, pos.y() - reach, reach * 2.0 + 1e-3, reach * 2.0 + 1e-3
+    )
+    best: TextBoxItem | None = None
+    best_key: tuple[float, float] | None = None
+    # Descending order puts the topmost box first, which breaks exact ties.
+    for item in scene.items(
+        search,
+        Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+        Qt.SortOrder.DescendingOrder,
+    ):
+        if not isinstance(item, TextBoxItem) or not item.isVisible():
+            continue
+        rect = item.boundingRect()
+        gap = _rect_gap(rect, item.mapFromScene(pos))
+        if gap > reach:
+            continue
+        key = (gap, rect.width() * rect.height())
+        if best_key is None or key < best_key:
+            best, best_key = item, key
+    return best

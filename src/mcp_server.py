@@ -9,7 +9,10 @@ where the page was open and dirty at the time.
 
 Deliberately absent: deleting, moving, and anything touching ink. A notebook
 is the one thing here a person cannot re-derive, so the write surface stays
-additive.
+additive. Connections — the tag and link chips under a page's title — are the
+one exception, and can be taken off as well as put on: they are an index over
+notes rather than notes, one click restores any of them in the app, and a
+linker that cannot correct itself just writes a mess nobody asked for.
 
 Kept free of Qt, like the model and io layers it sits on.
 """
@@ -20,6 +23,7 @@ import argparse
 import html as _html
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -29,10 +33,11 @@ from pathlib import Path
 from typing import Any
 
 from .core import mcp_presence
+from .core.markdown_autoformat import HEADING_SCALE
 from .core.text_search import search_notebook
 from .io import file_io, history
 from .model.notebook import Notebook
-from .model.page import Page
+from .model.page import PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
 from .model.section import Section
 from .model.text_box import TextBox
 
@@ -55,7 +60,7 @@ _EMPTY_P = (
     ' margin-left:0px; margin-right:0px; -qt-block-indent:0;'
     ' text-indent:0px;"><br /></p>'
 )
-_TEXT_MARGIN = 60.0  # where a page's first text box goes
+_TEXT_MARGIN = 60.0  # the left margin a non-centred page indents its text by
 _TEXT_WIDTH = 520.0  # the width auto-width caps itself at, so text stays readable
 _LINE_HEIGHT = 22.0
 _CHARS_PER_LINE = 70  # only ever used to guess a box's height
@@ -269,6 +274,32 @@ def _resolve_page(
     return _pick(candidates, ref, "page")
 
 
+def _resolve_target(notebook: Notebook, ref: str, kind: str = "") -> tuple[str, str, str]:
+    """What a link points at, as ``(kind, uid, title)``.
+
+    With no *kind* the name is looked up against pages and sections at once,
+    because a caller passing on what a person said has no reason to know which
+    it is. A name that is both is not guessed at — ``_pick`` says so and names
+    the uids, and the caller can come back with ``kind``.
+    """
+    wanted = kind.strip().lower()
+    if wanted not in {"", "page", "section"}:
+        raise ValueError(f"A link points at a page or a section, not a {kind!r}.")
+    candidates: list[tuple[str, str, Any]] = []
+    if wanted in {"", "section"}:
+        candidates += [
+            (sec.uid, sec.title, ("section", sec.uid, sec.title))
+            for sec in notebook.sections
+        ]
+    if wanted in {"", "page"}:
+        candidates += [
+            (pg.uid, pg.title, ("page", pg.uid, pg.title))
+            for sec in notebook.sections
+            for pg in sec.pages
+        ]
+    return _pick(candidates, ref, wanted or "page or section")
+
+
 # ── Reading ──────────────────────────────────────────────────────────
 
 
@@ -308,6 +339,49 @@ def _link_title(notebook: Notebook, link) -> str | None:
     return None
 
 
+def _connections(notebook: Notebook, page: Page) -> dict:
+    """A page's chip row, as the link tools hand it back."""
+    return {
+        "tags": list(page.tags),
+        "links": [
+            {
+                "kind": link.kind,
+                "uid": link.uid,
+                "title": _link_title(notebook, link),
+            }
+            for link in page.links
+        ],
+    }
+
+
+def _normalize_tag(value: str) -> str:
+    """A tag as the app stores one: no leading #, no spaces, never empty."""
+    tag = value.strip().lstrip("#").strip().replace(" ", "-")
+    if not tag:
+        raise ValueError("A tag needs a name.")
+    return tag
+
+
+def _tag_list(tags: str | list[str]) -> list[str]:
+    """One tag, a list of them, or a comma-separated string — all read the same.
+
+    Commas separate, whitespace does not: a tag with a space in it is a thing
+    a person writes ("reading list"), so splitting on spaces would quietly turn
+    one tag into two rather than into the hyphenated one they meant.
+    """
+    raw = tags.split(",") if isinstance(tags, str) else [str(t) for t in tags]
+    seen: list[str] = []
+    for value in raw:
+        if not value.strip().lstrip("#").strip():
+            continue  # a stray comma, not a request to tag nothing
+        tag = _normalize_tag(value)
+        if tag not in seen:
+            seen.append(tag)
+    if not seen:
+        raise ValueError("No tags given.")
+    return seen
+
+
 def _page_text(page: Page) -> str:
     """Every text box on the page, top to bottom, as plain text."""
     boxes = sorted(page.text_boxes, key=lambda b: (round(b.y, 1), round(b.x, 1)))
@@ -317,13 +391,71 @@ def _page_text(page: Page) -> str:
 # ── Writing ──────────────────────────────────────────────────────────
 
 
+# The markdown an agent may write. Deliberately the same spellings the app
+# autoformats as you type (core/markdown_autoformat.py), so a note written from
+# outside and one typed in the app mean the same thing. Underline is the one
+# addition: the editor has no typing shortcut for it, and `__x__` is otherwise
+# unclaimed here (a lone `_` is italic).
+_INLINE_PATTERN = re.compile(
+    r"\*\*(?P<bold>\S(?:[^*]*\S)?)\*\*"
+    r"|__(?P<underline>\S(?:[^_]*\S)?)__"
+    r"|~~(?P<strike>\S(?:[^~]*\S)?)~~"
+    r"|`(?P<code>[^`]+)`"
+    r"|(?<![\w*])\*(?P<italic>\S(?:[^*]*\S)?)\*(?![\w*])"
+    r"|(?<![\w_])_(?P<italic_u>\S(?:[^_]*\S)?)_(?![\w_])"
+)
+_INLINE_TAGS = {
+    "bold": ("<span style=\" font-weight:700;\">", "</span>"),
+    "italic": ("<span style=\" font-style:italic;\">", "</span>"),
+    "italic_u": ("<span style=\" font-style:italic;\">", "</span>"),
+    "underline": ("<span style=\" text-decoration: underline;\">", "</span>"),
+    "strike": ("<span style=\" text-decoration: line-through;\">", "</span>"),
+    "code": ("<span style=\" font-family:'monospace';\">", "</span>"),
+}
+_HEADING_PATTERN = re.compile(r"^(#{1,3})\s+(.*)$")
+_BASE_POINT_SIZE = 11.0  # the document default a text box is built with
+
+
+def _inline(text: str) -> str:
+    """One line of markdown as html, escaping everything that isn't a marker."""
+    out: list[str] = []
+    at = 0
+    for match in _INLINE_PATTERN.finditer(text):
+        kind = match.lastgroup
+        if kind is None:
+            continue
+        out.append(_html.escape(text[at : match.start()]))
+        open_tag, close_tag = _INLINE_TAGS[kind]
+        out.append(open_tag + _html.escape(match.group(kind)) + close_tag)
+        at = match.end()
+    out.append(_html.escape(text[at:]))
+    return "".join(out)
+
+
 def _paragraphs(text: str) -> str:
-    """Plain text as the html a text box stores."""
+    """Markdown as the html a text box stores.
+
+    Headings carry the block's heading level *and* the size and weight the
+    app's own `#` shortcut applies, so one written from here and one typed in
+    the editor read back identically.
+    """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    return "".join(
-        f"<p{_P_STYLE}>{_html.escape(line)}</p>" if line.strip() else _EMPTY_P
-        for line in lines
-    )
+    out: list[str] = []
+    for line in lines:
+        if not line.strip():
+            out.append(_EMPTY_P)
+            continue
+        heading = _HEADING_PATTERN.match(line.strip())
+        if heading is not None:
+            level = len(heading.group(1))
+            size = _BASE_POINT_SIZE * HEADING_SCALE[level]
+            out.append(
+                f"<h{level}{_P_STYLE[:-1]} font-size:{size:g}pt;"
+                f' font-weight:700;">{_inline(heading.group(2))}</h{level}>'
+            )
+            continue
+        out.append(f"<p{_P_STYLE}>{_inline(line)}</p>")
+    return "".join(out)
 
 
 def _append_html(html: str, text: str) -> str:
@@ -345,6 +477,20 @@ def _estimate_height(text: str) -> float:
     return max(1, lines) * _LINE_HEIGHT + 8.0
 
 
+def _resolve_layout(name: str) -> PageLayout:
+    """A page format by the name the app's own picker shows, or its stored value."""
+
+    def key(value: str) -> str:
+        return value.strip().lower().replace("-", " ").replace("_", " ")
+
+    wanted = key(name)
+    for label, layout in PAGE_LAYOUT_CHOICES:
+        if wanted in {key(label), key(layout.value)}:
+            return layout
+    offered = ", ".join(label for label, _ in PAGE_LAYOUT_CHOICES)
+    raise ValueError(f"No page format called {name!r}. Try one of: {offered}.")
+
+
 def _column_x(page: Page, width: float = _TEXT_WIDTH) -> float:
     """Where a column that wide goes: under the page's heading, not beside it.
 
@@ -356,7 +502,7 @@ def _column_x(page: Page, width: float = _TEXT_WIDTH) -> float:
     return anchor - width * 0.5 if centered else anchor + _TEXT_MARGIN
 
 
-def _new_text_box(text: str, *, x: float = _TEXT_MARGIN, y: float = _TEXT_MARGIN):
+def _new_text_box(text: str, *, x: float, y: float):
     return TextBox(
         x=x,
         y=y,
@@ -374,7 +520,10 @@ def _bottom_box(page: Page) -> TextBox | None:
 def _next_y(page: Page) -> float:
     """Below everything already written. Ink is not consulted — only text is."""
     bottom = _bottom_box(page)
-    return bottom.y + bottom.height + 24.0 if bottom is not None else _TEXT_MARGIN
+    if bottom is None:
+        # Nothing written yet: start below the page's own heading block.
+        return page.content_top_y()
+    return bottom.y + bottom.height + 24.0
 
 
 def _snapshot(workspace: Workspace, label: str) -> None:
@@ -423,7 +572,9 @@ def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
 _INSTRUCTIONS = """\
 A Penultimate notebook: sections hold pages, pages hold handwriting and text
 boxes. Only the text is readable here — ink is not transcribed. Writes are
-additive (create and append); nothing here deletes or moves anything.
+additive (create and append) apart from connections — the #tags and links
+under a page's title — which can be removed as well as added. Nothing here
+deletes or moves a page, a section, or anything written on one.
 """
 
 
@@ -524,14 +675,29 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
         return list_pages(limit=limit)
 
     @server.tool()
-    def create_page(section: str, title: str, text: str = "") -> dict:
-        """Create a page in *section*, optionally with a first note written on it."""
+    def create_page(
+        section: str, title: str, text: str = "", page_format: str | None = None
+    ) -> dict:
+        """Create a page in *section*, optionally with a first note written on it.
+
+        *page_format* is the paper the page uses: "Infinite" (the default),
+        "Semi-Infinite", "A4", "A5", "Letter", "Legal", or the "A4 Infinite" /
+        "A5 Infinite" pair that keeps a sheet's width but lets it run on.
+
+        *text* is markdown: "# ", "## " and "### " head a line, and inline
+        `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
+        `` `code` `` all read back the way the editor writes them.
+        """
         _check_access(write=True)
         notebook = workspace.notebook()
         found_section = _resolve_section(notebook, section)
         page = Page(title=title.strip() or "Untitled")
+        if page_format is not None and page_format.strip():
+            page.layout = _resolve_layout(page_format)
         if text.strip():
-            page.text_boxes.append(_new_text_box(text, x=_column_x(page)))
+            page.text_boxes.append(
+                _new_text_box(text, x=_column_x(page), y=page.content_top_y())
+            )
         found_section.add_page(page)
         notebook.touch()
         with _assistant_edit(workspace):
@@ -552,6 +718,10 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
         They join the lowest text box on the page, so a note reads as one piece;
         pass *new_text_box* to drop them into a box of their own underneath.
         Handwriting is not considered when placing it.
+
+        *text* is markdown: "# ", "## " and "### " head a line, and inline
+        `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
+        `` `code` `` all read back the way the editor writes them.
         """
         _check_access(write=True)
         body = text.strip()
@@ -604,6 +774,166 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
         with _assistant_edit(workspace):
             file_io.save_workspace_metadata_checkpoint(workspace.path, notebook)
         return {"uid": section.uid, "title": section.title, "pages": 0}
+
+    # ── Connections ──────────────────────────────────────────────────
+    # The chip row under a page's title: links to other pages and sections,
+    # and #tags. They are what the graph view draws, so wiring pages up here
+    # is what makes a notebook navigable rather than just full.
+
+    def _edit_connections(page_ref: str, section_ref: str | None, mutate) -> dict:
+        """Load a page, let *mutate* change its chips, save it if anything moved.
+
+        A no-op write is skipped rather than saved: it would take two history
+        snapshots and mark the page as touched by an assistant for a change
+        that isn't one.
+        """
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page_ref, section_ref)
+        workspace.load(found_page)
+        def chips() -> tuple:
+            return (
+                tuple(found_page.tags),
+                tuple((link.kind, link.uid) for link in found_page.links),
+            )
+
+        before = chips()
+        note = mutate(notebook, found_page)
+        after = chips()
+        result = _page_summary(found_section, found_page)
+        if after != before:
+            with _assistant_edit(workspace):
+                result = _save_page(workspace, found_section, found_page)
+        result.update(_connections(notebook, found_page))
+        result["changed"] = after != before
+        if note:
+            result["note"] = note
+        return result
+
+    @server.tool()
+    def link_page(
+        page: str,
+        to: str,
+        kind: str = "",
+        section: str | None = None,
+    ) -> dict:
+        """Link *page* to another page or section, as a chip under its title.
+
+        *to* is a title or uid; pass *kind* ("page" or "section") only when a
+        name is both. The link is one-way — it appears on *page* and points at
+        *to* — so link both ways if both should show it. Returns the page's
+        whole chip row, so you can see what it now carries.
+        """
+        _check_access(write=True)
+
+        def mutate(notebook: Notebook, target_page: Page) -> str:
+            link_kind, uid, title = _resolve_target(notebook, to, kind)
+            if uid == target_page.uid:
+                raise ValueError("A page cannot link to itself.")
+            if any(
+                link.kind == link_kind and link.uid == uid
+                for link in target_page.links
+            ):
+                return f"Already linked to {title!r}."
+            target_page.links.append(PageLink(kind=link_kind, uid=uid))
+            return ""
+
+        return _edit_connections(page, section, mutate)
+
+    @server.tool()
+    def unlink_page(
+        page: str,
+        to: str,
+        kind: str = "",
+        section: str | None = None,
+    ) -> dict:
+        """Take a link off *page*. Only the chip goes; nothing written is touched."""
+        _check_access(write=True)
+
+        def mutate(notebook: Notebook, target_page: Page) -> str:
+            link_kind, uid, title = _resolve_target(notebook, to, kind)
+            keep = [
+                link
+                for link in target_page.links
+                if not (link.kind == link_kind and link.uid == uid)
+            ]
+            if len(keep) == len(target_page.links):
+                return f"There was no link to {title!r}."
+            target_page.links = keep
+            return ""
+
+        return _edit_connections(page, section, mutate)
+
+    @server.tool()
+    def tag_page(page: str, tags: str | list[str], section: str | None = None) -> dict:
+        """Add #tags to a page. Takes one tag, a list, or a comma-separated string.
+
+        A leading "#" is optional and spaces inside a tag become hyphens, so
+        "#reading list" and "reading-list" are the same tag. Only commas
+        separate — "quantum mechanics" is one tag, not two.
+        """
+        _check_access(write=True)
+        wanted = _tag_list(tags)
+
+        def mutate(_notebook: Notebook, target_page: Page) -> str:
+            already = [t for t in wanted if t in target_page.tags]
+            target_page.tags.extend(t for t in wanted if t not in target_page.tags)
+            return f"Already tagged: {', '.join(already)}." if already else ""
+
+        return _edit_connections(page, section, mutate)
+
+    @server.tool()
+    def untag_page(page: str, tags: str | list[str], section: str | None = None) -> dict:
+        """Take #tags off a page. Only the chips go; nothing written is touched."""
+        _check_access(write=True)
+        wanted = _tag_list(tags)
+
+        def mutate(_notebook: Notebook, target_page: Page) -> str:
+            missing = [t for t in wanted if t not in target_page.tags]
+            target_page.tags = [t for t in target_page.tags if t not in wanted]
+            return f"Not tagged: {', '.join(missing)}." if missing else ""
+
+        return _edit_connections(page, section, mutate)
+
+    @server.tool()
+    def backlinks(page: str, section: str | None = None) -> list[dict]:
+        """The pages that link *to* this one, which its own chip row cannot show.
+
+        Links are stored on the page that points, so this is the only way to
+        ask what points here. A page linking to the section this page is in
+        counts, and says so.
+        """
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        wanted = {("page", found_page.uid), ("section", found_section.uid)}
+        found: list[dict] = []
+        for sec in notebook.sections:
+            for pg in sec.pages:
+                if pg.uid == found_page.uid:
+                    continue
+                for link in pg.links:
+                    if (link.kind, link.uid) in wanted:
+                        entry = _page_summary(sec, pg)
+                        entry["via"] = (
+                            "page" if link.kind == "page" else f"section {found_section.title!r}"
+                        )
+                        found.append(entry)
+                        break
+        return found
+
+    @server.tool()
+    def tagged_pages(tag: str, limit: int = 100) -> list[dict]:
+        """Every page carrying *tag*, newest first. The other half of tagging."""
+        _check_access(write=False)
+        wanted = _normalize_tag(tag).casefold()
+        pages = [
+            (sec, pg)
+            for sec in workspace.notebook().sections
+            for pg in sec.pages
+            if any(t.casefold() == wanted for t in pg.tags)
+        ]
+        pages.sort(key=lambda pair: _page_mtime(pair[1]), reverse=True)
+        return [_page_summary(s, p) for s, p in pages[: max(1, limit)]]
 
     return server
 

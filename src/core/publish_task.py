@@ -19,7 +19,15 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
 
-from ..io.publish import PublishError, Target, ensure_repo, enable_pages, publish_site
+from ..io.publish import (
+    PublishError,
+    Target,
+    enable_pages,
+    ensure_repo,
+    gh_account,
+    live_site,
+    publish_site,
+)
 
 
 @dataclass
@@ -79,12 +87,44 @@ class _PublishTask(QRunnable):
             )
 
 
+class _StatusSignals(QObject):
+    checked = pyqtSignal(bool, str)  # could we tell, the address being served
+
+
+class _StatusTask(QRunnable):
+    """Ask GitHub what it is serving for a repository we published before.
+
+    The account is looked up here rather than handed in, so the settings page
+    can ask this question without a single blocking call on its own thread.
+    """
+
+    def __init__(self, signals: _StatusSignals, repo: str, branch: str) -> None:
+        super().__init__()
+        self._signals = signals
+        self._repo = repo
+        self._branch = branch
+
+    def run(self) -> None:
+        try:
+            owner = gh_account()
+            if owner is None:
+                self._signals.checked.emit(False, "")
+                return
+            known, url = live_site(
+                Target(owner=owner, repo=self._repo, branch=self._branch)
+            )
+        except Exception:  # noqa: BLE001 - nothing may escape a pool thread
+            known, url = False, ""
+        self._signals.checked.emit(known, url)
+
+
 class Publisher(QObject):
     """Runs one publish at a time and says how it is going."""
 
     step = pyqtSignal(str)
     finished = pyqtSignal(object)  # PublishResult
     busy_changed = pyqtSignal(bool)
+    site_checked = pyqtSignal(bool, str)  # could we tell, the address served
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -109,6 +149,15 @@ class Publisher(QObject):
 
         QThreadPool.globalInstance().start(_PublishTask(signals, Path(site), target))
         return True
+
+    def check_site(self, repo: str, branch: str) -> None:
+        """Ask whether *repo* is still serving a site; answer on site_checked."""
+        if self._busy or not repo:
+            return
+        signals = _StatusSignals()
+        signals.checked.connect(self.site_checked)
+        self._status_signals = signals
+        QThreadPool.globalInstance().start(_StatusTask(signals, repo, branch))
 
     def _on_finished(self, result: PublishResult) -> None:
         self._busy = False

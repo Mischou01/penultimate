@@ -2,53 +2,11 @@
 
 import os
 import sys
-import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QIcon, QPixmap, QPixmapCache
 from PyQt6.QtWidgets import QApplication
-
-
-class _TabletToolTipSuppressor(QObject):
-    """Drop toolbar tooltips triggered by a parked pointer after a pen tap.
-
-    A stylus does not warp the X pointer, so after the pen taps a toolbar
-    button the pointer stays parked over it. Qt's tooltip wake-up timer then
-    fires ~700 ms later and shows that button's tooltip while the pen is
-    already over the canvas — "nowhere near" the toolbar. We swallow ToolTip
-    events for a short window after any tablet activity, so pen users never
-    see them while mouse users are unaffected.
-    """
-
-    _SUPPRESS_WINDOW_SEC = 1.0
-    _TABLET_TYPES = frozenset(
-        t
-        for t in (
-            getattr(QEvent.Type, name, None)
-            for name in (
-                "TabletMove",
-                "TabletPress",
-                "TabletRelease",
-                "TabletEnterProximity",
-                "TabletLeaveProximity",
-            )
-        )
-        if t is not None
-    )
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._last_tablet_ts = 0.0
-
-    def eventFilter(self, obj, event):
-        etype = event.type()
-        if etype in self._TABLET_TYPES:
-            self._last_tablet_ts = time.monotonic()
-        elif etype == QEvent.Type.ToolTip:
-            if time.monotonic() - self._last_tablet_ts < self._SUPPRESS_WINDOW_SEC:
-                return True
-        return super().eventFilter(obj, event)
 
 
 def _app_icon() -> QIcon:
@@ -140,8 +98,12 @@ def main() -> None:
     # set without thrashing while staying bounded.
     QPixmapCache.setCacheLimit(262144)
 
-    tooltip_suppressor = _TabletToolTipSuppressor(app)
-    app.installEventFilter(tooltip_suppressor)
+    # Tooltips are the app's own from here on: the toolbar's material rather
+    # than the platform's yellow label, one dwell rather than Qt's two-second
+    # awake window, and nothing at all while a stylus is in use.
+    from .core.glass_tooltip import install as install_tooltips
+
+    install_tooltips(app)
 
     app.setWindowIcon(_app_icon())
     # Wayland has no per-window icon protocol: the compositor finds the icon by

@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core import glass_tooltip
 from ..core.accent import accent
 from ..core.island import paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
@@ -79,6 +80,7 @@ def release_pen_hover(btn: QToolButton) -> None:
     once. Any tool button the stylus can reach needs this, docked or floating.
     """
     QToolTip.hideText()
+    glass_tooltip.hide_now()
     btn.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
     # Send a synthetic Leave event to cancel Qt's internal tooltip wake-up
     # timer. Without this the timer can fire ~700 ms after hover-enter and

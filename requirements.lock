@@ -25,6 +25,10 @@
 # onnxruntime exclusions (several releases are incompatible with it), and
 # pinning it here to a resolution nobody has run would override a constraint
 # its maintainers keep more current than we would.
+#
+# [ocr] is absent for the neighbouring reason: it shares onnxruntime with
+# [voice], and pinning it on this side would quietly decide that argument for
+# an install that only ever wanted one of the two.
 
 # Declared in pyproject.toml
 matplotlib==3.11.1

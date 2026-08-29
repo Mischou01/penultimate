@@ -42,12 +42,16 @@ from ..core.sliding_pill import PillListWidget, hover_colors, spring_curve
 from ..core.text_search import SearchHit
 
 # Item-data roles for the result list.
-_ROLE_PAYLOAD = Qt.ItemDataRole.UserRole  # (section_uid, page_uid, text_box_uid)
+# (section_uid, page_uid, text_box_uid, ink_rect) — ink_rect is None unless the
+# match came from recognised handwriting, which has no text box to scroll to.
+_ROLE_PAYLOAD = Qt.ItemDataRole.UserRole
 _ROLE_LABEL = Qt.ItemDataRole.UserRole + 1
 _ROLE_SNIPPET = Qt.ItemDataRole.UserRole + 2
 _ROLE_MSTART = Qt.ItemDataRole.UserRole + 3
 _ROLE_MLEN = Qt.ItemDataRole.UserRole + 4
 _ROLE_COUNT = Qt.ItemDataRole.UserRole + 5
+_ROLE_KIND = Qt.ItemDataRole.UserRole + 6
+_ROLE_APPROX = Qt.ItemDataRole.UserRole + 7
 
 _ROW_H = 56
 _ROW_RADIUS = 10.0
@@ -111,6 +115,24 @@ class _ResultDelegate(QStyledItemDelegate):
         top = rect.top() + (rect.height() - block_h) / 2.0
         left = rect.left() + _ROW_PAD_X
         right = rect.right() - _ROW_PAD_X
+
+        # A row whose match came from handwriting says so: the snippet is what
+        # a model read, not what anybody typed, and a word it got slightly
+        # wrong is a lot less baffling when the row admits where it came from.
+        if index.data(_ROLE_KIND) == "ink":
+            # "≈ ink" for a row found by letting the recogniser be a little
+            # wrong: the query is not on the page as typed, and a row that
+            # doesn't say so reads as the search having lost its mind.
+            mark = "≈ ink" if index.data(_ROLE_APPROX) else "ink"
+            mark_w = fm_snip.horizontalAdvance(mark)
+            painter.setFont(snip_font)
+            painter.setPen(QColor(self._c["muted"]))
+            painter.drawText(
+                QRectF(right - mark_w, top, mark_w, fm_label.height()),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                mark,
+            )
+            right -= mark_w + 10.0
 
         # "×3" sits at the far right of the label line, out of the label's way.
         count = int(index.data(_ROLE_COUNT) or 0)
@@ -195,7 +217,7 @@ class NotebookSearchPanel(QWidget):
 
     query_changed = pyqtSignal(str)
     # section_uid, page_uid, text_box_uid
-    activated = pyqtSignal(str, str, str)
+    activated = pyqtSignal(str, str, str, object)
     closed = pyqtSignal()
 
     CARD_W = 520
@@ -372,7 +394,12 @@ class NotebookSearchPanel(QWidget):
 
         for hit in hits:
             item = QListWidgetItem()
-            item.setData(_ROLE_PAYLOAD, (hit.section_uid, hit.page_uid, hit.text_box_uid))
+            item.setData(
+                _ROLE_PAYLOAD,
+                (hit.section_uid, hit.page_uid, hit.text_box_uid, hit.ink_rect),
+            )
+            item.setData(_ROLE_KIND, hit.kind)
+            item.setData(_ROLE_APPROX, hit.approximate)
             item.setData(_ROLE_LABEL, f"{hit.section_title}  ·  {hit.page_title}")
             item.setData(_ROLE_SNIPPET, hit.snippet)
             item.setData(_ROLE_MSTART, hit.snippet_match_start)
@@ -502,8 +529,8 @@ class NotebookSearchPanel(QWidget):
         item = self._list.currentItem()
         if item is None:
             return
-        section_uid, page_uid, text_box_uid = item.data(_ROLE_PAYLOAD)
-        self.activated.emit(section_uid, page_uid, text_box_uid)
+        section_uid, page_uid, text_box_uid, ink_rect = item.data(_ROLE_PAYLOAD)
+        self.activated.emit(section_uid, page_uid, text_box_uid, ink_rect)
 
     def _request_close(self) -> None:
         self.close_animated()

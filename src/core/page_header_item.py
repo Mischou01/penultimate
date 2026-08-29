@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import QLineF, QPointF, Qt
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen
+from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 
 
@@ -139,6 +139,56 @@ class PageHeaderItem(QGraphicsTextItem):
         if self._editing:
             self._commit_editing()
 
+    def _natural_text_width(self) -> float:
+        """Width of the title as actually laid out, ignoring the wrap cap."""
+        doc = self.document()
+        width = 0.0
+        block = doc.begin()
+        while block.isValid():
+            bl = block.layout()
+            if bl:
+                for i in range(bl.lineCount()):
+                    width = max(width, bl.lineAt(i).naturalTextWidth())
+            block = block.next()
+        return width
+
+    # The title is centred inside a box as wide as the page, so most of that
+    # box is empty. Left as the hit area it is an invisible full-width strip
+    # at z=8000 that swallows clicks meant for whatever sits under it — a text
+    # box crossing the title's band went half-uneditable that way. Claim only
+    # what is painted (the same extent the underline uses), plus enough slack
+    # to stay comfortable to hit.
+    _HIT_PAD_X = 12.0
+
+    def shape(self) -> QPainterPath:
+        rect = self.boundingRect()
+        path = QPainterPath()
+        if self._editing:
+            # Editing wants the whole field: clicks in the empty space beside
+            # the words still have a caret position to land on.
+            path.addRect(rect)
+            return path
+        width = self._natural_text_width()
+        if width <= 0.0:
+            # An empty title still needs somewhere to click to rename it.
+            width = 160.0
+        width = min(width + self._HIT_PAD_X * 2.0, rect.width())
+        path.addRect(
+            QRectF(
+                rect.left() + (rect.width() - width) / 2.0,
+                rect.top(),
+                width,
+                rect.height(),
+            )
+        )
+        return path
+
+    def contains(self, point: QPointF) -> bool:
+        # QGraphicsTextItem::contains() tests its cached bounding rect and
+        # never consults shape(), so itemAt() would keep hitting the empty
+        # strip no matter what shape() says. Route it through the same path.
+        return self.shape().contains(point)
+
     def paint(self, painter: QPainter | None, option, widget=None) -> None:
         if painter is None:
             return
@@ -147,15 +197,7 @@ class PageHeaderItem(QGraphicsTextItem):
         if rect.isNull() or rect.isEmpty():
             return
 
-        doc = self.document()
-        actual_width = 0.0
-        block = doc.begin()
-        while block.isValid():
-            bl = block.layout()
-            if bl:
-                for i in range(bl.lineCount()):
-                    actual_width = max(actual_width, bl.lineAt(i).naturalTextWidth())
-            block = block.next()
+        actual_width = self._natural_text_width()
 
         painter.save()
         painter.setPen(QPen(self._line_color, 1.6))

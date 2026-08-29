@@ -97,6 +97,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     # path than anything else in a notes app. Neither should arrive unasked.
     "experimental_voice": (False, bool),
     "experimental_3d_plots": (False, bool),
+    # Reading the handwriting on every page so Ctrl+F can find it. Off for the
+    # same two reasons as the others: it wants an extra installed and a 77 MB
+    # model fetched, and it spends CPU in the background for a while after it
+    # is switched on. What it never does is change the ink — see io/ink_index.
+    "experimental_handwriting_search": (False, bool),
     # Assistant access over MCP (src/mcp_server.py). Off until asked for: the
     # server is a door into the whole notebook, and the process reads these on
     # every call rather than at startup, so switching access off reaches a
@@ -112,6 +117,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "publish_text_mode": ("html", str),
     "publish_repo": ("", str),
     "publish_branch": ("gh-pages", str),
+    # Whether the repository holding the built site is private. It is about the
+    # *source*, never the site: Pages serves the built pages to anyone with the
+    # address either way, and it will only serve them from a private repository
+    # on a paid plan.
+    "publish_private": (False, bool),
     "publish_last_url": ("", str),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is

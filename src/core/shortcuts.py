@@ -54,12 +54,16 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+P"),
     ShortcutDef("toggle_fullscreen", "Toggle fullscreen", "View & Zoom", "F11"),
     ShortcutDef("find", "Find in notebook", "Navigation", "Ctrl+F"),
+    # The one shortcut worth learning if you learn none of the others: it can
+    # fire every other entry in this list by name.
+    ShortcutDef("command_palette", "Command palette", "Navigation", "Ctrl+K"),
     # A bare F-key so it still works in fullscreen, where the notebook sidebar
     # is the only way to another page or section.
     ShortcutDef("toggle_sidebar", "Show/hide the notebook sidebar", "Navigation", "F9"),
     ShortcutDef("next_page", "Next page", "Navigation", "Ctrl+Tab"),
     ShortcutDef("prev_page", "Previous page", "Navigation", "Shift+Tab"),
     ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),
+    ShortcutDef("split_view", "Split the canvas in two", "Navigation", "Ctrl+\\"),
     ShortcutDef("daily_page", "Today's daily page", "Navigation", "Ctrl+D"),
     ShortcutDef("tool_pen", "Pen tool", "Tools", "Ctrl+Shift+1"),
     ShortcutDef("tool_highlighter", "Highlighter tool", "Tools", "Ctrl+Shift+2"),
@@ -76,6 +80,15 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
         "Tools",
         "Ctrl+Shift+A",
         requires="Voice assistant",
+    ),
+    # No canvas menu carries this: strokes have never had a context menu, and
+    # the shortcuts panel is where a canvas action gets discovered here.
+    ShortcutDef(
+        "copy_ink_as_text",
+        "Copy selected handwriting as text",
+        "Editing",
+        "Ctrl+Shift+C",
+        requires="Handwriting search",
     ),
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"

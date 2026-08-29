@@ -98,6 +98,9 @@ class _PillTreeWidget(QTreeWidget):
 
     _DURATION_MS = 280
 
+    # A row asked for in the other half of a split, rather than in this one.
+    open_beside_clicked = pyqtSignal(QTreeWidgetItem)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setMouseTracking(True)
@@ -172,6 +175,16 @@ class _PillTreeWidget(QTreeWidget):
             self.setCurrentItem(current)
             del blocker
             return
+        # Middle-click means "over there" — the second half of a split, opened
+        # without first losing the page you are reading. The press never
+        # reaches the view, so the selection stays where it is and the
+        # highlight follows the pane once the page has actually landed.
+        if e.button() == Qt.MouseButton.MiddleButton:
+            item = self.itemAt(e.pos())
+            if item is not None:
+                self.open_beside_clicked.emit(item)
+                e.accept()
+                return
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
@@ -245,6 +258,30 @@ class _HoverListWidget(QListWidget):
         if widget is not None:
             widget.installEventFilter(self)
 
+    def _place_item_widgets(self) -> None:
+        """Sit every row widget back on its row.
+
+        Qt places an item widget once, when it is set, and never again — not
+        when the view is resized, not when a scrollbar appears and takes the
+        width away, not when the view is finally shown. The tabs are built
+        while the sidebar is still folded, so without this the rows keep
+        whatever width the list had then and carry their close button off the
+        right edge, until closing a tab happens to rebuild the list.
+        """
+        for index in range(self.count()):
+            item = self.item(index)
+            widget = self.itemWidget(item)
+            if widget is not None:
+                widget.setGeometry(self.visualItemRect(item))
+
+    def updateGeometries(self) -> None:  # noqa: N802 (Qt override)
+        super().updateGeometries()
+        self._place_item_widgets()
+
+    def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(a0)
+        self._place_item_widgets()
+
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
         if event.type() == QEvent.Type.Enter and obj.parent() is self.viewport():
             self._hover.move_to(QRectF(obj.geometry()).adjusted(1.0, 0.0, -1.0, 0.0))
@@ -291,6 +328,7 @@ class Sidebar(QWidget):
     page_renamed = pyqtSignal(str, str, str)  # section_uid, page_uid, new_title
     section_renamed = pyqtSignal(str, str)  # section_uid, new_title
     open_pages_changed = pyqtSignal()  # the set of open tabs changed (add/close/prune)
+    open_beside_requested = pyqtSignal(str, str)  # section_uid, page_uid
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -421,6 +459,7 @@ class Sidebar(QWidget):
             | QTreeWidget.EditTrigger.EditKeyPressed
         )
         self._tree.itemSelectionChanged.connect(self._on_selection_changed)
+        self._tree.open_beside_clicked.connect(self._on_open_beside_clicked)
         self._tree.itemChanged.connect(self._on_item_changed)
         self._tree.itemExpanded.connect(
             lambda item: self._record_section_expansion(item, expanded=True)
@@ -509,8 +548,13 @@ class Sidebar(QWidget):
         return None
 
     def _active_tab_row_rect(self) -> QRect | None:
-        item = self._open_list.currentItem()
-        if item is None or self._active_open is None:
+        if self._active_open is None:
+            return None
+        # Read the row off the open page, not off currentItem: arrowing through
+        # the list moves the cursor without opening anything, and the pill must
+        # never claim a page is open when it is not.
+        item = self._open_row_for(self._active_open)
+        if item is None:
             return None
         rect = self._open_list.visualItemRect(item)
         if not rect.isValid() or rect.height() <= 0:
@@ -561,13 +605,38 @@ class Sidebar(QWidget):
 
     def _register_open(self, section_uid: str, page_uid: str) -> None:
         pair = (section_uid, page_uid)
-        changed = pair not in self._open_pages
-        if changed:
-            self._open_pages.append(pair)
         self._active_open = pair
+        if pair in self._open_pages:
+            # Same tabs, a different one active. Moving the highlight is all
+            # this needs: rebuilding the list here built a row widget per open
+            # page on every single page switch. Titles and pages that have gone
+            # are picked up by refresh() and rename_page, which both rebuild.
+            self._highlight_open_row(pair)
+            return
+        self._open_pages.append(pair)
         self._refresh_open_list()
-        if changed:
-            self.open_pages_changed.emit()
+        self.open_pages_changed.emit()
+
+    def _open_row_for(self, pair: tuple[str, str]) -> QListWidgetItem | None:
+        token = f"{pair[0]}|{pair[1]}"
+        for index in range(self._open_list.count()):
+            item = self._open_list.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == token:
+                return item
+        return None
+
+    def _highlight_open_row(self, pair: tuple[str, str]) -> None:
+        item = self._open_row_for(pair)
+        if item is None:
+            # The row is missing, so the list is behind the tabs it describes.
+            self._refresh_open_list()
+            return
+        self._open_list.blockSignals(True)
+        try:
+            self._open_list.setCurrentItem(item)
+        finally:
+            self._open_list.blockSignals(False)
+        self._tab_pill.sync()
 
     def _close_open_page(self, section_uid: str, page_uid: str) -> None:
         pair = (section_uid, page_uid)
@@ -833,6 +902,14 @@ class Sidebar(QWidget):
 
         self.no_page_selected.emit()
 
+    def _on_open_beside_clicked(self, item: QTreeWidgetItem) -> None:
+        if item.data(0, _ROLE_KIND) != _KIND_PAGE:
+            return
+        section_uid = item.data(0, _ROLE_SECTION_UID)
+        page_uid = item.data(0, _ROLE_PAGE_UID)
+        if section_uid and page_uid:
+            self.open_beside_requested.emit(section_uid, page_uid)
+
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if column != 0:
             return
@@ -1058,6 +1135,13 @@ class Sidebar(QWidget):
                 section_uid = item.data(0, _ROLE_SECTION_UID)
                 page_uid = item.data(0, _ROLE_PAGE_UID)
                 if section_uid and page_uid:
+                    beside_action = menu.addAction("Open Beside")
+                    beside_action.triggered.connect(
+                        lambda checked=False, sid=section_uid, pid=page_uid: (
+                            self.open_beside_requested.emit(sid, pid)
+                        )
+                    )
+
                     duplicate_action = menu.addAction("Duplicate Page")
                     duplicate_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (

@@ -71,17 +71,25 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6 import sip
 
-from . import paint_stats
+from . import glass_tooltip, paint_stats
 from .canvas_scene import CanvasScene
 from .pan_coalescer import PanCoalescer
 from .render_buffer import ViewportRenderBuffer
 from .smooth_scroll import attach_smooth_scrolling
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
-from .text_box_item import TextBoxItem
+from .text_box_item import TextBoxItem, text_box_at
 from .stroke_item import StrokeItem
 from .media_item_graphics import MediaGraphicsItem
-from .tools import CanvasTool, PenTool, TextTool, SelectTool, ToolType
+from .tools import (
+    CanvasTool,
+    PenTool,
+    SelectTool,
+    TextTool,
+    ToolType,
+    place_caret_in_text_box,
+    text_click_tolerance,
+)
 from ..model.page import RulerStyle
 
 
@@ -177,6 +185,9 @@ class CanvasView(QGraphicsView):
     # was interrupted — an overlay reading the canvas behind it wants to know
     # the view has settled, and an interrupted flight is followed by another.
     flight_finished = pyqtSignal()
+    # Files let go over the canvas: the paths, and where in the scene they
+    # landed. The window decides what a path is worth inserting.
+    files_dropped = pyqtSignal(list, QPointF)
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -209,6 +220,11 @@ class CanvasView(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        # Files from the desktop land on the canvas where they were let go.
+        # The view answers for them rather than the scene: QGraphicsView only
+        # forwards a drop to items that asked for one, and the drop we want is
+        # on the page itself.
+        self.setAcceptDrops(True)
         # Internal state
         self._is_drawing = False
         self._is_panning = False
@@ -249,6 +265,10 @@ class CanvasView(QGraphicsView):
         # Asked, on every wheel that is not over a panel, whether some open card
         # is holding the wheel anyway. The host installs it; see set_wheel_guard.
         self._wheel_guard: Callable[[], bool] | None = None
+        # A selection dragged off this canvas — see set_selection_handoff.
+        self._selection_handoff: Callable[[CanvasView, QPoint], bool] | None = None
+        self._selection_hover: Callable[[CanvasView, QPoint | None], None] | None = None
+        self._selection_left_canvas = False
         # Installed *after* the scroller so it is asked first: filters run in
         # reverse order of installation, and this one's whole job is to get
         # there before anything starts scrolling the canvas (see eventFilter).
@@ -720,6 +740,12 @@ class CanvasView(QGraphicsView):
             self._scene.finalize_active_text_item(clear_selection=True)
         self._tool.deactivate()
         self._tool = tool
+        # The new tool is not the one that carried a selection off this canvas,
+        # so nothing is being offered anywhere — take the highlight back down.
+        if self._selection_left_canvas:
+            self._selection_left_canvas = False
+            if self._selection_hover is not None:
+                self._selection_hover(self, None)
         if not self._touch_pan_zoom_enabled():
             self._reset_touch_state()
         self._apply_tool_cursor()
@@ -1323,7 +1349,13 @@ class CanvasView(QGraphicsView):
         window = self.window()
         if window is None:
             return None
-        candidate = window.childAt(window.mapFrom(self, view_pos))
+        # mapTo, not window.mapFrom: mapFrom translates *out of* an ancestor's
+        # coordinates, and the window is this view's ancestor, not the other way
+        # round. Asked backwards it hands the point back unchanged, so the
+        # window was being asked what sits at a canvas-local point read as a
+        # window one — and answered with the sidebar and the toolbar, which is
+        # what made a column and a band of live canvas swallow every press.
+        candidate = window.childAt(self.mapTo(window, view_pos))
         if candidate is None or candidate is self or self.isAncestorOf(candidate):
             return None
         return candidate
@@ -1339,6 +1371,7 @@ class CanvasView(QGraphicsView):
         # never delivers the leave event that would dismiss it. While the pen is
         # over the canvas no toolbar tooltip should show, so kill any stray one.
         QToolTip.hideText()
+        glass_tooltip.hide_now()
         view_pos = a0.position().toPoint()
         self._last_cursor_view_pos = view_pos
         self._pointer_over_canvas = True
@@ -1403,6 +1436,7 @@ class CanvasView(QGraphicsView):
             if self._is_drawing:
                 self._mark_tablet_activity(stroke_active=True)
                 self._tool.on_move(pos, pressure, a0.modifiers())
+                self._track_selection_handoff(a0.globalPosition().toPoint())
             else:
                 self._mark_tablet_activity(stroke_active=False)
                 self._update_ruler_handle_hover(pos)
@@ -1411,7 +1445,10 @@ class CanvasView(QGraphicsView):
             a0.accept()
         elif etype == QEvent.Type.TabletRelease:
             if self._is_drawing:
-                self._tool.on_release(pos, pressure, a0.modifiers())
+                if self._hand_off_selection(a0.globalPosition().toPoint()):
+                    pass  # the other canvas has it now; nothing lands here
+                else:
+                    self._tool.on_release(pos, pressure, a0.modifiers())
                 self._is_drawing = False
             self._end_ruler_drag(pos)
             self._mark_tablet_activity(stroke_active=False)
@@ -1426,7 +1463,7 @@ class CanvasView(QGraphicsView):
     def _overlay_under_click(self, event: QMouseEvent) -> QWidget | None:
         """_overlay_under for a mouse event, which is positioned in the viewport."""
         return self._overlay_under(
-            self.mapFrom(self.viewport(), event.position().toPoint())
+            self.viewport().mapTo(self, event.position().toPoint())
         )
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
@@ -1552,27 +1589,40 @@ class CanvasView(QGraphicsView):
                     self._scene.finalize_active_text_item(clear_selection=False)
                 super().mousePressEvent(event)
                 return
+            # itemAt answers "what is on top", which loses a box under a
+            # stroke and picks the widest of two overlapping boxes. Text
+            # routing gets the better answer; the checkbox and link hits above
+            # keep the literal one, since they need Qt to deliver the press.
+            if isinstance(self._tool, TextTool | SelectTool):
+                # Containment, not slop: a press just outside a box is the
+                # text tool being asked for a new box there.
+                box = text_box_at(self._scene, pos) or (
+                    item if isinstance(item, TextBoxItem) else None
+                )
+            else:
+                box = None  # drawing tools draw over text, they don't enter it
+
             # A box that is already open for editing keeps taking clicks as
             # caret placement, whichever tool opened it — the select tool's
             # double-click drops you into the very same editing session, so a
             # click inside it must move the caret, not raise selection handles.
-            if (
-                isinstance(item, TextBoxItem)
-                and item.is_editing()
-                and isinstance(self._tool, TextTool | SelectTool)
-            ):
-                super().mousePressEvent(event)
+            if box is not None and box.is_editing():
+                if box is item:
+                    super().mousePressEvent(event)
+                    return
+                # Qt would route this press by stacking order, straight past
+                # the box the click resolved to, so move the caret ourselves.
+                place_caret_in_text_box(box, pos)
+                event.accept()
                 return
 
-            if isinstance(self._tool, TextTool):
-                if isinstance(item, TextBoxItem):
-                    active = self._scene.active_text_item()
-                    if active is not None and active is not item:
-                        self._scene.finalize_active_text_item(clear_selection=False)
-                    self._is_drawing = True
-                    self._tool.on_press(pos, 0.5, event.modifiers())
-                    event.accept()
-                    return
+            if isinstance(self._tool, TextTool) and box is not None:
+                # on_press does the finalizing itself now, so that the box it
+                # commits is the one this click actually resolved to.
+                self._is_drawing = True
+                self._tool.on_press(pos, 0.5, event.modifiers())
+                event.accept()
+                return
 
             if type(item).__name__ == "PdfTextOverlayItem":
                 idx = item._char_index_at_pos(item.mapFromScene(pos))
@@ -1613,10 +1663,12 @@ class CanvasView(QGraphicsView):
             # that Qt selects the word — which is what a double-click in text
             # is for. The tools only need the click that *starts* a session.
             item = self._scene.itemAt(pos, self.transform())
+            box = text_box_at(self._scene, pos, text_click_tolerance(self._scene))
             if (
-                isinstance(item, TextBoxItem)
-                and item.is_editing()
+                box is not None
+                and box.is_editing()
                 and isinstance(self._tool, TextTool | SelectTool)
+                and box is item
             ):
                 super().mouseDoubleClickEvent(event)
                 return
@@ -1654,6 +1706,7 @@ class CanvasView(QGraphicsView):
         if self._is_drawing:
             pos = self._scene_pos(event.position())
             self._tool.on_move(pos, 0.5, event.modifiers())
+            self._track_selection_handoff(event.globalPosition().toPoint())
             event.accept()
             return
 
@@ -1691,6 +1744,10 @@ class CanvasView(QGraphicsView):
             return
 
         if self._is_drawing and event.button() == Qt.MouseButton.LeftButton:
+            if self._hand_off_selection(event.globalPosition().toPoint()):
+                self._is_drawing = False
+                event.accept()
+                return
             pos = self._scene_pos(event.position())
             self._tool.on_release(pos, 0.5, event.modifiers())
             self._is_drawing = False
@@ -1698,6 +1755,100 @@ class CanvasView(QGraphicsView):
             return
 
         super().mouseReleaseEvent(event)
+
+    # ── A selection dragged off this canvas ──────────────────────────
+
+    def set_selection_handoff(
+        self,
+        on_drop: Callable[[CanvasView, QPoint], bool] | None,
+        on_hover: Callable[[CanvasView, QPoint | None], None] | None = None,
+    ) -> None:
+        """Offer selections dragged past this canvas' edge to *on_drop*.
+
+        The pointer is grabbed for the whole drag, so a selection carried out
+        of the viewport keeps arriving here — which is what makes dragging ink
+        across the seam of a split into two panes something a canvas can hand
+        over rather than something the window has to intercept. *on_hover* is
+        told when the pointer crosses out and back, for the target highlight.
+        """
+        self._selection_handoff = on_drop
+        self._selection_hover = on_hover
+
+    def _selection_left_viewport(self, global_pos: QPoint) -> bool:
+        """Is a bodily move of a selection in flight, out past our own edge?"""
+        if self._selection_handoff is None:
+            return False
+        moving = getattr(self._tool, "is_moving_selection", None)
+        if not callable(moving) or not moving():
+            return False
+        viewport = self.viewport()
+        return not viewport.rect().contains(viewport.mapFromGlobal(global_pos))
+
+    def _track_selection_handoff(self, global_pos: QPoint) -> None:
+        """Tell the host when the drag crosses out of this canvas, and back."""
+        outside = self._selection_left_viewport(global_pos)
+        if outside == self._selection_left_canvas:
+            return
+        self._selection_left_canvas = outside
+        if self._selection_hover is not None:
+            self._selection_hover(self, global_pos if outside else None)
+
+    def _hand_off_selection(self, global_pos: QPoint) -> bool:
+        """Let go outside: True once somebody else has taken the selection."""
+        self._selection_left_canvas = False
+        if not self._selection_left_viewport(global_pos):
+            if self._selection_hover is not None:
+                self._selection_hover(self, None)
+            return False
+        return bool(self._selection_handoff(self, global_pos))
+
+    def abandon_selection_drag(self) -> None:
+        """Drop the move in flight without recording it on this page."""
+        abandon = getattr(self._tool, "abandon_drag", None)
+        if callable(abandon):
+            abandon()
+
+    def refresh_selection_overlay(self) -> None:
+        """Re-fit the selection handles to whatever is selected now."""
+        sync = getattr(self._tool, "_sync_overlay", None)
+        if callable(sync):
+            sync()
+
+    # ── Files dropped from outside ───────────────────────────────────
+
+    def _dropped_paths(self, mime) -> list[str]:
+        """Local files in *mime*, in the order they were dragged."""
+        if mime is None or not mime.hasUrls():
+            return []
+        return [
+            url.toLocalFile() for url in mime.urls() if url.isLocalFile()
+        ]
+
+    def _accept_file_drag(self, event) -> bool:
+        if not self._dropped_paths(event.mimeData()):
+            return False
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        return True
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if event is None or not self._accept_file_drag(event):
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if event is None or not self._accept_file_drag(event):
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if event is None:
+            return
+        paths = self._dropped_paths(event.mimeData())
+        if not paths:
+            super().dropEvent(event)
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.files_dropped.emit(paths, self._scene_pos(event.position()))
 
     # ── Zoom (scroll wheel) ──────────────────────────────────────────
 

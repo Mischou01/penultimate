@@ -45,13 +45,18 @@ class Candidate:
     note: str  # the dim right-hand column ("section", a parent title, …)
 
 
-class _RowDelegate(QStyledItemDelegate):
-    """One line: label on the left, a dim note right-aligned."""
+class RowDelegate(QStyledItemDelegate):
+    """One line: label on the left, a dim note right-aligned.
+
+    Shared with the command palette, which lists the same shape of thing.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._text = QColor("#e8e5dc")
         self._muted = QColor("#9a978d")
+        # Room a subclass has taken on the left, for a glyph of its own.
+        self.indent = 0.0
 
     def set_colors(self, text: QColor, muted: QColor) -> None:
         self._text, self._muted = QColor(text), QColor(muted)
@@ -87,9 +92,9 @@ class _RowDelegate(QStyledItemDelegate):
         painter.setFont(label_font)
         painter.setPen(self._text)
         label_rect = QRectF(
-            rect.left() + _ROW_PAD_X,
+            rect.left() + _ROW_PAD_X + self.indent,
             rect.top(),
-            rect.width() - 2 * _ROW_PAD_X - note_w,
+            rect.width() - 2 * _ROW_PAD_X - self.indent - note_w,
             rect.height(),
         )
         metrics = QFontMetricsF(label_font)
@@ -128,6 +133,7 @@ class ConnectionsPopup(QWidget):
         self._backdrop_mean: QColor | None = None
         self._candidates: list[Candidate] = []
         self._taken: set[tuple[str, str]] = set()
+        self._coin_tags = True
 
         outer = QVBoxLayout(self)
         inset = self.PAD + 5
@@ -144,7 +150,7 @@ class ConnectionsPopup(QWidget):
 
         self._list = PillListWidget(self, radius=8.0)
         self._list.setObjectName("connectionsList")
-        self._list.setItemDelegate(_RowDelegate(self._list))
+        self._list.setItemDelegate(RowDelegate(self._list))
         self._list.itemClicked.connect(lambda _i: self._activate())
         outer.addWidget(self._list)
 
@@ -157,9 +163,20 @@ class ConnectionsPopup(QWidget):
         global_pos,
         candidates: list[Candidate],
         taken: set[tuple[str, str]],
+        *,
+        placeholder: str = "Link a page or section, or type a #tag",
+        coin_tags: bool = True,
     ) -> None:
+        """Show the list at *global_pos*.
+
+        Coining a tag from what you typed is the connections row's trick, not
+        the list's: a caller picking from what already exists (split view
+        asking which page goes in the other half) turns it off.
+        """
         self._candidates = list(candidates)
         self._taken = set(taken)
+        self._coin_tags = coin_tags
+        self._field.setPlaceholderText(placeholder)
         self._field.clear()
         self._refill()
 
@@ -203,7 +220,7 @@ class ConnectionsPopup(QWidget):
 
         # Anything typed that isn't already a tag can become one — that is the
         # only way to coin a tag here, so it is offered, not hidden.
-        new_tag = needle.replace(" ", "-")
+        new_tag = needle.replace(" ", "-") if self._coin_tags else ""
         if new_tag and not any(
             c.kind == "tag" and c.value.lower() == new_tag for c in rows
         ):
@@ -277,7 +294,7 @@ class ConnectionsPopup(QWidget):
         accent = p("checked_border", "#d97757" if dark else "#c96442")
 
         delegate = self._list.itemDelegate()
-        if isinstance(delegate, _RowDelegate):
+        if isinstance(delegate, RowDelegate):
             delegate.set_colors(QColor(text), QColor(muted))
 
         fill = QColor(p("checked", "#3a302b" if dark else "#f5ddd0"))

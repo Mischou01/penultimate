@@ -124,27 +124,76 @@ def repo_exists(slug: str) -> bool:
     return code == 0
 
 
+def repo_is_private(slug: str) -> bool | None:
+    """Whether *slug* is private, or None when that cannot be read."""
+    code, out = _gh("repo", "view", slug, "--json", "isPrivate", "--jq", ".isPrivate")
+    if code != 0:
+        return None
+    answer = out.strip().splitlines()[-1].lower() if out.strip() else ""
+    return True if answer == "true" else False if answer == "false" else None
+
+
+def live_site(target: Target) -> tuple[bool, str]:
+    """(could we tell, the address being served) for an already-published site.
+
+    Returns an empty address when GitHub is serving nothing — the repository
+    was deleted, or Pages was turned off somewhere other than here. Only a
+    plain "not found" counts as that answer: any other failure (no network, a
+    revoked token) leaves the caller's remembered address alone rather than
+    throwing away a working link because the machine is offline.
+    """
+    code, out = _gh("api", f"repos/{target.slug}/pages")
+    if code == 0:
+        try:
+            return True, json.loads(out).get("html_url") or target.url
+        except (ValueError, AttributeError):
+            return True, target.url
+    return ("not found" in out.lower()), ""
+
+
 def ensure_repo(target: Target) -> None:
-    """Create the repository if it is not there yet.
+    """Create the repository, or bring an existing one to the asked-for visibility.
 
     Made **private** when asked for, which is worth being precise about: a
     private repository keeps the *source* private, but GitHub Pages serves the
     built site publicly either way, and turning Pages on for a private
     repository needs a paid plan. Callers must say so before publishing rather
     than discover it here.
+
+    The visibility is reconciled on every publish rather than only at creation.
+    A setting that took effect once, for whoever happened to publish first, and
+    then silently did nothing is worse than no setting: the checkbox says what
+    the repository *is*, so ticking it has to be able to change one that is
+    already there.
     """
-    if repo_exists(target.slug):
+    if not repo_exists(target.slug):
+        code, out = _gh(
+            "repo",
+            "create",
+            target.slug,
+            "--private" if target.private else "--public",
+            "--description",
+            "Published from a Penultimate notebook",
+        )
+        if code != 0:
+            raise PublishError(f"Could not create {target.slug}:\n{out}")
+        return
+
+    if repo_is_private(target.slug) is target.private:
         return
     code, out = _gh(
-        "repo",
-        "create",
-        target.slug,
-        "--private" if target.private else "--public",
-        "--description",
-        "Published from a Penultimate notebook",
+        "api",
+        f"repos/{target.slug}",
+        "--method",
+        "PATCH",
+        "--field",
+        f"private={'true' if target.private else 'false'}",
     )
     if code != 0:
-        raise PublishError(f"Could not create {target.slug}:\n{out}")
+        raise PublishError(
+            f"Could not make {target.slug} "
+            f"{'private' if target.private else 'public'}:\n{out}"
+        )
 
 
 def publish_site(
@@ -248,8 +297,38 @@ def enable_pages(target: Target) -> str | None:
         return target.url
 
 
+def _delete_pages(target: Target) -> tuple[int, str]:
+    return _gh("api", f"repos/{target.slug}/pages", "--method", "DELETE")
+
+
 def unpublish(target: Target) -> None:
-    """Turn the site off, leaving the repository and its contents alone."""
-    code, out = _gh("api", f"repos/{target.slug}/pages", "--method", "DELETE")
+    """Stop the site answering.
+
+    Asking GitHub to deactivate Pages is the obvious move and it is refused —
+    ``422 Deactivating GitHub pages for this repository is not allowed`` — for
+    precisely the repositories this module makes. A branch called ``gh-pages``
+    predates the Pages settings and publishes on sight, so while it exists
+    GitHub will not let the site be switched off.
+
+    Deleting the branch is therefore what actually takes a site down, and it is
+    the right thing to delete rather than a way around the refusal: the branch
+    holds one force-pushed build of a site the notebook regenerates on the next
+    publish, never anything the user typed. With it gone the deactivation is
+    usually allowed, so it is asked for a second time to leave no site record
+    behind either.
+    """
+    code, out = _delete_pages(target)
+    if code == 0 or "not found" in out.lower():
+        return
+
+    refusal = out
+    code, out = _gh(
+        "api",
+        f"repos/{target.slug}/git/refs/heads/{target.branch}",
+        "--method",
+        "DELETE",
+    )
     if code != 0 and "not found" not in out.lower():
-        raise PublishError(f"Could not unpublish {target.slug}:\n{out}")
+        raise PublishError(f"Could not unpublish {target.slug}:\n{refusal}")
+
+    _delete_pages(target)

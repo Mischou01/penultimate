@@ -178,6 +178,12 @@ def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
     return (head, end) if end > head else None
 
 
+# One clipboard for every canvas, not one per scene. Split the window and there
+# are two scenes and still only one user: a clipboard per scene means copying
+# in one half and pasting in the other quietly does nothing.
+_SHARED_CLIPBOARD: list[dict[str, Any]] = []
+
+
 class CanvasScene(QGraphicsScene):
     """Custom scene that draws page backgrounds and manages undo."""
 
@@ -225,6 +231,11 @@ class CanvasScene(QGraphicsScene):
         self._arrival_anim: QVariantAnimation | None = None
         self._arrival_dismissing = False
         self._arrival_dismiss_timer: QTimer | None = None
+        # A search hit in handwriting: the index knows where the words are but
+        # there is no item to ask, so the flash is the scene's to paint.
+        self._flash_rect: QRectF | None = None
+        self._flash_alpha = 0.0
+        self._flash_anim: QVariantAnimation | None = None
         self._suppress_interactive_foreground = False
         # Export-only: drops UI affordances that are not page content (the
         # connections row's "+" chip). Distinct from the foreground flag, which
@@ -238,7 +249,6 @@ class CanvasScene(QGraphicsScene):
         # Set by prepare_media_for_export(): this scene is rendered once into a
         # pixmap and never repainted, so media renders here must be synchronous.
         self._is_offscreen_render_target = False
-        self._clipboard_items: list[dict[str, Any]] = []
         self._ruler_handle_hovered = False
         self._ruler_handle_active = False
         self._ruler_rotation_handle_hovered = False
@@ -1576,6 +1586,57 @@ class CanvasScene(QGraphicsScene):
             box = item.sceneBoundingRect().adjusted(-40.0, -4.0, 4.0, 4.0)
             rect = box if rect is None else rect.united(box)
         return rect
+
+    def flash_region(self, rect: QRectF) -> None:
+        """Glow over *rect* for a moment, then fade.
+
+        For a search hit in recognised handwriting. ``TextBoxItem`` has its own
+        version of this for typed text, and the colour and the 1600 ms are
+        deliberately the same — from the user's side it is one feature, and two
+        different flashes for two kinds of hit would read as a bug.
+        """
+        if rect is None or rect.isNull():
+            return
+        if self._flash_anim is not None:
+            self._flash_anim.stop()
+        self._flash_rect = QRectF(rect)
+        self._flash_alpha = 1.0
+        anim = QVariantAnimation(self)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setDuration(1600)
+        anim.valueChanged.connect(self._on_flash_value)
+        anim.finished.connect(self._on_flash_done)
+        self._flash_anim = anim
+        anim.start()
+        self.update(self._flash_padded())
+
+    def _flash_padded(self) -> QRectF:
+        rect = self._flash_rect
+        return QRectF() if rect is None else rect.adjusted(-12, -12, 12, 12)
+
+    def _on_flash_value(self, value) -> None:
+        self._flash_alpha = float(value)
+        self.update(self._flash_padded())
+
+    def _on_flash_done(self) -> None:
+        stale = self._flash_padded()
+        self._flash_rect = None
+        self._flash_alpha = 0.0
+        self._flash_anim = None
+        self.update(stale)
+
+    def _draw_search_flash(self, painter: QPainter) -> None:
+        rect = self._flash_rect
+        if rect is None or self._flash_alpha <= 0.0:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(224, 135, 95, int(150 * self._flash_alpha)))
+        pad = min(6.0, rect.height() * 0.2)
+        painter.drawRoundedRect(rect.adjusted(-pad, -pad, pad, pad), 6.0, 6.0)
+        painter.restore()
 
     def _draw_arrival_marks(self, painter: QPainter) -> None:
         if self._arrival_alpha <= 0.0 or not self._arrivals:
@@ -3018,8 +3079,18 @@ class CanvasScene(QGraphicsScene):
                 viewport.update()
 
     def copy_selected_items(self) -> None:
+        _SHARED_CLIPBOARD[:] = self.selection_payload()[0]
+
+    def selection_payload(self) -> tuple[list[dict[str, Any]], QRectF]:
+        """The current selection as plain data, with the scene rect it spans.
+
+        The rect is what lets a paste land somewhere in particular rather than
+        a fixed nudge from where it was cut — a selection dropped on the other
+        half of a split arrives centred on the point it was let go.
+        """
         self.sync_text_items_to_model()
         payload: list[dict[str, Any]] = []
+        bounds = QRectF()
         selected = [
             item
             for item in self.selectedItems()
@@ -3027,6 +3098,7 @@ class CanvasScene(QGraphicsScene):
         ]
 
         for item in selected:
+            bounds = bounds.united(item.sceneBoundingRect())
             if isinstance(item, StrokeItem):
                 stroke_data = item.stroke.to_dict()
                 stroke_data["parent_uid"] = None
@@ -3056,19 +3128,33 @@ class CanvasScene(QGraphicsScene):
                 media_data["asset_bytes"] = item.media_item.asset_bytes
                 payload.append({"kind": "media", "data": media_data})
 
-        self._clipboard_items = payload
+        return payload, bounds
 
     def paste_copied_items(self) -> None:
-        if not self._clipboard_items or self.current_page is None:
+        if not _SHARED_CLIPBOARD or self.current_page is None:
             return
-        self._paste_clipboard_payload(self._clipboard_items)
+        self._paste_clipboard_payload(list(_SHARED_CLIPBOARD))
 
-    def _paste_clipboard_payload(self, clipboard_payload: list[dict[str, Any]]) -> None:
+    def drop_payload(
+        self, payload: list[dict[str, Any]], bounds: QRectF, at: QPointF
+    ) -> None:
+        """Place a serialised selection with its middle on *at*."""
+        if not payload or self.current_page is None:
+            return
+        offset = at - bounds.center() if not bounds.isNull() else QPointF()
+        self._paste_clipboard_payload(payload, offset=offset)
+
+    def _paste_clipboard_payload(
+        self,
+        clipboard_payload: list[dict[str, Any]],
+        offset: QPointF | None = None,
+    ) -> None:
         page = self.current_page
         if page is None:
             return
 
-        offset = QPointF(24.0, 24.0)
+        # A paste on top of the original would look like nothing happened.
+        offset = QPointF(24.0, 24.0) if offset is None else offset
         pasted: list[Entry] = []
         self.clearSelection()
 
@@ -3325,6 +3411,7 @@ class CanvasScene(QGraphicsScene):
         if self._suppress_interactive_foreground:
             return
         self._draw_arrival_marks(painter)
+        self._draw_search_flash(painter)
         page = self.current_page
 
         button_rect = self.add_page_button_rect()
@@ -3371,6 +3458,12 @@ class CanvasScene(QGraphicsScene):
         transform = painter.worldTransform()
         zoom = math.hypot(transform.m11(), transform.m12())
         return 1.0 / zoom if zoom > 1e-6 else 1.0
+
+    def _ruler_readout_color(self, alpha: int) -> QColor:
+        """Ink for the ruler's angle readout, in the page's own text colour."""
+        color = QColor(self._theme_colors["text_default"])
+        color.setAlpha(alpha)
+        return color
 
     def _draw_ruler_center_handle(self, painter: QPainter) -> None:
         center = self.ruler_center_point()
@@ -3452,7 +3545,7 @@ class CanvasScene(QGraphicsScene):
 
         # Draw the current angle dynamically next to the handle
         if self._ruler_rotation_handle_active or self._ruler_rotation_handle_hovered:
-            painter.setPen(QPen(QColor(15, 23, 42, 220), 1.0))
+            painter.setPen(QPen(self._ruler_readout_color(220), 1.0))
             painter.drawText(QPointF(12.0, -12.0), f"{page.ruler_angle_deg:.1f}°")
         painter.restore()
 
@@ -3687,9 +3780,8 @@ class CanvasScene(QGraphicsScene):
         normal.setLength(24.0)
         painter.drawLine(QLineF(edge.p1(), normal.p2()))
 
-    @staticmethod
     def _draw_ruler_protractor(
-        painter: QPainter, edge: QLineF, angle_deg: float
+        self, painter: QPainter, edge: QLineF, angle_deg: float
     ) -> None:
         center = edge.pointAt(0.5)
         radius = 52.0
@@ -3701,7 +3793,7 @@ class CanvasScene(QGraphicsScene):
         painter.drawChord(arc_rect, 0, 180 * 16)
         painter.setPen(QPen(QColor(5, 150, 105, 190), 1.5, Qt.PenStyle.SolidLine))
         painter.drawLine(edge)
-        painter.setPen(QPen(QColor(15, 23, 42, 180), 1.0))
+        painter.setPen(QPen(self._ruler_readout_color(180), 1.0))
         painter.drawText(center + QPointF(10.0, -10.0), f"{angle_deg:.0f}°")
 
     @staticmethod

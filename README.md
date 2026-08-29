@@ -3,7 +3,7 @@
 A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
 built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and is fully local.
 
-> Status: actively developed (v0.11.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.12.0). Built and tested on Linux (X11 / XWayland).
 
 ---
 
@@ -25,6 +25,19 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   by id, so renaming a page never breaks them.
 - **Full-text search** — `Ctrl+F` across the whole notebook, jumping straight to
   the hit.
+- **Command palette** — `Ctrl+K` opens one field over the canvas that reaches
+  everything you can *do*: every command by name, the notebook actions that
+  live behind a menu, and every settings page — each with a glyph for the
+  family it belongs to. Type what you mean rather than remembering where it
+  is. (Pages are deliberately not in it; `Ctrl+F` and the sidebar find those.)
+- **Split view** — `Ctrl+\` puts two pages side by side, or Ctrl+click a page
+  in the sidebar (right-click → **Open Beside** does the same) to choose what
+  lands in the other half. Both halves are real canvases you can write in; the
+  one you last pressed in is the one the toolbar drives, and a hairline of
+  accent along its top says which that is. A fixed-size sheet is fitted to the
+  half it lands in, so you get two whole pages rather than the middle of each.
+  Ink, text and pictures move between the halves: select them and drag across
+  the seam, or copy in one and paste in the other.
 - **Presentation mode** — save views of a page as frames (`Ctrl+Shift+P`) and
   present them (`F5`): the view flies between them, a frame can *replay* itself
   at the speed it was written, and you can annotate mid-talk with a laser, pen
@@ -34,7 +47,8 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   to keep or drop your annotations at the end.
 - **Rich text and media** — per-character formatting and spell-checking,
   markdown-style autoformatting, plus images and multi-page PDFs you can move,
-  scale, rotate and copy text out of.
+  scale, rotate and copy text out of. Drop a file straight onto the page from
+  your file manager and it lands where you let go.
 - **Daily notes** — an optional planning page (`Ctrl+D`) in a hidden section.
 - **Out of the way by default** — the notebook sidebar starts collapsed behind
   a strip at the window edge; click it to bring the sections and pages in, and
@@ -124,6 +138,37 @@ is a further ~670 MB and is what makes transcription work offline — nothing yo
 say ever leaves the machine. Without the packages the orb says so and offers
 you the command above.
 
+### Handwriting search (optional)
+
+Ctrl+F searches typed text. Switching on *Settings ▸ Tools ▸ Experimental ▸
+Handwriting search* lets it search your handwriting too. Three more packages:
+
+```bash
+pip install -e ".[ocr]"
+```
+
+The first time you switch it on, it asks before fetching a ~77 MB recogniser —
+after that everything happens on your machine and nothing leaves it. Then it
+reads through the notebook a page at a time, in the background, only while you
+are not busy. A page of twenty lines takes about a second, so a 300-page
+notebook is a few minutes of idle time rather than an afternoon. The Tools page
+counts the pages off as it goes, and the work survives quitting: it picks up
+where it stopped.
+
+Once a page has been read, `Ctrl+F` finds the words in it and jumps to the line,
+and `Ctrl+Shift+C` copies selected handwriting to the clipboard as text.
+
+Two things worth knowing. **Your ink is never touched** — what the recogniser
+reads goes into `.index/` beside `.trash/` and `.history/`, and nothing is
+written back onto the page. And it is a small model reading handwriting, so it
+will get words wrong; searching your ink allows for that — a query still finds
+a line the recogniser spelt a letter or two off, and the result says so. That
+is why the feature is search rather than transcription. It reads fifty
+languages, so a page in French or German is as findable as one in English.
+Because the index lives in the notebook
+folder, it syncs with it: read a notebook on one machine and every other one
+can search the handwriting without repeating the work.
+
 ### Updating
 
 Penultimate looks for a new version once a day, in the background. When one is
@@ -189,6 +234,10 @@ notebook conversion.
 | Move around an equation | `Tab` / `Shift+Tab` between slots; arrow keys step in and out |
 | Snap a shape | Draw it, then hold the pen still — drag to resize before lifting |
 | Search the notebook | `Ctrl+F`, then click a result to jump to it |
+| Run anything by name | `Ctrl+K`, then type — commands, actions, settings |
+| Two pages side by side | `Ctrl+\`, or Ctrl+click a page in the sidebar (right-click → **Open Beside**) |
+| Move ink to the other half | Select it, then drag it across the seam — or copy there and paste here |
+| Add a picture or a PDF | Drag the file onto the page, or the Image / PDF buttons on the toolbar |
 | Notebook graph / daily notes | `Ctrl+G` / `Ctrl+D` |
 | Edit presentation frames | `Ctrl+Shift+P`, then drag on empty canvas to add one (or **Frame each page** on an imported PDF) |
 | Present | `F5` from the start, `Shift+F5` from the selected frame |
@@ -298,17 +347,19 @@ or the notebook — the whole notebook asks twice, because it is the one that ca
 publish something you had forgotten was in there.
 
 **A published site can be read by anyone with the address.** GitHub Pages has
-no password, and a private repository only keeps the *files* private, not the
-site it serves — turning Pages on for a private repository needs a paid plan at
-all. **Preview…** builds the site and opens it in your browser without
+no password, and the **Private repository** switch beside the button only keeps
+the *files* the site is built from out of public view — never the site itself.
+It is worth knowing that turning Pages on for a private repository needs a paid
+plan at all. **Preview…** builds the site and opens it in your browser without
 publishing anything, which is the way to see exactly what would become public.
 
 Publishing needs the [GitHub CLI](https://cli.github.com); run `gh auth login`
 once and the app borrows that login. It never stores a token of its own. Each
 publish replaces the site rather than adding to it, so a page you delete stops
 being served, and the repository stays the size of one site no matter how many
-times you publish. **Take it down** stops serving it and leaves the files
-alone.
+times you publish. **Take it down** stops the site answering — the branch
+holding the built copy goes with it, which is what GitHub needs before it will
+switch a site off. Your notebook is untouched; publishing puts the site back.
 
 If your browser breaks lines differently from the app, **Typed words → Part of
 the picture** paints the words into the graphics instead. The page is then
@@ -332,6 +383,7 @@ penultimate_workspace/          ← this is the folder to share
 ├── Maths/  Physics/  Daily/    one folder per section, <uid>.page inside
 ├── assets/                     images and PDFs, named by content hash
 ├── .history/                   version snapshots
+├── .index/                     recognised handwriting, if switched on
 └── .trash/                     deleted pages, kept 30 days
 ```
 
@@ -459,10 +511,22 @@ it can do:
 | `create_page`, `create_section` | make somewhere new to write |
 | `append_to_page` | add paragraphs to the end of a page |
 | `rename_page` | retitle a page |
+| `link_page`, `unlink_page` | wire a page to another page or a section |
+| `tag_page`, `untag_page` | put `#tags` on a page and take them off |
+| `backlinks` | which pages point *here* — the chip row cannot show that |
+| `tagged_pages` | every page carrying a tag |
 
-Nothing there deletes, moves, or draws — the write surface is deliberately
-additive, since a notebook is the one thing here you cannot re-derive. Only
-typed text is readable: handwriting is counted, never transcribed.
+The linking tools write the same connections row you add chips to by hand under
+a page title, so an assistant asked to tidy up a term's notes can file and
+cross-reference them and the result is a graph you can walk in `Ctrl+G`. Links
+are one-way and stored by id, exactly as the app stores them.
+
+Nothing there deletes, moves, or draws a page — the write surface is
+deliberately additive, since a notebook is the one thing here you cannot
+re-derive. Connections are the one exception, and can come off as well as go
+on: they are an index over your notes rather than notes, one click restores any
+of them, and a linker that cannot correct itself only makes a mess. Only typed
+text is readable: handwriting is counted, never transcribed.
 
 Writes go through the same code the app saves with, so one arrives exactly like
 an edit from another device: if the app is open it picks the page up by itself.
@@ -479,7 +543,8 @@ the new lines, the way a shared document marks a change. Nothing flashes, and
 nothing moves under your eyes. There is no timer on the bar either — it stays
 as long as it takes you to notice it, and goes when you next edit that page.
 **Settings → Assistants** also says whether one is connected right now, and
-when it last did something.
+when the notebook was last used — which outlives any one connection, since
+clients restart their servers freely and that says nothing about your notes.
 
 Nothing it writes is anonymous. Every edit is snapshotted on both sides, so
 **Page History…** on that page shows the version it left — tinted, and labelled

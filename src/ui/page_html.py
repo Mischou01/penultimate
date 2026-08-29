@@ -41,6 +41,14 @@ from ..io.site import (
 
 # Qt hands back a whole document; we want what is between the body tags.
 _BODY = re.compile(r"<body[^>]*>(.*)</body>", re.IGNORECASE | re.DOTALL)
+# Qt writes one block per line, and a text box is laid out with
+# ``white-space: pre-wrap`` so that a run of spaces survives the trip —
+# which also makes every newline Qt put *between* two tags a rendered blank
+# line, and every paragraph in a published note twice as far from the last
+# one as it is on the canvas. Dropping them touches no words: text content
+# never carries a newline, since a typed one starts a new block and
+# Shift+Enter is written as ``<br />``.
+_TAG_NEWLINE = re.compile(r"\n+(?=<)")
 _EQN_SRC = re.compile(r'src\s*=\s*(["\'])eqn:([^"\']+)\1', re.IGNORECASE)
 
 
@@ -269,7 +277,8 @@ def _css_family(family: str) -> str:
 
 def _body_of(html: str) -> str:
     match = _BODY.search(html)
-    return match.group(1) if match else html
+    body = match.group(1) if match else html
+    return _TAG_NEWLINE.sub("", body).strip()
 
 
 def _text_div(item: TextBoxItem, origin: QRectF) -> str:

@@ -2,6 +2,19 @@
 
 Kept free of Qt/UI dependencies so the matching and snippet logic stays simple
 and testable; the panel in ``ui/search_panel.py`` renders the results.
+
+Handwriting is searched too, when it has been read — but this module never goes
+looking for it. The caller passes an *ink* lookup (``page uid -> recognised
+lines``), the same way it already passes pages it has loaded itself, and
+everything about where that index lives stays in ``io/ink_index.py``.
+
+Ink is matched on a folded form: case, punctuation and runs of whitespace are
+thrown away on both sides, because a recogniser that reads "Chapter 3 : linear
+maps ." should still be found by "chapter 3: linear maps". When nothing on a
+page matches exactly, ink is tried again allowing a few edits, because the
+recogniser is wrong sometimes and a word it half-read should not take the page
+out of the results. Typed text is matched exactly as it always was — it is not
+a guess, and loosening it would change results nobody asked to have changed.
 """
 
 from __future__ import annotations
@@ -32,6 +45,119 @@ def html_to_text(html: str) -> str:
     return _WS_RE.sub(" ", text).strip()
 
 
+def fold(text: str) -> tuple[str, list[int]]:
+    """Letters and digits, lower-cased — and where each one came from.
+
+    Case, punctuation *and* spacing all go. The first two are obvious: a
+    recogniser that reads "Chapter 3 : linear maps ." should still be found by
+    "chapter 3: linear maps".
+
+    Spacing is the less obvious one, and it was measured rather than guessed.
+    Where a model goes wrong on a line it has otherwise read correctly, the
+    commonest thing it drops is the gap between two words — "linear maps" comes
+    back as "linearmaps". Keeping spaces significant means that line is
+    unfindable by the phrase that is actually written on it, which is a much
+    worse failure than the false positives ignoring them can invent ("no tes"
+    matching "notes"). Search is allowed to be generous; this is where it is.
+
+    Returns the folded string alongside, for each of its characters, the index
+    it came from in *text*, so a hit can still be highlighted on the real words
+    rather than on an approximation of them.
+    """
+    folded: list[str] = []
+    origins: list[int] = []
+    for index, char in enumerate(text):
+        if not char.isalnum():
+            continue
+        folded.append(char.lower())
+        origins.append(index)
+    return "".join(folded), origins
+
+
+#: Nothing shorter than this is ever matched approximately. At four letters
+#: half the dictionary is one edit from the other half, and a search that
+#: answers "cat" with every page saying "cut" is worse than one that misses.
+_FUZZY_MIN_LENGTH = 5
+
+#: One allowed edit per this many folded characters, so "eigenvalues" tolerates
+#: two — about what a recogniser gets wrong on a line it has otherwise read.
+_FUZZY_CHARS_PER_ERROR = 5
+
+#: However long the query, this is as loose as it gets. Past three edits the
+#: matches stop being the phrase and start being its neighbourhood.
+_FUZZY_MAX_ERRORS = 3
+
+
+def error_budget(folded_needle: str) -> int:
+    """How many edits a folded query is allowed to be wrong by. 0 = exact."""
+    if len(folded_needle) < _FUZZY_MIN_LENGTH:
+        return 0
+    return min(_FUZZY_MAX_ERRORS, len(folded_needle) // _FUZZY_CHARS_PER_ERROR)
+
+
+def _might_match(haystack: str, needle: str, max_errors: int) -> bool:
+    """A cheap "no" ahead of the expensive "yes".
+
+    Pigeonhole: cut the needle into ``max_errors + 1`` pieces and an occurrence
+    within that many edits has to leave at least one of them untouched, because
+    each edit can only spoil one piece. Runs at C speed over every line in the
+    notebook so the quadratic matcher below only ever sees the few that could
+    possibly match.
+    """
+    pieces = max_errors + 1
+    size = len(needle) // pieces
+    return any(
+        needle[at : at + size] in haystack
+        for at in range(0, size * pieces, size)
+    )
+
+
+def approximate_find(
+    haystack: str, needle: str, max_errors: int
+) -> tuple[int, int, int] | None:
+    """Where *haystack* comes within *max_errors* edits of *needle*.
+
+    Returns the half-open span and the edits it took, or ``None``. The span is
+    what makes this worth its cost over a yes/no answer: the hit still has to be
+    highlighted on the words the recogniser actually produced.
+    """
+    if max_errors <= 0 or not needle or not haystack:
+        return None
+    # A line shorter than the query minus its allowance cannot hold it, and
+    # most handwritten lines are short.
+    if len(haystack) + max_errors < len(needle):
+        return None
+    if not _might_match(haystack, needle, max_errors):
+        return None
+
+    # Levenshtein with a free start — row 0 costs nothing anywhere — carrying
+    # each cell's start alongside its distance so the winning end can say where
+    # it began.
+    length = len(haystack)
+    distances = [0] * (length + 1)
+    starts = list(range(length + 1))
+    for depth, wanted in enumerate(needle, start=1):
+        next_distances = [depth]
+        next_starts = [0]
+        for at, got in enumerate(haystack, start=1):
+            best = distances[at - 1] + (wanted != got)
+            start = starts[at - 1]
+            dropped = distances[at] + 1  # the recogniser missed a character
+            if dropped < best:
+                best, start = dropped, starts[at]
+            added = next_distances[at - 1] + 1  # or invented one
+            if added < best:
+                best, start = added, next_starts[at - 1]
+            next_distances.append(best)
+            next_starts.append(start)
+        distances, starts = next_distances, next_starts
+
+    end = min(range(length + 1), key=lambda at: (distances[at], at))
+    if distances[end] > max_errors:
+        return None
+    return starts[end], end, distances[end]
+
+
 @dataclass(frozen=True)
 class SearchHit:
     """One page that matches the query (first occurrence, with a count)."""
@@ -45,6 +171,12 @@ class SearchHit:
     snippet_match_start: int
     snippet_match_len: int
     match_count: int
+    #: "text" for a text box or a page title, "ink" for recognised handwriting.
+    kind: str = "text"
+    #: Where the handwriting sits on the page, for an ink hit. Scene units.
+    ink_rect: tuple[float, float, float, float] | None = None
+    #: True when this page was only found by letting the recogniser be wrong.
+    approximate: bool = False
 
 
 def _make_snippet(text: str, start: int, length: int, radius: int = 36) -> tuple[str, int]:
@@ -56,7 +188,61 @@ def _make_snippet(text: str, start: int, length: int, radius: int = 36) -> tuple
     return snippet, len(prefix) + (start - lo)
 
 
-def _search_page(section, page, needle: str) -> SearchHit | None:
+def _search_ink(lines, folded_needle: str, max_errors: int = 0):
+    """First matching handwritten line and the total across the page.
+
+    Returns ``(line, start, length, count)`` in the *original* recognised text's
+    coordinates, or ``(None, 0, 0, count)``. With *max_errors* above zero the
+    query is matched approximately, and a line then counts once however many
+    near-misses it holds — a guess is worth surfacing, but not worth counting up
+    as if it were a certainty.
+    """
+    first = None
+    total = 0
+    for line in lines:
+        text = str(line.get("text") or "")
+        if not text:
+            continue
+        folded, origins = fold(text)
+        if max_errors:
+            span = approximate_find(folded, folded_needle, max_errors)
+            if span is None:
+                continue
+            total += 1
+            if first is None:
+                first = _in_text(line, origins, span[0], span[1])
+            continue
+        idx = folded.find(folded_needle)
+        if idx == -1:
+            continue
+        if first is None:
+            first = _in_text(line, origins, idx, idx + len(folded_needle))
+        while idx != -1:
+            total += 1
+            idx = folded.find(folded_needle, idx + len(folded_needle))
+    if first is None:
+        return None, 0, 0, total
+    return first[0], first[1], first[2], total
+
+
+def _in_text(line, origins: list[int], start: int, end: int):
+    """A span of folded characters, put back on the words it was folded from."""
+    first = origins[start]
+    last = origins[min(end, len(origins)) - 1]
+    return line, first, last - first + 1
+
+
+def _ink_rect(line) -> tuple[float, float, float, float] | None:
+    rect = line.get("rect")
+    if not rect or len(rect) < 4:
+        return None
+    try:
+        return (float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _search_page(section, page, needle: str, lines=()) -> SearchHit | None:
     first: tuple[str, str, int, int] | None = None  # text, tb_uid, start, len
     total = 0
     for tb in page.text_boxes:
@@ -71,6 +257,26 @@ def _search_page(section, page, needle: str) -> SearchHit | None:
             total += 1
             idx = low.find(needle, idx + len(needle))
 
+    ink_line = None
+    ink_start = ink_len = 0
+    approximate = False
+    if lines:
+        folded_needle, _origins = fold(needle)
+        if folded_needle:
+            ink_line, ink_start, ink_len, ink_total = _search_ink(
+                lines, folded_needle
+            )
+            total += ink_total
+            # Only once the page has nothing certain to offer: a page that
+            # matches exactly is not improved by also listing what it nearly
+            # says, and the counts stay honest that way.
+            if first is None and ink_line is None:
+                ink_line, ink_start, ink_len, ink_total = _search_ink(
+                    lines, folded_needle, error_budget(folded_needle)
+                )
+                total += ink_total
+                approximate = ink_line is not None
+
     if first is not None:
         text, tb_uid, start, length = first
         snippet, m_start = _make_snippet(text, start, length)
@@ -84,6 +290,27 @@ def _search_page(section, page, needle: str) -> SearchHit | None:
             snippet_match_start=m_start,
             snippet_match_len=length,
             match_count=total,
+        )
+
+    if ink_line is not None:
+        # Typed text wins the *location* when a page has both: it is an exact
+        # match, and scrolling to a guess when there is a certainty on the same
+        # page would be the wrong answer. The count above still holds both.
+        text = str(ink_line.get("text") or "")
+        snippet, m_start = _make_snippet(text, ink_start, ink_len)
+        return SearchHit(
+            section_uid=section.uid,
+            section_title=section.title,
+            page_uid=page.uid,
+            page_title=page.title,
+            text_box_uid="",
+            snippet=snippet,
+            snippet_match_start=m_start,
+            snippet_match_len=ink_len,
+            match_count=total,
+            kind="ink",
+            ink_rect=_ink_rect(ink_line),
+            approximate=approximate,
         )
 
     # Title-only match: still worth surfacing, just nothing to scroll to.
@@ -104,17 +331,36 @@ def _search_page(section, page, needle: str) -> SearchHit | None:
     return None
 
 
-def search_notebook(sections, query: str, *, limit: int = 60) -> list[SearchHit]:
-    """Return at most *limit* page hits for *query*, in notebook order."""
+def search_notebook(
+    sections, query: str, *, limit: int = 60, ink=None
+) -> list[SearchHit]:
+    """Return at most *limit* page hits for *query*, in notebook order.
+
+    *ink*, when given, is called with a page uid and returns that page's
+    recognised handwriting — the line dictionaries ``io.ink_index`` stores. It
+    is a callable rather than a path so this module keeps knowing nothing about
+    the disk, and so a caller with no index (the MCP server) simply omits it.
+    """
     needle = query.strip().lower()
     if not needle:
         return []
     hits: list[SearchHit] = []
     for section in sections:
         for page in section.pages:
-            hit = _search_page(section, page, needle)
+            lines = ()
+            if ink is not None:
+                try:
+                    lines = ink(page.uid) or ()
+                except Exception:
+                    lines = ()
+            hit = _search_page(section, page, needle, lines)
             if hit is not None:
                 hits.append(hit)
                 if len(hits) >= limit:
-                    return hits
+                    break
+        if len(hits) >= limit:
+            break
+    # Stable, so notebook order survives inside each half: what the notebook
+    # certainly says first, then what it might.
+    hits.sort(key=lambda hit: hit.approximate)
     return hits

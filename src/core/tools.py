@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .media_item_graphics import MediaGraphicsItem
-from .text_box_item import TextBoxItem
+from .text_box_item import TextBoxItem, text_box_at
 from .page_header_item import PageHeaderItem
 from ..model.stroke import Point, Stroke
 from .stroke_item import StrokeItem, theme_ink
@@ -112,6 +112,53 @@ class ToolType(Enum):
     RULER = auto()
     LASER = auto()
     FRAME = auto()  # presentation frame editing; not offered in the toolbar
+
+
+# ─── Clicking into text ──────────────────────────────────────────────
+#
+# Shared by the text tool, the select tool's double-click and the view's own
+# routing, so "which box did I just click, and where in it" has one answer
+# everywhere instead of three that disagree at the edges.
+
+_TEXT_CLICK_TOLERANCE_PX = 9.0
+
+
+def text_click_tolerance(scene: Any) -> float:
+    """The click slop around a text box, in scene units at the current zoom."""
+    views = scene.views() if hasattr(scene, "views") else []
+    if not views:
+        return _TEXT_CLICK_TOLERANCE_PX
+    transform = views[0].transform()
+    scale = (
+        math.hypot(transform.m11(), transform.m12())
+        + math.hypot(transform.m21(), transform.m22())
+    ) * 0.5
+    if scale <= 1e-6:
+        return _TEXT_CLICK_TOLERANCE_PX
+    return _TEXT_CLICK_TOLERANCE_PX / scale
+
+
+def place_caret_in_text_box(item: TextBoxItem, pos: QPointF) -> None:
+    """Open *item* for editing with the caret at scene point *pos*."""
+    local_pos = item.mapFromScene(pos)
+    # An equation is a live model behind an image glyph, so clicking one puts
+    # the caret back inside it rather than beside it.
+    if item.reopen_math_at(local_pos):
+        return
+    # Re-opening a session that is already open would re-baseline the undo
+    # bookend, turning one visit to the box into two history steps.
+    if not item.is_editing():
+        item.begin_editing()
+    layout = item.document().documentLayout()
+    offset = layout.hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
+    if offset < 0:
+        # Past the end of a line, or in the box's own padding: FuzzyHit is what
+        # makes a click "anywhere on the box" still land somewhere sensible.
+        offset = layout.hitTest(local_pos, Qt.HitTestAccuracy.FuzzyHit)
+    if offset >= 0:
+        cursor = item.textCursor()
+        cursor.setPosition(offset)
+        item.setTextCursor(cursor)
 
 
 # ─── Base class ──────────────────────────────────────────────────────
@@ -2902,8 +2949,30 @@ class SelectTool(CanvasTool):
         self._clear_selection_visuals()
         self._begin_lasso(pos)
 
+    def is_moving_selection(self) -> bool:
+        """A selection is being dragged bodily right now (not resized/turned)."""
+        overlay = self._overlay_alive()
+        return bool(
+            self._transforming
+            and overlay is not None
+            and overlay.interaction_mode() == "move"
+        )
+
+    def abandon_drag(self) -> None:
+        """Let go of the drag in flight and leave the page as it was."""
+        overlay = self._overlay_alive()
+        if overlay is not None:
+            overlay.abort_interaction()
+        self._transforming = False
+
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
-        hit = self._best_click_item(pos, self._scene_click_tolerance())
+        tolerance = self._scene_click_tolerance()
+        hit = self._best_click_item(pos, tolerance)
+        if not isinstance(hit, TextBoxItem):
+            # _best_click_item answers by stacking order, so ink drawn across
+            # the words wins the point even though double-clicking a stroke
+            # does nothing. Ask text directly before giving up on it.
+            hit = text_box_at(self.scene, pos, tolerance) or hit
         if isinstance(hit, TextBoxItem):
             # Double-clicking a text box drops the caret in so you can type
             # right away, mirroring the text tool.
@@ -2911,20 +2980,7 @@ class SelectTool(CanvasTool):
             self._lasso_points.clear()
             self._remove_lasso_visual()
             self._clear_selection_visuals()
-            local_pos = hit.mapFromScene(pos)
-            # An equation is a live model behind an image glyph, so double
-            # clicking one puts the caret back inside it rather than beside it.
-            if not hit.reopen_math_at(local_pos):
-                hit.begin_editing()
-                cursor = (
-                    hit.document()
-                    .documentLayout()
-                    .hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
-                )
-                if cursor >= 0:
-                    text_cursor = hit.textCursor()
-                    text_cursor.setPosition(cursor)
-                    hit.setTextCursor(text_cursor)
+            place_caret_in_text_box(hit, pos)
             # There is now a caret in a text box, which is the text tool's
             # mode — so make that the honest state of the toolbar. Requested
             # last so the swap (and this tool's deactivate) lands on a session
@@ -3029,6 +3085,10 @@ class SelectTool(CanvasTool):
 
         for item in precise_hits:
             if item.shape().contains(item.mapFromScene(pos)):
+                if isinstance(item, TextBoxItem):
+                    # Stacking order picked this one; among overlapping boxes
+                    # the smaller is the one being pointed at.
+                    return text_box_at(self.scene, pos) or item
                 return item
 
         nearest_precise = self._nearest_precise_item_for_click(pos, tolerance)
@@ -3974,6 +4034,35 @@ class SelectionOverlayItem(QGraphicsPathItem):
             item.setPos(data["pos"])
             item.replace_points([total_t.map(p) for p in data["points_scene"]])
 
+    def interaction_mode(self) -> str | None:
+        """Which drag is in flight — "move", "rotate", a handle key, or None."""
+        return self._mode if self._interacting else None
+
+    def abort_interaction(self) -> None:
+        """Drop the drag in flight, putting everything back where it started.
+
+        Only a move can be abandoned, and a move is nothing but item positions
+        — no model has been touched and no ink rebuilt, so there is nothing to
+        undo either. The caller is a selection dragged out of this canvas
+        altogether: the page it is leaving must not also record a move.
+        """
+        if not self._interacting:
+            return
+        _bypass_render_buffer(self.scene(), "selection-drag", False)
+        for item, data in self._start_data:
+            item.setPos(data["pos"])
+            if isinstance(item, (StrokeItem, TextBoxItem)):
+                item.end_transform_preview()
+        self.setPos(self._overlay_start_pos)
+        self.setRotation(self._overlay_start_rotation)
+        self._interacting = False
+        self._mode = None
+        self._start_data = []
+        self._native_preview = set()
+        self._current_scale = (1.0, 1.0)
+        self._clear_snap_state()
+        self._rebuild_geometry()
+
     def end_interaction(self) -> None:
         was = self._mode
         self._interacting = False
@@ -4279,33 +4368,29 @@ class TextTool(CanvasTool):
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        self.scene.finalize_active_text_item(clear_selection=True)
-        item = self.scene.itemAt(pos, QTransform())
-        if isinstance(item, TextBoxItem):
+        # Containment only: a click that lands beside a box is asking for a
+        # new box there, so the slop a double-click gets would be wrong here.
+        item = text_box_at(self.scene, pos)
+        if item is not None:
+            # With the text tool up, one click on a box means "type here" —
+            # asking for a second one only to place a caret is the whole
+            # reason boxes felt uneditable.
+            active = self.scene.active_text_item()
+            if active is not None and active is not item:
+                self.scene.finalize_active_text_item(clear_selection=True)
+            place_caret_in_text_box(item, pos)
             return
+        self.scene.finalize_active_text_item(clear_selection=True)
         self.scene.add_text_box(pos)
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
-        item = self.scene.itemAt(pos, QTransform())
-        if isinstance(item, TextBoxItem):
-            local_pos = item.mapFromScene(pos)
-            # An equation is a live model behind an image glyph, so double
-            # clicking one puts the caret back inside it rather than beside it.
-            if item.reopen_math_at(local_pos):
-                return
-            item.begin_editing()
-            # Move cursor to the clicked position
-            cursor = (
-                item.document()
-                .documentLayout()
-                .hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
-            )
-            if cursor >= 0:
-                text_cursor = item.textCursor()
-                text_cursor.setPosition(cursor)
-                item.setTextCursor(text_cursor)
-        elif isinstance(item, PageHeaderItem):
-            item.begin_editing()
+        item = text_box_at(self.scene, pos, text_click_tolerance(self.scene))
+        if item is not None:
+            place_caret_in_text_box(item, pos)
+            return
+        header = self.scene.itemAt(pos, QTransform())
+        if isinstance(header, PageHeaderItem):
+            header.begin_editing()
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
