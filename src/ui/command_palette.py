@@ -19,15 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import (
-    QColor,
-    QKeySequence,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-)
+from PyQt6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import QLabel, QLineEdit, QListWidgetItem, QVBoxLayout, QWidget
 
 from ..core.glass_menu import capture_backdrop
@@ -35,11 +28,13 @@ from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import PillListWidget, hover_colors
 from .connections_popup import RowDelegate
+from .palette_glyphs import paint_glyph
 
 _ROLE_PAYLOAD = Qt.ItemDataRole.UserRole  # (kind, value)
 _ROLE_LABEL = Qt.ItemDataRole.UserRole + 1
 _ROLE_NOTE = Qt.ItemDataRole.UserRole + 2
 _ROLE_GLYPH = Qt.ItemDataRole.UserRole + 3
+_ROLE_FAMILY = Qt.ItemDataRole.UserRole + 4
 
 _ROW_H = 34
 _MAX_ROWS = 9
@@ -61,9 +56,12 @@ class Command:
     # Words that should find this row without being in its label: the tool
     # names people use ("rubber" for the eraser).
     keywords: tuple[str, ...] = field(default=())
-    # Which glyph the row wears — the family it belongs to, spelled as the
-    # registry spells it ("Editing", "Notebook"). Unknown draws the plain dot.
+    # Which picture the row wears: its own id, so a row shows what it *does*
+    # rather than which drawer it lives in. See ``palette_glyphs``.
     glyph: str = ""
+    # Where to look when that id has no picture yet — the family, spelled as
+    # the registry spells it ("Editing", "Notebook").
+    family: str = ""
 
     def haystack(self) -> str:
         return " ".join((self.label, self.note, *self.keywords)).lower()
@@ -88,17 +86,25 @@ def _subsequence_span(needle: str, hay: str) -> int | None:
     return at - first
 
 
-def _score(needle: str, command: Command) -> tuple | None:
+def _score(needle: str, command: Command, family_rank: int = 0) -> tuple | None:
     """How well *command* answers *needle*, or None if it doesn't.
 
     Ranked so the obvious readings win, in tiers: a label that starts with
     what was typed, then one that contains it whole, then a run of word
     initials, then the letters threaded through the label, and last through
     everything else the row is findable by. Lower sorts first.
+
+    An empty field is not a search and does not rank like one: it falls back
+    to *family_rank*, keeping each family whole and in the order the registry
+    spells it. One alphabet across the lot reads as a jumble — the three list
+    commands land under B, C and N — and it is the resting list, the one you
+    look at while deciding what to type.
     """
     label = command.label.lower()
     kind = _KIND_ORDER.get(command.kind, 9)
-    if not needle or label.startswith(needle):
+    if not needle:
+        return (0, kind, family_rank)
+    if label.startswith(needle):
         return (0, kind, label)
     if needle in label:
         return (1, label.index(needle), kind, label)
@@ -121,144 +127,8 @@ def _score(needle: str, command: Command) -> tuple | None:
     return None if at < 0 else (4, at, kind, label)
 
 
-# ── Glyphs ───────────────────────────────────────────────────────────
-# Line art in the app's own hand — the same monoline the tool icons are drawn
-# in (``toolbar.tool_icon``), one stroke weight, one colour, no fills. One per
-# family rather than one per row: forty distinct pictures would be decoration,
-# while nine let you see where you are in the list without reading it.
-#
-# Each draws inside a 16x16 box the caller has already translated to.
-
-
-def _editing(path: QPainterPath) -> None:
-    """Undo: an arrow curving back on itself."""
-    path.moveTo(4.5, 6.5)
-    path.arcTo(QRectF(2.5, 3.5, 11.0, 9.0), 160.0, -280.0)
-    path.moveTo(2.0, 3.0)
-    path.lineTo(4.5, 6.5)
-    path.lineTo(8.0, 5.0)
-
-
-def _file(path: QPainterPath) -> None:
-    """A sheet with the corner turned down."""
-    path.moveTo(9.0, 2.0)
-    path.lineTo(3.5, 2.0)
-    path.lineTo(3.5, 14.0)
-    path.lineTo(13.0, 14.0)
-    path.lineTo(13.0, 6.0)
-    path.lineTo(9.0, 2.0)
-    path.lineTo(9.0, 6.0)
-    path.lineTo(13.0, 6.0)
-
-
-def _view(path: QPainterPath) -> None:
-    """A magnifier."""
-    path.addEllipse(QPointF(7.0, 7.0), 4.6, 4.6)
-    path.moveTo(10.4, 10.4)
-    path.lineTo(14.0, 14.0)
-
-
-def _navigation(path: QPainterPath) -> None:
-    """An arrow leaving for somewhere."""
-    path.moveTo(2.5, 8.0)
-    path.lineTo(13.5, 8.0)
-    path.moveTo(9.5, 4.0)
-    path.lineTo(13.5, 8.0)
-    path.lineTo(9.5, 12.0)
-
-
-def _tools(path: QPainterPath) -> None:
-    """A pen held at the angle the pen tool's own icon holds one."""
-    path.moveTo(2.2, 13.8)
-    path.lineTo(3.4, 10.2)
-    path.lineTo(10.4, 3.2)
-    path.lineTo(12.8, 5.6)
-    path.lineTo(5.8, 12.6)
-    path.lineTo(2.2, 13.8)
-    path.moveTo(9.0, 4.6)  # the collar above the nib
-    path.lineTo(11.4, 7.0)
-
-
-def _presentation(path: QPainterPath) -> None:
-    """A screen on a stand."""
-    path.addRoundedRect(QRectF(2.0, 2.5, 12.0, 8.5), 1.6, 1.6)
-    path.moveTo(8.0, 11.0)
-    path.lineTo(8.0, 14.0)
-    path.moveTo(5.0, 14.0)
-    path.lineTo(11.0, 14.0)
-
-
-def _notebook(path: QPainterPath) -> None:
-    """A book, spine on the left."""
-    path.moveTo(4.0, 2.5)
-    path.lineTo(13.0, 2.5)
-    path.lineTo(13.0, 13.5)
-    path.lineTo(4.0, 13.5)
-    path.lineTo(4.0, 2.5)
-    path.moveTo(6.5, 2.5)
-    path.lineTo(6.5, 13.5)
-
-
-def _settings(path: QPainterPath) -> None:
-    """Two sliders, each with its knob at a different stop."""
-    for y, knob in ((5.5, 10.0), (10.5, 6.0)):
-        path.moveTo(2.5, y)
-        path.lineTo(13.5, y)
-        path.addEllipse(QPointF(knob, y), 1.9, 1.9)
-
-
-def _help(path: QPainterPath) -> None:
-    """A ringed question mark, without the fussy tail."""
-    path.addEllipse(QPointF(8.0, 8.0), 5.8, 5.8)
-    path.moveTo(6.2, 6.3)
-    path.cubicTo(6.6, 4.4, 9.6, 4.4, 9.8, 6.3)
-    path.cubicTo(10.0, 8.0, 8.0, 8.0, 8.0, 9.8)
-    path.addEllipse(QPointF(8.0, 11.7), 0.5, 0.5)
-
-
-def _dot(path: QPainterPath) -> None:
-    """The fallback: a row that belongs to no family still lines up."""
-    path.addEllipse(QPointF(8.0, 8.0), 2.2, 2.2)
-
-
-# Keyed on what the registry and the window already call these families, so a
-# new shortcut category shows up here by being spelled the same way.
-_GLYPHS = {
-    "editing": _editing,
-    "file": _file,
-    "view & zoom": _view,
-    "navigation": _navigation,
-    "tools": _tools,
-    "presentation": _presentation,
-    "notebook": _notebook,
-    "settings": _settings,
-    "help": _help,
-}
-
-
-def paint_glyph(painter: QPainter, box: QRectF, key: str, color: QColor) -> None:
-    """Draw the *key* family's glyph, centred in *box*."""
-    path = QPainterPath()
-    _GLYPHS.get(key.strip().lower(), _dot)(path)
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.translate(box.center().x() - 8.0, box.center().y() - 8.0)
-    painter.setPen(
-        QPen(
-            color,
-            1.45,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-    )
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawPath(path)
-    painter.restore()
-
-
 class PaletteRowDelegate(RowDelegate):
-    """The shared row, with a family glyph in a column of its own."""
+    """The shared row, with the command's own glyph in a column of its own."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -268,7 +138,7 @@ class PaletteRowDelegate(RowDelegate):
     def set_colors(self, text: QColor, muted: QColor) -> None:
         super().set_colors(text, muted)
         # Between the label and the note: present enough to scan down, quiet
-        # enough that forty of them are not the loudest thing on the card.
+        # enough that fifty of them are not the loudest thing on the card.
         self._glyph = QColor(text)
         self._glyph.setAlpha(150)
 
@@ -280,6 +150,7 @@ class PaletteRowDelegate(RowDelegate):
             QRectF(rect.left() + 9.0, rect.top(), _GLYPH_BOX, rect.height()),
             str(index.data(_ROLE_GLYPH) or ""),
             self._glyph,
+            str(index.data(_ROLE_FAMILY) or ""),
         )
 
 
@@ -364,9 +235,16 @@ class CommandPalette(QWidget):
     # ── contents ─────────────────────────────────────────────────────
     def _refill(self) -> None:
         needle = self._field.text().strip().lower()
+        # Families in the order they arrive, which is the order the registry
+        # spells them — and the sort below is stable, so within one family the
+        # rows keep that order too.
+        families: dict[str, int] = {}
+        for command in self._commands:
+            families.setdefault(command.family.lower(), len(families))
+
         scored = []
         for command in self._commands:
-            rank = _score(needle, command)
+            rank = _score(needle, command, families[command.family.lower()])
             if rank is not None:
                 scored.append((rank, command))
         scored.sort(key=lambda pair: pair[0])
@@ -379,6 +257,7 @@ class CommandPalette(QWidget):
             item.setData(_ROLE_LABEL, command.label)
             item.setData(_ROLE_NOTE, command.note)
             item.setData(_ROLE_GLYPH, command.glyph)
+            item.setData(_ROLE_FAMILY, command.family)
             self._list.addItem(item)
 
         count = self._list.count()

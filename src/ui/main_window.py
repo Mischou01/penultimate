@@ -2877,7 +2877,11 @@ class MainWindow(QMainWindow):
             self._open_history_panel(*location)
 
     def _palette_commands(self) -> list[Command]:
-        """Everything the palette can offer, in the order an empty field shows it.
+        """Everything the palette can offer, in the order the registry spells it.
+
+        That order is what an empty field shows, family by family — the palette
+        groups them out of this list, so a row filed under a family it does not
+        sit next to here still lands with its own kind.
 
         Things to do, and nothing else: no pages. The sidebar and Ctrl+F are
         both better at finding one, and in a notebook of any size the pages
@@ -2898,12 +2902,13 @@ class MainWindow(QMainWindow):
                     definition.label,
                     key_note(self._shortcuts.binding(definition.id)),
                     (definition.category,),
+                    definition.id,
                     definition.category,
                 )
             )
 
         commands += [
-            Command("action", uid, label, note, (), note)
+            Command("action", uid, label, note, (), uid, note)
             for uid, (label, note, _run) in self._palette_extras().items()
         ]
         commands += [
@@ -2913,6 +2918,7 @@ class MainWindow(QMainWindow):
                 f"Settings: {label}",
                 "settings",
                 ("preferences",),
+                uid,
                 "settings",
             )
             for uid, label in CATEGORIES
