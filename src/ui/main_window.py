@@ -111,7 +111,6 @@ from ..io.file_io import (
     refresh_workspace_metadata,
     load_workspace,
     save_page,
-    import_legacy_note,
     rename_section,
     rename_page,
     move_page_file,
@@ -150,6 +149,16 @@ from ..model.section import Section
 from ..model.text_box import TextBox
 from ..core import page_deck
 from ..core.presentation import PresentationController
+from ..io.import_sources import (
+    SOURCES,
+    ImportResult,
+    ImportSource,
+    common_root,
+    find_files,
+    merge_into,
+    read_files,
+    source_for,
+)
 from ..ui.empty_state import EmptyStateView
 from ..core.glass_dialog import (
     glass_choose,
@@ -2910,7 +2919,7 @@ class MainWindow(QMainWindow):
             "snapshot": ("Snapshot the notebook now", "Notebook", self._on_snapshot_now),
             "publish": ("Publish to the web", "Notebook", self._publish_to_web),
             "export_copy": ("Export a copy of the notebook", "Notebook", self._export_workspace_copy),
-            "import": ("Import a Xournal++ note", "Notebook", self._on_import_legacy),
+            "import": ("Import notes from another app", "Notebook", self._on_import_notes),
             "tour": ("Take the guided tour", "Help", lambda: self.start_tour_chapter("core")),
         }
 
@@ -3263,8 +3272,11 @@ class MainWindow(QMainWindow):
             self._theme_is_dark, self._palette["checked_border"]
         )
         self._presentation.begin_authoring()
-        self._refresh_presentation_panel()
+        # Shown before it is filled: _refresh_presentation_panel skips a panel
+        # that is not visible, so filling it first left the filmstrip — and the
+        # frame-the-deck offer with it — empty until the next edit.
         panel.open_animated()
+        self._refresh_presentation_panel()
         self._position_presentation_panel()
         if not already_open:
             panel.play_open()
@@ -7092,7 +7104,7 @@ class MainWindow(QMainWindow):
             if any(selected_dir.glob("*.note")):
                 note_hint = (
                     "\n\nHint: This folder contains .note files. "
-                    "Use Import Legacy Notebook to import them."
+                    "Use Import notes from another app to bring them in."
                 )
             glass_info(
                 self,
@@ -7128,32 +7140,138 @@ class MainWindow(QMainWindow):
         self._mark_clean()
         self._on_workspace_ready()
 
-    def _on_import_legacy(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+    def _on_import_notes(self) -> None:
+        """Bring notes in from another app, beside what is already here.
+
+        Two questions before the file dialog — which app, and one file or a
+        folder of them — because a folder is what somebody moving years of
+        notes across actually has, and asking afterwards would mean opening
+        the wrong dialog first.
+        """
+        if not self.current_workspace_path:
+            glass_warn(
+                self,
+                "Import",
+                "Open or create a notebook first — imported notes land in the "
+                "one that is open.",
+            )
+            return
+
+        key = glass_choose(
             self,
-            "Import Legacy Notebook",
-            self._notebook_dialog_dir(ensure_notebooks_dir=False),
-            "Notebooks (*.note)",
+            "Import Notes",
+            "Which app are these notes coming from?",
+            [(source.label, source.key) for source in SOURCES],
+            detail="They arrive as new sections. Nothing already here is touched.",
         )
-        if path:
-            # An import replaces the open notebook and writes it straight over
-            # the workspace — the one bulk op with nothing else to fall back on.
-            self._snapshot_before("import")
-            try:
-                self._notebook = import_legacy_note(path)
-            except Exception as e:
-                glass_warn(
-                    self, "Error", f"Failed to import legacy note:\n{e}"
+        source = source_for(key) if key else None
+        if source is None:
+            return
+
+        scope = glass_choose(
+            self,
+            f"Import from {source.label}",
+            "One file, or everything in a folder?",
+            [("Choose files", "files"), ("Choose a folder", "folder")],
+            detail=source.note,
+            default=1,
+        )
+        if scope is None:
+            return
+
+        start_dir = self._notebook_dialog_dir(ensure_notebooks_dir=False)
+        if scope == "folder":
+            chosen = QFileDialog.getExistingDirectory(
+                self, f"Import every {source.suffixes[0]} in a folder", start_dir
+            )
+            if not chosen:
+                return
+            root = Path(chosen)
+            paths = find_files(source, root)
+            if not paths:
+                glass_info(
+                    self,
+                    "Import",
+                    f"No {source.suffixes[0]} files in that folder or below it.",
                 )
                 return
-            # Optional: save right away into current workspace
-            if self.current_workspace_path:
+        else:
+            selected, _ = QFileDialog.getOpenFileNames(
+                self, f"Import from {source.label}", start_dir, source.dialog_filter
+            )
+            if not selected:
+                return
+            paths = [Path(name) for name in selected]
+            # Files picked by hand can come from anywhere; each one's own folder
+            # is what its assets are allowed to be read from.
+            root = common_root(paths)
+
+        self._run_import(source, paths, root)
+
+    def _run_import(
+        self, source: ImportSource, paths: list[Path], root: Path
+    ) -> None:
+        """Read *paths* in and save them, with the state to undo it first."""
+        self._snapshot_before("import")
+
+        # One set/restore pair around the whole of the slow part: the override
+        # cursor is a stack, and restoring more times than we set pops whatever
+        # the canvas had put there. Dialogs wait until after it is back.
+        result: ImportResult | None = None
+        failure: Exception | None = None
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+        try:
+            result = read_files(source, paths, root=root)
+            if result.sections:
+                merge_into(self._notebook, result.sections)
                 save_workspace(self.current_workspace_path, self._notebook)
-            self._sidebar.load_notebook(self._notebook)
-            self._load_initial_selection()
-            self._attach_dirty_callback()
-            self._mark_clean()
-            self._on_workspace_ready()
+        except Exception as exc:
+            failure = exc
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if failure is not None:
+            glass_warn(self, "Import", f"Could not read those notes:\n{failure}")
+            return
+        if result is None or not result.sections:
+            glass_warn(
+                self,
+                "Import",
+                "Nothing could be read from those files.",
+                detail=self._import_failure_detail(result) if result else "",
+            )
+            return
+
+        self._sidebar.load_notebook(self._notebook)
+        self._attach_dirty_callback()
+        self._mark_clean()
+        first = result.sections[0]
+        self._sidebar.select_section(first.uid)
+        if first.pages:
+            self._sidebar.select_page(first.uid, first.pages[0].uid)
+
+        pages = result.pages
+        sections = len(result.sections)
+        glass_info(
+            self,
+            "Import Complete",
+            f"{pages} page{'s' if pages != 1 else ''} in "
+            f"{sections} section{'s' if sections != 1 else ''}"
+            f" from {result.files - len(result.failures)} file"
+            f"{'s' if result.files - len(result.failures) != 1 else ''}.",
+            detail=self._import_failure_detail(result),
+            tone="warning" if result.failures else "normal",
+        )
+
+    @staticmethod
+    def _import_failure_detail(result: ImportResult) -> str:
+        """Name what did not arrive — never just a count of what did."""
+        if not result.failures:
+            return ""
+        shown = [f"{name} — {reason}" for name, reason in result.failures[:6]]
+        if len(result.failures) > len(shown):
+            shown.append(f"…and {len(result.failures) - len(shown)} more")
+        return "Could not be read:\n" + "\n".join(shown)
 
     def _new_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(

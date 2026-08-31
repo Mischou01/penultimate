@@ -273,6 +273,20 @@ def submit(job: _Job) -> None:
     _jobs.put(job)
 
 
+def page_count(key: str, source_bytes: bytes | None, source_path: str | None) -> int:
+    """How many pages a PDF holds, or 0 if it cannot be read.
+
+    Public so an importer can size a card stack without standing up a render
+    job. Takes ``_LOCK`` like every other pdfium call in here: the library is
+    not thread-safe, and one lock is the whole of what keeps that true.
+    """
+    with _LOCK:
+        try:
+            return max(0, len(_document(key, source_bytes, source_path)))
+        except Exception:
+            return 0
+
+
 def request_render(
     key: str,
     source_bytes: bytes | None,

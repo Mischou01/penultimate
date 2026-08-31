@@ -280,7 +280,7 @@ resolve_packages() {
       SYS_PKGS=(
         "python3" "python3-venv" "python3-pip" "python3-dev"
         "build-essential" "libgl1" "libglib2.0-0"
-        "libxkbcommon-x11-0" "libdbus-1-3" "libegl1"
+        "libxkbcommon-x11-0" "libdbus-1-3" "libegl1" "libxcb-cursor0"
       )
       MGR_INSTALL=(sudo apt-get install -y)
       MGR_UPDATE=(sudo apt-get update)

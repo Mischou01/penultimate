@@ -3,7 +3,16 @@
 A fast, lightweight, **infinite-canvas note-taking app** for Linux desktops,
 built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and is fully local.
 
-> Status: actively developed (v0.12.0). Built and tested on Linux (X11 / XWayland).
+> Status: actively developed (v0.13.0). Built and tested on Linux (X11 / XWayland).
+
+**[Highlights](#highlights)** · **[Installation](#installation)** ·
+[Troubleshooting](#troubleshooting) · [Running](#running) ·
+[Usage at a glance](#usage-at-a-glance) · [File format](#file-format-note) ·
+[Syncing](#syncing-between-devices) · [MCP](#notes-in-an-assistant-mcp) ·
+[Project structure](#project-structure)
+
+In a hurry: `git clone https://github.com/Mischou01/penultimate.git && cd
+penultimate && ./install.sh`, then `source .venv/bin/activate && penultimate`.
 
 ---
 
@@ -24,7 +33,9 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   page title, all mapped as a force-directed graph (`Ctrl+G`). Links are stored
   by id, so renaming a page never breaks them.
 - **Full-text search** — `Ctrl+F` across the whole notebook, jumping straight to
-  the hit.
+  the hit. It reads your handwriting as well as your typed text once the
+  optional recogniser is switched on (see [below](#handwriting-search-optional)),
+  in fifty languages and entirely on your machine.
 - **Command palette** — `Ctrl+K` opens one field over the canvas that reaches
   everything you can *do*: every command by name, the notebook actions that
   live behind a menu, and every settings page — each with a glyph for the
@@ -49,6 +60,15 @@ built with PyQt6. Penultimate focuses on smooth pen-and-paper-style inking and i
   markdown-style autoformatting, plus images and multi-page PDFs you can move,
   scale, rotate and copy text out of. Drop a file straight onto the page from
   your file manager and it lands where you let go.
+- **Publish to the web** — export a page, a section or the notebook as a small
+  static site, or put it straight on GitHub Pages from *Settings ▸ Tools ▸
+  Publish…*. A published page is layered rather than flattened: ink and
+  pictures become one SVG and the text boxes sit over it as real HTML, so it
+  can still be selected, searched and linked to.
+- **Bring your old notes with you** — `Ctrl+K` → *Import notes from another
+  app* reads Xournal++ notes, or a `.note` bundle from an older version, one
+  file or a whole folder at a time. They arrive as new sections beside what is
+  already in the notebook, never over it.
 - **Daily notes** — an optional planning page (`Ctrl+D`) in a hidden section.
 - **Out of the way by default** — the notebook sidebar starts collapsed behind
   a strip at the window edge; click it to bring the sections and pages in, and
@@ -194,15 +214,70 @@ penultimate version          # what you are running now
 It refuses to touch a checkout with uncommitted changes, and tells you what to
 do instead if the copy did not come from git.
 
-### Linux display notes
+### Troubleshooting
 
-Penultimate runs on the **xcb** (X11 / XWayland) platform plugin, which gives
-the most reliable stylus and tablet behaviour. If you are on Wayland and run
-into input quirks, launch with:
+Almost everything that goes wrong on a first run is one of five things.
+
+**`penultimate: command not found`** — the virtual environment is not active.
+`source .venv/bin/activate` from the project folder, then try again. From a
+source checkout `python -m src.main` works without installing anything.
+
+**`Could not load the Qt platform plugin "xcb"`** — Qt's own system libraries
+are missing. `install.sh` installs them for you; if you installed by hand:
 
 ```bash
-QT_QPA_PLATFORM=xcb penultimate
+sudo apt install libgl1 libglib2.0-0 libegl1 libxkbcommon-x11-0 \
+                 libxcb-cursor0 libdbus-1-3      # Debian / Ubuntu / Mint
+sudo dnf install qt6-qtbase-gui libxkbcommon-x11 glib2 gtk3   # Fedora / RHEL
+sudo pacman -S --needed qt6-base libxkbcommon glib2 gtk3      # Arch / Manjaro
 ```
+
+`libxcb-cursor0` is the one to check first on Debian and Ubuntu: Qt 6.5 and
+newer need it, and it is not pulled in by anything else. Adding `QT_DEBUG_PLUGINS=1`
+to the launch names the exact library that could not be found.
+
+**The window comes up blank or black.** Penultimate asks for the **xcb**
+(X11 / XWayland) plugin on a Wayland session, because that is what gives the
+most reliable stylus and tablet behaviour — pressure, side buttons, and a
+cursor that is the tool you picked. A Qt update has regressed that to an
+all-black window before now. If it happens, take the other door:
+
+```bash
+PENULTIMATE_QT_PLATFORM=wayland penultimate
+```
+
+That variable overrides the choice in either direction, so it is also how you
+force xcb if your session ends up somewhere else.
+
+**The stylus draws in the wrong place, or ignores pressure.** Same cause, other
+way round: something has put the app on the Wayland plugin. Check with
+`PENULTIMATE_QT_PLATFORM=xcb penultimate`. If the pen works but its side
+buttons do nothing, map them under *Settings ▸ Pen & Stylus* — some tablets
+report a barrel press as an eraser rather than a button, and the mapping there
+covers both.
+
+**Python is too old.** Penultimate needs **3.12+**. `python3 --version` tells
+you; on a distro that ships something older, install a newer interpreter and
+point the virtual environment at it (`python3.12 -m venv .venv`).
+
+#### When something is wrong with the app rather than the install
+
+A handful of environment variables turn parts of the rendering pipeline off, so
+a visual fault can be narrowed down without a rebuild:
+
+| Variable | Effect |
+| --- | --- |
+| `PENULTIMATE_RENDER_BUFFER=0` | Render every frame live instead of blitting a cached one — try this first for stale or torn pixels |
+| `PENULTIMATE_PAN_COALESCE=0` | One scroll write per event instead of one per display frame |
+| `PENULTIMATE_PAINT_STATS=1` | Print a paint-timing summary line to stdout once a second |
+| `PENULTIMATE_WORKSPACE` | The folder `penultimate-mcp` serves, when it is not the last one you opened |
+
+Your settings live in `~/.config/Penultimate/NoteTaking.conf` — deleting it
+resets the app to a first run without touching a single note, since notes are
+only ever in the workspace folder you chose. Inside that folder, `.trash/`
+holds what you deleted, `.history/` the version snapshots, and `.index/` the
+handwriting index; all three can be removed if you want the space back, at the
+cost of what they hold.
 
 ---
 
@@ -244,6 +319,7 @@ notebook conversion.
 | While presenting | `→` / `←` (or `Space`) to step, `1`–`9` to jump, `m` for the minimap, `Esc` to end |
 | Zoom / pan | `Ctrl` + wheel or pinch; middle-mouse drag or hold `Space` |
 | Notebook actions | Top-right hamburger — New, Open, Save, Save As, Export, Export Copy, Print |
+| Import other notes | `Ctrl+K` → **Import notes from another app** — Xournal++ or `.note`, a file or a folder |
 | Settings | Hamburger → **Settings…** — a category rail: Appearance, Page, Pen & Stylus, Canvas, Behaviour, Tools, Saving, Help |
 
 Keyboard shortcuts are rebindable from **Settings ▸ Help ▸ Customize
@@ -566,17 +642,19 @@ src/
   cli_convert.py     Command-line notebook converter
   mcp_server.py      MCP server over a workspace folder (see above)
   ui/                Main window, toolbar, sidebar, settings menu + window,
-                     graph plotter, search panel, voice orb, presentation
-                     panels (presentation_*.py)
+                     command palette, split-view panes, graph plotter,
+                     search panel, voice orb, presentation panels
+                     (presentation_*.py)
   core/              Canvas scene/view, tools, stroke rendering,
                      equation editor (math_*.py), notebook search,
-                     async PDF pipeline, liquid-glass UI (island /
-                     glass menus / glass slider / sliding pill),
-                     undo command stack, presentation controller and
-                     frame items, shortcuts, smooth scroll
+                     handwriting recognition, async PDF pipeline,
+                     liquid-glass UI (island / glass menus / glass slider /
+                     sliding pill), undo command stack, presentation
+                     controller and frame items, shortcuts, smooth scroll
   model/             Notebook / Section / Page / Stroke / Frame data models
-  io/                Workspace read/write, .note import, trash store,
-                     version-history snapshots
+  io/                Workspace read/write, importers, trash store,
+                     version-history snapshots, sync merge, handwriting
+                     index, web publishing
 ```
 
 ---

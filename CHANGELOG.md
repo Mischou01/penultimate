@@ -7,6 +7,68 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [0.13.0] — 2026-08-31
+
+### Added
+- **Import notes from another app.** The importer asks which app the notes are
+  coming from and whether you have one file or a folder of them, and reads the
+  lot in one pass — every `.xopp` under a folder however deep it sits, with the
+  folders they were filed in becoming the sections they land in. Importing no
+  longer replaces the open notebook: the notes arrive beside what is already
+  there, which is the only shape in which importing a folder of hundreds of
+  files means anything. A file that cannot be read is stepped over and named
+  in the report at the end, because half a folder is still worth having.
+
+  Xournal++ notes bring much more across with them than they used to. Pressure
+  is read off the per-segment widths so a stroke keeps its weight, highlighter
+  strokes stay highlighter, the paper style and the page size come over, and a
+  PDF background becomes the page's PDF — a set of lecture notes annotated over
+  a slide deck arrives as the deck with the annotations on it, rather than the
+  annotations alone.
+- **Every command in the palette wears its own icon.** `Ctrl+K` drew one
+  picture per family, so all six editing commands — undo, redo and the three
+  list styles — turned up under the same undo arrow, which is a strange thing
+  to see beside "Bullet list". Every row carries its own glyph now, drawn in
+  the same monoline hand as the toolbar's tools, and where the app already had
+  a mark for something it keeps it.
+
+### Fixed
+- **Zoom follows the pointer in both halves of a split.** `Ctrl`+wheel zoomed
+  about the middle of the pane rather than the point under the cursor, so the
+  thing you leaned in to read slid off to one side. Two causes, both of them
+  worst in a half-width pane. The zoom was asking Qt where the mouse was, and
+  Qt answers that with the last position a *mouse move* reached the canvas —
+  which is nowhere at all for a pane the split has just made, and stale for
+  anyone with a stylus in hand, since a pen's moves come down a different
+  wire. And a page with room to spare around it could not be moved off-centre
+  at all: a canvas showing its whole page has nothing to scroll, and anchoring
+  a zoom is precisely a matter of scrolling. Each canvas now anchors on the
+  position the wheel itself arrived at, and keeps a window's worth of room
+  around the page to do it in — so zooming toward a corner works on a page
+  that fits, which is most pages when the window is split.
+- **The presentation panel opens showing what the page holds.** `Ctrl+Shift+P`
+  came up blank on a page that already had frames, and an inserted PDF was
+  never offered **Frame each page** — the offer only appeared once you had
+  drawn a frame by hand and deleted it again. The panel was being filled in
+  before it was on screen, and filling a panel that is not up does nothing.
+- **Settings and page clicks no longer wait on GitHub.** Opening Settings or
+  clicking a page asked the GitHub CLI who was signed in, on the same thread
+  that draws the window — a network round-trip, so a third of a second of
+  nothing happening for one line of text on one settings page. It is asked in
+  the background now, and the Publishing page says it is checking until the
+  answer arrives.
+- **Drawing repaints the ink, not the whole window.** A stroke in progress
+  asked for the entire view to be redrawn on every frame; it now names the
+  region the ink actually moved through, which on a long stroke is a fraction
+  of it.
+- **One mistake no longer takes the window down with it.** An unhandled error
+  used to end the process outright, which in a notebook means the last few
+  minutes of writing going with it. The app writes the failure down, saves what
+  is open, and says so once instead of vanishing.
+- **The page-title autocomplete stops wearing a dark card on light paper**,
+  and a failed autosave is said out loud rather than printed where nobody
+  looks.
+
 ## [0.12.0] — 2026-08-29
 
 ### Added

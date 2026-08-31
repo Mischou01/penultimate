@@ -210,7 +210,15 @@ class CanvasView(QGraphicsView):
         self.setOptimizationFlag(
             QGraphicsView.OptimizationFlag.DontAdjustForAntialiasing, True
         )
-        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        # Every zoom that should follow the pointer says so itself, with the
+        # position the event carried — see _zoom_anchored. Qt's AnchorUnderMouse
+        # cannot be trusted to do it here: it anchors on the last point a *mouse
+        # move* reached QGraphicsView with, and this canvas suppresses those
+        # while the stylus is live, so a pen user's zoom flew off to wherever
+        # the mouse last was — and a pane the split has just created has never
+        # seen one at all. Centre anchoring is what is left for the callers with
+        # no pointer behind them (Ctrl+±, framing a page), and what they want.
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         # Resize anchor stays on the view *centre*, not under the mouse. On
         # Wayland the window can get nudged by a pixel mid-interaction (toolbar
         # size-hint / compositor resize fight); AnchorUnderMouse would re-anchor
@@ -283,6 +291,11 @@ class CanvasView(QGraphicsView):
             self._apply_pan,
             enabled=os.environ.get("PENULTIMATE_PAN_COALESCE") != "0",
         )
+
+        # This view scrolls over its own extent rather than the scene's — see
+        # _sync_scrollable_extent — so it has to be told when the scene's moves.
+        scene.sceneRectChanged.connect(lambda _r: self._sync_scrollable_extent())
+        self._sync_scrollable_extent()
 
         # Zoom bursts: freeze one true frame at burst start, blit it rescaled
         # per step, and render for real only once the gesture has settled.
@@ -1062,11 +1075,47 @@ class CanvasView(QGraphicsView):
         if self._zoom_factor > self._max_zoom:
             self.zoom_to(self._max_zoom)
 
+    def _sync_scrollable_extent(self) -> None:
+        """Keep somewhere to scroll to, whatever the page is and however far out.
+
+        QGraphicsView reads a scene smaller than the viewport as "no scrolling
+        needed": it centres the scene and gives both scrollbars an empty range.
+        Nothing can move the canvas after that — and a zoom anchored on the
+        pointer works precisely by putting the page off-centre, so on any page
+        that fits it degraded, silently, into zooming about the middle. Half a
+        window is where that bites first, which is why the second pane of a
+        split was the half that got it wrong.
+
+        So the view scrolls over its own extent instead: the scene's rect with
+        a viewport of slack all round, measured in scene units so it stays a
+        viewport's worth at every magnification. The scene is not told and does
+        not care — its rect still says where the page and its content are, which
+        is what everything else asks it for.
+        """
+        viewport = self.viewport()
+        if viewport is None or self._zoom_factor <= 0:
+            return
+        slack_x = viewport.width() / self._zoom_factor
+        slack_y = viewport.height() / self._zoom_factor
+        extent = self._scene.sceneRect().adjusted(
+            -slack_x, -slack_y, slack_x, slack_y
+        )
+        if extent != self.sceneRect():
+            self.setSceneRect(extent)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        self._sync_scrollable_extent()
+
     def zoom_to(self, factor: float) -> None:
         factor = max(0.1, min(factor, self._max_zoom))
         scale = factor / self._zoom_factor
         self.scale(scale, scale)
         self._zoom_factor = factor
+        # Before anything reacts to the new magnification: the slack is a
+        # viewport wide *at this zoom*, and zooming out is what shrinks it below
+        # one, which is the case that used to leave nothing to scroll.
+        self._sync_scrollable_extent()
         self.zoom_changed.emit(self._zoom_factor)
         self._tool.on_view_scale_changed()
         # Zoom rescales the device pixmap each stroke's cache would allocate;
@@ -1226,22 +1275,37 @@ class CanvasView(QGraphicsView):
         self.centerOn(center)
         self.setTransformationAnchor(previous)
 
-    def _zoom_by_stops(self, zoom_in: bool) -> None:
+    def _zoom_by_stops(
+        self, zoom_in: bool, anchor_view_pos: QPointF | None = None
+    ) -> None:
         self._begin_zoom_preview()
+        self._zoom_anchored(self._next_zoom_stop(zoom_in), anchor_view_pos)
+
+    def _next_zoom_stop(self, zoom_in: bool) -> float:
         stops = self._ZOOM_STOPS
         current = self._zoom_factor
         if zoom_in:
-            for stop in stops:
-                if stop > current * 1.001:
-                    self.zoom_to(stop)
-                    return
-            self.zoom_to(stops[-1])
-        else:
-            for stop in reversed(stops):
-                if stop < current * 0.999:
-                    self.zoom_to(stop)
-                    return
-            self.zoom_to(stops[0])
+            return next((s for s in stops if s > current * 1.001), stops[-1])
+        return next((s for s in reversed(stops) if s < current * 0.999), stops[0])
+
+    def _zoom_anchored(self, target: float, anchor_view_pos: QPointF | None) -> None:
+        """Zoom to *target*, leaving the scene under *anchor_view_pos* still.
+
+        Measured rather than delegated: read the scene point under the anchor,
+        zoom however the view likes, then pan by however far that point moved.
+        Exact whatever the transform anchor did, which is what lets each pane
+        answer for its own pointer instead of sharing one guess about the mouse.
+        """
+        if anchor_view_pos is None:
+            self.zoom_to(target)
+            return
+        anchor_scene_pos = self._scene_pos(anchor_view_pos)
+        self.zoom_to(target)
+        # Deferring this pan would paint one frame zoomed about the wrong point;
+        # it must land with the transform change it corrects for.
+        self._pan_by_view_delta(
+            anchor_view_pos - self._view_pos(anchor_scene_pos), immediate=True
+        )
 
     def center_on_page(self) -> None:
         bounds = self._scene.page_bounds_rect()
@@ -1277,6 +1341,14 @@ class CanvasView(QGraphicsView):
         """
         inv, ok = self.viewportTransform().inverted()
         return inv.map(posf) if ok else self.mapToScene(posf.toPoint())
+
+    def _view_pos(self, scene_pos: QPointF) -> QPointF:
+        """The inverse of :meth:`_scene_pos`, and sub-pixel for the same reason.
+
+        ``mapFromScene`` rounds to a whole device pixel, which is half a pixel
+        of drift per zoom step for the anchor correction to accumulate.
+        """
+        return self.viewportTransform().map(scene_pos)
 
     # ── Tablet events (stylus) ───────────────────────────────────────
 
@@ -1990,7 +2062,7 @@ class CanvasView(QGraphicsView):
             if delta == 0:
                 event.accept()
                 return
-            self._zoom_by_stops(delta > 0)
+            self._zoom_by_stops(delta > 0, event.position())
             event.accept()
             return
 
@@ -2161,17 +2233,7 @@ class CanvasView(QGraphicsView):
         if step is None:
             return
         self._begin_zoom_preview()
-        anchor_scene_pos = None
-        if anchor_view_pos is not None:
-            anchor_scene_pos = self.mapToScene(anchor_view_pos.toPoint())
-        self.zoom_to(self._zoom_factor * step)
-        if anchor_scene_pos is not None and anchor_view_pos is not None:
-            current_anchor_view = QPointF(self.mapFromScene(anchor_scene_pos))
-            # Deferring this pan would paint one frame zoomed about the wrong
-            # point; it must land with the transform change it corrects for.
-            self._pan_by_view_delta(
-                anchor_view_pos - current_anchor_view, immediate=True
-            )
+        self._zoom_anchored(self._zoom_factor * step, anchor_view_pos)
 
     def _clamp_zoom_step(self, factor: float) -> float | None:
         if factor <= 0:

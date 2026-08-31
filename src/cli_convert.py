@@ -44,7 +44,7 @@ def main() -> int:
             continue
 
         try:
-            notebook = load_xopp_notebook(src_path)
+            notebook = load_xopp_notebook(src_path, media_root=input_dir)
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             save_notebook(notebook, dest_path)
             converted += 1
