@@ -416,6 +416,7 @@ class MainWindow(QMainWindow):
         # one that works. Read on the way out: it is the difference between
         # quitting and quitting without the last hour.
         self._autosave_failure: str | None = None
+        self._session_ending = False  # a logout close, which cannot be argued with
         self._closing = False
         # Preview sites built this session. Kept until quit rather than
         # deleted on the next preview: the browser tab showing one is still
@@ -4460,6 +4461,18 @@ class MainWindow(QMainWindow):
             "window_geometry", self.saveGeometry()
         )
 
+    def close_for_session(self) -> None:
+        """Close because the session is ending, not because anyone clicked.
+
+        Logout, reboot and Ctrl+C all arrive with a few seconds before the
+        process is killed outright. The saving is exactly what a normal quit
+        does; what is dropped is the question a normal quit asks about a write
+        that failed, because there is nobody at the screen to answer it and an
+        unanswered dialog is just the app refusing to exit.
+        """
+        self._session_ending = True
+        self.close()
+
     def closeEvent(self, event) -> None:
         self._closing = True
         try:
@@ -4482,19 +4495,21 @@ class MainWindow(QMainWindow):
         # The last moment anything can be done about a write that never landed:
         # after this the window is gone, and with it whatever the disk never
         # took. Asked before the teardown below, so a cancelled quit leaves a
-        # window that is still entirely usable.
-        if self._autosave_failure is not None and not glass_confirm(
-            self,
-            "Could not save",
-            "Quit anyway?",
-            detail=(
-                f"The last changes could not be written to "
-                f"{self.current_workspace_path}.\n{self._autosave_failure}"
-            ),
-            confirm="Quit without saving",
-        ):
-            event.ignore()
-            return
+        # window that is still entirely usable — and not asked at all when the
+        # session is ending, where nobody is there to answer it.
+        if self._autosave_failure is not None and not self._session_ending:
+            if not glass_confirm(
+                self,
+                "Could not save",
+                "Quit anyway?",
+                detail=(
+                    f"The last changes could not be written to "
+                    f"{self.current_workspace_path}.\n{self._autosave_failure}"
+                ),
+                confirm="Quit without saving",
+            ):
+                event.ignore()
+                return
 
         try:
             self._snapshot_history("quit")

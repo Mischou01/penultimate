@@ -121,6 +121,13 @@ def main() -> None:
     window = MainWindow()
     window.show()
 
+    # Logging out, rebooting or Ctrl+C would otherwise kill the process where
+    # it stands, taking whatever was drawn since the last autosave tick with
+    # it. Answered as an ordinary close instead — see core/quit_signal.
+    from .core import quit_signal
+
+    quit_signal.install(window.close_for_session)
+
     # If a user opts back into xcb (see above), Qt 6 under XWayland may not
     # present the first frame, mapping the window blank until a relayout forces
     # an expose. Nudge the geometry once it has mapped; both resizes run in the
