@@ -4468,8 +4468,13 @@ class MainWindow(QMainWindow):
             # A clean quit is the one moment the on-disk state is definitively
             # "what they left it as" — worth an anchor, and worth flushing the
             # last edits first so the anchor is not the autosave from 20s ago.
-            if self._dirty:
-                self._autosave()
+            # Unconditional: _dirty only tracks ink, text and media, while a
+            # page's title, layout, background, ruler, tags and links — and a
+            # section rename or reorder — move no flag at all. Quitting inside
+            # the autosave interval used to drop every one of them. _autosave
+            # is itself gated on the save-state tokens, so a quit that really
+            # has nothing to write still writes nothing.
+            self._autosave()
         except Exception:
             pass
         self._closing = False

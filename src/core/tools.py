@@ -284,6 +284,8 @@ class HoldChargeItem(QGraphicsItem):
 
     _RADIUS = 14.0
     _PEN_WIDTH = 2.6
+    # Length of the indeterminate sweep shown while recognition keeps retrying.
+    _SEARCH_ARC_DEG = 72.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -292,22 +294,33 @@ class HoldChargeItem(QGraphicsItem):
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self._progress = 0.0
         self._searching = False
+        self._phase = 0.0
         self._color = QColor("#000000")
 
     def boundingRect(self) -> QRectF:
         r = self._RADIUS + self._PEN_WIDTH + 1.0
         return QRectF(-r, -r, r * 2.0, r * 2.0)
 
-    def set_state(self, progress: float, searching: bool, color: QColor) -> None:
+    def set_state(
+        self, progress: float, searching: bool, color: QColor, phase: float = 0.0
+    ) -> None:
         progress = max(0.0, min(float(progress), 1.0))
+        # The step filter keeps a 25 fps tick from repainting for a change
+        # nobody can see — but never at either end of the countdown, where the
+        # last hundredth is the whole point: the ring exists to be watched
+        # closing, and a swallowed final frame leaves it visibly short. The
+        # searching sweep is exempt too; it moves every frame by definition.
         if (
-            abs(progress - self._progress) < 0.02
-            and searching == self._searching
+            not searching
+            and not self._searching
+            and 0.0 < progress < 1.0
+            and abs(progress - self._progress) < 0.02
             and color == self._color
         ):
             return
         self._progress = progress
         self._searching = searching
+        self._phase = float(phase) % 1.0
         self._color = QColor(color)
         self.update()
 
@@ -327,8 +340,6 @@ class HoldChargeItem(QGraphicsItem):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(track, self._PEN_WIDTH))
         painter.drawEllipse(rect)
-        if self._searching:
-            return
         arc = QColor(self._color)
         arc.setAlpha(190)
         painter.setPen(
@@ -336,6 +347,16 @@ class HoldChargeItem(QGraphicsItem):
                 arc, self._PEN_WIDTH, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap
             )
         )
+        if self._searching:
+            # The countdown is over and recognition is still trying. This used
+            # to paint the bare track, which reads as a ring that gave up — an
+            # indeterminate sweep says "still working" instead.
+            painter.drawArc(
+                rect,
+                int(round((90.0 - self._phase * 360.0) * 16)),
+                -int(round(self._SEARCH_ARC_DEG * 16)),
+            )
+            return
         # Qt arcs run counter-clockwise from 3 o'clock in 1/16° units; start at
         # 12 o'clock and sweep clockwise so it fills like a progress dial.
         painter.drawArc(rect, 90 * 16, -int(round(self._progress * 360.0)) * 16)
@@ -440,6 +461,8 @@ class PenTool(CanvasTool):
     # going dead until the pen moves again, retry while the hold continues.
     _HOLD_RETRY_MSEC = 200
     _CHARGE_TICK_MS = 40
+    # How long the ring stays on screen, closed, after the shape has snapped.
+    _RING_COMPLETE_MS = 130.0
     # Turning a snapped shape while still holding it snaps the same way the
     # selection handle does: rest near a quarter turn and it latches there.
     _ROTATION_SNAP_TOLERANCE_DEG = 3.0
@@ -507,7 +530,6 @@ class PenTool(CanvasTool):
         self._hold_reference_vector: QPointF | None = None
         self._hold_initial_pos: QPointF | None = None
         self._hold_shape_recognized = False
-        self._hold_shape_disabled = False
         self._has_moved_since_recognition = False
         self._is_snapped = False
         self._is_near_original = False
@@ -526,6 +548,7 @@ class PenTool(CanvasTool):
         self._rotation_lock: float | None = None
         self._rotation_progress = 0.0
         self._charge_item: HoldChargeItem | None = None
+        self._ring_complete_until = 0.0
         self._axis_guide: AxisGuideItem | None = None
         self._charge_timer = QTimer()
         self._charge_timer.setInterval(self._CHARGE_TICK_MS)
@@ -533,6 +556,10 @@ class PenTool(CanvasTool):
         self._ink_overlay = False
 
     def deactivate(self) -> None:
+        # A tool swap mid-stroke — a stylus side button, most often — still has
+        # to end the stroke. The release that follows is delivered to whatever
+        # tool replaced this one, and that tool has never heard of this ink.
+        self._commit_current_stroke()
         self._preview_timer.stop()
         self._preview_dirty = False
         self._set_ink_overlay(False)
@@ -672,7 +699,6 @@ class PenTool(CanvasTool):
         self._hold_reference_vector = None
         self._hold_initial_pos = None
         self._hold_shape_recognized = False
-        self._hold_shape_disabled = False
         self._has_moved_since_recognition = False
         self._is_snapped = False
         self._is_near_original = False
@@ -687,11 +713,7 @@ class PenTool(CanvasTool):
         self._hide_axis_guide()
 
     def _arm_hold_timer(self) -> None:
-        if (
-            self._shape_recognition_active
-            and not self._hold_shape_recognized
-            and not self._hold_shape_disabled
-        ):
+        if self._shape_recognition_active and not self._hold_shape_recognized:
             self._hold_searching = False
             self._hold_timer.start(self._HOLD_RECOGNITION_MSEC)
             self._charge_timer.start()
@@ -716,11 +738,6 @@ class PenTool(CanvasTool):
         self._arm_hold_timer()
 
     def _stop_hold_timer(self) -> None:
-        self._hold_timer.stop()
-        self._stop_charge_ring()
-
-    def _disable_hold_shape_for_stroke(self) -> None:
-        self._hold_shape_disabled = True
         self._hold_timer.stop()
         self._stop_charge_ring()
 
@@ -763,6 +780,11 @@ class PenTool(CanvasTool):
         interval = max(1, self._hold_timer.interval())
         remaining = max(0, self._hold_timer.remainingTime())
         progress = 1.0 - (remaining / interval)
+        # The countdown lands between ticks, so the last frame the ring ever
+        # gets to paint is one tick short of the end and it never visibly
+        # closed. Anything inside a tick of the end is drawn shut.
+        if remaining <= self._CHARGE_TICK_MS:
+            progress = 1.0
         # Below a third the stroke is still plausibly a normal pause; showing
         # the ring that early would flicker one up on every stroke.
         if progress < 0.33 and not self._hold_searching:
@@ -776,12 +798,44 @@ class PenTool(CanvasTool):
             # Through _ink_color, not self.color: default ink is stored black
             # and flips to white under a dark theme, so the raw pen colour
             # paints the ring black-on-dark and the countdown goes invisible.
-            ring.set_state(progress, self._hold_searching, QColor(self._ink_color()))
+            ring.set_state(
+                progress,
+                self._hold_searching,
+                QColor(self._ink_color()),
+                phase=time.monotonic() * 0.8,  # ~0.8 rev/s while searching
+            )
         except RuntimeError:
             # An exception escaping a Qt slot aborts the process, and the ring
             # is decoration: drop it and let the hold carry on.
             self._charge_item = None
             self._charge_timer.stop()
+
+    def _complete_charge_ring(self) -> None:
+        """Close the ring on screen, then let it go.
+
+        It used to be removed the instant recognition fired, so the countdown
+        never finished where the user was watching it: the ring vanished a tick
+        short and the shape appeared out of an unfinished circle.  Held shut
+        for a moment instead, so the snap reads as the thing the ring was
+        counting down to.
+        """
+        try:
+            ring = self._charge_ring()
+            if ring is None:
+                self._stop_charge_ring()
+                return
+            anchor = self._hold_anchor_pos
+            if anchor is not None:
+                ring.setPos(anchor)
+            ring.set_state(1.0, False, QColor(self._ink_color()))
+        except RuntimeError:  # the scene took the ring; the hold carries on
+            self._charge_item = None
+            self._stop_charge_ring()
+            return
+        self._ring_complete_until = (
+            time.monotonic() + self._RING_COMPLETE_MS / 1000.0
+        )
+        self._charge_timer.start()  # something has to come back and hide it
 
     def _tick_rotation_dwell(self) -> None:
         """Countdown for turning a held shape onto a canvas axis.
@@ -789,14 +843,19 @@ class PenTool(CanvasTool):
         Runs on its own clock because a pen resting on an angle is exactly the
         case where no further input events arrive to drive it.
         """
-        self._hide_charge_ring()  # the nib ring's job ended at recognition
+        # The nib ring's job ends at recognition — but not before it has been
+        # seen closed, so the clock has to keep running through that.
+        closing = time.monotonic() < self._ring_complete_until
+        if not closing:
+            self._hide_charge_ring()
         if self._rotation_lock is not None:
             self._show_axis_guide(1.0)
             return
         candidate = self._rotation_candidate
         anchor = self._hold_last_adjust_pos
         if candidate is None or anchor is None:
-            self._charge_timer.stop()
+            if not closing:
+                self._charge_timer.stop()
             self._hide_axis_guide()
             return
         elapsed = (time.monotonic() - self._rotation_candidate_since) * 1000.0
@@ -872,6 +931,7 @@ class PenTool(CanvasTool):
             self._charge_item = None
 
     def _stop_charge_ring(self) -> None:
+        self._ring_complete_until = 0.0
         self._charge_timer.stop()
         self._hide_charge_ring()
 
@@ -1551,7 +1611,6 @@ class PenTool(CanvasTool):
             or self._current_item is None
             or not self._shape_recognition_active
             or self._hold_shape_recognized
-            or self._hold_shape_disabled
         ):
             return False
 
@@ -1620,11 +1679,11 @@ class PenTool(CanvasTool):
         ):
             return
         if self._apply_recognized_shape(self._last_input_pos):
-            self._stop_charge_ring()
+            self._complete_charge_ring()
             return
         # Nothing matched yet.  The hold is still on, and the ink still grows,
         # so keep looking instead of waiting for the pen to move again.
-        if not self._hold_shape_recognized and not self._hold_shape_disabled:
+        if not self._hold_shape_recognized:
             self._hold_searching = True
             self._hold_timer.start(self._HOLD_RETRY_MSEC)
             self._charge_timer.start()
@@ -1674,6 +1733,12 @@ class PenTool(CanvasTool):
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        # A press with a stroke already in flight means a release went missing.
+        # The ink is real either way, so it lands rather than being abandoned
+        # in the scene — and it lands before the early returns below, which
+        # would otherwise drop it on the way out.
+        if self._current_stroke is not None:
+            self._commit_current_stroke()
         if self.scene.current_page is None:
             self._reset_input_state()
             return
@@ -1721,15 +1786,27 @@ class PenTool(CanvasTool):
     ) -> None:
         if self._current_stroke is None or self._last_input_pos is None:
             return
+        was_active = self._shape_recognition_active
         self._shape_recognition_active = self._should_enable_recognition(modifiers)
         if not self._shape_recognition_active and not self._hold_shape_recognized:
-            self._disable_hold_shape_for_stroke()
+            self._stop_hold_timer()
         if self._ruler_snap_active:
             projected = self.scene.project_point_to_ruler_edge(pos)
             if projected is not None:
                 pos = projected
         pos = self._smooth_position(pos)
         pressure = self._smooth_pressure(pressure)
+        # Shift let go and taken again used to write the whole stroke off:
+        # letting go set a flag that nothing cleared until the pen came up, so
+        # the rest of the stroke could not snap however long it was held. The
+        # countdown just restarts from wherever the pen is when shift returns.
+        if (
+            self._shape_recognition_active
+            and not was_active
+            and not self._hold_shape_recognized
+        ):
+            self._hold_anchor_pos = QPointF(pos)
+            self._arm_hold_timer()
         if self._distance(self._last_input_pos, pos) < self._effective_min_move_distance():
             if self._hold_shape_recognized:
                 self._update_hold_shape_adjustment(pos)
@@ -1758,11 +1835,7 @@ class PenTool(CanvasTool):
         if self._current_stroke is None:
             return
 
-        self._shape_recognition_active = self._should_enable_recognition(modifiers)
-        if not self._shape_recognition_active and not self._hold_shape_recognized:
-            self._disable_hold_shape_for_stroke()
-        else:
-            self._stop_hold_timer()
+        self._stop_hold_timer()  # the pen is up; nothing more can be held
 
         if self._ruler_snap_active:
             projected = self.scene.project_point_to_ruler_edge(pos)
@@ -1772,7 +1845,23 @@ class PenTool(CanvasTool):
         pressure = self._smooth_pressure(pressure)
         self._ensure_scene_rect_for_point(pos)
 
-        if self._last_input_pos is not None:
+        # Once a shape has been recognised the stroke's points *are* the shape,
+        # so the lift touches neither of them.  Appending the nib's last
+        # position to a "line" — which renders points[0] → points[-1] — swings
+        # the whole line to wherever the pen left the glass, and pushes a stray
+        # vertex into every closed form.  The shape is not re-derived either
+        # unless the pen genuinely dragged it: the lift sample often lands a
+        # few pixels out, and on its own that reads as the start of a resize.
+        #
+        # Keyed on the shape rather than on _hold_shape_recognized because the
+        # two can come apart — a second press, a tool swap mid-stroke, anything
+        # that clears the hold state leaves a snapped shape with the flag down.
+        # This branch used to answer that by assigning ``shape = None``, which
+        # is what handed the squiggle back after it had already snapped.
+        if self._current_stroke.shape is not None:
+            if self._hold_shape_recognized and self._has_moved_since_recognition:
+                self._update_hold_shape_adjustment(pos)
+        elif self._last_input_pos is not None:
             half_width = max(self.width * 0.5, 0.5)
             clipped = self.scene.clip_segment_to_page_bounds(
                 self._last_input_pos, pos, margin=half_width
@@ -1781,11 +1870,23 @@ class PenTool(CanvasTool):
                 clipped_start, clipped_end = clipped
                 self._append_point(clipped_start, pressure)
                 self._append_point(clipped_end, pressure)
-        if self._hold_shape_recognized:
-            self._update_hold_shape_adjustment(pos)
-        else:
-            self._current_stroke.shape = None
 
+        self._commit_current_stroke()
+
+    def _commit_current_stroke(self) -> None:
+        """Land the in-flight stroke on the page, or take it off the scene.
+
+        Split out of ``on_release`` because a release is not the only way a
+        stroke ends.  A second press arriving mid-stroke — a synthesized mouse
+        press behind an ignored tablet event is the usual source — and a tool
+        swap under a stylus side button both used to walk away from the item:
+        it stayed in the scene looking finished, but was never appended to
+        ``page.strokes`` and never registered, so it could not be undone,
+        erased or selected — and was gone at the next reload.
+        """
+        if self._current_stroke is None:
+            self._reset_input_state()
+            return
         item = self._current_item
         if item is None:
             self._reset_input_state()

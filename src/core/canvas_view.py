@@ -1435,10 +1435,17 @@ class CanvasView(QGraphicsView):
     def tabletEvent(self, a0: QTabletEvent | None) -> None:
         if a0 is None:
             return
-        if self._overlay_under(a0.position().toPoint()) is not None:
-            self._pointer_left_canvas()  # the pen is not on paper
-            a0.ignore()  # leave it unhandled: Qt turns it into a mouse event
-            return
+        # Is the pen on paper, or on a panel floating over it?  Asked only
+        # while nothing is in flight: once a stroke or a ruler drag has begun,
+        # the canvas owns the pen until it comes up.  Dropping the moves — and
+        # far worse, the release — because the pen wandered across a panel left
+        # the tool still holding an unfinished stroke, and the release that
+        # would have landed it never arrived.
+        if not self._is_drawing and not self._ruler_drag_active():
+            if self._overlay_under(a0.position().toPoint()) is not None:
+                self._pointer_left_canvas()  # the pen is not on paper
+                a0.ignore()  # leave it unhandled: Qt turns it into a mouse event
+                return
         # A pen tap on a toolbar button leaves its tooltip floating: the stylus
         # never delivers the leave event that would dismiss it. While the pen is
         # over the canvas no toolbar tooltip should show, so kill any stray one.
