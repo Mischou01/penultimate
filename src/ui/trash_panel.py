@@ -238,7 +238,9 @@ class TrashPanel(QWidget):
     def _describe(entry: dict) -> str:
         age = format_age(entry.get("deleted_at", 0.0))
         if entry.get("kind") == "section":
-            count = int(entry.get("page_count", 0))
+            count = entry.get("page_count")
+            if count is None:
+                return f"Section · {age}"
             pages = "1 page" if count == 1 else f"{count} pages"
             return f"Section · {pages} · {age}"
         origin = entry.get("section_title")

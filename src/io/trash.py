@@ -44,6 +44,60 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+# Where an entry stops being about itself and starts being the thing it holds.
+# A trashed section is every stroke of every page it had — tens of megabytes is
+# ordinary — and the list and the purge want a title and a date. Reading the
+# header alone is the difference between opening the app in a moment and in
+# several seconds.
+_HEADER_BYTES = 256 * 1024
+_BODY_KEYS = (b',"page":', b',"pages":')
+
+
+def _read_header(path: Path) -> dict | None:
+    """The entry with the bodies left on disk, or None if it cannot be read.
+
+    Entries are written compact and in a fixed key order, so a body always
+    begins at one of ``_BODY_KEYS`` and nothing before it is a container. That
+    byte pattern cannot occur inside a title either: a quote in a string is
+    escaped, so an unescaped one is always structure. Anything not written to
+    that shape falls back to reading the whole file, which costs time and never
+    correctness.
+
+    A section's own metadata stays in the header — it is a few kilobytes even
+    for a section of a hundred and eighty pages, and it is what carries the
+    page count.
+    """
+    try:
+        with open(path, "rb") as f:
+            prefix = f.read(_HEADER_BYTES)
+    except OSError:
+        return None
+    offsets = [at for at in (prefix.find(key) for key in _BODY_KEYS) if at >= 0]
+    if not offsets:
+        return _read_json(path)
+    try:
+        data = json.loads(prefix[: min(offsets)] + b"}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _read_json(path)
+    return data if isinstance(data, dict) else None
+
+
+def _page_count(entry: dict) -> int | None:
+    """How many pages an entry holds, or None if the entry does not say.
+
+    Read off the section's ``page_order`` rather than the bodies: the two are
+    built from the same dict one line apart in :func:`trash_section`, so they
+    cannot disagree, and this one is in the header.
+    """
+    if entry.get("kind") != "section":
+        return 1
+    section = entry.get("section")
+    if not isinstance(section, dict):
+        return None
+    order = section.get("page_order")
+    return len(order) if isinstance(order, list) else None
+
+
 def trash_page(
     workspace_path: Path | str,
     page_file: Path,
@@ -153,11 +207,12 @@ def list_entries(workspace_path: Path | str) -> list[dict]:
     """Trash entries newest first, without the page bodies.
 
     Each summary carries ``uid``, ``kind``, ``title``, ``deleted_at``,
-    ``page_count`` and (for pages) ``section_title``.
+    ``page_count`` and (for pages) ``section_title``. ``page_count`` is None
+    only for an entry that does not say.
     """
     entries: list[dict] = []
     for path in trash_dir(workspace_path).glob("*.json"):
-        entry = _read_json(path)
+        entry = _read_header(path)
         if entry is None or "uid" not in entry:
             continue
         entries.append(
@@ -167,11 +222,7 @@ def list_entries(workspace_path: Path | str) -> list[dict]:
                 "title": entry.get("title", "Untitled"),
                 "deleted_at": float(entry.get("deleted_at", 0.0)),
                 "section_title": entry.get("section_title"),
-                "page_count": (
-                    len(entry.get("pages", []))
-                    if entry.get("kind") == "section"
-                    else 1
-                ),
+                "page_count": _page_count(entry),
             }
         )
     entries.sort(key=lambda e: e["deleted_at"], reverse=True)
@@ -204,7 +255,7 @@ def purge_expired(
     cutoff = time.time() - retention_days * 86_400
     purged = 0
     for path in trash_dir(workspace_path).glob("*.json"):
-        entry = _read_json(path)
+        entry = _read_header(path)
         # Unreadable entries are left alone: they are the only copy of whatever
         # they hold, and a parse failure is not evidence that they are stale.
         if entry is None or float(entry.get("deleted_at", 0.0)) >= cutoff:
