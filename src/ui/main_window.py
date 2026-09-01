@@ -74,7 +74,7 @@ from ..core.glass_popup import (
     is_plain,
     set_ui_style,
 )
-from ..core import crash_guard
+from ..core import crash_guard, recent_notebooks
 from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.text_box_item import canonical_html
@@ -1345,6 +1345,9 @@ class MainWindow(QMainWindow):
                 self.current_workspace_path = str(workspace_path)
                 try:
                     self._notebook = load_workspace(workspace_path)
+                    recent_notebooks.remember(
+                        workspace_path, name=self._notebook.title
+                    )
                     return
                 except Exception as e:
                     glass_warn(
@@ -1378,6 +1381,7 @@ class MainWindow(QMainWindow):
 
         settings.setValue("last_workspace_path", str(selected_dir))
         self.current_workspace_path = str(selected_dir)
+        recent_notebooks.remember(selected_dir, name=self._notebook.title)
 
     def _register_shortcuts(self) -> None:
         reg = self._shortcuts.register
@@ -5263,6 +5267,7 @@ class MainWindow(QMainWindow):
 
     def _open_settings_popup(self) -> None:
         popup = self._ensure_settings_popup()
+        popup.refresh_notebooks(self.current_workspace_path)
         popup.open_at(self._toolbar.settings_anchor_pos())
 
     def _ensure_settings_popup(self) -> SettingsPopup:
@@ -5275,6 +5280,7 @@ class MainWindow(QMainWindow):
         popup = SettingsPopup(self)
         popup.new_notebook_requested.connect(self._new_notebook)
         popup.open_notebook_requested.connect(self._on_open_notebook)
+        popup.notebook_chosen.connect(self._switch_to_notebook)
         popup.save_notebook_requested.connect(self._save)
         popup.save_as_notebook_requested.connect(self._save_as)
         popup.export_pdf_requested.connect(self._export_pdf)
@@ -6142,6 +6148,7 @@ class MainWindow(QMainWindow):
             self._mark_clean()
             settings = QSettings("Penultimate", "NoteTaking")
             settings.setValue("last_workspace_path", path)
+            recent_notebooks.remember(path, name=self._notebook.title)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
             self._watcher.set_workspace(path)
             self._watcher.resume()
@@ -7139,6 +7146,59 @@ class MainWindow(QMainWindow):
         save_workspace(selected_dir, self._notebook)
         return True
 
+    def _leave_current_notebook(self) -> None:
+        """Write the notebook being closed before another takes its place.
+
+        The same hole quitting had: ``_autosave`` runs on a 30 s timer, so the
+        last stretch of work only ever reaches the disk because something on
+        the way out asks for it. Switching notebook replaces ``self._notebook``
+        outright — whatever was in the old one and not yet written had nowhere
+        left to be written from.
+        """
+        if not self.current_workspace_path:
+            return
+        try:
+            self._persist_session()
+            self._autosave()
+        except Exception:
+            pass
+
+    def _adopt_notebook(self, path: str) -> None:
+        """Put an already-loaded notebook on screen and remember we were in it."""
+        self.current_workspace_path = path
+        settings = QSettings("Penultimate", "NoteTaking")
+        settings.setValue("last_workspace_path", path)
+        recent_notebooks.remember(path, name=self._notebook.title)
+        self.setWindowTitle(f"penultimate — {Path(path).name}")
+        self._sidebar.load_notebook(self._notebook)
+        self._load_initial_selection()
+        self._attach_dirty_callback()
+        self._mark_clean()
+        self._on_workspace_ready()
+
+    def _switch_to_notebook(self, path: str) -> None:
+        """Open one off the recent list, without going through a file dialog."""
+        if not path or path == self.current_workspace_path:
+            return
+        target = Path(path)
+        if not recent_notebooks.is_notebook(target):
+            if glass_confirm(
+                self,
+                "Notebook not found",
+                f"Nothing that looks like a notebook is at {path}.",
+                detail=(
+                    "It may be on a drive that is not connected, or it may "
+                    "have been moved. Remove it from the list?"
+                ),
+                confirm="Remove",
+            ):
+                recent_notebooks.forget(target)
+            return
+        self._leave_current_notebook()
+        if not self._load_or_init_workspace(target):
+            return
+        self._adopt_notebook(str(target))
+
     def _on_open_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self,
@@ -7147,18 +7207,10 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        selected_dir = Path(path)
-        if not self._load_or_init_workspace(selected_dir):
+        self._leave_current_notebook()
+        if not self._load_or_init_workspace(Path(path)):
             return
-        self.current_workspace_path = path
-        settings = QSettings("Penultimate", "NoteTaking")
-        settings.setValue("last_workspace_path", path)
-        self.setWindowTitle(f"penultimate — {selected_dir.name}")
-        self._sidebar.load_notebook(self._notebook)
-        self._load_initial_selection()
-        self._attach_dirty_callback()
-        self._mark_clean()
-        self._on_workspace_ready()
+        self._adopt_notebook(path)
 
     def _on_import_notes(self) -> None:
         """Bring notes in from another app, beside what is already here.
@@ -7301,18 +7353,10 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        selected_dir = Path(path)
-        if not self._load_or_init_workspace(selected_dir, confirm_existing=True):
+        self._leave_current_notebook()
+        if not self._load_or_init_workspace(Path(path), confirm_existing=True):
             return
-        self.current_workspace_path = path
-        settings = QSettings("Penultimate", "NoteTaking")
-        settings.setValue("last_workspace_path", path)
-        self.setWindowTitle(f"penultimate — {selected_dir.name}")
-        self._sidebar.load_notebook(self._notebook)
-        self._load_initial_selection()
-        self._attach_dirty_callback()
-        self._mark_clean()
-        self._on_workspace_ready()
+        self._adopt_notebook(path)
 
     def _autosave_pane(self, pane: CanvasPane) -> None:
         """Write one pane's page, if it holds anything the last write did not.

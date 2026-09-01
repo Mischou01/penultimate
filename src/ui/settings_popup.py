@@ -37,6 +37,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
+from ..core import recent_notebooks
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors
 
@@ -54,6 +55,7 @@ _FALLBACK_DARK = {
 class SettingsPopup(QFrame):
     new_notebook_requested = pyqtSignal()
     open_notebook_requested = pyqtSignal()
+    notebook_chosen = pyqtSignal(str)  # a path off the recent list
     save_notebook_requested = pyqtSignal()
     save_as_notebook_requested = pyqtSignal()
     export_pdf_requested = pyqtSignal()
@@ -123,6 +125,14 @@ class SettingsPopup(QFrame):
         header_row.addWidget(close_btn)
         content_layout.addLayout(header_row)
 
+        # Its contents change as notebooks are opened, so the box is built
+        # once here and filled by refresh_notebooks() every time the card opens.
+        self._recent_box = QWidget(content)
+        recent_layout = QVBoxLayout(self._recent_box)
+        recent_layout.setContentsMargins(0, 0, 0, 0)
+        recent_layout.setSpacing(6)
+        content_layout.addWidget(self._recent_box)
+
         self._add_notebook_actions_section(content_layout)
         self._add_doors(content_layout)
 
@@ -130,6 +140,59 @@ class SettingsPopup(QFrame):
         label = QLabel(text)
         label.setProperty("sectionTitle", "true")
         layout.addWidget(label)
+
+    #: Enough to switch between the two or three notebooks a person actually
+    #: keeps going. The card is a menu, not a file browser, and it has no
+    #: scrollbar to grow one — the rest stay on the list for the file dialog.
+    RECENT_SHOWN = 5
+
+    def refresh_notebooks(self, current: str | None) -> None:
+        """Rebuild the recent list. Called each time the card is about to open.
+
+        Nothing at all is drawn on a first run, when the only notebook is the
+        one already on screen: a section listing where you are and nowhere
+        else is a row of furniture.
+        """
+        box = self._recent_box
+        layout = box.layout()
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+        entries = recent_notebooks.entries(current)
+        box.setVisible(len(entries) >= 2)
+        if len(entries) < 2:
+            return
+        self._add_section_title(layout, "Notebooks")
+        for entry in entries[: self.RECENT_SHOWN]:
+            row = self._chip(entry["name"])
+            row.setProperty("door", True)
+            if entry["current"]:
+                # Where you are, shown so the list is a place rather than a
+                # menu of elsewheres — but not offered as somewhere to go.
+                row.setProperty("currentNotebook", True)
+                row.setEnabled(False)
+                row.setToolTip(f"Open now — {entry['path']}")
+            elif entry["missing"]:
+                row.setProperty("missingNotebook", True)
+                row.setToolTip(
+                    f"{entry['path']}\nNot there at the moment — a drive that "
+                    "is not plugged in, or a folder that has moved."
+                )
+            else:
+                row.setToolTip(entry["path"])
+            row.clicked.connect(
+                lambda _=False, path=entry["path"]: self._choose_notebook(path)
+            )
+            layout.addWidget(row)
+        self.adjustSize()
+
+    def _choose_notebook(self, path: str) -> None:
+        self.hide()  # the grab, exactly as in _fire
+        self.notebook_chosen.emit(path)
 
     def _add_notebook_actions_section(self, root: QVBoxLayout) -> None:
         self._add_section_title(root, "Notebook")
@@ -373,6 +436,18 @@ class SettingsPopup(QFrame):
             QPushButton[chip="true"]:hover {{
                 background-color: {_css(hover_fill)};
                 border-color: {_css(hover_edge)};
+            }}
+            /* The notebook you are in: named, not offered. Qt dims a disabled
+               button's text on its own, which here would read as "broken"
+               rather than "you are here" — so the colour is stated. */
+            QPushButton[currentNotebook="true"]:disabled {{
+                color: {palette["text"]};
+                background-color: {_css(hover_fill)};
+                border-color: {_css(hover_edge)};
+            }}
+            QPushButton[missingNotebook="true"] {{
+                color: {palette["muted_text"]};
+                font-style: italic;
             }}
             #settingsCloseBtn {{
                 background: transparent;

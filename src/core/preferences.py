@@ -130,6 +130,10 @@ _SPEC: dict[str, tuple[object, type]] = {
     "update_check_on_launch": (True, bool),
     "update_last_check": (0, int),
     "update_pending_version": ("", str),
+    # The notebooks that have been open, most recent first, as JSON — see
+    # core/recent_notebooks. A list rather than a set, and paths can hold a
+    # comma, so neither of the shapes above them fits.
+    "recent_notebooks": ("", str),
 }
 
 
