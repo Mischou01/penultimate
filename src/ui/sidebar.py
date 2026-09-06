@@ -379,6 +379,7 @@ class Sidebar(QWidget):
     open_beside_requested = pyqtSignal(str, str)  # section_uid, page_uid
     switch_notebook_requested = pyqtSignal(str)  # a path off the recent list
     forget_notebook_requested = pyqtSignal(str)  # drop it from the list, not from disk
+    delete_notebook_requested = pyqtSignal(str)  # the folder itself, off the disk
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -884,6 +885,19 @@ class Sidebar(QWidget):
                 action.triggered.connect(
                     lambda _=False, p=entry["path"]: hand_off(
                         lambda: self.forget_notebook_requested.emit(p)
+                    )
+                )
+
+            # Kept apart from forgetting, and one level further in: the two
+            # read alike in a menu and could not be less alike in effect.
+            delete_menu = add_glass_submenu(menu, "Delete notebook…")
+            delete_menu.setToolTipsVisible(True)
+            for entry in droppable:
+                action = delete_menu.addAction(entry["name"])
+                action.setToolTip(f"{entry['path']} — the folder and everything in it")
+                action.triggered.connect(
+                    lambda _=False, p=entry["path"]: hand_off(
+                        lambda: self.delete_notebook_requested.emit(p)
                     )
                 )
 

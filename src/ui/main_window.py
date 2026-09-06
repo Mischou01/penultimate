@@ -22,6 +22,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent as QtEvent
 from PyQt6.QtCore import (
     QByteArray,
+    QFile,
     QMarginsF,
     QPoint,
     QPointF,
@@ -632,6 +633,7 @@ class MainWindow(QMainWindow):
         self._sidebar.open_beside_requested.connect(self._open_page_beside)
         self._sidebar.switch_notebook_requested.connect(self._switch_to_notebook)
         self._sidebar.forget_notebook_requested.connect(self._on_forget_notebook)
+        self._sidebar.delete_notebook_requested.connect(self._on_delete_notebook)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
         self._shortcuts = ShortcutManager(self)
@@ -5881,19 +5883,12 @@ class MainWindow(QMainWindow):
             return
 
         page_count = len(section.pages)
-        label = "page" if page_count == 1 else "pages"
-        if not glass_gauntlet(
+        label = "page goes" if page_count == 1 else "pages go"
+        if not glass_confirm(
             self,
             f"Delete “{section.title}”?",
-            f"The section goes, and its {page_count} {label} go with it.",
+            f"The section goes, and its {page_count} {label} with it.",
             detail=self._trash_window_note(),
-            checks=[
-                f"I know this takes {page_count} {label} with it",
-                "I have anything I still need saved somewhere else",
-            ],
-            verify=section.title,
-            verify_label=f"Type the section's name — {section.title} — to confirm",
-            confirm="Delete section",
         ):
             return
 
@@ -7242,6 +7237,98 @@ class MainWindow(QMainWindow):
             return
         recent_notebooks.forget(path)
 
+    def _notebook_page_count(self, path: Path) -> int:
+        """How many pages are in a notebook we are not in — read off its
+        metadata, never by opening every page body (see the launch cost)."""
+        try:
+            with open(path / "workspace.json", "r", encoding="utf-8") as handle:
+                json.load(handle)
+        except (OSError, ValueError):
+            return 0
+        total = 0
+        for section_file in path.glob("*/section.json"):
+            try:
+                with open(section_file, "r", encoding="utf-8") as handle:
+                    total += len(json.load(handle).get("page_order", []))
+            except (OSError, ValueError):
+                continue
+        return total
+
+    def _on_delete_notebook(self, path: str) -> None:
+        """Put a whole notebook folder in the desktop's trash.
+
+        Nothing inside the app can undo this — the notebook *is* the thing that
+        holds the trash and the history — so it is the one delete that asks
+        properly, and it never touches the notebook currently open.
+        """
+        if not path or path == self.current_workspace_path:
+            return
+        target = Path(path)
+        name = next(
+            (
+                entry["name"]
+                for entry in recent_notebooks.entries()
+                if entry["path"] == str(target)
+            ),
+            target.name,
+        )
+        if not recent_notebooks.is_notebook(target):
+            glass_warn(
+                self,
+                "Notebook not found",
+                f"Nothing that looks like a notebook is at {path}.",
+                detail="Remove it from the list instead — there is nothing here to delete.",
+            )
+            return
+
+        pages = self._notebook_page_count(target)
+        # An empty notebook has no page count worth reciting, and one page is
+        # not "all 1 pages" — the wording is the whole point of this prompt.
+        if pages == 0:
+            inventory = "its sections, its trash and its history"
+            acknowledge = "I know the whole folder goes"
+        elif pages == 1:
+            inventory = "its sections, its one page, its trash and its history"
+            acknowledge = "I know this takes its one page with it"
+        else:
+            inventory = f"its sections, its {pages} pages, its trash and its history"
+            acknowledge = f"I know this takes all {pages} pages with it"
+        if not glass_gauntlet(
+            self,
+            f"Delete the notebook “{name}”?",
+            f"The whole folder goes — {inventory}.",
+            detail=(
+                "It goes to your desktop's trash, so your file manager can "
+                "still get it back. Nothing in this app can."
+            ),
+            checks=[acknowledge, "I understand this app cannot undo it"],
+            verify=name,
+            verify_label=f"Type the notebook's name — {name} — to confirm",
+            confirm="Delete notebook",
+        ):
+            return
+
+        moved, destination = QFile.moveToTrash(str(target))
+        if not moved:
+            glass_warn(
+                self,
+                "Could not delete the notebook",
+                f"{name} is still where it was.",
+                detail=(
+                    "The desktop's trash would not take it — a drive that has "
+                    "no trash folder does this. Nothing has been changed."
+                ),
+            )
+            return
+
+        recent_notebooks.forget(target)
+        glass_info(
+            self,
+            "Notebook deleted",
+            f"“{name}” is in your desktop's trash.",
+            path=destination or "",
+        )
+
     def _on_open_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self,
@@ -7925,9 +8012,16 @@ class MainWindow(QMainWindow):
                 letter-spacing: 0.3px;
                 background: transparent;
                 border: 1px solid transparent;
-                border-radius: {r(9)}px;
-                padding: 4px 8px;
-                margin: 0px -8px;  /* the text stays where it always was */
+                /* Half the row's height: a pill, like the segment under it
+                   and the buttons on every glass card.
+
+                   No negative margin to pull the label back flush with the
+                   panel edge — Qt lays the background box out *outside* the
+                   widget rect and then clips it, which takes the rounded ends
+                   off with it and leaves a square band. The label is inset by
+                   the padding instead, and the pill spans the full row. */
+                border-radius: {r(15)}px;
+                padding: 4px 10px;
                 text-align: left;
                 outline: none;
             }}
