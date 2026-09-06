@@ -10,6 +10,7 @@ from PyQt6.QtCore import (
     QSettings,
     QSignalBlocker,
     Qt,
+    QTimer,
     QVariantAnimation,
     pyqtSignal,
 )
@@ -32,7 +33,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.island import MARGIN, paint_island
-from ..core.glass_menu import GlassMenu, add_glass_submenu
+from ..core.glass_menu import GlassMenu, add_glass_submenu, popup_below
+from ..core import recent_notebooks
 from ..core.sliding_pill import (
     HoverPill,
     SlidingPill,
@@ -83,6 +85,52 @@ class _ElidingLabel(QLabel):
         p.setPen(self.palette().color(self.foregroundRole()))
         p.drawText(self.rect(), int(self.alignment()), text)
         p.end()
+
+
+class _NotebookButton(QPushButton):
+    """The notebook's name at the top of the sidebar, and the door to the others.
+
+    The name is elided here rather than left to the style: a button clips its
+    label instead of shortening it, and the chevron has to survive the cut.
+    """
+
+    _CHEVRON = "  ▾"
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self._name = ""
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setText(text)
+
+    def name(self) -> str:
+        """The full title, which :meth:`text` no longer is."""
+        return self._name
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt override)
+        self._name = text or ""
+        self._relabel()
+
+    def minimumSizeHint(self):  # noqa: N802 (Qt override)
+        hint = super().minimumSizeHint()
+        hint.setWidth(24)
+        return hint
+
+    def sizeHint(self):  # noqa: N802 (Qt override)
+        hint = super().sizeHint()
+        hint.setWidth(24)  # the layout stretches us; never widen the sidebar
+        return hint
+
+    def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(a0)
+        self._relabel()
+
+    def _relabel(self) -> None:
+        metrics = QFontMetrics(self.font())
+        # Whatever the chevron and the button's own padding are not using.
+        room = max(0, self.width() - metrics.horizontalAdvance(self._CHEVRON) - 22)
+        elided = metrics.elidedText(self._name, Qt.TextElideMode.ElideRight, room)
+        # No mnemonics here, so an "&" in a notebook name is a literal one.
+        super().setText(elided.replace("&", "&&") + self._CHEVRON)
 
 
 class _PillTreeWidget(QTreeWidget):
@@ -329,6 +377,10 @@ class Sidebar(QWidget):
     section_renamed = pyqtSignal(str, str)  # section_uid, new_title
     open_pages_changed = pyqtSignal()  # the set of open tabs changed (add/close/prune)
     open_beside_requested = pyqtSignal(str, str)  # section_uid, page_uid
+    switch_notebook_requested = pyqtSignal(str)  # a path off the recent list
+    open_notebook_requested = pyqtSignal()
+    new_notebook_requested = pyqtSignal()
+    forget_notebook_requested = pyqtSignal(str)  # drop it from the list, not from disk
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -337,6 +389,7 @@ class Sidebar(QWidget):
         self._island_tint = QColor(250, 249, 245)
         self._island_dark = False
         self._notebook: Notebook | None = None
+        self._workspace_path: str | None = None
         self._sync_blocked = False
         # Open "tabs" — pages the user has opened this session (session tabs).
         self._open_pages: list[tuple[str, str]] = []  # (section_uid, page_uid)
@@ -360,8 +413,13 @@ class Sidebar(QWidget):
         title_layout = QVBoxLayout(header)
         title_layout.setContentsMargins(0, 0, 0, 0)
         title_layout.setSpacing(8)
-        self._title = _ElidingLabel("Notebook")
+        # The name of the notebook you are in is also the way out of it: the
+        # list of the others hangs off this button rather than off the burger
+        # menu, where switching notebooks had nothing to do with its neighbours.
+        self._title = _NotebookButton("Notebook", header)
         self._title.setObjectName("sidebarTitle")
+        self._title.setToolTip("Switch notebook")
+        self._title.clicked.connect(self._open_notebook_menu)
         title_layout.addWidget(self._title)
 
         # View toggle: notebook tree <-> open page tabs. The two buttons are
@@ -756,6 +814,84 @@ class Sidebar(QWidget):
         self._open_pages = []
         self._active_open = None
         self.refresh()
+
+    # ── Notebook switcher ────────────────────────────────────────────
+    def set_workspace_path(self, path: str | None) -> None:
+        """Which folder is on screen — the one the switcher marks as current."""
+        self._workspace_path = path or None
+
+    def _open_notebook_menu(self) -> None:
+        """The notebooks you have been in, and the ways to reach another one."""
+        entries = recent_notebooks.entries(self._workspace_path)
+        menu = GlassMenu(self)
+        menu.setToolTipsVisible(True)  # the paths are the point of the tooltips
+
+        def hand_off(emit):
+            """Let go of the menu's grab before anything modal can open.
+
+            A ``Qt.Popup`` holds the mouse and keyboard the whole time it is
+            up, and every one of these actions can end in a dialog — which
+            would come up unable to take a single click.
+            """
+            menu.hide()
+            QTimer.singleShot(0, emit)
+
+        for entry in entries:
+            action = menu.addAction(entry["name"])
+            if entry["current"]:
+                # Where you are, marked rather than offered as somewhere to go.
+                action.setCheckable(True)
+                action.setChecked(True)
+                action.setEnabled(False)
+                action.setToolTip(f"Open now — {entry['path']}")
+                continue
+            if entry["missing"]:
+                action.setToolTip(
+                    f"{entry['path']}\nNot there at the moment — a drive that "
+                    "is not plugged in, or a folder that has moved."
+                )
+                font = action.font()
+                font.setItalic(True)
+                action.setFont(font)
+            else:
+                action.setToolTip(entry["path"])
+            action.triggered.connect(
+                lambda _=False, p=entry["path"]: hand_off(
+                    lambda: self.switch_notebook_requested.emit(p)
+                )
+            )
+
+        if entries:
+            menu.addSeparator()
+        open_action = menu.addAction("Open Notebook…")
+        open_action.triggered.connect(
+            lambda: hand_off(self.open_notebook_requested.emit)
+        )
+        new_action = menu.addAction("New Notebook…")
+        new_action.triggered.connect(
+            lambda: hand_off(self.new_notebook_requested.emit)
+        )
+
+        # Forgetting lives in its own submenu rather than as a row per
+        # notebook: this list is for switching, and one stray click on the way
+        # to a notebook should not be able to rearrange it.
+        droppable = [entry for entry in entries if not entry["current"]]
+        if droppable:
+            menu.addSeparator()
+            forget_menu = add_glass_submenu(menu, "Remove from list")
+            forget_menu.setToolTipsVisible(True)
+            for entry in droppable:
+                action = forget_menu.addAction(entry["name"])
+                action.setToolTip(f"Forget {entry['path']} — the folder stays put")
+                action.triggered.connect(
+                    lambda _=False, p=entry["path"]: hand_off(
+                        lambda: self.forget_notebook_requested.emit(p)
+                    )
+                )
+
+        # Built fresh every time, because the list is; so it goes with the close.
+        menu.aboutToHide.connect(menu.deleteLater)
+        popup_below(menu, self._title)
 
     # ── Section collapse persistence ─────────────────────────────────
     _COLLAPSED_SECTIONS_KEY = "sidebar_collapsed_sections"

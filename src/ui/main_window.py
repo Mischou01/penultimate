@@ -163,6 +163,7 @@ from ..ui.empty_state import EmptyStateView
 from ..core.glass_dialog import (
     glass_choose,
     glass_confirm,
+    glass_gauntlet,
     glass_info,
     glass_number,
     glass_warn,
@@ -629,6 +630,10 @@ class MainWindow(QMainWindow):
         self._sidebar.open_conflicts_requested.connect(self._open_oldest_conflict)
         self._sidebar.page_history_requested.connect(self._open_history_panel)
         self._sidebar.open_beside_requested.connect(self._open_page_beside)
+        self._sidebar.switch_notebook_requested.connect(self._switch_to_notebook)
+        self._sidebar.open_notebook_requested.connect(self._on_open_notebook)
+        self._sidebar.new_notebook_requested.connect(self._new_notebook)
+        self._sidebar.forget_notebook_requested.connect(self._on_forget_notebook)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
         self._shortcuts = ShortcutManager(self)
@@ -1687,6 +1692,17 @@ class MainWindow(QMainWindow):
     def _trash_retention_days(self) -> int:
         return int(get_pref("trash_retention_days"))
 
+    def _trash_window_note(self) -> str:
+        """How long a delete stays undoable, in the words of the setting."""
+        days = self._trash_retention_days()
+        if days <= 0:
+            return "It moves to this notebook's trash, and is kept there."
+        window = "a day" if days == 1 else f"{days} days"
+        return (
+            f"It moves to this notebook's trash, where it can be restored for "
+            f"{window}. After that it is gone."
+        )
+
     def _purge_expired_trash(self) -> None:
         """Age out old entries, then refresh the sidebar's count."""
         if self.current_workspace_path:
@@ -1977,6 +1993,9 @@ class MainWindow(QMainWindow):
 
     def _on_workspace_ready(self) -> None:
         """Housekeeping for a workspace that has just been opened or created."""
+        # The one place every arrival passes through — launch, switch and open
+        # alike — so the switcher never marks the wrong notebook as current.
+        self._sidebar.set_workspace_path(self.current_workspace_path)
         self._purge_expired_trash()
         self._watcher.set_workspace(self.current_workspace_path or None)
         self._refresh_conflicts()
@@ -5267,7 +5286,6 @@ class MainWindow(QMainWindow):
 
     def _open_settings_popup(self) -> None:
         popup = self._ensure_settings_popup()
-        popup.refresh_notebooks(self.current_workspace_path)
         popup.open_at(self._toolbar.settings_anchor_pos())
 
     def _ensure_settings_popup(self) -> SettingsPopup:
@@ -5280,7 +5298,6 @@ class MainWindow(QMainWindow):
         popup = SettingsPopup(self)
         popup.new_notebook_requested.connect(self._new_notebook)
         popup.open_notebook_requested.connect(self._on_open_notebook)
-        popup.notebook_chosen.connect(self._switch_to_notebook)
         popup.save_notebook_requested.connect(self._save)
         popup.save_as_notebook_requested.connect(self._save_as)
         popup.export_pdf_requested.connect(self._export_pdf)
@@ -5867,10 +5884,18 @@ class MainWindow(QMainWindow):
 
         page_count = len(section.pages)
         label = "page" if page_count == 1 else "pages"
-        if not glass_confirm(
+        if not glass_gauntlet(
             self,
-            "Delete Section",
-            f'Delete section "{section.title}" and its {page_count} {label}?',
+            f"Delete “{section.title}”?",
+            f"The section goes, and its {page_count} {label} go with it.",
+            detail=self._trash_window_note(),
+            checks=[
+                f"I know this takes {page_count} {label} with it",
+                "I have anything I still need saved somewhere else",
+            ],
+            verify=section.title,
+            verify_label=f"Type the section's name — {section.title} — to confirm",
+            confirm="Delete section",
         ):
             return
 
@@ -6150,6 +6175,7 @@ class MainWindow(QMainWindow):
             settings.setValue("last_workspace_path", path)
             recent_notebooks.remember(path, name=self._notebook.title)
             self.setWindowTitle(f"penultimate — {Path(path).name}")
+            self._sidebar.set_workspace_path(path)
             self._watcher.set_workspace(path)
             self._watcher.resume()
 
@@ -7199,6 +7225,25 @@ class MainWindow(QMainWindow):
             return
         self._adopt_notebook(str(target))
 
+    def _on_forget_notebook(self, path: str) -> None:
+        """Drop one off the switcher's list. The folder itself is not touched."""
+        if not path or path == self.current_workspace_path:
+            return
+        name = Path(path).name or path
+        if not glass_confirm(
+            self,
+            f"Remove “{name}” from the list?",
+            "It stops appearing in the notebook switcher.",
+            detail=(
+                f"Nothing is deleted — the folder stays at {path}, and Open "
+                "Notebook… will find it again."
+            ),
+            confirm="Remove",
+            destructive=False,
+        ):
+            return
+        recent_notebooks.forget(path)
+
     def _on_open_notebook(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self,
@@ -7872,11 +7917,26 @@ class MainWindow(QMainWindow):
                 background: transparent;
                 border: none;
             }}
+            /* The notebook's name, which is also the switcher. Sits flush
+               with the header until the pointer is on it — a heading that
+               happens to be a button, not a button dressed as a heading. */
             #sidebarTitle {{
                 color: {palette["muted_text"]};
                 font-size: 13px;
                 font-weight: 600;
                 letter-spacing: 0.3px;
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: {r(9)}px;
+                padding: 4px 8px;
+                margin: 0px -8px;  /* the text stays where it always was */
+                text-align: left;
+                outline: none;
+            }}
+            #sidebarTitle:hover {{
+                color: {palette["text"]};
+                background: {palette["tool_hover"]};
+                border-color: {palette["group_border"]};
             }}
             #sidebarSegment {{
                 background: {palette["window"]};

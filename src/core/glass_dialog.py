@@ -6,12 +6,14 @@ lands. This is the same card the presentation prompt uses, raised as a child of
 the main window: a dimming scrim over everything, one glass panel on top, and a
 nested event loop so callers still read like ``if confirm(...): ...``.
 
-Three entry points cover every prompt in the app:
+Four entry points cover every prompt in the app:
 
 * :func:`glass_info` / :func:`glass_warn` — say something, one button back.
 * :func:`glass_confirm` — a yes/no with the destructive branch marked as such.
 * :func:`glass_choose` — pick one of several; a row of buttons for a handful,
   a scrolling list once there are more than fit comfortably.
+* :func:`glass_gauntlet` — a yes/no that cannot be answered by reflex: boxes to
+  tick and a name to type before the confirm button will take a click.
 """
 
 from __future__ import annotations
@@ -43,10 +45,12 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
@@ -215,6 +219,9 @@ class GlassDialog(QWidget):
         path: str = "",
         compact: bool = False,
         confirm: str = "Go",
+        checks: Sequence[str] = (),
+        verify: str = "",
+        verify_label: str = "",
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -231,6 +238,10 @@ class GlassDialog(QWidget):
         self._spin: QSpinBox | None = None
         self._path_button: _PathButton | None = None
         self._default_button: QPushButton | None = None
+        self._checks: list[QCheckBox] = []
+        self._verify = verify
+        self._verify_field: QLineEdit | None = None
+        self._gate_button: QPushButton | None = None
         self._action_buttons: list[QPushButton] = []
         self._action_row: QHBoxLayout | None = None
         self._action_column: QVBoxLayout | None = None
@@ -244,7 +255,10 @@ class GlassDialog(QWidget):
         self._scrim = QColor(0, 0, 0, 110 if dark else 60)
         self._tint = QColor(_DEFAULTS[dark]["bg"])
 
-        self._build(title, message, detail, choices, buttons, spin, default_index, path)
+        self._build(
+            title, message, detail, choices, buttons, spin, default_index, path,
+            checks, verify_label,
+        )
         self._apply_theme(dark, palette)
         self._fit_actions()
 
@@ -274,6 +288,8 @@ class GlassDialog(QWidget):
         spin: tuple[int, int, int] | None,
         default_index: int,
         path: str = "",
+        checks: Sequence[str] = (),
+        verify_label: str = "",
     ) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -323,6 +339,29 @@ class GlassDialog(QWidget):
             opener.clicked.connect(self._open_path_folder)
             inner.addWidget(opener)
             self._path_button = opener
+
+        # The hurdles. Each one is a separate small act, which is the point:
+        # a delete that cannot be reached by pressing Return out of habit.
+        for text in checks:
+            box = QCheckBox(text, card)
+            box.setObjectName("dlgCheck")
+            box.setCursor(Qt.CursorShape.PointingHandCursor)
+            box.toggled.connect(self._update_gate)
+            inner.addWidget(box)
+            self._checks.append(box)
+
+        if self._verify:
+            prompt = QLabel(verify_label or f"Type “{self._verify}” to confirm", card)
+            prompt.setObjectName("dlgDetail")
+            prompt.setWordWrap(True)
+            inner.addWidget(prompt)
+            field = QLineEdit(card)
+            field.setObjectName("dlgField")
+            # No placeholder: the name greyed into an empty box reads as
+            # already typed, which is the one thing this field must not do.
+            field.textChanged.connect(self._update_gate)
+            inner.addWidget(field)
+            self._verify_field = field
 
         listed = len(choices) > _MAX_BUTTON_CHOICES
         if listed:
@@ -401,6 +440,19 @@ class GlassDialog(QWidget):
             self._default_value = actions[-1][1]
         inner.addLayout(column)
 
+        if self._checks or self._verify:
+            self._gate_button = self._default_button
+            self._update_gate()
+
+    def _update_gate(self) -> None:
+        """Hold the confirm button shut until every hurdle has been cleared."""
+        if self._gate_button is None:
+            return
+        ready = all(box.isChecked() for box in self._checks)
+        if self._verify_field is not None:
+            ready = ready and self._verify_field.text().strip() == self._verify
+        self._gate_button.setEnabled(ready)
+
     # ── fitting ──────────────────────────────────────────────────────
     @staticmethod
     def _button_width(button: QPushButton) -> int:
@@ -459,7 +511,9 @@ class GlassDialog(QWidget):
 
         self.show()
         self.raise_()
-        target = self._spin or self._list or self._default_button or self
+        target = (
+            self._verify_field or self._spin or self._list or self._default_button or self
+        )
         target.setFocus(Qt.FocusReason.OtherFocusReason)
 
         app = QApplication.instance()
@@ -536,6 +590,10 @@ class GlassDialog(QWidget):
             self._loop.quit()
 
     def _accept_default(self) -> None:
+        # Return is the one way past a disabled button, so the gate is checked
+        # here too — otherwise the hurdles are decoration.
+        if self._gate_button is not None and not self._gate_button.isEnabled():
+            return
         if self._spin is not None:
             self._pick(self._spin.value())
             return
@@ -627,6 +685,25 @@ class GlassDialog(QWidget):
                 selection-background-color: {accent}; selection-color: #fffaf6;
             }}
             QSpinBox#dlgSpin:focus {{ border-color: {accent}; }}
+            QCheckBox#dlgCheck {{
+                color: {text}; font-size: 12px; spacing: 9px;
+                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+            }}
+            QCheckBox#dlgCheck::indicator {{
+                width: 14px; height: 14px; border-radius: {r(4)}px;
+                border: 1px solid {border}; background: transparent;
+            }}
+            QCheckBox#dlgCheck::indicator:checked {{
+                background: {danger}; border-color: {danger};
+            }}
+            QLineEdit#dlgField {{
+                background: {css_color(hover_fill)};
+                border: 1px solid {css_color(hover_edge)};
+                border-radius: {r(8)}px; color: {text};
+                padding: 6px 9px; font-size: 13px;
+                selection-background-color: {accent}; selection-color: #fffaf6;
+            }}
+            QLineEdit#dlgField:focus {{ border-color: {accent}; }}
             QPushButton {{
                 font-size: 13px; padding: 0px 16px; border-radius: {r(10)}px;
             }}
@@ -635,6 +712,13 @@ class GlassDialog(QWidget):
             }}
             QPushButton#dlgDanger {{
                 background: {danger}; border: none; color: #fff6f2; font-weight: 600;
+            }}
+            /* Shut until the hurdles are cleared. Stated rather than left to
+               Qt, which only greys the label and leaves the button looking
+               live enough to aim at. */
+            QPushButton#dlgPrimary:disabled, QPushButton#dlgDanger:disabled {{
+                background: transparent;
+                border: 1px solid {border}; color: {muted}; font-weight: 600;
             }}
             QPushButton#dlgGhost {{
                 background: transparent; border: 1px solid {border}; color: {muted};
@@ -778,6 +862,43 @@ def glass_confirm(
                 (confirm, True, "danger" if destructive else "primary"),
             ],
             cancel_value=False,
+        )
+    )
+
+
+def glass_gauntlet(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    detail: str = "",
+    checks: Sequence[str] = (),
+    verify: str = "",
+    verify_label: str = "",
+    confirm: str = "Delete",
+    cancel: str = "Cancel",
+) -> bool:
+    """:func:`glass_confirm` for the ones there is no undoing.
+
+    Every box in *checks* has to be ticked and *verify* typed out before the
+    confirm button will take a click — the reader has to have read the thing
+    to be able to copy the name out of it.
+    """
+    return bool(
+        _run(
+            parent,
+            title=title,
+            message=message,
+            detail=detail,
+            buttons=[
+                (cancel, False, "ghost"),
+                (confirm, True, "danger"),
+            ],
+            cancel_value=False,
+            tone="warning",
+            checks=checks,
+            verify=verify,
+            verify_label=verify_label,
         )
     )
 
