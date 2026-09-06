@@ -631,8 +631,6 @@ class MainWindow(QMainWindow):
         self._sidebar.page_history_requested.connect(self._open_history_panel)
         self._sidebar.open_beside_requested.connect(self._open_page_beside)
         self._sidebar.switch_notebook_requested.connect(self._switch_to_notebook)
-        self._sidebar.open_notebook_requested.connect(self._on_open_notebook)
-        self._sidebar.new_notebook_requested.connect(self._new_notebook)
         self._sidebar.forget_notebook_requested.connect(self._on_forget_notebook)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───

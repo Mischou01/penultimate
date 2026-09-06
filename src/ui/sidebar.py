@@ -378,8 +378,6 @@ class Sidebar(QWidget):
     open_pages_changed = pyqtSignal()  # the set of open tabs changed (add/close/prune)
     open_beside_requested = pyqtSignal(str, str)  # section_uid, page_uid
     switch_notebook_requested = pyqtSignal(str)  # a path off the recent list
-    open_notebook_requested = pyqtSignal()
-    new_notebook_requested = pyqtSignal()
     forget_notebook_requested = pyqtSignal(str)  # drop it from the list, not from disk
 
     def __init__(self, parent=None):
@@ -821,7 +819,12 @@ class Sidebar(QWidget):
         self._workspace_path = path or None
 
     def _open_notebook_menu(self) -> None:
-        """The notebooks you have been in, and the ways to reach another one."""
+        """The notebooks you have been in. Only that.
+
+        Opening and creating one live in the burger menu with the rest of the
+        notebook actions; a second copy here would be a second place to keep
+        right.
+        """
         entries = recent_notebooks.entries(self._workspace_path)
         menu = GlassMenu(self)
         menu.setToolTipsVisible(True)  # the paths are the point of the tooltips
@@ -861,21 +864,16 @@ class Sidebar(QWidget):
                 )
             )
 
-        if entries:
-            menu.addSeparator()
-        open_action = menu.addAction("Open Notebook…")
-        open_action.triggered.connect(
-            lambda: hand_off(self.open_notebook_requested.emit)
-        )
-        new_action = menu.addAction("New Notebook…")
-        new_action.triggered.connect(
-            lambda: hand_off(self.new_notebook_requested.emit)
-        )
-
         # Forgetting lives in its own submenu rather than as a row per
         # notebook: this list is for switching, and one stray click on the way
         # to a notebook should not be able to rearrange it.
         droppable = [entry for entry in entries if not entry["current"]]
+        if not droppable:
+            # Said rather than left blank: on a first run this menu is the
+            # notebook you are in and nothing else, which reads as broken.
+            # Same idiom as the "No other sections" row on Move to Section.
+            hint = menu.addAction("No other notebooks yet")
+            hint.setEnabled(False)
         if droppable:
             menu.addSeparator()
             forget_menu = add_glass_submenu(menu, "Remove from list")
