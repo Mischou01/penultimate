@@ -405,6 +405,8 @@ class HistorySettingsPanel(QWidget):
         self._slide.setEndValue(end)
         self._slide.setEasingCurve(spring_curve())
         self._transition.start()
+        # Esc is handled below, and keys only reach the widget holding focus.
+        self.setFocus()
 
     def close_animated(self) -> None:
         if not self.isVisible() or self._closing:

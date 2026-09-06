@@ -1542,7 +1542,7 @@ class MainWindow(QMainWindow):
 
     def _on_shortcuts_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     # ── Voice orb ────────────────────────────────────────────────────
 
@@ -1808,7 +1808,7 @@ class MainWindow(QMainWindow):
 
     def _on_trash_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _restore_trash_entry(self, uid: str) -> None:
         if not self.current_workspace_path:
@@ -2439,7 +2439,7 @@ class MainWindow(QMainWindow):
         self._history_thumb_queue = []
         self._release_thumbnail_scene()
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _release_thumbnail_scene(self) -> None:
         if self._thumb_scene is not None:
@@ -3167,7 +3167,7 @@ class MainWindow(QMainWindow):
 
     def _on_search_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _open_overlays(self) -> list:
         """The floating glass overlays currently open to an outside click.
@@ -3197,6 +3197,27 @@ class MainWindow(QMainWindow):
         """Drop the app-wide press watcher once no overlay needs it."""
         if not self._open_overlays():
             QApplication.instance().removeEventFilter(self)
+
+    def _return_focus_to_canvas(self) -> None:
+        """Hand the keyboard back to the canvas — unless an overlay took it.
+
+        A panel closing is very often another one opening over it, and the
+        close animation lands a few hundred ms after the new panel is up. Doing
+        this unconditionally took the keyboard straight back off the arrival,
+        which is why Esc needed a click, or a wait for the fade, before it
+        worked.
+
+        The question has to be *which* widget holds it, not whether that widget
+        is on screen: hiding the focused panel makes Qt park the keyboard on
+        the next thing in the chain — a toolbar button — and that is visible
+        too, so "leave anything visible alone" would never restore the canvas.
+        """
+        focused = QApplication.focusWidget()
+        if focused is not None:
+            for panel in self._open_overlays():
+                if panel is focused or panel.isAncestorOf(focused):
+                    return
+        self._view.setFocus()
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
@@ -3255,7 +3276,13 @@ class MainWindow(QMainWindow):
         self._presentation.reload()
         self._refresh_presentation_panel()
         # Don't yank the user out of an embedded tool page (plotter, graph).
-        if self._center_stack.currentWidget() in (self._view, self._empty_state):
+        # The canvas is the *splitter*, not the view: reading `self._view` here
+        # named a widget the stack has never held since the split landed, so a
+        # page closing while the canvas was up never reached the empty state.
+        if self._center_stack.currentWidget() in (
+            self._canvas_split,
+            self._empty_state,
+        ):
             self._show_canvas()
 
     def _toggle_presentation_panel(self) -> None:
@@ -3377,7 +3404,7 @@ class MainWindow(QMainWindow):
     def _on_presentation_panel_closed(self) -> None:
         self._presentation.end_authoring()
         self._apply_tool()  # back to whatever the toolbar says
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _start_presentation(self, *, from_here: bool) -> None:
         # Presenting takes the whole screen, and the controller was handed the
@@ -3589,7 +3616,7 @@ class MainWindow(QMainWindow):
     def _on_minimap_closed(self) -> None:
         self._presentation.set_browsing(False)
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _on_minimap_chosen(self, index: int) -> None:
         if self._presentation_minimap is not None:
@@ -3628,7 +3655,7 @@ class MainWindow(QMainWindow):
 
     def _on_save_panel_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _position_save_panel(self) -> None:
         panel = self._save_panel
@@ -5404,7 +5431,7 @@ class MainWindow(QMainWindow):
 
     def _on_settings_window_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     # ── Updates ──────────────────────────────────────────────────────
     def _push_update_status(self) -> None:
@@ -5515,7 +5542,7 @@ class MainWindow(QMainWindow):
 
     def _on_history_settings_closed(self) -> None:
         self._release_overlay_filter()
-        self._view.setFocus()
+        self._return_focus_to_canvas()
 
     def _set_history_pref(self, key: str, value: int) -> None:
         set_pref(key, value)
