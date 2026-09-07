@@ -167,6 +167,7 @@ from ..core.glass_dialog import (
     glass_gauntlet,
     glass_info,
     glass_number,
+    glass_text,
     glass_warn,
 )
 from ..ui.presentation_minimap import PresentationMinimap
@@ -605,6 +606,8 @@ class MainWindow(QMainWindow):
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
         self._sidebar.new_page_requested.connect(self._on_new_page)
         self._sidebar.new_section_requested.connect(self._on_new_section)
+        self._sidebar.new_subsection_requested.connect(self._on_new_subsection)
+        self._sidebar.move_section_requested.connect(self._on_move_section_requested)
         self._sidebar.delete_page_requested.connect(self._on_delete_page_requested)
         self._sidebar.delete_section_requested.connect(
             self._on_delete_section_requested
@@ -634,6 +637,7 @@ class MainWindow(QMainWindow):
         self._sidebar.switch_notebook_requested.connect(self._switch_to_notebook)
         self._sidebar.forget_notebook_requested.connect(self._on_forget_notebook)
         self._sidebar.delete_notebook_requested.connect(self._on_delete_notebook)
+        self._sidebar.rename_notebook_requested.connect(self._on_rename_notebook)
 
         # ── Keyboard shortcuts (rebindable; see core/shortcuts.py) ───
         self._shortcuts = ShortcutManager(self)
@@ -1895,6 +1899,10 @@ class MainWindow(QMainWindow):
         if self._notebook.find_section(section.uid) is not None:
             return None
         self._notebook.add_section(section)
+        # A subsection can outlive the section it hung off — deleting a branch
+        # trashes every part of it separately, and only this one was asked back.
+        # It comes back to the top level rather than to a parent that is gone.
+        self._notebook.normalize_section_parents()
         for page in section.pages:
             save_page(self.current_workspace_path, section.title, page, section.uid)
         first = section.pages[0].uid if section.pages else None
@@ -5743,6 +5751,32 @@ class MainWindow(QMainWindow):
         self._sidebar.refresh()
         self._sidebar.select_section(section.uid)
 
+    def _on_new_subsection(self, parent_uid: str) -> None:
+        parent = self._notebook.find_section(parent_uid)
+        if parent is None:
+            return
+        child_count = len(self._notebook.child_sections(parent_uid))
+        section = self._notebook.add_section(
+            Section(title=f"Subsection {child_count + 1}")
+        )
+        # Nested by set_section_parent rather than by hand, so the flat list is
+        # put in the order the sidebar draws it at the same time.
+        self._notebook.set_section_parent(section.uid, parent_uid)
+        if self.current_workspace_path:
+            save_workspace(self.current_workspace_path, self._notebook)
+        self._sidebar.refresh()
+        self._sidebar.select_section(section.uid)
+
+    def _on_move_section_requested(self, section_uid: str, parent_uid: str) -> None:
+        if not self._notebook.set_section_parent(section_uid, parent_uid or None):
+            return
+        if self.current_workspace_path:
+            save_workspace_metadata_checkpoint(
+                self.current_workspace_path, self._notebook
+            )
+        self._sidebar.refresh()
+        self._sidebar.select_section(section_uid)
+
     def _on_new_page(self, section_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
         if section is None:
@@ -5909,12 +5943,22 @@ class MainWindow(QMainWindow):
         if section is None:
             return
 
-        page_count = len(section.pages)
-        label = "page goes" if page_count == 1 else "pages go"
+        doomed = self._notebook.section_subtree(section_uid)
+        page_count = sum(len(candidate.pages) for candidate in doomed)
+        nested = len(doomed) - 1
+        if nested:
+            body = (
+                f"The section goes, with the {nested} "
+                f"{'subsection' if nested == 1 else 'subsections'} inside it "
+                f"and all {page_count} {'page' if page_count == 1 else 'pages'}."
+            )
+        else:
+            label = "page goes" if page_count == 1 else "pages go"
+            body = f"The section goes, and its {page_count} {label} with it."
         if not glass_confirm(
             self,
             f"Delete “{section.title}”?",
-            f"The section goes, and its {page_count} {label} with it.",
+            body,
             detail=self._trash_window_note(),
         ):
             return
@@ -5926,10 +5970,13 @@ class MainWindow(QMainWindow):
             if self._scene.current_page is not None
             else None
         )
+        # Against the whole branch, not just its root: the open page may be in
+        # a subsection, and that goes too.
+        doomed_uids = {candidate.uid for candidate in doomed}
         keep_page_uid = None
         if current_page_uid is not None:
             keep_location = self._find_page_location(current_page_uid)
-            if keep_location is not None and keep_location[0] != section_uid:
+            if keep_location is not None and keep_location[0] not in doomed_uids:
                 keep_page_uid = current_page_uid
 
         fallback_page_uid: str | None = None
@@ -5948,16 +5995,23 @@ class MainWindow(QMainWindow):
                 + self._notebook.sections[:section_index]
             )
             for candidate in neighbor_sections:
+                if candidate.uid in doomed_uids:
+                    continue
                 if candidate.pages:
                     fallback_section_uid = candidate.uid
                     fallback_page_uid = candidate.pages[0].uid
                     break
 
-        if not self._notebook.remove_section(section_uid):
+        if not self._notebook.remove_section_tree(section_uid):
             return
 
         if self.current_workspace_path:
-            delete_section_dir(self.current_workspace_path, section.title, section.uid)
+            # Outermost first, so a subsection is in the trash before the branch
+            # it hung off stops being able to name it.
+            for candidate in doomed:
+                delete_section_dir(
+                    self.current_workspace_path, candidate.title, candidate.uid
+                )
             self._refresh_trash_count()
 
         self._reselect_after_delete(
@@ -6048,17 +6102,26 @@ class MainWindow(QMainWindow):
         filename = self._safe_export_filename(page.title)
         self._export_pages_to_pdf([page], filename, "Export Page")
 
+    def _section_tree_pages(self, section_uid: str) -> list[Page]:
+        """Every page under a section, its subsections included, in reading order."""
+        return [
+            page
+            for branch in self._notebook.section_subtree(section_uid)
+            for page in branch.pages
+        ]
+
     def _on_export_section_requested(self, section_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
         if section is None:
             return
-        if not section.pages:
+        pages = self._section_tree_pages(section_uid)
+        if not pages:
             glass_info(
                 self, "Export Section", "This section has no pages to export."
             )
             return
         filename = self._safe_export_filename(section.title)
-        self._export_pages_to_pdf(section.pages, filename, "Export Section")
+        self._export_pages_to_pdf(pages, filename, "Export Section")
 
     def _on_page_renamed(self, section_uid: str, page_uid: str, new_title: str) -> None:
         page = self._notebook.find_page(section_uid, page_uid)
@@ -6085,8 +6148,12 @@ class MainWindow(QMainWindow):
                 )
 
     def _on_delete_empty_sections_requested(self) -> None:
+        # A page-less section that still holds subsections is a folder, not a
+        # leftover — the model decides which is which.
+        doomed_uids = set(self._notebook.empty_section_uids())
         empty_sections = [
-            section for section in self._notebook.sections if not section.pages
+            section for section in self._notebook.sections
+            if section.uid in doomed_uids
         ]
         if not empty_sections:
             glass_info(
@@ -6651,7 +6718,7 @@ class MainWindow(QMainWindow):
         if section is None:
             return
         self._scene.sync_text_items_to_model()
-        self._print_pages(list(section.pages), "Print Section")
+        self._print_pages(self._section_tree_pages(section_uid), "Print Section")
 
     def _print_pages(self, pages: list[Page], dialog_title: str) -> None:
         if not pages:
@@ -7280,6 +7347,36 @@ class MainWindow(QMainWindow):
             except (OSError, ValueError):
                 continue
         return total
+
+    def _on_rename_notebook(self) -> None:
+        """Rename the notebook itself — its name, not the folder holding it.
+
+        The folder keeps the name it was made with on purpose: it is what the
+        recent list, every open file handle and any sync client between here
+        and another machine identify this notebook by, and none of those should
+        move because a title was reworded.
+        """
+        current = self._notebook.title
+        new_title = glass_text(
+            self,
+            "Rename notebook",
+            "",
+            value=current,
+            detail="The folder on disk keeps the name it has.",
+        )
+        if new_title is None or new_title == current:
+            return
+
+        self._notebook.title = new_title
+        self._notebook.touch()
+        if self.current_workspace_path:
+            save_workspace_metadata_checkpoint(
+                self.current_workspace_path, self._notebook
+            )
+            recent_notebooks.remember(self.current_workspace_path, name=new_title)
+        # The title reads off the model, but only refresh() looks — and the
+        # tree has not changed, so say it directly instead of rebuilding it.
+        self._sidebar.set_notebook_title(self._notebook.title)
 
     def _on_delete_notebook(self, path: str) -> None:
         """Put a whole notebook folder in the desktop's trash.

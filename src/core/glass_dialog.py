@@ -78,6 +78,7 @@ __all__ = [
     "glass_info",
     "glass_warn",
     "glass_confirm",
+    "glass_text",
     "glass_choose",
     "glass_number",
 ]
@@ -123,6 +124,7 @@ _BLOCKED = {
 # Sentinels: the accept button means "whatever the picker currently holds".
 _LIST_PICK = object()
 _SPIN_PICK = object()
+_TEXT_PICK = object()
 
 _ICON_PX = 15
 
@@ -213,6 +215,8 @@ class GlassDialog(QWidget):
         choices: Sequence[tuple[str, Any]] = (),
         buttons: Sequence[tuple[str, Any, str]] = (),
         spin: tuple[int, int, int] | None = None,
+        text: str | None = None,
+        placeholder: str = "",
         default_index: int = 0,
         cancel_value: Any = None,
         tone: str = "normal",
@@ -236,6 +240,7 @@ class GlassDialog(QWidget):
         self._loop: QEventLoop | None = None
         self._list: QListWidget | None = None
         self._spin: QSpinBox | None = None
+        self._text: QLineEdit | None = None
         self._path_button: _PathButton | None = None
         self._default_button: QPushButton | None = None
         self._checks: list[QCheckBox] = []
@@ -257,7 +262,7 @@ class GlassDialog(QWidget):
 
         self._build(
             title, message, detail, choices, buttons, spin, default_index, path,
-            checks, verify_label,
+            checks, verify_label, text, placeholder,
         )
         self._apply_theme(dark, palette)
         self._fit_actions()
@@ -290,6 +295,8 @@ class GlassDialog(QWidget):
         path: str = "",
         checks: Sequence[str] = (),
         verify_label: str = "",
+        text: str | None = None,
+        placeholder: str = "",
     ) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -342,8 +349,8 @@ class GlassDialog(QWidget):
 
         # The hurdles. Each one is a separate small act, which is the point:
         # a delete that cannot be reached by pressing Return out of habit.
-        for text in checks:
-            box = QCheckBox(text, card)
+        for caption in checks:
+            box = QCheckBox(caption, card)
             box.setObjectName("dlgCheck")
             box.setCursor(Qt.CursorShape.PointingHandCursor)
             box.toggled.connect(self._update_gate)
@@ -362,6 +369,17 @@ class GlassDialog(QWidget):
             field.textChanged.connect(self._update_gate)
             inner.addWidget(field)
             self._verify_field = field
+
+        if text is not None:
+            field = QLineEdit(card)
+            field.setObjectName("dlgField")
+            field.setText(text)
+            field.setPlaceholderText(placeholder)
+            # Selected, not just filled: the common answer is a different name
+            # entirely, and typing it should not mean clearing this one first.
+            field.selectAll()
+            inner.addWidget(field)
+            self._text = field
 
         listed = len(choices) > _MAX_BUTTON_CHOICES
         if listed:
@@ -398,7 +416,10 @@ class GlassDialog(QWidget):
                 inner.addWidget(box)
 
         actions: list[tuple[str, Any, str]] = list(buttons)
-        if spin is not None:
+        if self._text is not None:
+            actions = [("Cancel", self._cancel_value, "ghost"),
+                       (self._confirm, _TEXT_PICK, "primary")]
+        elif spin is not None:
             actions = [("Cancel", self._cancel_value, "ghost"),
                        (self._confirm, _SPIN_PICK, "primary")]
         elif listed:
@@ -512,7 +533,12 @@ class GlassDialog(QWidget):
         self.show()
         self.raise_()
         target = (
-            self._verify_field or self._spin or self._list or self._default_button or self
+            self._verify_field
+            or self._text
+            or self._spin
+            or self._list
+            or self._default_button
+            or self
         )
         target.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -582,7 +608,7 @@ class GlassDialog(QWidget):
             self._pick(self._default_value)
 
     def _pick(self, value: Any) -> None:
-        if value is _LIST_PICK or value is _SPIN_PICK:
+        if value is _LIST_PICK or value is _SPIN_PICK or value is _TEXT_PICK:
             self._accept_default()
             return
         self._result = value
@@ -593,6 +619,10 @@ class GlassDialog(QWidget):
         # Return is the one way past a disabled button, so the gate is checked
         # here too — otherwise the hurdles are decoration.
         if self._gate_button is not None and not self._gate_button.isEnabled():
+            return
+        if self._text is not None:
+            entered = self._text.text().strip()
+            self._pick(entered if entered else self._cancel_value)
             return
         if self._spin is not None:
             self._pick(self._spin.value())
@@ -929,6 +959,30 @@ def glass_choose(
         default_index=default,
         cancel_value=cancel_value,
     )
+
+
+def glass_text(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    value: str = "",
+    detail: str = "",
+    placeholder: str = "",
+    confirm: str = "Rename",
+) -> str | None:
+    """Ask for a line of text; ``None`` if backed out or left blank."""
+    result = _run(
+        parent,
+        title=title,
+        message=message,
+        detail=detail,
+        text=value,
+        placeholder=placeholder,
+        cancel_value=None,
+        confirm=confirm,
+    )
+    return result if isinstance(result, str) else None
 
 
 def glass_number(

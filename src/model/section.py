@@ -20,6 +20,11 @@ class Section:
     created_at: float = field(default_factory=time.time)
     modified_at: float = field(default_factory=time.time)
     hidden: bool = False  # storage-only sections (e.g. daily notes) kept out of the sidebar
+    # The section this one sits inside, or None for a top-level one. Nesting is
+    # this pointer and nothing else: sections stay one flat list in the notebook
+    # and one flat row of directories on disk, so a subsection is found, saved,
+    # renamed and deleted by exactly the code that already did those things.
+    parent_uid: str | None = None
 
     def add_page(self, page: Page | None = None) -> Page:
         page = page or Page()
@@ -52,6 +57,7 @@ class Section:
             "created_at": self.created_at,
             "modified_at": self.modified_at,
             "hidden": self.hidden,
+            "parent_uid": self.parent_uid,
             "pages": [p.to_dict() for p in self.pages],
         }
 
@@ -63,6 +69,7 @@ class Section:
             created_at=d.get("created_at", 0.0),
             modified_at=d.get("modified_at", 0.0),
             hidden=bool(d.get("hidden", False)),
+            parent_uid=d.get("parent_uid") or None,
         )
         section.pages = [Page.from_dict(pd) for pd in d.get("pages", [])]
         return section

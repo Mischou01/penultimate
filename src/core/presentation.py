@@ -273,6 +273,9 @@ class PresentationController(QObject):
                 item.set_index(i)
 
     def _on_frames_edited(self) -> None:
+        # A frame dragged towards the edge takes the canvas with it, or the
+        # presentation could not scroll as far as the frame it has to show.
+        self._scene.ensure_scene_rect_covers_non_fixed_content()
         self.frames_changed.emit()
 
     # ── frame mutation ───────────────────────────────────────────────
@@ -286,6 +289,7 @@ class PresentationController(QObject):
         page.frames.append(frame)
         item = self._add_item(frame)
         self._resync_indices()
+        self._scene.ensure_scene_rect_covers_non_fixed_content()
         self.frames_changed.emit()
         return item
 

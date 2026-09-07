@@ -603,6 +603,9 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
                 # Storage-only sections (daily notes) are kept out of the
                 # sidebar but are still notes, so they are listed and flagged.
                 "hidden": section.hidden,
+                # Sections nest. A flat list read back to someone looking at
+                # their sidebar would name two "Notes" and not say which.
+                "parent_uid": section.parent_uid,
             }
             for section in notebook.sections
         ]

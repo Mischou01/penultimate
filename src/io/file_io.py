@@ -345,6 +345,7 @@ def _section_payload(section: Section) -> dict:
         "created_at": section.created_at,
         "modified_at": section.modified_at,
         "hidden": section.hidden,
+        "parent_uid": section.parent_uid,
         "page_order": [page.uid for page in section.pages],
     }
 
@@ -402,6 +403,15 @@ def _adopt_section_meta(section: Section, merged: dict) -> bool:
     if hidden != section.hidden:
         section.hidden = hidden
         changed = True
+    if "parent_uid" in merged:
+        # Taken as given here and vetted afterwards: which sections exist is not
+        # knowable one file at a time, so a parent that has gone (or a cycle two
+        # devices agreed on separately) is undone by normalize_section_parents
+        # once every section.json has been read.
+        parent_uid = merged.get("parent_uid") or None
+        if parent_uid != section.parent_uid:
+            section.parent_uid = parent_uid
+            changed = True
     order = merged.get("page_order")
     if isinstance(order, list) and _apply_order(
         section.pages, order, lambda page: page.uid
@@ -461,6 +471,11 @@ def _reconcile_metadata(
         )
         if _adopt_section_meta(section, merged):
             adopted = True
+
+    # Adopting happened one file at a time; whether the parents those files
+    # name are still there is a question about all of them at once.
+    if notebook.normalize_section_parents():
+        adopted = True
     return adopted
 
 
@@ -750,6 +765,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             created_at=sec_dict.get("created_at", 0.0),
             modified_at=sec_dict.get("modified_at", 0.0),
             hidden=bool(sec_dict.get("hidden", False)),
+            parent_uid=sec_dict.get("parent_uid") or None,
         )
         section.pages = []
         if group["dir"] is not None:
@@ -781,6 +797,10 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             section.pages.append(page)
 
         notebook.sections.append(section)
+
+    # Only now is the whole cast known, so only now can a parent pointer be
+    # checked against it.
+    notebook.normalize_section_parents()
 
     return notebook
 

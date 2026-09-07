@@ -20,6 +20,18 @@ from typing import Callable, cast
 # events. Used to diagnose the pen-only "cursor stuck after toolbar click" bug.
 _CURSOR_DEBUG = bool(os.environ.get("CURSOR_DEBUG"))
 
+# How far past the edges of a fixed-width page the view may scroll, as a
+# fraction of the window. A whole window of it — what every page used to get —
+# is most of the sideways travel on an A4 spent over nothing.
+#
+# Not a taste value: it is the least slack that still lets an anchored zoom
+# land, measured against test_zoom_anchoring's fitting-page case (a wheel step
+# with the pointer 60% of the way to the edge). Below 0.3 that correction
+# starts hitting the wall and the zoom slips towards the middle — the bug
+# whose fix this whole mechanism exists for. It buys back ~70% of the wander;
+# raising it gives the rest back.
+_BOUNDED_SLACK_FRACTION = 0.3
+
 
 def _cdebug(msg: str) -> None:
     """Print a trace line — but note who has to do the guarding.
@@ -1091,17 +1103,41 @@ class CanvasView(QGraphicsView):
         viewport's worth at every magnification. The scene is not told and does
         not care — its rect still says where the page and its content are, which
         is what everything else asks it for.
+
+        Sideways, a page with a fixed width gets far less than that. A4, A5,
+        Letter, Legal and the A4/A5 columns that repeat downwards forever all
+        have edges, and a screen of slack past each of them meant most of the
+        sideways travel on such a page was over nothing at all. Those get only
+        what the scrolling itself needs — see _horizontal_slack.
         """
         viewport = self.viewport()
         if viewport is None or self._zoom_factor <= 0:
             return
-        slack_x = viewport.width() / self._zoom_factor
-        slack_y = viewport.height() / self._zoom_factor
-        extent = self._scene.sceneRect().adjusted(
-            -slack_x, -slack_y, slack_x, slack_y
+        scene_rect = self._scene.sceneRect()
+        view_w = viewport.width() / self._zoom_factor
+        slack_x = (
+            self._horizontal_slack(scene_rect.width(), view_w)
+            if self._scene.has_bounded_width()
+            else view_w
         )
+        slack_y = viewport.height() / self._zoom_factor
+        extent = scene_rect.adjusted(-slack_x, -slack_y, slack_x, slack_y)
         if extent != self.sceneRect():
             self.setSceneRect(extent)
+
+    @staticmethod
+    def _horizontal_slack(page_w: float, view_w: float) -> float:
+        """How far past a page's own edges its view may scroll, in scene units.
+
+        Enough that there is always *some* horizontal range — a scene narrower
+        than the viewport is the case QGraphicsView answers by centring it and
+        emptying the scrollbar, which is what silently turned zoom-to-cursor
+        into zoom-about-the-middle — plus the margin an anchored zoom pans
+        into. Held to a fraction of the screen rather than the whole of it, so
+        the paper stays substantially in the window at every magnification.
+        """
+        margin = view_w * _BOUNDED_SLACK_FRACTION
+        return max(margin, (view_w - page_w) / 2.0 + margin)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(event)

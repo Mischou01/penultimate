@@ -57,6 +57,14 @@ _KIND_PAGE = "page"
 
 _INNER_PAD = 8  # breathing room between the island's edge and its contents
 _ROW_RADIUS = 10.0
+_TREE_INDENT = 14  # one nesting step; the panel is 232px wide and pays for each
+_PROXY_ALPHA = 0.5  # how much of the pill is left when it stands in for a row
+
+
+def _faded(color: QColor) -> QColor:
+    faded = QColor(color)
+    faded.setAlpha(int(color.alpha() * _PROXY_ALPHA))
+    return faded
 
 
 class _ElidingLabel(QLabel):
@@ -156,6 +164,7 @@ class _PillTreeWidget(QTreeWidget):
         self._edge = QColor(255, 255, 255, 60)
         self._hover_fill, self._hover_edge = hover_colors(False)
         self._pill: QRectF | None = None
+        self._pill_proxy = False  # the pill is on an ancestor, not on the row
         self._hover = HoverPill(self, lambda r: self.viewport().update(r))
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self._DURATION_MS)
@@ -181,15 +190,39 @@ class _PillTreeWidget(QTreeWidget):
         self._hover_edge = QColor(hover_edge)
         self.viewport().update()
 
-    def _selected_row_rect(self) -> QRectF | None:
-        item = self.currentItem()
-        if item is None or not item.isSelected():
-            return None
+    def _row_rect(self, item: QTreeWidgetItem) -> QRectF | None:
         rect = self.visualItemRect(item)
         if not rect.isValid() or rect.height() <= 0:
             return None
         # Span the full row, under the expand arrow — the rows paint on top.
         return QRectF(1, rect.y(), self.viewport().width() - 2, rect.height())
+
+    def _selected_row_rect(self) -> QRectF | None:
+        """Where the pill belongs, and whether it is standing in for a row.
+
+        Folding a section away used to take the highlight with it, leaving
+        nothing on screen to say which section the open page belongs to. So
+        when the selected row is not showing, the pill climbs to the innermost
+        section still on screen and waits there — the one that was folded, or
+        the one that holds it — dimmer, because it is pointing at the page
+        rather than claiming to be it.
+        """
+        item = self.currentItem()
+        if item is None or not item.isSelected():
+            return None
+        rect = self._row_rect(item)
+        if rect is not None:
+            self._pill_proxy = False
+            return rect
+
+        parent = item.parent()
+        while parent is not None:
+            stand_in = self._row_rect(parent)
+            if stand_in is not None:
+                self._pill_proxy = True
+                return stand_in
+            parent = parent.parent()
+        return None
 
     def _on_anim_tick(self, value) -> None:
         self._pill = value
@@ -209,6 +242,42 @@ class _PillTreeWidget(QTreeWidget):
         else:
             self._pill = rect
             self.viewport().update()
+
+    @staticmethod
+    def _is_descendant(item: QTreeWidgetItem, of: QTreeWidgetItem) -> bool:
+        cursor = item.parent()
+        while cursor is not None:
+            if cursor is of:
+                return True
+            cursor = cursor.parent()
+        return False
+
+    def dragMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        """Refuse the drop that would swallow the thing being dropped.
+
+        Dragging a section into one of its own subsections has no answer — the
+        branch would become its own parent — and Qt will happily do it. Saying
+        no with the cursor is the only warning there is room for.
+
+        Anywhere in the subtree counts, not just onto a row in it: dropped
+        *between* two of its own subsections a section lands inside itself just
+        the same.
+        """
+        super().dragMoveEvent(e)
+        dragged = self.currentItem()
+        target = self.itemAt(e.position().toPoint())
+        if (
+            dragged is None
+            or target is None
+            or dragged.data(0, _ROLE_KIND) != _KIND_SECTION
+        ):
+            return
+        onto = (
+            self.dropIndicatorPosition()
+            == QTreeWidget.DropIndicatorPosition.OnItem
+        )
+        if self._is_descendant(target, dragged) or (target is dragged and onto):
+            e.ignore()
 
     def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         # Selection is what opens a page, and Qt's default right-press moves the
@@ -265,12 +334,15 @@ class _PillTreeWidget(QTreeWidget):
                 self._hover_edge,
             )
         if self._pill is not None:
+            fill, edge = self._fill, self._edge
+            if self._pill_proxy:
+                fill, edge = _faded(fill), _faded(edge)
             paint_pill(
                 p,
                 self._pill.adjusted(0.5, 0.5, -0.5, -0.5),
                 _ROW_RADIUS,
-                self._fill,
-                self._edge,
+                fill,
+                edge,
             )
         p.end()
         super().paintEvent(e)
@@ -361,6 +433,8 @@ class Sidebar(QWidget):
     no_page_selected = pyqtSignal()
     new_page_requested = pyqtSignal(str)  # section_uid
     new_section_requested = pyqtSignal()
+    new_subsection_requested = pyqtSignal(str)  # parent section_uid
+    move_section_requested = pyqtSignal(str, str)  # section_uid, parent_uid ("" = top)
     delete_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
     delete_section_requested = pyqtSignal(str)  # section_uid
     duplicate_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
@@ -380,6 +454,7 @@ class Sidebar(QWidget):
     switch_notebook_requested = pyqtSignal(str)  # a path off the recent list
     forget_notebook_requested = pyqtSignal(str)  # drop it from the list, not from disk
     delete_notebook_requested = pyqtSignal(str)  # the folder itself, off the disk
+    rename_notebook_requested = pyqtSignal()  # this notebook's own name
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -507,6 +582,9 @@ class Sidebar(QWidget):
         )
         self._tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        # Shallower than the style's default: every level of nesting is width
+        # taken off the titles, and there are only 232px of sidebar to spend.
+        self._tree.setIndentation(_TREE_INDENT)
         attach_smooth_scrolling(self._tree, px_per_notch=55.0, smoothing=0.25)
         self._tree.setDragDropMode(QTreeWidget.DragDropMode.InternalMove)
         self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -807,6 +885,11 @@ class Sidebar(QWidget):
         )
         menu.exec(self._open_list.viewport().mapToGlobal(pos))
 
+    def set_notebook_title(self, title: str) -> None:
+        """Put a new name on the button without rebuilding the whole tree."""
+        self._title.setText(title)
+        self._title.setToolTip(f"{title} — switch notebook")
+
     def load_notebook(self, notebook: Notebook) -> None:
         self._notebook = notebook
         self._title.setText(notebook.title)
@@ -820,11 +903,13 @@ class Sidebar(QWidget):
         self._workspace_path = path or None
 
     def _open_notebook_menu(self) -> None:
-        """The notebooks you have been in. Only that.
+        """The notebooks you have been in, and the name of the one you are in.
 
         Opening and creating one live in the burger menu with the rest of the
         notebook actions; a second copy here would be a second place to keep
-        right.
+        right. Renaming is the exception, and belongs here rather than there:
+        this button *is* the notebook's name, so the way to change it should
+        hang off the name and not off a menu about notebooks in general.
         """
         entries = recent_notebooks.entries(self._workspace_path)
         menu = GlassMenu(self)
@@ -901,6 +986,15 @@ class Sidebar(QWidget):
                     )
                 )
 
+        menu.addSeparator()
+        rename_action = menu.addAction("Rename this notebook…")
+        rename_action.setToolTip(
+            f"Rename “{self._title.name()}” — the folder on disk keeps its name"
+        )
+        rename_action.triggered.connect(
+            lambda _=False: hand_off(self.rename_notebook_requested.emit)
+        )
+
         # Built fresh every time, because the list is; so it goes with the close.
         menu.aboutToHide.connect(menu.deleteLater)
         popup_below(menu, self._title)
@@ -940,9 +1034,15 @@ class Sidebar(QWidget):
             # the notebook, and a refresh is what follows that arriving.
             self._title.setText(self._notebook.title)
             collapsed_uids = self._collapsed_section_uids()
+            # Two passes: a section's parent may be listed after it (a merge
+            # from another device settles order later than it settles nesting),
+            # so every row exists before any of them is hung off another.
+            items: dict[str, QTreeWidgetItem] = {}
+            visible: list[Section] = []
             for section in self._notebook.sections:
                 if getattr(section, "hidden", False):
                     continue  # storage-only section (e.g. daily notes)
+                visible.append(section)
                 section_item = QTreeWidgetItem([section.title])
                 section_item.setData(0, _ROLE_KIND, _KIND_SECTION)
                 section_item.setData(0, _ROLE_SECTION_UID, section.uid)
@@ -952,7 +1052,7 @@ class Sidebar(QWidget):
                     | Qt.ItemFlag.ItemIsDragEnabled
                     | Qt.ItemFlag.ItemIsDropEnabled
                 )
-                self._tree.addTopLevelItem(section_item)
+                items[section.uid] = section_item
 
                 for page in section.pages:
                     page_item = QTreeWidgetItem([page.title])
@@ -960,13 +1060,28 @@ class Sidebar(QWidget):
                     page_item.setData(0, _ROLE_SECTION_UID, section.uid)
                     page_item.setData(0, _ROLE_PAGE_UID, page.uid)
                     page_item.setFlags(
-                        page_item.flags()
-                        | Qt.ItemFlag.ItemIsEditable
-                        | Qt.ItemFlag.ItemIsDragEnabled
+                        (
+                            page_item.flags()
+                            | Qt.ItemFlag.ItemIsEditable
+                            | Qt.ItemFlag.ItemIsDragEnabled
+                        )
+                        # A page holds nothing, so nothing may be dropped into
+                        # one: without this a section dragged over a page row
+                        # disappears inside it.
+                        & ~Qt.ItemFlag.ItemIsDropEnabled
                     )
                     section_item.addChild(page_item)
 
-                section_item.setExpanded(section.uid not in collapsed_uids)
+            for section in visible:
+                item = items[section.uid]
+                parent_item = items.get(section.parent_uid or "")
+                if parent_item is None:
+                    self._tree.addTopLevelItem(item)
+                else:
+                    parent_item.addChild(item)
+
+            for section in visible:
+                items[section.uid].setExpanded(section.uid not in collapsed_uids)
 
         self._tree.blockSignals(False)
         self._sync_blocked = False
@@ -981,29 +1096,35 @@ class Sidebar(QWidget):
                 item.data(0, _ROLE_SECTION_UID) == section_uid
                 and item.data(0, _ROLE_PAGE_UID) == page_uid
             ):
-                parent = item.parent()
-                if parent is not None and not parent.isExpanded():
-                    parent.setExpanded(True)
+                self._reveal(item)
                 self._tree.setCurrentItem(item)
                 return
+
+    @staticmethod
+    def _reveal(item: QTreeWidgetItem) -> None:
+        """Open every section between *item* and the top so it can be seen."""
+        parent = item.parent()
+        while parent is not None:
+            if not parent.isExpanded():
+                parent.setExpanded(True)
+            parent = parent.parent()
 
     def select_section(self, section_uid: str) -> None:
         for item in self._iter_items():
             if item.data(0, _ROLE_KIND) != _KIND_SECTION:
                 continue
             if item.data(0, _ROLE_SECTION_UID) == section_uid:
+                self._reveal(item)
                 self._tree.setCurrentItem(item)
                 return
 
     def select_first_page(self) -> bool:
-        top_count = self._tree.topLevelItemCount()
-        for i in range(top_count):
-            section_item = self._tree.topLevelItem(i)
-            if section_item and section_item.childCount() > 0:
-                if not section_item.isExpanded():
-                    section_item.setExpanded(True)
-                self._tree.setCurrentItem(section_item.child(0))
-                return True
+        for item in self._iter_items():
+            if item.data(0, _ROLE_KIND) != _KIND_PAGE:
+                continue
+            self._reveal(item)
+            self._tree.setCurrentItem(item)
+            return True
         return False
 
     def update_page_title(self, section_uid: str, page_uid: str, title: str) -> bool:
@@ -1111,6 +1232,10 @@ class Sidebar(QWidget):
                     if section.title != item.text(0):
                         section.title = item.text(0)
                         self.section_renamed.emit(section_uid, section.title)
+                    # Where the row sits is where the section sits: dropping one
+                    # onto another is the whole of "nest this in that".
+                    if section.parent_uid != nearest_section_uid:
+                        section.parent_uid = nearest_section_uid
                     append_section(section)
                     next_nearest = section.uid
             elif kind == _KIND_PAGE:
@@ -1229,6 +1354,60 @@ class Sidebar(QWidget):
             walk(top)
         return items
 
+    def _section_menu_order(self) -> list[tuple[Section, int]]:
+        """Every section a menu may offer, depth-first, with its nesting depth."""
+        if self._notebook is None:
+            return []
+        out: list[tuple[Section, int]] = []
+
+        def walk(parent_uid: str | None, depth: int) -> None:
+            for section in self._notebook.child_sections(parent_uid):
+                if getattr(section, "hidden", False):
+                    continue
+                out.append((section, depth))
+                walk(section.uid, depth + 1)
+
+        walk(None, 0)
+        return out
+
+    @staticmethod
+    def _menu_label(section: Section, depth: int) -> str:
+        # Nesting shown the only way a flat menu can: by moving the name right.
+        return ("    " * depth) + section.title
+
+    def _add_move_section_menu(self, menu: QMenu, section_uid: str) -> None:
+        """Add the "Move Section" submenu: into another, or back out to the top."""
+        if self._notebook is None:
+            return
+        move_menu = add_glass_submenu(menu, "Move Section")
+        section = self._notebook.find_section(section_uid)
+
+        top_action = move_menu.addAction("Top level")
+        top_action.setEnabled(section is not None and section.parent_uid is not None)
+        top_action.triggered.connect(
+            lambda checked=False, uid=section_uid: (
+                self.move_section_requested.emit(uid, "")
+            )
+        )
+
+        offered = [
+            (candidate, depth)
+            for candidate, depth in self._section_menu_order()
+            if candidate.uid != section_uid
+            and candidate.uid != (section.parent_uid if section else None)
+            and self._notebook.can_reparent_section(section_uid, candidate.uid)
+        ]
+        if not offered:
+            return
+        move_menu.addSeparator()
+        for candidate, depth in offered:
+            action = move_menu.addAction(self._menu_label(candidate, depth))
+            action.triggered.connect(
+                lambda checked=False, uid=section_uid, target=candidate.uid: (
+                    self.move_section_requested.emit(uid, target)
+                )
+            )
+
     def _open_context_menu(self, pos: QPoint) -> None:
         item = self._tree.itemAt(pos)
         menu = GlassMenu(self)
@@ -1253,10 +1432,19 @@ class Sidebar(QWidget):
                         )
                     )
 
+                    subsection_action = menu.addAction("New Subsection")
+                    subsection_action.triggered.connect(
+                        lambda checked=False, uid=section_uid: (
+                            self.new_subsection_requested.emit(uid)
+                        )
+                    )
+
                     rename_action = menu.addAction("Rename")
                     rename_action.triggered.connect(
                         lambda checked=False, it=item: self._tree.editItem(it, 0)
                     )
+
+                    self._add_move_section_menu(menu, section_uid)
 
                     menu.addSeparator()
                     export_action = menu.addAction("Export Section…")
@@ -1298,21 +1486,20 @@ class Sidebar(QWidget):
                     )
 
                     move_menu = add_glass_submenu(menu, "Move to Section")
-                    if self._notebook is not None:
-                        moved = False
-                        for section in self._notebook.sections:
-                            if section.uid == section_uid:
-                                continue
-                            action = move_menu.addAction(section.title)
-                            action.triggered.connect(
-                                lambda checked=False, pid=page_uid, target_uid=section.uid: (
-                                    self.move_page_requested.emit(pid, target_uid)
-                                )
+                    moved = False
+                    for section, depth in self._section_menu_order():
+                        if section.uid == section_uid:
+                            continue
+                        action = move_menu.addAction(self._menu_label(section, depth))
+                        action.triggered.connect(
+                            lambda checked=False, pid=page_uid, target_uid=section.uid: (
+                                self.move_page_requested.emit(pid, target_uid)
                             )
-                            moved = True
-                        if not moved:
-                            disabled_action = move_menu.addAction("No other sections")
-                            disabled_action.setEnabled(False)
+                        )
+                        moved = True
+                    if not moved:
+                        disabled_action = move_menu.addAction("No other sections")
+                        disabled_action.setEnabled(False)
 
                     rename_action = menu.addAction("Rename")
                     rename_action.triggered.connect(

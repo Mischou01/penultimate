@@ -108,6 +108,106 @@ class Notebook:
             self.touch()
         return removed
 
+    # ── Section nesting ──────────────────────────────────────────────
+    # `sections` stays a flat list in display order — depth-first, a parent
+    # immediately followed by its children — and `parent_uid` says which row is
+    # whose. Everything that finds, saves or deletes a section keeps working on
+    # the flat list; only the sidebar reads the shape back out.
+
+    def child_sections(self, parent_uid: str | None) -> list[Section]:
+        """The sections directly inside *parent_uid*, in notebook order."""
+        return [s for s in self.sections if s.parent_uid == parent_uid]
+
+    def section_subtree(self, section_uid: str) -> list[Section]:
+        """*section_uid* and everything under it, parents before children."""
+        by_parent: dict[str | None, list[Section]] = {}
+        for section in self.sections:
+            by_parent.setdefault(section.parent_uid, []).append(section)
+
+        root = self.find_section(section_uid)
+        if root is None:
+            return []
+        out: list[Section] = []
+        seen: set[str] = set()
+
+        def walk(section: Section) -> None:
+            if section.uid in seen:
+                return
+            seen.add(section.uid)
+            out.append(section)
+            for child in by_parent.get(section.uid, []):
+                walk(child)
+
+        walk(root)
+        return out
+
+    def can_reparent_section(
+        self, section_uid: str, parent_uid: str | None
+    ) -> bool:
+        """False for the moves that would eat the section: into itself or its own."""
+        if parent_uid is None:
+            return True
+        if parent_uid == section_uid:
+            return False
+        return not any(s.uid == parent_uid for s in self.section_subtree(section_uid))
+
+    def set_section_parent(self, section_uid: str, parent_uid: str | None) -> bool:
+        """Nest *section_uid* under *parent_uid* (None = top level).
+
+        The subtree travels with it and lands last inside its new parent, so
+        the flat list stays in the order the sidebar draws it.
+        """
+        section = self.find_section(section_uid)
+        if section is None or not self.can_reparent_section(section_uid, parent_uid):
+            return False
+        if section.parent_uid == parent_uid:
+            return False
+
+        moving = self.section_subtree(section_uid)
+        moving_uids = {s.uid for s in moving}
+        section.parent_uid = parent_uid
+        rest = [s for s in self.sections if s.uid not in moving_uids]
+
+        if parent_uid is None:
+            self.sections = rest + moving
+        else:
+            # Past everything already inside the parent, not just past the
+            # parent's own row: a new subsection joins the end of the list it
+            # is joining, the way a new section joins the end of the notebook.
+            index = next(
+                (i for i, s in enumerate(rest) if s.uid == parent_uid), len(rest) - 1
+            )
+            inside = {parent_uid}
+            while index + 1 < len(rest) and rest[index + 1].parent_uid in inside:
+                index += 1
+                inside.add(rest[index].uid)
+            self.sections = rest[: index + 1] + moving + rest[index + 1 :]
+        section.touch()
+        self.touch()
+        return True
+
+    def normalize_section_parents(self) -> bool:
+        """Cut any parent pointer that does not lead to a top-level section.
+
+        A parent that is not there any more, or a cycle two devices merged into
+        being, would hide a whole branch of the notebook from the sidebar. Both
+        resolve the same way: the orphan comes back to the top level.
+        """
+        by_uid = {s.uid: s for s in self.sections}
+        changed = False
+        for section in self.sections:
+            seen = {section.uid}
+            cursor = section
+            while cursor.parent_uid:
+                parent = by_uid.get(cursor.parent_uid)
+                if parent is None or parent.uid in seen:
+                    section.parent_uid = None
+                    changed = True
+                    break
+                seen.add(parent.uid)
+                cursor = parent
+        return changed
+
     def remove_section(self, section_uid: str) -> bool:
         for index, section in enumerate(self.sections):
             if section.uid != section_uid:
@@ -116,6 +216,16 @@ class Notebook:
             self.touch()
             return True
         return False
+
+    def remove_section_tree(self, section_uid: str) -> list[Section]:
+        """Remove a section and everything nested inside it. Outermost first."""
+        doomed = self.section_subtree(section_uid)
+        if not doomed:
+            return []
+        doomed_uids = {s.uid for s in doomed}
+        self.sections = [s for s in self.sections if s.uid not in doomed_uids]
+        self.touch()
+        return doomed
 
     def duplicate_page(self, section_uid: str, page_uid: str) -> Page | None:
         section = self.find_section(section_uid)
@@ -161,11 +271,25 @@ class Notebook:
         self.touch()
         return target_section.uid, page.uid
 
+    def empty_section_uids(self) -> list[str]:
+        """Sections holding neither a page nor a subsection.
+
+        A page-less section that still has subsections under it is not empty —
+        it is a folder, and sweeping it away would orphan everything in it.
+        """
+        parents = {s.parent_uid for s in self.sections if s.parent_uid}
+        return [
+            section.uid
+            for section in self.sections
+            if not section.pages and section.uid not in parents
+        ]
+
     def remove_empty_sections(self) -> list[str]:
-        removed_uids = [section.uid for section in self.sections if not section.pages]
+        removed_uids = self.empty_section_uids()
         if not removed_uids:
             return []
-        self.sections = [section for section in self.sections if section.pages]
+        doomed = set(removed_uids)
+        self.sections = [s for s in self.sections if s.uid not in doomed]
         self.touch()
         return removed_uids
 
@@ -203,6 +327,7 @@ class Notebook:
                     section.created_at,
                     section.modified_at,
                     section.hidden,
+                    section.parent_uid,
                     tuple(page.uid for page in section.pages),
                 )
                 for section in self.sections

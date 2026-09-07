@@ -381,6 +381,20 @@ class CanvasScene(QGraphicsScene):
         width = float(template_size[0])
         return (-side_margin, width + side_margin)
 
+    def has_bounded_width(self) -> bool:
+        """True when the page is a column of a known width, not an open plane.
+
+        Every fixed sheet, and the A4/A5 templates that repeat downwards
+        forever — the layouts where "further right" is not a place. The view
+        asks so it can stop handing out a screen of empty paper either side.
+        """
+        page = self.current_page
+        if page is None:
+            return False
+        if page.size_px is not None:
+            return True
+        return self._template_scene_x_bounds(page) is not None
+
     def recalculate_scene_rect(self) -> None:
         if self.current_page is None:
             return
@@ -631,6 +645,17 @@ class CanvasScene(QGraphicsScene):
         content_rect = self.itemsBoundingRect()
         if not content_rect.isNull() and not content_rect.isEmpty():
             changed = self.ensure_scene_rect_covers_rect(content_rect) or changed
+
+        # Frames are read off the page rather than off the scene: a deck is
+        # laid out across the canvas long before anything draws it, and the
+        # canvas has to reach the last frame either way.
+        for frame in page.frames:
+            changed = (
+                self.ensure_scene_rect_covers_rect(
+                    QRectF(frame.x, frame.y, frame.width, frame.height)
+                )
+                or changed
+            )
 
         if page.ruler_style != RulerStyle.OFF:
             changed = (

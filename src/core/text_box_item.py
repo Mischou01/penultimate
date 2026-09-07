@@ -571,6 +571,35 @@ class TextBoxItem(QGraphicsTextItem):
         outdent = getattr(scene_obj, "outdent_text_blocks", None) if scene_obj else None
         return bool(outdent()) if callable(outdent) else False
 
+    def _handle_list_return(self) -> bool:
+        """Return on an empty list item leaves the list, caret format intact.
+
+        Qt's own exit resets the caret to the document's default character
+        format, so a list written at 20pt bold is followed by a paragraph typed
+        at body size in plain black — the size change is the one you notice.
+        """
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        block = cursor.block()
+        text_list = block.textList()
+        if text_list is None or block.text():
+            return False
+        char_fmt = QTextCharFormat(cursor.charFormat())
+        cursor.beginEditBlock()
+        text_list.remove(block)
+        # QTextList.remove() folds the list indent back into the block, leaving
+        # a plain line hanging at an indent nothing in the UI can clear.
+        block_fmt = cursor.blockFormat()
+        block_fmt.setIndent(0)
+        cursor.setBlockFormat(block_fmt)
+        cursor.setBlockCharFormat(char_fmt)
+        cursor.setCharFormat(char_fmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.sync_to_model()
+        return True
+
     # ── Markdown autoformat ──────────────────────────────────────────
     def _base_point_size(self, cursor: QTextCursor) -> float:
         size = cursor.charFormat().fontPointSize()
@@ -1809,7 +1838,7 @@ class TextBoxItem(QGraphicsTextItem):
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
             and self._active_latex_capture_range() is None
         ):
-            if self._handle_return_markdown():
+            if self._handle_return_markdown() or self._handle_list_return():
                 event.accept()
                 return
         shortcut_action = self.shortcut_action_for_event(event)
