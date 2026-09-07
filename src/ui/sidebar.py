@@ -14,7 +14,7 @@ from PyQt6.QtCore import (
     QVariantAnimation,
     pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QFontMetrics, QPainter
+from PyQt6.QtGui import QColor, QCursor, QFontMetrics, QPainter
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -165,6 +165,7 @@ class _PillTreeWidget(QTreeWidget):
         self._hover_fill, self._hover_edge = hover_colors(False)
         self._pill: QRectF | None = None
         self._pill_proxy = False  # the pill is on an ancestor, not on the row
+        self._menu_row: QRectF | None = None  # the row a context menu is acting on
         self._hover = HoverPill(self, lambda r: self.viewport().update(r))
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self._DURATION_MS)
@@ -307,12 +308,23 @@ class _PillTreeWidget(QTreeWidget):
     def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
         super().mouseMoveEvent(e)
         item = self.itemAt(e.pos())
-        rect = None
-        if item is not None:
-            row = self.visualItemRect(item)
-            if row.isValid() and row.height() > 0:
-                rect = QRectF(1, row.y(), self.viewport().width() - 2, row.height())
-        self._hover.move_to(rect)
+        self._hover.move_to(self._row_rect(item) if item is not None else None)
+
+    def mark_menu_row(self, item: QTreeWidgetItem | None) -> None:
+        """Hold the hover lozenge on the row a context menu is acting on.
+
+        A popup takes the mouse grab, so the view is sent a Leave the instant
+        the menu is up and the highlight leaves the row — exactly when it is
+        the only thing saying *which* row the menu is about. Passing ``None``
+        hands the lozenge back to the pointer.
+        """
+        self._menu_row = self._row_rect(item) if item is not None else None
+        if self._menu_row is None:
+            # The grab ate the Enter on the way out too, and hover only moves
+            # on a mouse move: put it back on whatever is under the pointer.
+            under = self.itemAt(self.viewport().mapFromGlobal(QCursor.pos()))
+            self._hover.move_to(self._row_rect(under) if under is not None else None)
+        self.viewport().update()
 
     def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().leaveEvent(a0)
@@ -325,10 +337,14 @@ class _PillTreeWidget(QTreeWidget):
     def paintEvent(self, e) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self.viewport())
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._hover.rect is not None and self._hover.rect != self._pill:
+        hover = self._menu_row if self._menu_row is not None else self._hover.rect
+        # A row already wearing the selection pill needs no second lozenge —
+        # unless the pill is only standing in for a page folded away inside it,
+        # which says nothing about the row itself.
+        if hover is not None and (hover != self._pill or self._pill_proxy):
             paint_pill(
                 p,
-                self._hover.rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                hover.adjusted(0.5, 0.5, -0.5, -0.5),
                 _ROW_RADIUS,
                 self._hover_fill,
                 self._hover_edge,
@@ -360,6 +376,7 @@ class _HoverListWidget(QListWidget):
         super().__init__(parent)
         self._hover_fill, self._hover_edge = hover_colors(False)
         self._hover = HoverPill(self, lambda r: self.viewport().update(r))
+        self._menu_row: QRectF | None = None
         self.verticalScrollBar().valueChanged.connect(
             lambda _: self._hover.move_to(None)
         )
@@ -407,17 +424,34 @@ class _HoverListWidget(QListWidget):
             self._hover.move_to(QRectF(obj.geometry()).adjusted(1.0, 0.0, -1.0, 0.0))
         return super().eventFilter(obj, event)
 
+    def mark_menu_row(self, item) -> None:
+        """Keep the lozenge on the row a context menu is acting on.
+
+        Same bargain as the tree's: the popup's grab pulls the highlight off
+        the row the click meant. ``None`` gives it back to the pointer.
+        """
+        rect = None
+        if item is not None:
+            row = self.visualItemRect(item)
+            if row.isValid() and row.height() > 0:
+                rect = QRectF(row).adjusted(1.0, 0.0, -1.0, 0.0)
+        self._menu_row = rect
+        if rect is None:
+            self._hover.move_to(None)
+        self.viewport().update()
+
     def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().leaveEvent(a0)
         self._hover.move_to(None)
 
     def paintEvent(self, e) -> None:  # noqa: N802 (Qt override)
-        if self._hover.rect is not None:
+        hover = self._menu_row if self._menu_row is not None else self._hover.rect
+        if hover is not None:
             p = QPainter(self.viewport())
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             paint_pill(
                 p,
-                self._hover.rect.adjusted(0.5, 0.5, -0.5, -0.5),
+                hover.adjusted(0.5, 0.5, -0.5, -0.5),
                 _ROW_RADIUS,
                 self._hover_fill,
                 self._hover_edge,
@@ -870,6 +904,34 @@ class Sidebar(QWidget):
         if self._active_open is not None:
             self._close_open_page(*self._active_open)
 
+    def _close_other_open_pages(self, keep: tuple[str, str]) -> None:
+        """Leave one tab standing.
+
+        Closing the rest one at a time would hand the selection to a
+        neighbouring tab on the way past, opening pages nobody asked for, and
+        rebuild the list once per tab.
+        """
+        if keep not in self._open_pages or len(self._open_pages) == 1:
+            return
+        self._open_pages = [keep]
+        self._refresh_open_list()
+        self.open_pages_changed.emit()
+        if self._active_open != keep:
+            self.select_page(*keep)
+
+    def _close_all_open_pages(self) -> None:
+        """Empty the tab strip. The pages themselves are untouched."""
+        if not self._open_pages:
+            return
+        self._open_pages = []
+        self._active_open = None
+        self._refresh_open_list()
+        self.open_pages_changed.emit()
+        self._tree.blockSignals(True)
+        self._tree.setCurrentItem(None)
+        self._tree.blockSignals(False)
+        self.no_page_selected.emit()
+
     def _open_pages_context_menu(self, pos: QPoint) -> None:
         item = self._open_list.itemAt(pos)
         if item is None:
@@ -878,12 +940,31 @@ class Sidebar(QWidget):
         if not token or "|" not in token:
             return
         section_uid, page_uid = token.split("|", 1)
+        pair = (section_uid, page_uid)
         menu = GlassMenu(self)
+        beside_action = menu.addAction("Open Beside")
+        beside_action.triggered.connect(
+            lambda _=False, s=section_uid, p=page_uid: (
+                self.open_beside_requested.emit(s, p)
+            )
+        )
+        menu.addSeparator()
         close_action = menu.addAction("Close Tab")
         close_action.triggered.connect(
             lambda _=False, s=section_uid, p=page_uid: self._close_open_page(s, p)
         )
-        menu.exec(self._open_list.viewport().mapToGlobal(pos))
+        others_action = menu.addAction("Close Others")
+        others_action.setEnabled(len(self._open_pages) > 1)
+        others_action.triggered.connect(
+            lambda _=False, keep=pair: self._close_other_open_pages(keep)
+        )
+        all_action = menu.addAction("Close All Tabs")
+        all_action.triggered.connect(lambda _=False: self._close_all_open_pages())
+        self._open_list.mark_menu_row(item)
+        try:
+            menu.exec(self._open_list.viewport().mapToGlobal(pos))
+        finally:
+            self._open_list.mark_menu_row(None)
 
     def set_notebook_title(self, title: str) -> None:
         """Put a new name on the button without rebuilding the whole tree."""
@@ -1379,7 +1460,7 @@ class Sidebar(QWidget):
         """Add the "Move Section" submenu: into another, or back out to the top."""
         if self._notebook is None:
             return
-        move_menu = add_glass_submenu(menu, "Move Section")
+        move_menu = add_glass_submenu(menu, "Move to")
         section = self._notebook.find_section(section_uid)
 
         top_action = move_menu.addAction("Top level")
@@ -1408,19 +1489,23 @@ class Sidebar(QWidget):
                 )
             )
 
-    def _open_context_menu(self, pos: QPoint) -> None:
-        item = self._tree.itemAt(pos)
+    def _tree_context_menu(self, item: QTreeWidgetItem | None) -> GlassMenu:
+        """What right-clicking *item* offers (``None`` = the blank space)."""
         menu = GlassMenu(self)
 
-        cleanup_action = menu.addAction("Delete Empty Sections…")
-        cleanup_action.triggered.connect(self.delete_empty_sections_requested.emit)
-
         if item is None:
-            menu.addSeparator()
             action = menu.addAction("New Section")
             action.triggered.connect(self.new_section_requested.emit)
+            # Sweeping the whole notebook's leftovers is not something the row
+            # you clicked has any say in, so it lives out here on the blank
+            # space — and only while there is actually something to sweep.
+            if self._notebook is not None and self._notebook.empty_section_uids():
+                menu.addSeparator()
+                cleanup_action = menu.addAction("Delete Empty Sections…")
+                cleanup_action.triggered.connect(
+                    self.delete_empty_sections_requested.emit
+                )
         else:
-            menu.addSeparator()
             kind = item.data(0, _ROLE_KIND)
             if kind == _KIND_SECTION:
                 section_uid = item.data(0, _ROLE_SECTION_UID)
@@ -1478,6 +1563,12 @@ class Sidebar(QWidget):
                         )
                     )
 
+                    menu.addSeparator()
+                    rename_action = menu.addAction("Rename")
+                    rename_action.triggered.connect(
+                        lambda checked=False, it=item: self._tree.editItem(it, 0)
+                    )
+
                     duplicate_action = menu.addAction("Duplicate Page")
                     duplicate_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (
@@ -1485,7 +1576,7 @@ class Sidebar(QWidget):
                         )
                     )
 
-                    move_menu = add_glass_submenu(menu, "Move to Section")
+                    move_menu = add_glass_submenu(menu, "Move to")
                     moved = False
                     for section, depth in self._section_menu_order():
                         if section.uid == section_uid:
@@ -1500,11 +1591,6 @@ class Sidebar(QWidget):
                     if not moved:
                         disabled_action = move_menu.addAction("No other sections")
                         disabled_action.setEnabled(False)
-
-                    rename_action = menu.addAction("Rename")
-                    rename_action.triggered.connect(
-                        lambda checked=False, it=item: self._tree.editItem(it, 0)
-                    )
 
                     menu.addSeparator()
                     history_action = menu.addAction("Page History…")
@@ -1535,6 +1621,17 @@ class Sidebar(QWidget):
                         )
                     )
 
+        return menu
+
+    def _open_context_menu(self, pos: QPoint) -> None:
+        item = self._tree.itemAt(pos)
+        menu = self._tree_context_menu(item)
         if menu.isEmpty():
             return
-        menu.exec(self._tree.viewport().mapToGlobal(pos))
+        # The menu is about *this* row, and the pointer is about to be grabbed
+        # away from it — say so by leaving the hover lozenge behind.
+        self._tree.mark_menu_row(item)
+        try:
+            menu.exec(self._tree.viewport().mapToGlobal(pos))
+        finally:
+            self._tree.mark_menu_row(None)
