@@ -2882,6 +2882,11 @@ class CanvasScene(QGraphicsScene):
             self._parent_or_add(item, obj)
         elif kind == TEXT:
             item = TextBoxItem(obj)
+            # A box off disk needs the body size a new one gets, or the moment
+            # the caret falls back to the document default — the line after a
+            # heading, say — it types at Qt's 9pt.
+            if self._default_text_point_size is not None:
+                item.set_base_point_size(self._default_text_point_size)
             item.apply_theme_text_color(self._theme_colors["text_default"])
             self._apply_spell_config_to_text_item(item)
             self._parent_or_add(item, obj)

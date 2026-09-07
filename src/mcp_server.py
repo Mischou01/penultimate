@@ -413,7 +413,21 @@ _INLINE_TAGS = {
     "code": ("<span style=\" font-family:'monospace';\">", "</span>"),
 }
 _HEADING_PATTERN = re.compile(r"^(#{1,3})\s+(.*)$")
-_BASE_POINT_SIZE = 11.0  # the document default a text box is built with
+
+
+def _base_point_size() -> float:
+    """The size the app will lay a composed paragraph out at.
+
+    Paragraphs written here carry no size of their own, so they take the
+    document default the app gives a box — the reader's own text size. A
+    heading is the one thing that needs a size written on it, and it has to be
+    measured against that default or it arrives no bigger than the words it
+    is meant to head.
+    """
+    try:
+        return float(_setting("text_point_size") or 16)
+    except ValueError:
+        return 16.0
 
 
 def _inline(text: str) -> str:
@@ -448,7 +462,7 @@ def _paragraphs(text: str) -> str:
         heading = _HEADING_PATTERN.match(line.strip())
         if heading is not None:
             level = len(heading.group(1))
-            size = _BASE_POINT_SIZE * HEADING_SCALE[level]
+            size = _base_point_size() * HEADING_SCALE[level]
             out.append(
                 f"<h{level}{_P_STYLE[:-1]} font-size:{size:g}pt;"
                 f' font-weight:700;">{_inline(heading.group(2))}</h{level}>'

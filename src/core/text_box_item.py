@@ -349,6 +349,64 @@ class TextBoxItem(QGraphicsTextItem):
         font.setPointSizeF(float(point_size))
         doc.setDefaultFont(font)
 
+    def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
+        super().setHtml(text)
+        self._keep_written_sizes()
+
+    def _keep_written_sizes(self) -> None:
+        """Give a saved heading back the size it was written at.
+
+        Qt's html reader marks ``<h1>``…``<h6>`` with a *font size adjustment*,
+        and that adjustment overrules the ``font-size`` written on the run: the
+        heading comes back as a multiple of the document's default font
+        instead, which is how a 32pt title reopened at 18pt. Wherever a size
+        was actually written down, the adjustment goes and the written size
+        stands. A heading with none of its own — html composed by hand rather
+        than typed here — keeps Qt's scaling, which is all it has to go on.
+        """
+        adjustment = QTextFormat.Property.FontSizeAdjustment
+        written = QTextFormat.Property.FontPointSize
+
+        def pinned(fmt: QTextCharFormat) -> QTextCharFormat | None:
+            if fmt.isImageFormat() or not fmt.hasProperty(adjustment):
+                return None
+            if not fmt.hasProperty(written):
+                return None
+            fmt.clearProperty(adjustment)
+            return fmt
+
+        # Gathered first: rewriting a fragment's format invalidates the
+        # iterator walking the block it is in.
+        runs: list[tuple[int, int, QTextCharFormat]] = []
+        blocks: list[tuple[int, QTextCharFormat]] = []
+        doc = cast(QTextDocument, self.document())
+        block = doc.begin()
+        while block.isValid():
+            clean = pinned(block.charFormat())
+            if clean is not None:
+                blocks.append((block.position(), clean))
+            fragments = block.begin()
+            while not fragments.atEnd():
+                fragment = fragments.fragment()
+                fragments += 1
+                clean = pinned(fragment.charFormat())
+                if clean is not None:
+                    runs.append((fragment.position(), fragment.length(), clean))
+            block = block.next()
+        if not runs and not blocks:
+            return
+
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        for position, clean in blocks:
+            cursor.setPosition(position)
+            cursor.setBlockCharFormat(clean)
+        for position, length, clean in runs:
+            cursor.setPosition(position)
+            cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(clean)
+        cursor.endEditBlock()
+
     def begin_editing(self) -> None:
         scene_obj: Any = self.scene()
         if scene_obj is not None:
