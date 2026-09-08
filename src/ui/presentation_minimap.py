@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPoint,
@@ -31,10 +31,10 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
-from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 from ..core.frame_item import FRAME_Z
 from ..core.glass_popup import mean_color, paint_glass, tinted
@@ -73,8 +73,8 @@ class PresentationMinimap(QWidget):
     reopening is instant but ink added since the last look still shows up.
     """
 
-    closed = pyqtSignal()
-    frame_chosen = pyqtSignal(int)
+    closed = Signal()
+    frame_chosen = Signal(int)
 
     PAD = 12
     RADIUS = 16.0

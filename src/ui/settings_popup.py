@@ -12,7 +12,7 @@ press away — plus the doors to the places the rest of it went.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
     QRect,
@@ -20,10 +20,10 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -52,16 +52,16 @@ _FALLBACK_DARK = {
 
 
 class SettingsPopup(QFrame):
-    new_notebook_requested = pyqtSignal()
-    open_notebook_requested = pyqtSignal()
-    save_notebook_requested = pyqtSignal()
-    save_as_notebook_requested = pyqtSignal()
-    export_pdf_requested = pyqtSignal()
-    print_requested = pyqtSignal()
-    export_copy_requested = pyqtSignal()
-    settings_requested = pyqtSignal()
-    shortcuts_requested = pyqtSignal()
-    guided_tour_requested = pyqtSignal()
+    new_notebook_requested = Signal()
+    open_notebook_requested = Signal()
+    save_notebook_requested = Signal()
+    save_as_notebook_requested = Signal()
+    export_pdf_requested = Signal()
+    print_requested = Signal()
+    export_copy_requested = Signal()
+    settings_requested = Signal()
+    shortcuts_requested = Signal()
+    guided_tour_requested = Signal()
 
     PAD = 11  # shadow slack around the glass card (see glass_menu.SHADOW_PAD)
     RADIUS = 16.0

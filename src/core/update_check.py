@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ..updater import UpdateStatus, check_for_update, installed_version
 from .preferences import get_pref, set_pref
@@ -25,7 +25,7 @@ CHECK_INTERVAL_S = 24 * 60 * 60
 
 
 class _CheckSignals(QObject):
-    finished = pyqtSignal(object)  # UpdateStatus
+    finished = Signal(object)  # UpdateStatus
 
 
 class _CheckTask(QRunnable):
@@ -48,8 +48,8 @@ class _CheckTask(QRunnable):
 class UpdateChecker(QObject):
     """Owns the "is there a new version" question and its cached answer."""
 
-    status_changed = pyqtSignal(object)  # UpdateStatus
-    busy_changed = pyqtSignal(bool)
+    status_changed = Signal(object)  # UpdateStatus
+    busy_changed = Signal(bool)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)

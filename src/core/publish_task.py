@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ..io.publish import (
     PublishError,
@@ -62,8 +62,8 @@ class PublishResult:
 
 
 class _Signals(QObject):
-    step = pyqtSignal(str)
-    finished = pyqtSignal(object)  # PublishResult
+    step = Signal(str)
+    finished = Signal(object)  # PublishResult
 
 
 class _PublishTask(QRunnable):
@@ -102,7 +102,7 @@ class _PublishTask(QRunnable):
 
 
 class _StatusSignals(QObject):
-    checked = pyqtSignal(bool, str)  # could we tell, the address being served
+    checked = Signal(bool, str)  # could we tell, the address being served
 
 
 class _StatusTask(QRunnable):
@@ -133,7 +133,7 @@ class _StatusTask(QRunnable):
 
 
 class _AccountSignals(QObject):
-    found = pyqtSignal(str)  # the login, or "" for nobody
+    found = Signal(str)  # the login, or "" for nobody
 
 
 class _AccountTask(QRunnable):
@@ -160,11 +160,11 @@ class _AccountTask(QRunnable):
 class Publisher(QObject):
     """Runs one publish at a time and says how it is going."""
 
-    step = pyqtSignal(str)
-    finished = pyqtSignal(object)  # PublishResult
-    busy_changed = pyqtSignal(bool)
-    site_checked = pyqtSignal(bool, str)  # could we tell, the address served
-    account_found = pyqtSignal(str)  # the login, or "" for nobody
+    step = Signal(str)
+    finished = Signal(object)  # PublishResult
+    busy_changed = Signal(bool)
+    site_checked = Signal(bool, str)  # could we tell, the address served
+    account_found = Signal(str)  # the login, or "" for nobody
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)

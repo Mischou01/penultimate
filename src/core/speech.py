@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
-from PyQt6.QtCore import QObject, pyqtSignal
+from PySide6.QtCore import QObject, Signal
 
 from src.core import voice_capture
 
@@ -298,7 +298,7 @@ def _transcribe_locked(audio: np.ndarray) -> Transcription:
 class _Dispatcher(QObject):
     """Hops transcriptions from the worker thread onto the GUI thread."""
 
-    done = pyqtSignal(object)
+    done = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()

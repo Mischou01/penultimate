@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PyQt6 import sip
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPointF,
@@ -13,9 +12,9 @@ from PyQt6.QtCore import (
     QSignalBlocker,
     QSize,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
@@ -25,7 +24,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QButtonGroup,
     QColorDialog,
     QComboBox,
@@ -45,6 +44,7 @@ from ..core.island import paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core.glass_slider import GlassSlider
 from ..core.preferences import get_pref, set_pref
+from ..core.qt_compat import is_deleted
 from ..core.sliding_pill import SlidingPill
 from ..core.spell_checker import available_languages, resolve_language
 from ..core.tools import ToolType
@@ -86,8 +86,8 @@ def release_pen_hover(btn: QToolButton) -> None:
     # timer. Without this the timer can fire ~700 ms after hover-enter and
     # show the tooltip after the click even though hideText() was already
     # called — a Leave event is the standard way Qt cancels that timer.
-    from PyQt6.QtCore import QEvent
-    from PyQt6.QtWidgets import QApplication as _QApp
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication as _QApp
     _QApp.sendEvent(btn, QEvent(QEvent.Type.Leave))
     if os.environ.get("CURSOR_DEBUG"):
         grabber = QWidget.mouseGrabber()
@@ -252,7 +252,7 @@ class _ChevronComboBox(QComboBox):
     def showPopup(self) -> None:
         # The click that dismisses an open menu also reaches the combo; without
         # this guard it would immediately pop the menu back open.
-        if self._menu is not None and not sip.isdeleted(self._menu):
+        if self._menu is not None and not is_deleted(self._menu):
             return
         menu = GlassMenu(self)
         for i in range(self.count()):
@@ -271,7 +271,7 @@ class _ChevronComboBox(QComboBox):
         popup_below(menu, self)
 
     def hidePopup(self) -> None:
-        if self._menu is not None and not sip.isdeleted(self._menu):
+        if self._menu is not None and not is_deleted(self._menu):
             self._menu.close()
         super().hidePopup()
 
@@ -440,31 +440,31 @@ class _SettingsButton(QToolButton):
 
 
 class ToolBar(QWidget):
-    tool_changed = pyqtSignal(ToolType)
-    color_changed = pyqtSignal(str)
+    tool_changed = Signal(ToolType)
+    color_changed = Signal(str)
     # The pen colour should track the light/dark theme again (adaptive ink).
-    color_auto_requested = pyqtSignal()
-    width_changed = pyqtSignal(float)
-    pen_style_changed = pyqtSignal(str)
-    select_style_changed = pyqtSignal(str)
-    undo_requested = pyqtSignal()
-    redo_requested = pyqtSignal()
+    color_auto_requested = Signal()
+    width_changed = Signal(float)
+    pen_style_changed = Signal(str)
+    select_style_changed = Signal(str)
+    undo_requested = Signal()
+    redo_requested = Signal()
 
-    text_style_changed = pyqtSignal(bool, bool, bool)
-    text_color_changed = pyqtSignal(str)
-    text_size_changed = pyqtSignal(int)
+    text_style_changed = Signal(bool, bool, bool)
+    text_color_changed = Signal(str)
+    text_size_changed = Signal(int)
     # The window owns the prompt (it has the glass dialog host) and answers by
     # calling set_text_size + emitting the size back through text_size_changed.
-    text_size_custom_requested = pyqtSignal()
+    text_size_custom_requested = Signal()
 
-    page_layout_changed = pyqtSignal(PageLayout)
-    ruler_style_changed = pyqtSignal(RulerStyle)
-    background_style_changed = pyqtSignal(BackgroundStyle)
-    custom_background_requested = pyqtSignal()
-    image_insert_requested = pyqtSignal()
-    pdf_insert_requested = pyqtSignal()
-    settings_requested = pyqtSignal()
-    fullscreen_toggle_requested = pyqtSignal()
+    page_layout_changed = Signal(PageLayout)
+    ruler_style_changed = Signal(RulerStyle)
+    background_style_changed = Signal(BackgroundStyle)
+    custom_background_requested = Signal()
+    image_insert_requested = Signal()
+    pdf_insert_requested = Signal()
+    settings_requested = Signal()
+    fullscreen_toggle_requested = Signal()
 
     # Six rungs, not every whole number: a footnote, three body sizes and two
     # headings is the whole of what gets picked, and "Custom size…" takes the

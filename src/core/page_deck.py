@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QRectF
+from PySide6.QtCore import QRectF
 
 if TYPE_CHECKING:
     from ..model.media_item import MediaItem

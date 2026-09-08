@@ -31,7 +31,7 @@ import random
 import time
 from enum import Enum
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -42,10 +42,10 @@ from PyQt6.QtCore import (
     QRectF,
     Qt,
     QTimer,
-    pyqtProperty,
-    pyqtSignal,
+    Property,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
@@ -54,7 +54,7 @@ from PyQt6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PyQt6.QtWidgets import QGraphicsOpacityEffect, QWidget
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 from . import orb_core
 from ..core import speech, voice_capture, voice_commands
@@ -184,15 +184,15 @@ def _bar_height(level: float) -> float:
 class VoiceOrb(QWidget):
     """The floating capsule. Click the core to talk, the × to send it away."""
 
-    transcript_ready = pyqtSignal(str)
+    transcript_ready = Signal(str)
     # A shortcut id to run. Emitted interleaved with :attr:`transcript_ready`,
     # in the order the two were spoken — both are direct connections on the GUI
     # thread, so the emission order *is* the execution order.
-    command_recognized = pyqtSignal(str)
-    closed = pyqtSignal()
+    command_recognized = Signal(str)
+    closed = Signal()
     # Clicked while the speech model is still missing. The orb does not know
     # what to do about that — the window owns the setup card — so it asks.
-    setup_requested = pyqtSignal()
+    setup_requested = Signal()
 
     CARD_W = 244
     CARD_H = 66
@@ -861,7 +861,7 @@ class VoiceOrb(QWidget):
         self._lift = value
         self.update()
 
-    lift = pyqtProperty(float, fget=_get_lift, fset=_set_lift)
+    lift = Property(float, fget=_get_lift, fset=_set_lift)
 
     def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         pos = a0.position() if a0 is not None else QPointF()

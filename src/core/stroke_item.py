@@ -11,8 +11,8 @@ import math
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import (
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
     QBrush,
     QColor,
     QPainter,
@@ -22,7 +22,7 @@ from PyQt6.QtGui import (
     QPixmap,
     QTransform,
 )
-from PyQt6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, QWidget
+from PySide6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, QWidget
 
 from . import paint_stats
 
@@ -128,7 +128,7 @@ def _bezier_spans(
     n = len(qpts)
     if n < 2:
         return (qpts[0] if n else QPointF()), [], list(pressures)
-    # Cross the PyQt binding once per point, then stay in floats (see _cr_controls).
+    # Cross the binding once per point, then stay in floats (see _cr_controls).
     xs = [p.x() for p in qpts]
     ys = [p.y() for p in qpts]
     spans: list[tuple[QPointF, QPointF, QPointF]] = []

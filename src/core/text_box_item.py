@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import uuid
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     Qt,
     QMimeData,
     QRectF,
@@ -25,7 +25,7 @@ from PyQt6.QtCore import (
     QTimer,
     QVariantAnimation,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QBrush,
     QColor,
     QKeyEvent,
@@ -40,8 +40,8 @@ from PyQt6.QtGui import (
     QTextCharFormat,
     QSyntaxHighlighter,
 )
-from PyQt6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
-from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
+from PySide6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
+from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
@@ -68,8 +68,14 @@ from .math_model import (
     symbol_atom,
 )
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
-from .math_object import MathObjectInterface, equation_id_of, equation_name
+from .math_object import (
+    MathPainter,
+    equation_id_of,
+    equation_name,
+    iter_equations,
+)
 from .glass_menu import GlassMenu, add_glass_submenu
+from .qt_compat import hand_clipboard_back
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 from . import paint_stats
 
@@ -214,9 +220,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._search_flash_alpha = 0.0
         self._search_flash_anim: Any = None
 
-        # Interactive equations: register our image handler and rehydrate the
-        # stored models *before* setHtml so the <img src="eqn:id"> markers in the
-        # saved html render immediately.
+        # Interactive equations: the renderer and the stored models have to
+        # exist *before* setHtml, so the <img src="eqn:id"> markers in the saved
+        # html are given their room and drawn on the very first paint.
         self._equations: dict[str, Row] = {}
         self._math_editor: MathEditController | None = None
         self._math_edit_pos: int | None = None
@@ -225,10 +231,9 @@ class TextBoxItem(QGraphicsTextItem):
         # Last painted geometry per equation (LBox, ox, baseline_y) in item
         # coords, so a double-click can land the caret in the slot it hit.
         self._equation_geometry: dict[str, tuple] = {}
-        self._math_interface = MathObjectInterface(self)
-        self.document().documentLayout().registerHandler(
-            QTextFormat.ObjectTypes.ImageObject, self._math_interface
-        )
+        self._math_painter = MathPainter(self)
+        # Guards the re-entry from markContentsDirty back into contentsChanged.
+        self._reserving_math = False
         self._hydrate_equations(text_box.equations)
 
         self.setHtml(text_box.html)
@@ -251,6 +256,7 @@ class TextBoxItem(QGraphicsTextItem):
         # sideways off the page rather than wrapping onto the next line.
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
+        doc.contentsChanged.connect(self._reserve_equation_space)
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
         self._auto_fit_width()
@@ -352,6 +358,9 @@ class TextBoxItem(QGraphicsTextItem):
     def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
         super().setHtml(text)
         self._keep_written_sizes()
+        # New document, so no resources: without this every equation would lay
+        # out against a missing image and draw as a broken-image icon.
+        self._reserve_equation_space(force=True)
 
     def _keep_written_sizes(self) -> None:
         """Give a saved heading back the size it was written at.
@@ -1033,19 +1042,32 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _iter_equation_positions(self):
         doc = cast(QTextDocument, self.document())
-        block = doc.begin()
-        while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                frag = it.fragment()
-                if frag.isValid():
-                    cf = frag.charFormat()
-                    if cf.isImageFormat():
-                        eqid = equation_id_of(cf)
-                        if eqid is not None:
-                            yield eqid, frag.position()
-                it += 1
-            block = block.next()
+        for eqid, pos, _fmt in iter_equations(doc):
+            yield eqid, pos
+
+    def _reserve_equation_space(self, force: bool = False) -> None:
+        """Resize the blank each equation stands in, and relayout if it moved.
+
+        Skipped outright for a box holding no equations, which is nearly all of
+        them, so ordinary typing never pays for the walk. ``force`` is for the
+        one case that has to look anyway: fresh html, which can carry a marker
+        whose model did not come with it.
+        """
+        if self._reserving_math or not (force or self._equations):
+            return
+        doc = cast(QTextDocument, self.document())
+        self._reserving_math = True
+        try:
+            moved = self._math_painter.reserve(doc)
+            for pos in moved:
+                doc.markContentsDirty(pos, 1)
+        finally:
+            self._reserving_math = False
+        if moved:
+            # markContentsDirty does not emit contentsChanged, so nothing else
+            # re-measures the box: a formula outgrowing it used to wrap onto the
+            # next line mid-expression rather than widen the box around itself.
+            self._auto_fit_width()
 
     def _find_equation_pos(self, eqid: str) -> int | None:
         for found, pos in self._iter_equation_positions():
@@ -1088,6 +1110,7 @@ class TextBoxItem(QGraphicsTextItem):
             carrier.setData(fmt, source.data(fmt))
         carrier.setData(_EQUATION_MIME, json.dumps(payload).encode("utf-8"))
         clipboard.setMimeData(carrier)
+        hand_clipboard_back()
 
     def _paste_math_run_as_equation(self, source: QMimeData) -> bool:
         """Paste a run copied from *inside* a formula as its own equation.
@@ -1192,6 +1215,7 @@ class TextBoxItem(QGraphicsTextItem):
         if clipboard is None:
             return False
         clipboard.setMimeData(carrier)
+        hand_clipboard_back()
         if cut and editor.delete_selection():
             self._discard_if_emptied()
         return True
@@ -1349,6 +1373,9 @@ class TextBoxItem(QGraphicsTextItem):
         self.setTextCursor(cursor)
 
     def _on_math_changed(self) -> None:
+        # A keystroke inside a formula changes its width without touching the
+        # text, so nothing else asks the document to lay that line out again.
+        self._reserve_equation_space()
         if self._math_edit_pos is not None:
             cast(QTextDocument, self.document()).markContentsDirty(
                 self._math_edit_pos, 1
@@ -2618,7 +2645,7 @@ class TextBoxItem(QGraphicsTextItem):
             paint_stats.count("text_paints")
         # Suppress Qt's default selection/focus indicators so we only draw our own
         if option is not None:
-            from PyQt6.QtWidgets import QStyle
+            from PySide6.QtWidgets import QStyle
 
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
@@ -2628,6 +2655,7 @@ class TextBoxItem(QGraphicsTextItem):
             self._draw_document_without_caret(painter, option)
         else:
             super().paint(painter, option, widget)
+        self._paint_equations(painter, option)
 
         self._paint_search_flash(painter)
 
@@ -2656,6 +2684,23 @@ class TextBoxItem(QGraphicsTextItem):
                 QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
             )
 
+    def _paint_equations(self, painter: QPainter, option) -> None:
+        """Draw the inline formulae over the text Qt has just laid out.
+
+        They ride on top rather than inside the document draw because Qt only
+        lets a handler paint an object character, and PySide6 cannot give it one
+        (see :mod:`math_object`). Drawn from the finished layout they land in
+        the same place, keep their vectors, and pick up a selection highlight
+        underneath them exactly as the glyphs beside them do.
+        """
+        if not self._equations:
+            return
+        painter.save()
+        if option is not None and not option.exposedRect.isNull():
+            painter.setClipRect(option.exposedRect, Qt.ClipOperation.IntersectClip)
+        self._math_painter.draw(painter, cast(QTextDocument, self.document()))
+        painter.restore()
+
     def _draw_document_without_caret(self, painter: QPainter, option) -> None:
         """Draw the text document without Qt's own text caret.
 
@@ -2663,7 +2708,7 @@ class TextBoxItem(QGraphicsTextItem):
         ``cursorPosition = -1`` so no document caret is drawn while an inline
         equation renders its own.
         """
-        from PyQt6.QtGui import QAbstractTextDocumentLayout, QPalette
+        from PySide6.QtGui import QAbstractTextDocumentLayout, QPalette
 
         doc = cast(QTextDocument, self.document())
         layout = doc.documentLayout() if doc is not None else None

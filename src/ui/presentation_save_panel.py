@@ -12,7 +12,7 @@ have to reach for, and it is undoable even once taken.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEasingCurve,
     QParallelAnimationGroup,
     QPoint,
@@ -20,10 +20,10 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QCheckBox,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -62,9 +62,9 @@ class PresentationSavePanel(QWidget):
     not the scribble from slide 2" is the normal case, not an exotic one.
     """
 
-    closed = pyqtSignal()
-    keep_requested = pyqtSignal()
-    discard_requested = pyqtSignal(list)  # the items to remove
+    closed = Signal()
+    keep_requested = Signal()
+    discard_requested = Signal(object)  # list of the items to remove
 
     CARD_W = 320
     PAD = 12

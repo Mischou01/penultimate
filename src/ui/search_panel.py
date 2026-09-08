@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
@@ -14,16 +14,16 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
     QPainter,
     QPixmap,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
@@ -215,10 +215,10 @@ class NotebookSearchPanel(QWidget):
     backdrop, never the raw widget geometry.
     """
 
-    query_changed = pyqtSignal(str)
+    query_changed = Signal(str)
     # section_uid, page_uid, text_box_uid
-    activated = pyqtSignal(str, str, str, object)
-    closed = pyqtSignal()
+    activated = Signal(str, str, str, object)
+    closed = Signal()
 
     CARD_W = 520
     PAD = 12  # shadow slack around the card

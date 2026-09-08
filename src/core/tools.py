@@ -13,8 +13,8 @@ from dataclasses import replace
 from enum import Enum, auto
 from typing import Any, TYPE_CHECKING, TypeAlias
 
-from PyQt6.QtCore import QPointF, QRect, QRectF, QTimer, Qt
-from PyQt6.QtGui import (
+from PySide6.QtCore import QPointF, QRect, QRectF, QTimer, Qt
+from PySide6.QtGui import (
     QColor,
     QPainter,
     QPainterPath,
@@ -22,7 +22,7 @@ from PyQt6.QtGui import (
     QPen,
     QTransform,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsSceneMouseEvent,
     QGraphicsPathItem,
@@ -240,7 +240,7 @@ class CanvasTool(ABC):
         cursor — handing out a fresh QCursor per call makes that override pop
         and re-push at tablet event rate, which flashes the OS cursor through.
         """
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance()
         dpr = float(app.devicePixelRatio()) if app is not None else 1.0
@@ -674,7 +674,7 @@ class PenTool(CanvasTool):
         )
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PyQt6.QtGui import QPixmap, QCursor
+        from PySide6.QtGui import QPixmap, QCursor
 
         size = max(3, min(int(self.width) + 1, 20))
         pm_size = size + 2
@@ -2675,7 +2675,7 @@ class HighlighterTool(PenTool):
         )
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PyQt6.QtGui import QPixmap, QCursor
+        from PySide6.QtGui import QPixmap, QCursor
 
         size = max(4, min(int(self.width), 24))
 
@@ -2714,7 +2714,7 @@ class EraserTool(CanvasTool):
         return (type(self).__name__, round(float(self.radius), 2), dpr)
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PyQt6.QtGui import QPixmap, QCursor
+        from PySide6.QtGui import QPixmap, QCursor
 
         size = max(4, int(self.radius * 2))
 

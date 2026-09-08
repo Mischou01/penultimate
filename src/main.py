@@ -4,19 +4,19 @@ import os
 import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QIcon, QPixmap, QPixmapCache
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon, QPixmap, QPixmapCache
+from PySide6.QtWidgets import QApplication
 
 
 def _app_icon() -> QIcon:
     """The window/taskbar icon, pre-scaled to the sizes desktops ask for.
 
     A PNG rather than an SVG: rendering SVG needs Qt's svg image plugin, which
-    a distro-packaged PyQt6 (Arch's ``python-pyqt6``) leaves in a separate
-    package — without it ``QIcon`` loads nothing and the window shows the
-    toolkit's blank default. Handing Qt one 1024px source and letting it scale
-    to 16px on demand also reads as mush, so the sizes are baked here.
+    a distro-packaged Qt binding leaves in a separate package — without it
+    ``QIcon`` loads nothing and the window shows the toolkit's blank default.
+    Handing Qt one 1024px source and letting it scale to 16px on demand also
+    reads as mush, so the sizes are baked here.
     """
     source = Path(__file__).parent / "assets" / "app_icon.png"
     icon = QIcon()
@@ -85,10 +85,11 @@ def main() -> None:
     app.setApplicationName("penultimate")
     app.setOrganizationName("penultimate")
 
-    # Before anything is built: PyQt answers an unhandled exception by aborting
-    # the process, which in a note-taking app means the window disappearing
-    # with the last few minutes of writing in it. Installed here, a failure is
-    # written down and reported instead (see core/crash_guard).
+    # Before anything is built: an unhandled exception in a slot or a paint
+    # otherwise goes to stderr and nowhere else, which in a note-taking app
+    # means a broken page failing silently on every frame with the last few
+    # minutes of writing unsaved. Installed here, a failure is written down,
+    # reported, and what is open is saved (see core/crash_guard).
     from .core import crash_guard
 
     crash_guard.install()

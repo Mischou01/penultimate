@@ -27,9 +27,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
-from PyQt6.QtWidgets import QLabel, QWidget
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
+from PySide6.QtWidgets import QLabel, QWidget
 
 from ..core.glass_popup import css_color, css_radius
 from .tour_overlay import TourCard, _palette_colors
@@ -114,8 +114,8 @@ class ModelSetupCard(TourCard):
     to try again.
     """
 
-    dismissed = pyqtSignal()
-    ready = pyqtSignal()
+    dismissed = Signal()
+    ready = Signal()
 
     CARD_W = 320
 

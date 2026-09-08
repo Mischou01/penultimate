@@ -1,7 +1,7 @@
 # Penultimate
 
 A fast, local **infinite-canvas note-taking app** for Linux desktops, built with
-PyQt6. Pen-and-paper inking, real text and equations on the same page, and a
+PySide6. Pen-and-paper inking, real text and equations on the same page, and a
 notebook that is nothing but a folder of small files on your own disk.
 
 > v0.13.0 · actively developed · Linux, X11 / XWayland
@@ -87,7 +87,7 @@ prompts, and `--latest` resolves fresh dependency versions instead of the pinned
 set in `requirements.lock` — the versions the app was last actually run against.
 
 By hand instead: a virtualenv, `pip install -r requirements.lock`, then
-`pip install -e . --no-deps`. That is PyQt6, pypdfium2, matplotlib, numpy and
+`pip install -e . --no-deps`. That is PySide6, pypdfium2, matplotlib, numpy and
 sympy; `pip install -e .` on its own resolves the newest of each.
 
 **Optional extras.** Each is switched on afterwards under *Settings ▸ Tools*,

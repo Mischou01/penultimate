@@ -12,9 +12,9 @@ plain interface style has to reach it here rather than through a stylesheet.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
-from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QSlider
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QSlider
 
 from .glass_popup import is_plain, plain_edge, radius_for
 from .sliding_pill import spring_curve

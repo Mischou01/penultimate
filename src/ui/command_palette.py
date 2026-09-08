@@ -19,9 +19,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from PyQt6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPixmap
-from PyQt6.QtWidgets import QLabel, QLineEdit, QListWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import QLabel, QLineEdit, QListWidgetItem, QVBoxLayout, QWidget
 
 from ..core.glass_menu import capture_backdrop
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
@@ -157,7 +157,7 @@ class PaletteRowDelegate(RowDelegate):
 class CommandPalette(QWidget):
     """Filter-as-you-type over everything the app can do."""
 
-    chosen = pyqtSignal(str, str)  # kind, value
+    chosen = Signal(str, str)  # kind, value
 
     PAD = 11  # shadow slack around the glass card
     RADIUS = 16.0

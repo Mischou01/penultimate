@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PySide6.QtCore import QObject, Signal
 
 # How long two mergeable edits may be apart and still collapse into one step.
 _MERGE_WINDOW_S = 1.0
@@ -156,8 +156,8 @@ class ChangeItems(Command):
 class UndoStack(QObject):
     """One page's history. Bounded, so a long session can't grow forever."""
 
-    availability_changed = pyqtSignal()
-    changed = pyqtSignal()  # an edit landed or was replayed; mark dirty
+    availability_changed = Signal()
+    changed = Signal()  # an edit landed or was replayed; mark dirty
 
     def __init__(self, page: Any, limit: int = 200) -> None:
         super().__init__()

@@ -19,8 +19,8 @@ import statistics
 from dataclasses import dataclass
 from typing import Sequence
 
-from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QColor, QImage, QPainter
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from ..model.stroke import Stroke
 from .stroke_item import _stroke_paths

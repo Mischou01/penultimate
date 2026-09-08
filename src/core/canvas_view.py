@@ -37,14 +37,14 @@ def _cdebug(msg: str) -> None:
     """Print a trace line — but note who has to do the guarding.
 
     ``msg`` is already a finished string by the time this is called, so every
-    f-string and every PyQt call inside it runs whether the trace is on or not.
+    f-string and every Qt call inside it runs whether the trace is on or not.
     Call sites on the hover and tablet paths must therefore sit inside
     ``if _CURSOR_DEBUG:`` themselves; only the cold ones can call directly.
     """
     if _CURSOR_DEBUG:
         print(f"[cursor] {msg}", flush=True)
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
@@ -56,9 +56,9 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QCursor,
     QInputDevice,
     QKeyEvent,
@@ -74,14 +74,14 @@ from PyQt6.QtGui import (
     QTransform,
     QWheelEvent,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication,
     QGraphicsView,
     QScrollBar,
     QToolTip,
     QWidget,
 )
-from PyQt6 import sip
+from .qt_compat import is_deleted
 
 from . import glass_tooltip, paint_stats
 from .canvas_scene import CanvasScene
@@ -158,7 +158,7 @@ class _PointerTargetWatch(QObject):
             view = self._view
             if view is None or event.type() not in self._WATCHED:
                 return False
-            if sip.isdeleted(view):
+            if is_deleted(view):
                 self._detach()
             elif not isinstance(obj, QWidget):
                 # QGraphicsView forwards Enter on to the scene, which owns no
@@ -188,18 +188,18 @@ class CanvasView(QGraphicsView):
     # so the override always has something to read.
     _render_buffer: ViewportRenderBuffer | None = None
 
-    zoom_changed = pyqtSignal(float)
+    zoom_changed = Signal(float)
     # str channel ("eraser" | "middle" | "right") while a stylus side button /
     # eraser end is held, None when released. Carries object to allow None.
-    stylus_hold_changed = pyqtSignal(object)
+    stylus_hold_changed = Signal(object)
     # A fly_to has put the view where it was asked to. Fires for every landing,
     # including the ones that needed no animation, but never for a flight that
     # was interrupted — an overlay reading the canvas behind it wants to know
     # the view has settled, and an interrupted flight is followed by another.
-    flight_finished = pyqtSignal()
+    flight_finished = Signal()
     # Files let go over the canvas: the paths, and where in the scene they
     # landed. The window decides what a path is worth inserting.
-    files_dropped = pyqtSignal(list, QPointF)
+    files_dropped = Signal(object, QPointF)  # list[Path], scene position
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -342,7 +342,7 @@ class CanvasView(QGraphicsView):
         # at the pen's hover position; the unavoidable OS dot then sits at its
         # centre like a brush reticle. On xcb the override cursor works, so this
         # is skipped there to avoid doubling the (real, working) hardware cursor.
-        from PyQt6.QtWidgets import QApplication as _QApp
+        from PySide6.QtWidgets import QApplication as _QApp
 
         _app = _QApp.instance()
         self._pen_ring_enabled = _app is not None and _app.platformName() != "xcb"
@@ -355,7 +355,7 @@ class CanvasView(QGraphicsView):
         self._pointer_watch = _PointerTargetWatch(self)
 
         if _CURSOR_DEBUG:
-            from PyQt6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication
 
             app = QApplication.instance()
             plat = app.platformName() if app is not None else "?"
@@ -548,7 +548,7 @@ class CanvasView(QGraphicsView):
         # button) and viewport().setCursor() never shows. An application-wide
         # override cursor bypasses pointer-over-window tracking, so the canvas
         # cursor shows for the pen regardless. Restored in _clear_override_cursor.
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
 
         if not self._pointer_over_canvas:
             # An override painted while the pointer is on a toolbar, slider or
@@ -593,7 +593,7 @@ class CanvasView(QGraphicsView):
         is a silent no-op — and the canvas cursor stops changing for good. This
         is the only way back, so it runs on every push.
         """
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
 
         if self._override_active and QApplication.overrideCursor() is None:
             self._override_active = False
@@ -602,7 +602,7 @@ class CanvasView(QGraphicsView):
     def _clear_override_cursor(self) -> None:
         if not self._override_active:
             return
-        from PyQt6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication
 
         QApplication.restoreOverrideCursor()
         self._override_active = False

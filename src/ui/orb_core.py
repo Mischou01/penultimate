@@ -38,7 +38,7 @@ surface rather than as one more moving thing.
 from __future__ import annotations
 
 import numpy as np
-from PyQt6.QtGui import QImage
+from PySide6.QtGui import QImage
 
 # The field's resolution, in device pixels. A 42 px core at a 2× ratio wants 84;
 # the cap keeps a 3× or 4× screen from quietly quadrupling the per-frame cost

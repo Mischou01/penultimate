@@ -12,17 +12,17 @@ the user: the scrim goes click-through while the card stays live.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
     QRect,
     QRectF,
     Qt,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
@@ -181,10 +181,10 @@ class TourCard(QWidget):
     :meth:`move_card`.
     """
 
-    next_clicked = pyqtSignal()
-    back_clicked = pyqtSignal()
-    skip_chapter_clicked = pyqtSignal()
-    skip_all_clicked = pyqtSignal()
+    next_clicked = Signal()
+    back_clicked = Signal()
+    skip_chapter_clicked = Signal()
+    skip_all_clicked = Signal()
 
     CARD_W = 340
     PAD = 14
@@ -393,8 +393,8 @@ class TourTip(TourCard):
     back, and its two buttons are "got it" and "stop showing these".
     """
 
-    dismissed = pyqtSignal()
-    disable_tips = pyqtSignal()
+    dismissed = Signal()
+    disable_tips = Signal()
 
     CARD_W = 300
 

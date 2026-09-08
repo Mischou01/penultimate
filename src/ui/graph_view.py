@@ -25,7 +25,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Set
 
 import numpy as np
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEasingCurve,
     QPointF,
     QRect,
@@ -34,9 +34,9 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
@@ -52,7 +52,7 @@ from PyQt6.QtGui import (
     QRadialGradient,
     QTransform,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QFrame,
     QGraphicsItem,
     QGraphicsScene,
@@ -454,9 +454,9 @@ class EdgeLayer(QGraphicsItem):
 
 
 class GraphScene(QGraphicsScene):
-    node_activated = pyqtSignal(str, str)  # section uid, page uid
-    stepped = pyqtSignal()
-    settled = pyqtSignal()
+    node_activated = Signal(str, str)  # section uid, page uid
+    stepped = Signal()
+    settled = Signal()
 
     EXTENT = 9000.0
 
@@ -868,7 +868,7 @@ class GraphScene(QGraphicsScene):
 class GraphView(QGraphicsView):
     """Eased, cursor-anchored zoom over a hand-drag pan."""
 
-    user_moved = pyqtSignal()
+    user_moved = Signal()
 
     def __init__(self, scene: GraphScene, parent=None):
         super().__init__(scene, parent)
@@ -1181,7 +1181,7 @@ def _dot_icon(color: QColor) -> QIcon:
 
 
 class GraphWindow(QWidget):
-    request_navigation = pyqtSignal(str, str)
+    request_navigation = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)

@@ -15,16 +15,16 @@ import uuid
 from contextlib import contextmanager
 from typing import Any
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QLineF,
     QPointF,
     QRectF,
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QBrush,
     QColor,
     QPaintEngine,
@@ -42,8 +42,8 @@ from PyQt6.QtGui import (
     QPolygonF,
     QPainterPath,
 )
-from PyQt6 import sip
-from PyQt6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
+from .qt_compat import is_deleted
+from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
 from . import paint_stats
 
@@ -187,26 +187,26 @@ _SHARED_CLIPBOARD: list[dict[str, Any]] = []
 class CanvasScene(QGraphicsScene):
     """Custom scene that draws page backgrounds and manages undo."""
 
-    stroke_added = pyqtSignal()
-    ruler_center_changed = pyqtSignal()
-    ruler_angle_changed = pyqtSignal(float)
-    media_changed = pyqtSignal()
-    pdf_text_requested = pyqtSignal(object, str)
-    page_title_changed = pyqtSignal(str)
-    add_page_below_requested = pyqtSignal(str)
-    remove_last_sheet_requested = pyqtSignal()
-    delete_current_page_requested = pyqtSignal()
-    text_format_changed = pyqtSignal(bool, bool, bool)
-    text_color_state_changed = pyqtSignal(str)  # caret/selection ink for toolbar
-    navigation_requested = pyqtSignal(str, str)  # "page"|"tag"|"*_uid"|"url", target
-    connection_add_requested = pyqtSignal(QPointF)  # scene anchor for the picker
-    content_changed = pyqtSignal()  # text edited/formatted — for save-status
-    undo_availability_changed = pyqtSignal()  # undo/redo buttons enable state
+    stroke_added = Signal()
+    ruler_center_changed = Signal()
+    ruler_angle_changed = Signal(float)
+    media_changed = Signal()
+    pdf_text_requested = Signal(object, str)
+    page_title_changed = Signal(str)
+    add_page_below_requested = Signal(str)
+    remove_last_sheet_requested = Signal()
+    delete_current_page_requested = Signal()
+    text_format_changed = Signal(bool, bool, bool)
+    text_color_state_changed = Signal(str)  # caret/selection ink for toolbar
+    navigation_requested = Signal(str, str)  # "page"|"tag"|"*_uid"|"url", target
+    connection_add_requested = Signal(QPointF)  # scene anchor for the picker
+    content_changed = Signal()  # text edited/formatted — for save-status
+    undo_availability_changed = Signal()  # undo/redo buttons enable state
     # A tool asking the window to hand the canvas to another one (ToolType).
-    tool_change_requested = pyqtSignal(object)
+    tool_change_requested = Signal(object)
     # The scene now holds a different page (or none). Anything keeping its own
     # items in the scene must rebuild: load_page clear()s them out from under it.
-    page_loaded = pyqtSignal()
+    page_loaded = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -229,6 +229,7 @@ class CanvasScene(QGraphicsScene):
         self._arrival_born = 0.0
         self._arrival_alpha = 0.0
         self._arrival_anim: QVariantAnimation | None = None
+        self._arrival_then = None
         self._arrival_dismissing = False
         self._arrival_dismiss_timer: QTimer | None = None
         # A search hit in handwriting: the index knows where the words are but
@@ -1564,21 +1565,25 @@ class CanvasScene(QGraphicsScene):
         if then is not None:
             anim.finished.connect(then)
         self._arrival_anim = anim
+        self._arrival_then = then
         anim.start()
 
     def _stop_arrival_fade(self) -> None:
         anim = self._arrival_anim
+        then = self._arrival_then
         self._arrival_anim = None
+        self._arrival_then = None
         if anim is None:
             return
         # Disconnected before it is stopped: stopping can announce itself as
         # finished, and what hangs off that clears the marks a second arrival
-        # is in the middle of adding to.
-        anim.valueChanged.disconnect()
-        try:
-            anim.finished.disconnect()
-        except TypeError:
-            pass  # an appearing fade has nothing hanging off it
+        # is in the middle of adding to. Named rather than blanket-disconnected
+        # because an appearing fade has nothing hanging off ``finished``, and
+        # asking to drop a connection that was never made is a no-op that still
+        # warns.
+        anim.valueChanged.disconnect(self._on_arrival_value)
+        if then is not None:
+            anim.finished.disconnect(then)
         anim.stop()
         anim.deleteLater()
 
@@ -1598,7 +1603,7 @@ class CanvasScene(QGraphicsScene):
             item = self._items_by_uid.get(uid)
             if (
                 isinstance(item, TextBoxItem)
-                and not sip.isdeleted(item)
+                and not is_deleted(item)
                 and item.scene() is self
             ):
                 live.append((item, start, end))
@@ -2853,13 +2858,13 @@ class CanvasScene(QGraphicsScene):
     def item_for(self, kind: str, obj: Any) -> Any:
         """The live graphics item showing *obj*, or None."""
         item = self._items_by_uid.get(obj.uid)
-        if item is not None and not sip.isdeleted(item) and item.scene() is self:
+        if item is not None and not is_deleted(item) and item.scene() is self:
             return item
         # Items built outside _build_item (a tool's live stroke, say) are only
         # noticed here; one rescan re-seats the whole map.
         self._reindex_items()
         item = self._items_by_uid.get(obj.uid)
-        if item is not None and not sip.isdeleted(item) and item.scene() is self:
+        if item is not None and not is_deleted(item) and item.scene() is self:
             return item
         return None
 

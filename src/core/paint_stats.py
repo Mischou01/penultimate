@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 
-from PyQt6.QtCore import QTimer
+from PySide6.QtCore import QTimer
 
 ENABLED = os.environ.get("PENULTIMATE_PAINT_STATS") == "1"
 

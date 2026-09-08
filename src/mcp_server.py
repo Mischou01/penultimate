@@ -77,7 +77,7 @@ def _setting(key: str) -> str | None:
     """One value out of the app's QSettings ini.
 
     Parsed by hand rather than through QSettings so this server still runs
-    where PyQt6 is not installed. Read afresh every time: the switch in
+    where Qt is not installed. Read afresh every time: the switch in
     Settings must reach a client that is already connected.
     """
     root = os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")

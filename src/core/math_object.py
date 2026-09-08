@@ -1,31 +1,49 @@
-"""Inline equation object for a text box's QTextDocument.
+"""Inline equation rendering for a text box's QTextDocument.
 
 An equation lives in the document as a single object-replacement character
-carrying a :class:`QTextImageFormat` named ``eqn:<id>``. We register
-:class:`MathObjectInterface` as the document's image handler so that character
-is drawn as a vector equation (via :mod:`math_layout`) instead of a bitmap, and
-because it is *technically* an image the structure round-trips through
-``toHtml`` / ``setHtml`` for free as ``<img src="eqn:id">``. The actual model is
-held in a per-text-box registry and serialised separately.
+carrying a :class:`QTextImageFormat` named ``eqn:<id>``. Because it is
+*technically* an image the structure round-trips through ``toHtml`` /
+``setHtml`` for free as ``<img src="eqn:id">``; the actual model is held in a
+per-text-box registry and serialised separately.
+
+Qt's own way of drawing such a character as something other than a bitmap is a
+``QTextObjectInterface``, and that door is shut: Qt reaches the interface by
+casting a QObject sideways onto a second C++ base class, and a Python class
+bound by shiboken only ever has the one, so the cast comes back null and the
+character renders as a broken-image placeholder. The two halves of what that
+interface did are therefore split apart here:
+
+* **Room** is reserved by giving each ``eqn:<id>`` marker a *transparent* image
+  the size the formula needs. Qt's stock image handler measures it and lays the
+  line out around it, which is the same arithmetic it applied to
+  ``intrinsicSize`` before.
+* **The formula** is painted over the finished layout by :meth:`MathPainter.draw`,
+  as vectors, so it stays sharp at any zoom and prints at full resolution.
+
+Sizing through a resource rather than through the format's own width/height
+keeps every edit out of the document: a keystroke inside a formula changes what
+it measures, and rewriting a char format for that would land on the undo stack
+and mark the page dirty for a change the text itself never saw.
 
 Text boxes don't use real inline images (media are separate scene items), so
-taking over the image handler is safe.
+taking the ``eqn:`` namespace over is safe.
 """
 
 from __future__ import annotations
 
-from typing import Protocol
+import math
+from typing import Iterator, Protocol
 
-from PyQt6.QtCore import QObject, QSizeF
-from PyQt6.QtGui import (
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
-    QFontMetricsF,
+    QImage,
     QPainter,
+    QTextCharFormat,
     QTextDocument,
     QTextFormat,
-    QTextObjectInterface,
 )
 
 from .math_layout import LBox, layout_formula, paint_box
@@ -34,6 +52,8 @@ from .math_model import Row
 EQN_SCHEME = "eqn:"
 # Horizontal breathing room so a formula never touches the text beside it.
 PAD = 1.0
+
+_IMAGE_RESOURCE = QTextDocument.ResourceType.ImageResource
 
 
 def _middle_offset(font: QFont) -> float:
@@ -65,32 +85,17 @@ def _reserved_height(box: LBox, font: QFont) -> float:
     return 2.0 * max(box.ascent - offset, box.descent + offset, 0.0)
 
 
-def _text_baseline(
-    doc: QTextDocument | None, pos_in_document: int, rect, font: QFont
-) -> float:
-    """The surrounding text's baseline, in the same coordinates as *rect*.
+def spacer_size(box: LBox, font: QFont) -> tuple[int, int]:
+    """Pixel size of the blank the document must leave for *box*.
 
-    Read off the laid-out line rather than reconstructed from the object's own
-    padding. Qt centres the object in the *line* box, whose height depends on
-    everything else sharing the line — other equations, taller runs of text — so
-    any offset the formula works out on its own is a guess that a neighbour can
-    invalidate. The line knows, so ask it.
+    Whole pixels because Qt rounds an inline image's size anyway, and rounded
+    *up* because the reservation is what stops a formula from spilling onto the
+    line above — a fraction short is a fraction too few. Never zero: a
+    zero-sized image is a null one, and Qt draws its broken-image icon for that.
     """
-    if doc is not None:
-        block = doc.findBlock(pos_in_document)
-        if block.isValid():
-            layout = block.layout()
-            if layout is not None:
-                line = layout.lineForTextPosition(pos_in_document - block.position())
-                if line.isValid():
-                    return layout.position().y() + line.y() + line.ascent()
-    # No line to read (an unlaid-out document): fall back to where Qt puts the
-    # centre of an object that doesn't grow the line.
-    metrics = QFontMetricsF(font)
     return (
-        rect.top()
-        + rect.height() / 2.0
-        + (metrics.ascent() - metrics.descent()) / 2.0
+        max(1, math.ceil(box.width + 2 * PAD)),
+        max(1, math.ceil(_reserved_height(box, font))),
     )
 
 
@@ -106,8 +111,31 @@ def equation_id_of(fmt: QTextFormat) -> str | None:
     return None
 
 
+def equation_font(fmt: QTextFormat) -> QFont:
+    return fmt.toCharFormat().font()
+
+
+def iter_equations(
+    doc: QTextDocument,
+) -> Iterator[tuple[str, int, QTextCharFormat]]:
+    """Every equation in *doc*, as ``(id, position, char format)``."""
+    block = doc.begin()
+    while block.isValid():
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid():
+                fmt = frag.charFormat()
+                if fmt.isImageFormat():
+                    eqid = equation_id_of(fmt)
+                    if eqid is not None:
+                        yield eqid, frag.position(), fmt
+            it += 1
+        block = block.next()
+
+
 class MathHost(Protocol):
-    """What the object interface needs from the hosting text box."""
+    """What the equation renderer needs from the hosting text box."""
 
     def resolve_equation(self, eqid: str) -> Row | None: ...
 
@@ -130,66 +158,103 @@ class MathDecorator(Protocol):
     ) -> None: ...
 
 
-def equation_font(fmt: QTextFormat) -> QFont:
-    return fmt.toCharFormat().font()
+def _cursor_x(line, rel: int) -> float:
+    """``QTextLine.cursorToX`` without its second, out-parameter return value."""
+    x = line.cursorToX(rel)
+    return float(x[0] if isinstance(x, (tuple, list)) else x)
 
 
-class MathObjectInterface(QObject, QTextObjectInterface):
+def placement(doc: QTextDocument, pos: int) -> tuple[float, float] | None:
+    """Where the formula at *pos* draws: its left edge and its baseline.
+
+    Both are read off the laid-out line rather than reconstructed from the
+    object's own padding. Qt sizes the line box from everything sharing the line
+    — other equations, taller runs of text — so any offset a formula works out
+    on its own is a guess that a neighbour can invalidate. The line knows, so
+    ask it.
+    """
+    block = doc.findBlock(pos)
+    if not block.isValid():
+        return None
+    layout = block.layout()
+    if layout is None:
+        return None
+    rel = pos - block.position()
+    line = layout.lineForTextPosition(rel)
+    if not line.isValid():
+        return None
+    origin = layout.position()
+    # Leading edge by coordinate rather than by index: on a right-to-left line
+    # the object sits to the *left* of the cursor position that follows it.
+    left = min(_cursor_x(line, rel), _cursor_x(line, rel + 1))
+    return origin.x() + left + PAD, origin.y() + line.y() + line.ascent()
+
+
+class MathPainter:
+    """Reserves room for a document's inline equations, and paints them."""
+
     def __init__(self, host: MathHost) -> None:
-        super().__init__()
         self._host = host
 
-    # -- QTextObjectInterface ------------------------------------------- #
-    def intrinsicSize(  # noqa: N802 (Qt override)
-        self, doc, pos_in_document, fmt: QTextFormat
-    ) -> QSizeF:
-        box = self._box(fmt)
-        if box is None:
-            return QSizeF(0.0, 0.0)
-        height = _reserved_height(box, equation_font(fmt))
-        return QSizeF(box.width + 2 * PAD, height)
+    def reserve(self, doc: QTextDocument) -> list[int]:
+        """Refresh the blank each equation stands in.
 
-    def drawObject(  # noqa: N802 (Qt override)
-        self, painter: QPainter | None, rect, doc, pos_in_document, fmt: QTextFormat
-    ) -> None:
-        if painter is None:
-            return
-        eqid = equation_id_of(fmt)
-        if eqid is None:
-            return
-        model = self._host.resolve_equation(eqid)
-        if model is None:
-            return
-        font = equation_font(fmt)
-        box = layout_formula(model, font)
+        Returns the document positions whose size actually changed, so the
+        caller can relayout only those. Compared against the resource already in
+        the document rather than against a remembered size: ``setHtml`` empties
+        a document's resources, and a cache that outlived one would leave the
+        marker with no image at all — which draws as a broken-image icon.
+        """
+        moved: list[int] = []
+        for eqid, pos, fmt in iter_equations(doc):
+            model = self._host.resolve_equation(eqid)
+            if model is None:
+                # A marker whose model did not survive — html composed by hand,
+                # or a save that lost its equations. It draws as nothing, but it
+                # still needs *an* image: Qt's answer to a missing one is to
+                # paint its broken-image icon in the middle of the sentence.
+                size = (1, 1)
+            else:
+                font = equation_font(fmt)
+                size = spacer_size(layout_formula(model, font), font)
+            url = QUrl(equation_name(eqid))
+            current = doc.resource(_IMAGE_RESOURCE, url)
+            if isinstance(current, QImage) and (
+                current.width(),
+                current.height(),
+            ) == size:
+                continue
+            blank = QImage(size[0], size[1], QImage.Format.Format_ARGB32_Premultiplied)
+            blank.fill(Qt.GlobalColor.transparent)
+            doc.addResource(_IMAGE_RESOURCE, url, blank)
+            moved.append(pos)
+        return moved
 
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        pen = painter.pen()
-        pen.setColor(self._host.math_ink_color())
-        painter.setPen(pen)
-
-        ox = rect.left() + PAD
-        baseline_y = _text_baseline(doc, pos_in_document, rect, font)
-
-        # Remember where this equation drew (item coords) so a double-click can
-        # be mapped onto the slot under the pointer.
-        self._host.record_equation_geometry(eqid, box, ox, baseline_y)
-
+    def draw(self, painter: QPainter, doc: QTextDocument) -> None:
+        """Paint every equation over the already-laid-out document."""
         editor = self._host.active_math_editor()
-        if editor is not None and editor.equation_id == eqid:
-            editor.draw_decorations(painter, ox, baseline_y, box)
+        ink = self._host.math_ink_color()
+        for eqid, pos, fmt in iter_equations(doc):
+            model = self._host.resolve_equation(eqid)
+            if model is None:
+                continue
+            where = placement(doc, pos)
+            if where is None:
+                continue
+            ox, baseline_y = where
+            box = layout_formula(model, equation_font(fmt))
 
-        paint_box(box, painter, ox, baseline_y)
-        painter.restore()
+            # Remember where this equation drew (item coords) so a double-click
+            # can be mapped onto the slot under the pointer.
+            self._host.record_equation_geometry(eqid, box, ox, baseline_y)
 
-    # -- helpers --------------------------------------------------------- #
-    def _box(self, fmt: QTextFormat) -> LBox | None:
-        eqid = equation_id_of(fmt)
-        if eqid is None:
-            return None
-        model = self._host.resolve_equation(eqid)
-        if model is None:
-            return None
-        return layout_formula(model, equation_font(fmt))
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            pen = painter.pen()
+            pen.setColor(ink)
+            painter.setPen(pen)
+            if editor is not None and editor.equation_id == eqid:
+                editor.draw_decorations(painter, ox, baseline_y, box)
+            paint_box(box, painter, ox, baseline_y)
+            painter.restore()

@@ -22,9 +22,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PyQt6.QtCore import QBuffer, QIODevice, QRectF, QSize
-from PyQt6.QtGui import QColor, QPainter, QPixmap, QTextDocument
-from PyQt6.QtSvg import QSvgGenerator
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize
+from PySide6.QtGui import QColor, QPainter, QPixmap, QTextDocument
+from PySide6.QtSvg import QSvgGenerator
 
 from ..core.math_layout import layout_formula, paint_box
 from ..core.math_object import PAD, equation_font, equation_id_of

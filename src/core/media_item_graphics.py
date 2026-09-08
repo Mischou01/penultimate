@@ -7,13 +7,13 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6 import sip
-from PyQt6.QtCore import QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PyQt6.QtGui import QPixmap
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu, QStyle
-from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
+from .qt_compat import is_deleted
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu, QStyle
+from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from .glass_dialog import glass_number
 from ..model.media_item import MediaItem
@@ -243,7 +243,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             self._rerender_timer.start()
 
     def _on_rerender_timeout(self) -> None:
-        if self._deferred_px_width > 0.0 and not sip.isdeleted(self):
+        if self._deferred_px_width > 0.0 and not is_deleted(self):
             self._request_pdf_render(self._deferred_px_width)
 
     def _request_pdf_render(self, target_px_width: float) -> None:
@@ -260,7 +260,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
 
         def deliver(result: pdf_render.RenderResult) -> None:
             item = ref()
-            if item is None or sip.isdeleted(item):
+            if item is None or is_deleted(item):
                 return
             item._apply_pdf_render(gen, result)
 

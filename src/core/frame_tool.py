@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QCursor
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QCursor
 
 from .frame_item import FrameItem
 from .tools import CanvasTool, KeyboardModifiers, ToolType

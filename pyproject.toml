@@ -7,8 +7,13 @@ name = "penultimate"
 version = "0.13.0"
 description = "A fast, lightweight, infinite-canvas note-taking app"
 requires-python = ">=3.12"
+# PySide6 rather than PyQt6: it is LGPL rather than PyQt6's GPL/commercial
+# split, so the app can be distributed on terms of its own choosing. It is
+# also the only binding with an Android build (pyside6-android-deploy), and
+# the desktop and mobile shells share one core, which cannot be split across
+# two bindings.
 dependencies = [
-    "PyQt6>=6.6",
+    "PySide6>=6.8",
     "pypdfium2>=4.30.0",
     "matplotlib>=3.8",
     "numpy>=1.26",

@@ -24,7 +24,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from ..io import sync
 
@@ -37,11 +37,11 @@ class WorkspaceWatcher(QObject):
     """Watches one workspace directory and reports what other devices did."""
 
     # Page files whose bytes on disk are no longer the ones we hold.
-    pages_changed = pyqtSignal(list)  # list[Path]
+    pages_changed = Signal(object)  # list[Path]
     # A page or section appeared or disappeared, or one was renamed/reordered.
-    structure_changed = pyqtSignal()
+    structure_changed = Signal()
     # How many conflict copies are sitting in the workspace, when that moves.
-    conflicts_changed = pyqtSignal(int)
+    conflicts_changed = Signal(int)
 
     def __init__(
         self,

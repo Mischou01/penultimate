@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import typing
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import QApplication, QGraphicsObject, QMenu
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QGraphicsObject, QMenu
 
 if typing.TYPE_CHECKING:
-    from PyQt6.QtWidgets import QStyleOptionGraphicsItem, QWidget
+    from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
     from .media_item_graphics import MediaGraphicsItem
     from .pdf_render import PdfTextData
 

@@ -1,11 +1,14 @@
 """Keeping one mistake from taking the window down with it.
 
-PyQt turns an unhandled Python exception into a call to Qt's ``qFatal()``,
-which aborts the process on the spot: a stray ``AttributeError`` in an event
-handler ends the session, and everything drawn since the last autosave goes
-with it. An installed ``sys.excepthook`` takes precedence over that abort, so
-this module is the difference between "the app vanished" and "the app said
-something and carried on".
+An unhandled Python exception inside an event handler or a paint has to be
+caught somewhere, or a stray ``AttributeError`` costs the user everything drawn
+since the last autosave. PySide6 prints such a traceback and lets the loop turn
+again, which keeps the window up but leaves the failure unsaid and unsaved —
+and a page that fails to paint fails on every frame. The ``sys.excepthook``
+installed here is what makes the app say something and save what is open
+instead. It fires for both routes out of Python: a slot invoked by Qt, and an
+override Qt calls back into (measured; the override case announces itself as
+"Error calling Python override of ..." first, then comes here).
 
 Nothing here decides what to do about a failure. It writes the traceback down
 and hands it to whoever registered — the window, which saves what is open and
@@ -24,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 
-from PyQt6.QtCore import QCoreApplication, QStandardPaths, QTimer
+from PySide6.QtCore import QCoreApplication, QStandardPaths, QTimer
 
 #: A page that fails to paint fails again on every frame. Each distinct
 #: traceback is written down and reported once; identical ones after that are

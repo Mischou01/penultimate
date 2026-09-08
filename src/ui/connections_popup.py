@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QEvent, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QLineEdit,
     QListWidgetItem,
     QStyle,
@@ -113,7 +113,7 @@ class RowDelegate(QStyledItemDelegate):
 class ConnectionsPopup(QWidget):
     """Filter-as-you-type list of pages, sections and existing tags."""
 
-    chosen = pyqtSignal(str, str)  # kind, value
+    chosen = Signal(str, str)  # kind, value
 
     PAD = 11  # shadow slack around the glass card
     RADIUS = 14.0

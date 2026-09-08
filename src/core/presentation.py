@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
@@ -21,9 +21,9 @@ from PyQt6.QtCore import (
     QRectF,
     Qt,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication
 
 from ..model.frame import REVEAL_REPLAY, Frame
 from .frame_item import FrameItem, SpotlightItem
@@ -68,15 +68,15 @@ class PresentationController(QObject):
     """Owns frame editing and the presentation run for the current page."""
 
     # The panel mirrors these; the window uses them to swap chrome.
-    started = pyqtSignal()
-    stopped = pyqtSignal()
-    index_changed = pyqtSignal(int)
-    frames_changed = pyqtSignal()
-    selection_changed = pyqtSignal(object)  # Frame | None
-    minimap_toggled = pyqtSignal()
+    started = Signal()
+    stopped = Signal()
+    index_changed = Signal(int)
+    frames_changed = Signal()
+    selection_changed = Signal(object)  # Frame | None
+    minimap_toggled = Signal()
     # Emitted from stop(), before the run's bookkeeping is cleared, when the
     # talk gained ink or text: {frame index: [item, …]}.
-    annotations_made = pyqtSignal(dict)
+    annotations_made = Signal(object)  # {frame index: [items drawn on it]}
 
     def __init__(self, view: CanvasView, scene: CanvasScene, parent=None) -> None:
         super().__init__(parent)
@@ -210,7 +210,7 @@ class PresentationController(QObject):
 
         Everything we had in the scene is already gone — ``load_page`` clear()s
         it — so the references are dropped *before* anything reads them: calling
-        a method on a deleted item aborts the process under PyQt6.
+        a method on a deleted item raises.
         """
         self._items.clear()
         self._spotlight = None

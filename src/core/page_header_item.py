@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsTextItem
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 
 
 class PageHeaderItem(QGraphicsTextItem):
@@ -39,7 +39,7 @@ class PageHeaderItem(QGraphicsTextItem):
         # Capped width + center alignment: a long title wraps and grows
         # downward instead of running off the sides of the page.
         self.setTextWidth(self.DEFAULT_MAX_WIDTH)
-        from PyQt6.QtGui import QTextOption
+        from PySide6.QtGui import QTextOption
         opt = self.document().defaultTextOption()
         opt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.document().setDefaultTextOption(opt)

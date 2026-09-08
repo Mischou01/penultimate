@@ -18,8 +18,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable
 
-from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtGui import QImage
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QImage
 
 _PYPDFIUM2_UNSET = object()
 _PYPDFIUM2 = _PYPDFIUM2_UNSET
@@ -216,7 +216,7 @@ def page_text_sync(
 class _Dispatcher(QObject):
     """Hops render results from the worker thread onto the GUI thread."""
 
-    done = pyqtSignal(object)
+    done = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()

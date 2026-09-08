@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PyQt6.QtCore import QPointF, QRectF
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QColor, QPainter, QPen
 
 from .accent import accent as accent_color
 from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
@@ -265,7 +265,7 @@ class MathEditController:
 
     # -- lifecycle ------------------------------------------------------- #
     def attach_blink(self, on_blink: Callable[[], None]) -> None:
-        from PyQt6.QtCore import QTimer
+        from PySide6.QtCore import QTimer
 
         self._timer = QTimer()
         self._timer.setInterval(530)
@@ -279,9 +279,9 @@ class MathEditController:
         except RuntimeError:
             # What we repaint is a QGraphicsItem, and it can be deleted with an
             # equation still open (page switch, undo, quit) without anything
-            # getting the chance to detach us. PyQt6 turns an exception raised
-            # inside a slot into an abort of the whole app, so a dead wrapper
-            # here has to end the blink rather than propagate.
+            # getting the chance to detach us. A dead wrapper raises once a
+            # tick, forever, for as long as the timer runs — so it has to end
+            # the blink rather than propagate.
             self.detach()
 
     def detach(self) -> None:

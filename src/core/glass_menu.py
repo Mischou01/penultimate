@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import weakref
 
-from PyQt6 import sip
-from PyQt6.QtCore import (
+from .qt_compat import is_deleted
+from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
     QRect,
@@ -28,8 +28,8 @@ from PyQt6.QtCore import (
     Qt,
     QVariantAnimation,
 )
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
-from PyQt6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
+from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
+from PySide6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 
 from .accent import accent
 from .glass_popup import blur_pixmap, is_plain, mean_color, paint_glass, tinted
@@ -65,7 +65,7 @@ def set_glass_theme(dark: bool) -> None:
     for widget in list(_live):
         # The Python wrapper outlives the C++ widget when a parent deletes it,
         # and a WeakSet can't see that.
-        if sip.isdeleted(widget):
+        if is_deleted(widget):
             _live.discard(widget)
             continue
         widget.restyle_glass()

@@ -19,7 +19,7 @@ import time
 from typing import Callable, NamedTuple, Optional
 
 import numpy as np
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPointF,
@@ -28,9 +28,9 @@ from PyQt6.QtCore import (
     QSignalBlocker,
     Qt,
     QTimer,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QCursor,
     QImage,
@@ -42,7 +42,7 @@ from PyQt6.QtGui import (
     QRegion,
     QTransform,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QButtonGroup,
@@ -567,8 +567,8 @@ class _ColorDot(QAbstractButton):
 
 
 class FunctionRow(QWidget):
-    changed = pyqtSignal()
-    remove_requested = pyqtSignal(object)
+    changed = Signal()
+    remove_requested = Signal(object)
 
     def __init__(self, color: str, index: int, parent: QWidget | None = None):
         super().__init__(parent)
@@ -853,8 +853,8 @@ if _HAS_MPL:
         canvas uses.
         """
 
-        zoom_requested = pyqtSignal(float, float, float)  # factor, x_px, y_px
-        pan_requested = pyqtSignal(float, float)          # dx_px, dy_px
+        zoom_requested = Signal(float, float, float)  # factor, x_px, y_px
+        pan_requested = Signal(float, float)          # dx_px, dy_px
 
         def __init__(self, figure):
             super().__init__(figure)
@@ -1028,7 +1028,7 @@ if _HAS_MPL:
 # ── GraphPlotterWindow ────────────────────────────────────────────────────────
 
 class GraphPlotterWindow(QWidget):
-    insert_image_requested = pyqtSignal(str)
+    insert_image_requested = Signal(str)
 
     _HINT_2D = (
         "Drag or two-finger scroll to pan  ·  pinch or scroll-wheel to zoom  "

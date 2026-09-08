@@ -7,7 +7,7 @@ in workspace.json.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QSettings
+from PySide6.QtCore import QSettings
 
 _ORG = "Penultimate"
 _APP = "NoteTaking"
@@ -179,14 +179,38 @@ def reset_settings() -> None:
     _store = None
 
 
+#: What an ini file can hold in place of ``True``/``False``. Qt writes the
+#: first of each pair; the rest are what a hand-edited file may say instead.
+_TRUE = frozenset({"true", "1", "yes", "on"})
+_FALSE = frozenset({"false", "0", "no", "off"})
+
+
 def get_pref(key: str):
-    """Read a preference, falling back to its default if unset or corrupt."""
+    """Read a preference, falling back to its default if unset or corrupt.
+
+    Converted here rather than by ``QSettings.value(..., type=...)``: handed a
+    string it cannot convert, that answers with a zero of the type asked for
+    rather than refusing, and a corrupt ``pen_width`` would come back as 0.0 —
+    an invisible pen — instead of the default one.
+    """
     default, kind = _SPEC[key]
+    raw = _settings().value(key, None)
+    if raw is None:
+        return default
+    # bool is a subclass of int, so the two have to be told apart by hand.
+    if isinstance(raw, kind) and (kind is bool) == isinstance(raw, bool):
+        return raw
     try:
-        value = _settings().value(key, default, type=kind)
+        if kind is bool:
+            text = str(raw).strip().lower()
+            if text in _TRUE:
+                return True
+            if text in _FALSE:
+                return False
+            raise ValueError(raw)
+        return kind(raw)
     except (TypeError, ValueError):
         return default
-    return default if value is None else value
 
 
 def set_pref(key: str, value) -> None:

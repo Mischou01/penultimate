@@ -16,7 +16,7 @@ A slider commits on release rather than on every step: dragging retention from
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -26,10 +26,10 @@ from PyQt6.QtCore import (
     QRectF,
     QSignalBlocker,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
@@ -108,7 +108,7 @@ TRASH_STOPS = [
 class _StopSlider(QWidget):
     """A captioned glass slider that snaps to a named list of stops."""
 
-    committed = pyqtSignal(int)
+    committed = Signal(int)
 
     def __init__(
         self,
@@ -180,14 +180,14 @@ class _StopSlider(QWidget):
 class HistorySettingsPanel(QWidget):
     """Frosted card of version-history and recently-deleted settings."""
 
-    closed = pyqtSignal()
-    autosave_changed = pyqtSignal(int)  # milliseconds; 0 is off
-    interval_changed = pyqtSignal(int)  # minutes; 0 is off
-    retention_changed = pyqtSignal(int)  # days
-    budget_changed = pyqtSignal(int)  # megabytes
-    trash_retention_changed = pyqtSignal(int)  # days; 0 keeps forever
-    external_toggled = pyqtSignal(bool)
-    snapshot_now_requested = pyqtSignal()
+    closed = Signal()
+    autosave_changed = Signal(int)  # milliseconds; 0 is off
+    interval_changed = Signal(int)  # minutes; 0 is off
+    retention_changed = Signal(int)  # days
+    budget_changed = Signal(int)  # megabytes
+    trash_retention_changed = Signal(int)  # days; 0 keeps forever
+    external_toggled = Signal(bool)
+    snapshot_now_requested = Signal()
 
     CARD_W = 400
     PAD = 12  # shadow slack around the card

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..io import ink_index
 from . import handwriting, ink_lines
@@ -45,11 +45,11 @@ class InkIndexer(QObject):
     """Reads handwriting off every page of a notebook, in the background."""
 
     #: pages read, pages to read. (0, 0) once there is nothing left to do.
-    progress = pyqtSignal(int, int)
+    progress = Signal(int, int)
     #: "off" | "not_installed" | "needs_model" | "working" | "done" | "failed"
-    state_changed = pyqtSignal(str)
+    state_changed = Signal(str)
     #: A page whose entry just changed, so cached readers can drop it.
-    page_indexed = pyqtSignal(str)
+    page_indexed = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)

@@ -16,8 +16,8 @@ them knowing, which is why the plain interface costs no call-site changes.
 """
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import (
+from PySide6.QtCore import Qt, QRectF
+from PySide6.QtGui import (
     QColor,
     QLinearGradient,
     QPainter,
@@ -25,7 +25,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 RIM = 9.0  # width of the refracting edge band, in px
 RIM_MAGNIFY = 0.05  # how much the rim blows the backdrop up

@@ -18,7 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
+    QCoreApplication,
     QEasingCurve,
     QEvent,
     QEventLoop,
@@ -30,9 +31,9 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
@@ -42,8 +43,8 @@ from PyQt6.QtGui import (
     QPainter,
     QPixmap,
 )
-from PyQt6.QtPrintSupport import QPrinter, QPrinterInfo
-from PyQt6.QtWidgets import (
+from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
+from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QFileDialog,
@@ -239,7 +240,7 @@ class _Sheet(QWidget):
     detail rather than bigger pixels.
     """
 
-    zoom_changed = pyqtSignal()
+    zoom_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1209,8 +1210,13 @@ class PrintDialog(QWidget):
             app.removeEventFilter(self)
             app.aboutToQuit.disconnect(self._cancel)
         self.hide()
+        result = self._result
+        # Deleted here rather than left on the queue — see GlassDialog.exec, on
+        # which this window is modelled: a pending DeferredDelete is run by
+        # whichever loop turns next, which may be after its parent has gone.
         self.deleteLater()
-        return self._result
+        QCoreApplication.sendPostedEvents(self, QEvent.Type.DeferredDelete)
+        return result
 
     def _on_copies_changed(self, _value: int = 0) -> None:
         self._printer.setCopyCount(self._copies.value())

@@ -20,7 +20,7 @@ the same answer: tint and rim only.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
@@ -33,10 +33,10 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPen
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtWidgets import (
     QButtonGroup,
     QGraphicsOpacityEffect,
     QGridLayout,
@@ -135,8 +135,8 @@ _DEFAULTS = {
 class _ToolButton(QToolButton):
     """A tool button that reports hover, so the island can offer its slider."""
 
-    hovered = pyqtSignal(object)  # ToolType
-    unhovered = pyqtSignal()
+    hovered = Signal(object)  # ToolType
+    unhovered = Signal()
 
     def __init__(self, tool_type: ToolType, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -190,13 +190,13 @@ class PresentationToolbar(QWidget):
     :meth:`card_rect` to know where the island actually is.
     """
 
-    tool_changed = pyqtSignal(object)  # ToolType
-    width_changed = pyqtSignal(float)
-    color_changed = pyqtSignal(str)
-    text_size_changed = pyqtSignal(int)
+    tool_changed = Signal(object)  # ToolType
+    width_changed = Signal(float)
+    color_changed = Signal(str)
+    text_size_changed = Signal(int)
     # The island changes height when a slider is revealed, and it is anchored
     # to the bottom edge — so the window has to re-place it, not just repaint.
-    geometry_changed = pyqtSignal()
+    geometry_changed = Signal()
 
     PAD = 12
     RADIUS = 18.0

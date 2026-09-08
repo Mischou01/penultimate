@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 import weakref
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from spellchecker import SpellChecker
 
 

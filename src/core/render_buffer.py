@@ -28,8 +28,8 @@ import math
 import os
 from fractions import Fraction
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PyQt6.QtGui import QPainter, QPixmap, QTransform
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QPainter, QPixmap, QTransform
 
 # Per side, as a fraction of the viewport. Each step down is tried in turn when
 # the one above would not fit the memory budget; below the last the buffer stays

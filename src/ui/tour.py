@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from PyQt6.QtCore import QObject, QRect, QRectF, Qt, pyqtSignal
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtCore import QObject, QRect, QRectF, Qt, Signal
+from PySide6.QtWidgets import QWidget
 
 from ..core.preferences import (
     add_to_pref_set,
@@ -57,7 +57,7 @@ class TourChapter:
 class TourController(QObject):
     """Drives a chapter over the window. One instance per :class:`MainWindow`."""
 
-    finished = pyqtSignal()
+    finished = Signal()
 
     MARGIN = 16  # card-to-window and card-to-spotlight gap
 

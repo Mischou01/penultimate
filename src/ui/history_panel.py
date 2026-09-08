@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -24,10 +24,10 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -122,9 +122,9 @@ class _ElidedLabel(QLabel):
 class HistoryPanel(QWidget):
     """Frosted list of a page's stored versions, newest first."""
 
-    closed = pyqtSignal()
-    restore_requested = pyqtSignal(str)  # version hash, or a conflict-copy key
-    discard_requested = pyqtSignal(str)  # conflict-copy key
+    closed = Signal()
+    restore_requested = Signal(str)  # version hash, or a conflict-copy key
+    discard_requested = Signal(str)  # conflict-copy key
 
     # Wider than the trash panel's card: a conflict row's line says both when
     # the copy is from and how it got here, and at 430 that sentence had to be

@@ -20,9 +20,9 @@ not to be.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QElapsedTimer, QRectF, Qt, QTimer, QVariantAnimation
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QPainter
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtCore import QElapsedTimer, QRectF, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
+from PySide6.QtWidgets import QWidget
 
 from ..model.frame import Frame, plan_durations
 

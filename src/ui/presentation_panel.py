@@ -11,7 +11,7 @@ needs no room there.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -22,9 +22,9 @@ from PyQt6.QtCore import (
     QRectF,
     QSize,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QDoubleValidator,
     QFont,
@@ -32,7 +32,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPixmap,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QAbstractItemView,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -153,7 +153,7 @@ class _FrameDelegate(QStyledItemDelegate):
 class _FrameList(PillListWidget):
     """The filmstrip. Rows drag to reorder; the drop reports the new order."""
 
-    reordered = pyqtSignal(int, int)  # from_index, to_index
+    reordered = Signal(int, int)  # from_index, to_index
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent, radius=_ROW_RADIUS)
@@ -178,18 +178,18 @@ class PresentationPanel(QWidget):
     :meth:`card_geometry` for the backdrop, never the raw widget geometry.
     """
 
-    closed = pyqtSignal()
-    present_requested = pyqtSignal()
-    auto_frame_requested = pyqtSignal()  # build the deck the page already holds
-    frame_activated = pyqtSignal(str)  # uid — fly there without presenting
-    frame_selected = pyqtSignal(object)  # Frame | None
-    delete_requested = pyqtSignal(str)  # uid
-    duplicate_requested = pyqtSignal(str)  # uid — same size, new frame
-    reorder_requested = pyqtSignal(int, int)
-    title_edited = pyqtSignal(str, str)  # uid, title
-    reveal_toggled = pyqtSignal(str, str)  # uid, reveal
-    total_minutes_edited = pyqtSignal(float)
-    duration_edited = pyqtSignal(str, float)  # uid, minutes (0 = auto)
+    closed = Signal()
+    present_requested = Signal()
+    auto_frame_requested = Signal()  # build the deck the page already holds
+    frame_activated = Signal(str)  # uid — fly there without presenting
+    frame_selected = Signal(object)  # Frame | None
+    delete_requested = Signal(str)  # uid
+    duplicate_requested = Signal(str)  # uid — same size, new frame
+    reorder_requested = Signal(int, int)
+    title_edited = Signal(str, str)  # uid, title
+    reveal_toggled = Signal(str, str)  # uid, reveal
+    total_minutes_edited = Signal(float)
+    duration_edited = Signal(str, float)  # uid, minutes (0 = auto)
 
     CARD_W = 300
     PAD = 12

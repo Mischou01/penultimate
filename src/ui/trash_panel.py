@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -22,10 +22,10 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -68,10 +68,10 @@ def format_age(deleted_at: float, *, now: float | None = None) -> str:
 class TrashPanel(QWidget):
     """Frosted list of trashed pages and sections, newest first."""
 
-    closed = pyqtSignal()
-    restore_requested = pyqtSignal(str)  # entry uid
-    purge_requested = pyqtSignal(str)  # entry uid
-    empty_requested = pyqtSignal()
+    closed = Signal()
+    restore_requested = Signal(str)  # entry uid
+    purge_requested = Signal(str)  # entry uid
+    empty_requested = Signal()
 
     CARD_W = 430
     PAD = 12  # shadow slack around the card

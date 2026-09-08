@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from typing import Callable, NamedTuple
 
-from PyQt6.QtCore import QObject, QSettings, pyqtSignal
-from PyQt6.QtGui import QAction, QKeySequence
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import QWidget
 
 
 class ShortcutDef(NamedTuple):
@@ -106,7 +106,7 @@ def _normalize(key: str) -> str:
 
 
 class ShortcutManager(QObject):
-    availability_changed = pyqtSignal(str, bool)  # action id, available
+    availability_changed = Signal(str, bool)  # action id, available
 
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)

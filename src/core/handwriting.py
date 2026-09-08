@@ -38,8 +38,8 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 import numpy as np
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
-from PyQt6.QtGui import QImage
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QImage
 
 MODEL_REPO = "PaddlePaddle/PP-OCRv6_medium_rec_onnx"
 
@@ -360,7 +360,6 @@ def _to_array(image: QImage, width: int) -> np.ndarray:
         Qt.TransformationMode.SmoothTransformation,
     )
     bits = scaled.constBits()
-    bits.setsize(scaled.sizeInBytes())
     grey = (
         np.frombuffer(bits, dtype=np.uint8)
         .reshape(scaled.height(), scaled.bytesPerLine())[:, : scaled.width()]
@@ -426,7 +425,7 @@ def _read_line(model: _Model, image: QImage) -> Recognition:
 class _Dispatcher(QObject):
     """Hops results from the worker thread onto the GUI thread."""
 
-    done = pyqtSignal(object)
+    done = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()

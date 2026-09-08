@@ -12,7 +12,7 @@ window's palette read the live values with :func:`accent`.
 
 from __future__ import annotations
 
-from PyQt6.QtGui import QColor
+from PySide6.QtGui import QColor
 
 # id -> (label, seed). The seed is the *light* mode border colour; every other
 # role, in both modes, is derived from its hue and saturation.

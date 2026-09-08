@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import time
 
-from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
-from PyQt6.QtWidgets import QAbstractItemView, QApplication, QGraphicsView, QWidget
+from .qt_compat import is_deleted
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QGraphicsView, QWidget
 
 from .island import paint_island
 
@@ -290,7 +290,7 @@ class _Tips(QObject):
 
     def _reveal(self) -> None:
         widget = self._target
-        if widget is None or sip.isdeleted(widget) or not widget.isVisible():
+        if widget is None or is_deleted(widget) or not widget.isVisible():
             return
         cursor = QCursor.pos()
         # The pointer may have moved on, or off the window entirely, while the

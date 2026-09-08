@@ -23,7 +23,7 @@ import signal
 import socket
 from collections.abc import Callable
 
-from PyQt6.QtCore import QSocketNotifier
+from PySide6.QtCore import QSocketNotifier
 
 #: SIGTERM is the session ending; SIGINT is the same request typed by hand.
 _SIGNALS = tuple(

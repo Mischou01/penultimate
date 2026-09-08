@@ -10,9 +10,9 @@ through untouched.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
-from PyQt6.QtGui import QWheelEvent
-from PyQt6.QtWidgets import QAbstractScrollArea
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QAbstractScrollArea
 
 
 class SmoothScroller(QObject):

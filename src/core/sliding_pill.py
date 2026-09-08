@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
@@ -21,8 +21,8 @@ from PyQt6.QtCore import (
     QTimer,
     QVariantAnimation,
 )
-from PyQt6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
-from PyQt6.QtWidgets import QListWidget, QWidget
+from PySide6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QListWidget, QWidget
 
 from .glass_popup import is_plain, radius_for
 from .smooth_scroll import hide_scrollbars

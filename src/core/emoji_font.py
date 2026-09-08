@@ -30,8 +30,8 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import (
+from PySide6.QtCore import Qt
+from PySide6.QtGui import (
     QColor,
     QFont,
     QFontDatabase,
@@ -133,7 +133,7 @@ def _resolved_css_family(families: str) -> str | None:
     Adwaita Sans while ``QFont("sans-serif")`` reported Noto Sans, and their
     line heights differ by two pixels at the same size.
     """
-    from PyQt6.QtWidgets import QLabel
+    from PySide6.QtWidgets import QLabel
 
     probe = QLabel()
     probe.setStyleSheet(f"font-family: {families};")

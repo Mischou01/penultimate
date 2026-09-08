@@ -144,8 +144,8 @@ detect_distro() {
 detect_arch() {
   ARCH="$(uname -m)"
   case "$ARCH" in
-    x86_64)  ARCH_NOTE="standard amd64 — PyQt6 wheels available";;
-    aarch64) ARCH_NOTE="arm64 — PyQt6 wheels available, slower native builds if any";;
+    x86_64)  ARCH_NOTE="standard amd64 — PySide6 wheels available";;
+    aarch64) ARCH_NOTE="arm64 — PySide6 wheels available, slower native builds if any";;
     *)       ARCH_NOTE="unusual arch — pip wheels may be missing, builds from source likely";;
   esac
   ok "Architecture: $ARCH ($ARCH_NOTE)"
@@ -320,7 +320,7 @@ install_system_packages() {
     fi
     run_or_show "Installing system packages" "${MGR_INSTALL[@]}" "${SYS_PKGS[@]}"
   else
-    warn "Skipping system packages. If PyQt6 fails to import later, install the Qt runtime libs above manually."
+    warn "Skipping system packages. If PySide6 fails to import later, install the Qt runtime libs above manually."
   fi
 }
 
@@ -364,13 +364,13 @@ smoke_test() {
   step "Smoke test (import + entry point)"
   local py="$VENV_DIR/bin/python"
   if [[ $DRY_RUN -eq 1 ]]; then
-    warn "[dry-run] would run: $py -c 'import PyQt6, src.main; print(\"import OK\")'"
+    warn "[dry-run] would run: $py -c 'import PySide6, src.main; print(\"import OK\")'"
     return 0
   fi
-  info "Checking PyQt6 + app import..."
+  info "Checking PySide6 + app import..."
   local errlog
   errlog="$(mktemp -t penultimate_import_err.XXXXXX)"
-  if "$py" -c "import PyQt6, src.main; print('import OK')" 2>"$errlog"; then
+  if "$py" -c "import PySide6, src.main; print('import OK')" 2>"$errlog"; then
     ok "Import test passed."
     rm -f "$errlog"
   else
@@ -451,8 +451,8 @@ install_icon_theme() {
   # under every size directory (which reads as mush at 48px on some panels).
   if ! "$VENV_DIR/bin/python" - "$source" "$theme_dir" "$APP_NAME" <<'PY' 2>/dev/null
 import sys
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QImage
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
 
 source, theme_dir, name = sys.argv[1:4]
 image = QImage(source)

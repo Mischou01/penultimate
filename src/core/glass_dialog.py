@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
+    QCoreApplication,
     QEasingCurve,
     QEvent,
     QEventLoop,
@@ -32,7 +33,7 @@ from PyQt6.QtCore import (
     QUrl,
     Qt,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
@@ -43,7 +44,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFrame,
@@ -558,8 +559,15 @@ class GlassDialog(QWidget):
             app.removeEventFilter(self)
             app.aboutToQuit.disconnect(self._on_app_quit)
         self.hide()
+        result = self._result
+        # Deleted here rather than left on the queue. A prompt outlives its own
+        # exec() only as a pending DeferredDelete, and whichever loop turns next
+        # is the one that runs it — including the nested loop of the *next*
+        # prompt, by which time the window this one was parented to may be gone
+        # and the event is being delivered to freed memory.
         self.deleteLater()
-        return self._result
+        QCoreApplication.sendPostedEvents(self, QEvent.Type.DeferredDelete)
+        return result
 
     def _capture_backdrop(self) -> None:
         """Freeze what sits behind the card so the glass has something to bend.
@@ -799,7 +807,7 @@ def _fallback(
     fails to load at startup, say). A message nobody can see would be a worse
     outcome than one that looks like the desktop's.
     """
-    from PyQt6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QMessageBox
 
     box = QMessageBox()
     box.setWindowTitle(title)

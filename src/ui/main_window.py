@@ -18,9 +18,8 @@ import subprocess
 import time
 import uuid
 
-from PyQt6 import sip
-from PyQt6.QtCore import QEvent as QtEvent
-from PyQt6.QtCore import (
+from PySide6.QtCore import QEvent as QtEvent
+from PySide6.QtCore import (
     QByteArray,
     QFile,
     QMarginsF,
@@ -33,7 +32,7 @@ from PyQt6.QtCore import (
     QSizeF,
     QTimer,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QColor,
     QImage,
     QImageReader,
@@ -43,9 +42,9 @@ from PyQt6.QtGui import (
     QPdfWriter,
     QPixmap,
 )
-from PyQt6.QtPrintSupport import QPrinter
-from PyQt6.QtSvg import QSvgGenerator
-from PyQt6.QtWidgets import (
+from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtSvg import QSvgGenerator
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFileDialog,
@@ -78,6 +77,7 @@ from ..core.glass_popup import (
 from ..core import crash_guard, recent_notebooks
 from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
+from ..core.qt_compat import is_deleted
 from ..core.text_box_item import canonical_html
 from ..core.undo import TEXT
 from ..core.publish_task import Publisher
@@ -235,7 +235,7 @@ def _get_qpdf_document_class():
     global _QPDF_DOCUMENT_CLASS
     if _QPDF_DOCUMENT_CLASS is _QPDF_DOCUMENT_CLASS_UNSET:
         try:
-            from PyQt6.QtPdf import QPdfDocument
+            from PySide6.QtPdf import QPdfDocument
         except Exception:  # pragma: no cover - platform/packaging dependent
             _QPDF_DOCUMENT_CLASS = None
         else:
@@ -243,17 +243,17 @@ def _get_qpdf_document_class():
     return _QPDF_DOCUMENT_CLASS
 
 
-from PyQt6.QtGui import QPainter, QPainterPath, QPen, QColor
-from PyQt6.QtCore import pyqtSignal, Qt
+from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor
+from PySide6.QtCore import Signal, Qt
 
 
 class SidebarHoverStrip(QWidget):
-    toggled = pyqtSignal()
+    toggled = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedWidth(16)
-        from PyQt6.QtWidgets import QSizePolicy
+        from PySide6.QtWidgets import QSizePolicy
 
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1292,7 +1292,7 @@ class MainWindow(QMainWindow):
             # it was sitting on without moving it off first — a bug, but one
             # that must not be an abort: asking a freed wrapper anything at all
             # takes the app down.
-            if panel is None or sip.isdeleted(panel):
+            if panel is None or is_deleted(panel):
                 continue
             if panel.parent() is viewport:
                 continue
@@ -2638,7 +2638,7 @@ class MainWindow(QMainWindow):
         # Shutdown deletes the scene while the scrollbars are still emitting,
         # and an exception raised in a slot ends the process rather than
         # unwinding — so a dead scene has to return, not raise.
-        if sip.isdeleted(self._scene):
+        if is_deleted(self._scene):
             return
         self._position_overlays()
 
@@ -2837,8 +2837,8 @@ class MainWindow(QMainWindow):
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
         """Handle navigation requests from the canvas (links/tags/urls)."""
         if nav_type == "url":
-            from PyQt6.QtCore import QUrl
-            from PyQt6.QtGui import QDesktopServices
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
 
             QDesktopServices.openUrl(QUrl(target))
             return
@@ -4583,7 +4583,8 @@ class MainWindow(QMainWindow):
         if self._voice_orb is not None:
             self._voice_orb.abandon_capture()
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
-        # sip's final collection — dismiss ours rather than gamble on GC order.
+        # the binding's final collection — dismiss ours rather than gamble on
+        # GC order.
         self._dismiss_settings()
         if self._connections_popup is not None:
             self._connections_popup.hide()
@@ -5286,7 +5287,7 @@ class MainWindow(QMainWindow):
     ) -> tuple[float, float]:
         if kind == "image":
             if path.lower().endswith(".svg"):
-                from PyQt6.QtSvg import QSvgRenderer
+                from PySide6.QtSvg import QSvgRenderer
 
                 renderer = QSvgRenderer(path)
                 if renderer.isValid():
@@ -6534,8 +6535,8 @@ class MainWindow(QMainWindow):
         if pages is None:
             return
 
-        from PyQt6.QtCore import QUrl
-        from PyQt6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
 
         target = Path(tempfile.mkdtemp(prefix="penultimate-preview-"))
         try:

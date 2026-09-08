@@ -9,7 +9,7 @@ snapshots the canvas behind :meth:`card_geometry` and feeds it back in via
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -18,10 +18,10 @@ from PyQt6.QtCore import (
     QRect,
     QRectF,
     Qt,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QKeySequence, QPainter, QPixmap
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap
+from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
     QGridLayout,
@@ -58,7 +58,7 @@ class ShortcutsPanel(QWidget):
     :meth:`move_card` and snapshot :meth:`card_geometry` for the backdrop.
     """
 
-    closed = pyqtSignal()
+    closed = Signal()
 
     CARD_W = 470
     PAD = 12  # shadow slack around the card

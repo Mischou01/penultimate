@@ -16,7 +16,7 @@ the same contract as :class:`~src.ui.history_settings_panel.HistorySettingsPanel
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QParallelAnimationGroup,
@@ -28,9 +28,9 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QUrl,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QBrush,
@@ -44,7 +44,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
     QColorDialog,
@@ -217,44 +217,44 @@ CATEGORIES: list[tuple[str, str]] = [
 class SettingsWindow(QWidget):
     """Frosted card holding every preference, one category at a time."""
 
-    closed = pyqtSignal()
+    closed = Signal()
 
-    history_settings_requested = pyqtSignal()
-    antialiasing_toggled = pyqtSignal(bool)
-    smooth_images_toggled = pyqtSignal(bool)
-    render_mode_changed = pyqtSignal(str)  # "buffered" | "compatibility"
-    page_layout_changed = pyqtSignal(PageLayout)
-    theme_mode_changed = pyqtSignal(str)
-    ui_style_changed = pyqtSignal(str)  # "glass" | "plain"
-    accent_changed = pyqtSignal(str)  # preset id or "#rrggbb"
-    sidebar_side_changed = pyqtSignal(str)
-    stroke_recognition_mode_changed = pyqtSignal(str)
-    pen_stabilization_changed = pyqtSignal(float)
-    pressure_smoothing_changed = pyqtSignal(float)
-    ignore_touch_while_pen_active_toggled = pyqtSignal(bool)
-    graph_plotter_requested = pyqtSignal()
-    graph_view_requested = pyqtSignal()
-    presentation_panel_requested = pyqtSignal()
-    shortcuts_requested = pyqtSignal()
-    tour_requested = pyqtSignal(str)  # chapter uid
-    math_suggestions_toggled = pyqtSignal(bool)
-    daily_pages_toggled = pyqtSignal(bool)
-    voice_assistant_toggled = pyqtSignal(bool)
-    plots_3d_toggled = pyqtSignal(bool)
-    handwriting_search_toggled = pyqtSignal(bool)
-    handwriting_reindex_requested = pyqtSignal()
-    mcp_access_toggled = pyqtSignal(bool)
-    mcp_read_only_toggled = pyqtSignal(bool)
-    mcp_add_to_claude_requested = pyqtSignal()
-    publish_requested = pyqtSignal()
-    publish_preview_requested = pyqtSignal()
-    unpublish_requested = pyqtSignal()
-    publish_status_requested = pyqtSignal()
-    publish_text_mode_changed = pyqtSignal(str)
-    publish_private_toggled = pyqtSignal(bool)
-    update_check_requested = pyqtSignal()
-    update_apply_requested = pyqtSignal()
-    update_check_on_launch_toggled = pyqtSignal(bool)
+    history_settings_requested = Signal()
+    antialiasing_toggled = Signal(bool)
+    smooth_images_toggled = Signal(bool)
+    render_mode_changed = Signal(str)  # "buffered" | "compatibility"
+    page_layout_changed = Signal(PageLayout)
+    theme_mode_changed = Signal(str)
+    ui_style_changed = Signal(str)  # "glass" | "plain"
+    accent_changed = Signal(str)  # preset id or "#rrggbb"
+    sidebar_side_changed = Signal(str)
+    stroke_recognition_mode_changed = Signal(str)
+    pen_stabilization_changed = Signal(float)
+    pressure_smoothing_changed = Signal(float)
+    ignore_touch_while_pen_active_toggled = Signal(bool)
+    graph_plotter_requested = Signal()
+    graph_view_requested = Signal()
+    presentation_panel_requested = Signal()
+    shortcuts_requested = Signal()
+    tour_requested = Signal(str)  # chapter uid
+    math_suggestions_toggled = Signal(bool)
+    daily_pages_toggled = Signal(bool)
+    voice_assistant_toggled = Signal(bool)
+    plots_3d_toggled = Signal(bool)
+    handwriting_search_toggled = Signal(bool)
+    handwriting_reindex_requested = Signal()
+    mcp_access_toggled = Signal(bool)
+    mcp_read_only_toggled = Signal(bool)
+    mcp_add_to_claude_requested = Signal()
+    publish_requested = Signal()
+    publish_preview_requested = Signal()
+    unpublish_requested = Signal()
+    publish_status_requested = Signal()
+    publish_text_mode_changed = Signal(str)
+    publish_private_toggled = Signal(bool)
+    update_check_requested = Signal()
+    update_apply_requested = Signal()
+    update_check_on_launch_toggled = Signal(bool)
 
     CARD_W = 640
     RAIL_W = 158

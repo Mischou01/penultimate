@@ -14,8 +14,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from PyQt6.QtCore import QObject, QPointF, Qt, QTimer
-from PyQt6.QtWidgets import QWidget
+from PySide6.QtCore import QObject, QPointF, Qt, QTimer
+from PySide6.QtWidgets import QWidget
 
 
 class PanCoalescer(QObject):

@@ -11,8 +11,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
 
 from .tools import CanvasTool, KeyboardModifiers, ToolType
 
@@ -201,7 +201,7 @@ class LaserPointerTool(CanvasTool):
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         if self._cursor is None:
-            from PyQt6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication
 
             app = QApplication.instance()
             dpr = float(app.devicePixelRatio()) if app is not None else 1.0

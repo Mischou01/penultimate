@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import (
+from PySide6.QtCore import (
     QEvent,
     QPoint,
     QRect,
@@ -12,10 +12,10 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtSignal,
+    Signal,
 )
-from PyQt6.QtGui import QColor, QCursor, QFontMetrics, QPainter
-from PyQt6.QtWidgets import (
+from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter
+from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QHBoxLayout,
@@ -155,7 +155,7 @@ class _PillTreeWidget(QTreeWidget):
     _DURATION_MS = 280
 
     # A row asked for in the other half of a split, rather than in this one.
-    open_beside_clicked = pyqtSignal(QTreeWidgetItem)
+    open_beside_clicked = Signal(QTreeWidgetItem)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -463,32 +463,32 @@ class _HoverListWidget(QListWidget):
 class Sidebar(QWidget):
     """Left sidebar showing pages in the current notebook."""
 
-    page_selected = pyqtSignal(str, str)  # section_uid, page_uid
-    no_page_selected = pyqtSignal()
-    new_page_requested = pyqtSignal(str)  # section_uid
-    new_section_requested = pyqtSignal()
-    new_subsection_requested = pyqtSignal(str)  # parent section_uid
-    move_section_requested = pyqtSignal(str, str)  # section_uid, parent_uid ("" = top)
-    delete_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    delete_section_requested = pyqtSignal(str)  # section_uid
-    duplicate_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    move_page_requested = pyqtSignal(str, str)  # page_uid, target_section_uid
-    export_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    export_section_requested = pyqtSignal(str)  # section_uid
-    print_page_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    print_section_requested = pyqtSignal(str)  # section_uid
-    delete_empty_sections_requested = pyqtSignal()
-    open_trash_requested = pyqtSignal()
-    open_conflicts_requested = pyqtSignal()
-    page_history_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    page_renamed = pyqtSignal(str, str, str)  # section_uid, page_uid, new_title
-    section_renamed = pyqtSignal(str, str)  # section_uid, new_title
-    open_pages_changed = pyqtSignal()  # the set of open tabs changed (add/close/prune)
-    open_beside_requested = pyqtSignal(str, str)  # section_uid, page_uid
-    switch_notebook_requested = pyqtSignal(str)  # a path off the recent list
-    forget_notebook_requested = pyqtSignal(str)  # drop it from the list, not from disk
-    delete_notebook_requested = pyqtSignal(str)  # the folder itself, off the disk
-    rename_notebook_requested = pyqtSignal()  # this notebook's own name
+    page_selected = Signal(str, str)  # section_uid, page_uid
+    no_page_selected = Signal()
+    new_page_requested = Signal(str)  # section_uid
+    new_section_requested = Signal()
+    new_subsection_requested = Signal(str)  # parent section_uid
+    move_section_requested = Signal(str, str)  # section_uid, parent_uid ("" = top)
+    delete_page_requested = Signal(str, str)  # section_uid, page_uid
+    delete_section_requested = Signal(str)  # section_uid
+    duplicate_page_requested = Signal(str, str)  # section_uid, page_uid
+    move_page_requested = Signal(str, str)  # page_uid, target_section_uid
+    export_page_requested = Signal(str, str)  # section_uid, page_uid
+    export_section_requested = Signal(str)  # section_uid
+    print_page_requested = Signal(str, str)  # section_uid, page_uid
+    print_section_requested = Signal(str)  # section_uid
+    delete_empty_sections_requested = Signal()
+    open_trash_requested = Signal()
+    open_conflicts_requested = Signal()
+    page_history_requested = Signal(str, str)  # section_uid, page_uid
+    page_renamed = Signal(str, str, str)  # section_uid, page_uid, new_title
+    section_renamed = Signal(str, str)  # section_uid, new_title
+    open_pages_changed = Signal()  # the set of open tabs changed (add/close/prune)
+    open_beside_requested = Signal(str, str)  # section_uid, page_uid
+    switch_notebook_requested = Signal(str)  # a path off the recent list
+    forget_notebook_requested = Signal(str)  # drop it from the list, not from disk
+    delete_notebook_requested = Signal(str)  # the folder itself, off the disk
+    rename_notebook_requested = Signal()  # this notebook's own name
 
     def __init__(self, parent=None):
         super().__init__(parent)
