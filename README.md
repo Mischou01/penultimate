@@ -331,5 +331,19 @@ src/
 
 ## License
 
-No license has been chosen yet — until one is added, all rights are reserved by
-the author.
+Penultimate is free software under the **GNU General Public License, version 3
+or later**. Use it, read it, change it, pass it on — the one condition is that
+anything you pass on stays under the same licence, with its source. The full
+text is in [LICENSE](LICENSE).
+
+What travels with it:
+
+- **Qt, via PySide6** — LGPL v3. It is the reason this app can pick its own
+  licence rather than inherit one, and the reason it can be built for Android.
+- **Penultimate Emoji** (`src/assets/PenultimateEmoji.ttf`) — Noto Color Emoji
+  under the SIL Open Font License 1.1, redistributed with only its family name
+  changed, which is what that licence asks of a modified copy. Its terms are in
+  `src/assets/PenultimateEmoji.LICENSE.txt`.
+
+The speech and handwriting models are downloaded when you switch those features
+on, not shipped here, and carry their own terms.
