@@ -23,17 +23,14 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
 - **Inking** — pen, highlighter and eraser with pressure, adaptive smoothing,
   and hold-the-pen-still shape snapping.
 - **Equations** — type `\` in any text box for a MathQuill-style editor with
-  `\command` autocomplete. Vector drawn, so crisp at any zoom, and copyable
-  back out as latex.
+  `\command` autocomplete.
 - **Graph plotter** — functions, polar and parametric curves (3D surfaces are
   experimental). Trace a curve and it snaps to maxima, minima, roots and
   intersections, reading out coordinates and slope.
 - **Linked notes** — `[[wiki-links]]`, `#tags` and a connections row under every
-  page title, all mapped as a force-directed graph (`Ctrl+G`). Links are stored
-  by id, so renaming a page never breaks one.
+  page title, all mapped as a graph (`Ctrl+G`).
 - **Search that reads handwriting** — `Ctrl+F` across the notebook; with the
-  optional recogniser switched on it finds your ink too, in fifty languages and
-  entirely on your machine.
+  optional recogniser switched on it finds handwriting too.
 - **Command palette** — `Ctrl+K` reaches every command, notebook action and
   settings page by name.
 - **Split view** — `Ctrl+\` puts two pages side by side, both live; drag a
@@ -49,11 +46,8 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
   beside what is already there, never over it.
 - **Nothing is lost quietly** — Recently Deleted, a version history per page,
   and an autosave that cannot leave a half-written file.
-- **Sync without an account** — hand the folder to Syncthing, Dropbox or
+- **Sync** — hand the folder to Syncthing, Dropbox or
   Nextcloud; a page edited in two places keeps both versions.
-- **Made to sit still with** — light/dark/auto theming with a pickable accent,
-  five page backgrounds, stylus side-button tools, rebindable shortcuts, and a
-  sidebar that stays out of the way until you want it.
 - **Experimental, and opt-in** — a voice assistant that dictates into the page
   and takes spoken commands, and the plotter's 3D surfaces.
 
@@ -289,14 +283,17 @@ says whether an assistant is connected right now, and does the setup for you:
 | `list_sections`, `list_pages`, `recent_pages` | what is in the notebook |
 | `read_page`, `search_notes` | a page's text; full-text search with a snippet per hit |
 | `create_page`, `create_section`, `append_to_page`, `rename_page` | somewhere to write, and writing |
+| `edit_text_box` | change words already written, a quoted run at a time |
 | `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
 | `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
 
-Nothing there deletes, moves or draws — the write surface is deliberately
-additive, since a notebook is the one thing here you cannot re-derive.
-Connections are the one exception and can come off as well as go on: they are an
-index over notes rather than notes. Only typed text is readable; handwriting is
-counted, never transcribed.
+Nothing there deletes a page or a section, moves anything, or draws — a
+notebook is the one thing here you cannot re-derive. Typed text can be changed
+as well as added, since a note an assistant cannot correct is one it has to
+write twice, but only a run of words quoted back exactly, in one place on the
+page, and never over an equation. What the edit does not cover is left as it
+was, so a fix inside a heading stays a heading. Only typed text is readable;
+handwriting is counted, never transcribed.
 
 Writes go through the same code the app saves with, so one lands exactly like an
 edit from another device and an open app picks it up by itself. You need not

@@ -7,12 +7,16 @@ from another device — the running app's workspace watcher picks it up rather
 than fighting it, and the sync guard in ``src/io/sync.py`` covers the case
 where the page was open and dirty at the time.
 
-Deliberately absent: deleting, moving, and anything touching ink. A notebook
-is the one thing here a person cannot re-derive, so the write surface stays
-additive. Connections — the tag and link chips under a page's title — are the
-one exception, and can be taken off as well as put on: they are an index over
-notes rather than notes, one click restores any of them in the app, and a
-linker that cannot correct itself just writes a mess nobody asked for.
+Deliberately absent: deleting a page or a section, moving anything, and
+everything touching ink. A notebook is the one thing here a person cannot
+re-derive, so nothing offered here can take a page away.
+
+Typed text can be changed as well as added — a note an assistant cannot
+correct is one it has to write twice — but only a run of words a caller quotes
+back exactly, one place on the page, and never over an equation. Connections
+— the tag and link chips under a page's title — come off the same way they go
+on: they are an index over notes rather than notes. Every one of those writes
+is snapshotted on both sides, so what a page said before is a Restore away.
 
 Kept free of Qt, like the model and io layers it sits on.
 """
@@ -30,7 +34,7 @@ import time
 from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .core import mcp_presence
 from .core.markdown_autoformat import HEADING_SCALE
@@ -382,10 +386,156 @@ def _tag_list(tags: str | list[str]) -> list[str]:
     return seen
 
 
+# The elements Qt writes a paragraph, a heading and a list item as. Text lives
+# inside one of these and nowhere else, so they are what a box is read — and
+# edited — through.
+# What Qt writes a paragraph, a heading and a list item as — text lives inside
+# one of these and nowhere else, so they are what a box is read, and edited,
+# through. A nested list is a whole <ul> *inside* the item above it, which is
+# why an open tag ends the block before it as surely as a close tag does: the
+# outer item's words stop where its nested list starts.
+_BLOCK_TAGS = frozenset({"p", "h1", "h2", "h3", "h4", "h5", "h6", "li"})
+_NEST_TAGS = frozenset({"ul", "ol", "table"})
+_TAG_RE = re.compile(r"(?s)<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*>")
+_ENTITY_RE = re.compile(r"&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);")
+# An equation is an inline object — a tag with no text of its own, whose model
+# lives in TextBox.equations. Nothing here may cut one out and orphan it.
+_OBJECT_RE = re.compile(r"(?i)<img\b")
+
+
+class _Block(NamedTuple):
+    """One paragraph, heading or list item, in the text and in the html."""
+
+    start: int
+    end: int
+    html_start: int
+    html_end: int
+    tag: str
+
+
+class _Flat(NamedTuple):
+    """A box's words, and where in its html each character was written.
+
+    The idiom is ``core.text_search.fold``'s: the text a person reads, plus the
+    html span every character of it came from. That map is what lets an edit
+    put new words where old ones were without going near an html parser —
+    everything it does not touch stays spelled exactly as Qt spelled it.
+
+    ``TextBox.plain_text`` cannot stand in for this. It is search text, and
+    collapses every paragraph break into a space, so nothing read through it
+    could say which paragraph a run of words was in.
+    """
+
+    text: str
+    spans: list[tuple[int, int]]
+    blocks: list[_Block]
+
+
+def _body_of(html: str) -> tuple[str, int]:
+    """What holds a box's words, and where it starts.
+
+    A box holds either a whole Qt document — head, stylesheet and all — or the
+    bare fragment this module composes. Only a body's contents are text.
+    """
+    lower = html.lower()
+    opening = lower.find("<body")
+    start = html.find(">", opening) if opening != -1 else -1
+    if start == -1:
+        return html, 0
+    end = lower.rfind("</body>")
+    body = html[start + 1 : end] if end != -1 else html[start + 1 :]
+    return body, start + 1
+
+
+def _flatten(html: str) -> _Flat:
+    """Read a box: its blocks as lines, each character keeping its html span."""
+    body, offset = _body_of(html)
+    chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    blocks: list[_Block] = []
+    started: tuple[str, int, int] | None = None  # tag, first character, html start
+
+    def emit(text: str, span: tuple[int, int]) -> None:
+        chars.extend(text)
+        spans.extend([span] * len(text))
+
+    def close(at: int) -> None:
+        """End the open block, less the whitespace Qt wrote around its markup.
+
+        The newline in front of a nested list sits *inside* the item holding
+        it, and the <br /> that keeps an empty paragraph visible is the
+        paragraph rather than a line in it. Both trim away here.
+        """
+        nonlocal started
+        if started is None:
+            return
+        tag, first, html_start = started
+        while len(chars) > first and chars[-1].isspace():
+            chars.pop()
+            spans.pop()
+        blocks.append(_Block(first, len(chars), html_start, at, tag))
+        started = None
+
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "<":
+            tag = _TAG_RE.match(body, index)
+            if tag is None:
+                index += 1
+                continue
+            name, closing = tag.group(2).lower(), bool(tag.group(1))
+            if name in _BLOCK_TAGS or (name in _NEST_TAGS and not closing):
+                close(offset + (tag.end() if closing else tag.start()))
+                if name in _BLOCK_TAGS and not closing:
+                    if blocks:
+                        # One break between blocks — as _paragraphs writes them.
+                        emit("\n", (offset + blocks[-1].html_end, offset + tag.start()))
+                    started = (name, len(chars), offset + tag.start())
+            elif name == "br" and started is not None:
+                emit("\n", (offset + tag.start(), offset + tag.end()))
+            index = tag.end()
+            continue
+        if started is None:
+            index += 1  # the whitespace between two blocks is not words
+            continue
+        entity = _ENTITY_RE.match(body, index) if char == "&" else None
+        if entity is not None:
+            emit(_html.unescape(entity.group()), (offset + index, offset + entity.end()))
+            index = entity.end()
+            continue
+        emit(char, (offset + index, offset + index + 1))
+        index += 1
+    close(offset + len(body))
+    return _Flat("".join(chars), spans, blocks)
+
+
+def _occurrences(haystack: str, needle: str) -> list[int]:
+    """Every place *needle* is written.
+
+    Overlaps included: this is what decides whether an edit knows where to go,
+    and a count that is short by one would send it somewhere nobody asked.
+    """
+    found: list[int] = []
+    at = haystack.find(needle)
+    while at != -1:
+        found.append(at)
+        at = haystack.find(needle, at + 1)
+    return found
+
+
+def _context(text: str, start: int, end: int, pad: int = 30) -> str:
+    """A run with a little of its line either side, for a message about it."""
+    head, tail = max(0, start - pad), min(len(text), end + pad)
+    lead = "…" if head else ""
+    trail = "…" if tail < len(text) else ""
+    return lead + text[head:tail].replace("\n", " ") + trail
+
+
 def _page_text(page: Page) -> str:
-    """Every text box on the page, top to bottom, as plain text."""
+    """Every text box on the page, top to bottom, with its paragraphs intact."""
     boxes = sorted(page.text_boxes, key=lambda b: (round(b.y, 1), round(b.x, 1)))
-    return "\n\n".join(text for text in (b.plain_text() for b in boxes) if text)
+    return "\n\n".join(t for t in (_flatten(b.html).text for b in boxes) if t.strip())
 
 
 # ── Writing ──────────────────────────────────────────────────────────
@@ -485,10 +635,80 @@ def _append_html(html: str, text: str) -> str:
     return html[:close] + addition + html[close:]
 
 
+def _line_count(text: str) -> int:
+    """How many lines *text* takes at the width a written box wraps at."""
+    if not text:
+        return 0
+    return sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
+
+
 def _estimate_height(text: str) -> float:
     """Roughly how tall the text will lay out. The app recomputes it on open."""
-    lines = sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
-    return max(1, lines) * _LINE_HEIGHT + 8.0
+    return max(1, _line_count(text)) * _LINE_HEIGHT + 8.0
+
+
+def _replace_run(html: str, flat: _Flat, at: int, length: int, replace: str) -> str:
+    """*html* with the run of words at *at* swapped for *replace*.
+
+    A paragraph is the unit an edit can safely stop at, which gives three cases:
+
+    * **Inside one block** the words are swapped where they stand, and every
+      bit of markup around them — a heading's size, a bold span, an ink colour
+      — is left exactly as it was. The replacement is inline markdown and
+      cannot start a new paragraph: there would be no telling where the one it
+      is cutting into ought to end.
+    * **Covering whole blocks**, those blocks are rewritten from the
+      replacement, which may then be as many paragraphs and headings as it
+      likes. Nothing to put back removes them.
+    * **Across a break but covering neither block whole** is refused. The two
+      halves want different formatting kept and no rule here can pick one.
+    """
+    end = at + length
+    inside = [i for i, block in enumerate(flat.blocks) if block.start < end and block.end > at]
+    covered = [flat.blocks[i] for i in inside]
+    if not covered or at < covered[0].start or end > covered[-1].end:
+        raise ValueError(
+            "That run starts or ends on a paragraph break. Quote a paragraph's "
+            "own words, from its first to its last."
+        )
+    whole = at == covered[0].start and end == covered[-1].end
+    if whole and all(block.tag != "li" for block in covered):
+        first, last = inside[0], inside[-1]
+        # _paragraphs("") is a blank line, not nothing — and nothing is what
+        # a replacement with no words in it means.
+        addition = _paragraphs(replace.strip()) if replace.strip() else ""
+        if not addition:
+            # The blank line that separated it goes too, or what is left ends
+            # on an empty paragraph nobody wrote.
+            def blank(index: int) -> bool:
+                return flat.blocks[index].start == flat.blocks[index].end
+
+            if first and blank(first - 1):
+                first -= 1
+            elif last + 1 < len(flat.blocks) and blank(last + 1):
+                last += 1
+        cut = (flat.blocks[first].html_start, flat.blocks[last].html_end)
+    else:
+        if len(covered) > 1:
+            raise ValueError(
+                f"That text runs across {len(covered)} paragraphs without "
+                "covering either one whole. Quote whole paragraphs, or edit "
+                "one at a time."
+            )
+        if "\n" in replace:
+            raise ValueError(
+                "A replacement that spans lines has to replace whole "
+                "paragraphs — quote one from its first word to its last."
+            )
+        cut = (flat.spans[at][0], flat.spans[end - 1][1])
+        addition = _inline(replace)
+    if _OBJECT_RE.search(html[cut[0] : cut[1]]):
+        raise ValueError(
+            "There is an equation in that text, and taking it out would leave "
+            "the maths behind it with nothing to draw. Edit the words either "
+            "side of it instead."
+        )
+    return html[: cut[0]] + addition + html[cut[1] :]
 
 
 def _resolve_layout(name: str) -> PageLayout:
@@ -585,10 +805,11 @@ def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
 
 _INSTRUCTIONS = """\
 A Penultimate notebook: sections hold pages, pages hold handwriting and text
-boxes. Only the text is readable here — ink is not transcribed. Writes are
-additive (create and append) apart from connections — the #tags and links
-under a page's title — which can be removed as well as added. Nothing here
-deletes or moves a page, a section, or anything written on one.
+boxes. Only the text is readable here — ink is not transcribed. Pages and
+sections can be made, written on and retitled; typed text can be rewritten a
+quoted run at a time, and the #tags and links under a page's title come off as
+readily as they go on. Nothing here deletes a page or a section, moves
+anything, or touches handwriting.
 """
 
 
@@ -659,6 +880,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
                     }
                     for link in found_page.links
                 ],
+                "text_boxes": len(found_page.text_boxes),
                 "strokes": len(found_page.strokes),
                 "media": len(found_page.media_items),
                 "layout": found_page.layout.value,
@@ -762,6 +984,72 @@ def build_server(workspace: Workspace, name: str = "penultimate"):
             target.modified_at = time.time()
         with _assistant_edit(workspace):
             return _save_page(workspace, found_section, found_page)
+
+    @server.tool()
+    def edit_text_box(
+        page: str,
+        find: str,
+        replace: str = "",
+        section: str | None = None,
+        box: str | None = None,
+    ) -> dict:
+        """Rewrite words already written on a page.
+
+        *find* is the text to change, quoted as ``read_page`` gives it back —
+        the words themselves, with no markdown around them. It has to name one
+        place on the page: two matches is an error naming both rather than a
+        guess between them, and *box* (a uid from that message) narrows the
+        search to one text box.
+
+        *replace* is markdown, and nothing at all takes the words out.
+        Whatever the edit does not cover is left alone, so a correction inside
+        a heading stays a heading and the emphasis around it survives. Two
+        limits follow from that: an equation cannot be written over, and a
+        replacement only starts new paragraphs when *find* covers whole ones
+        from first word to last. Returns the box as it now reads.
+        """
+        _check_access(write=True)
+        wanted = find.strip()
+        if not wanted:
+            raise ValueError("Nothing to find.")
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        boxes = [b for b in found_page.text_boxes if box is None or b.uid == box]
+        if box is not None and not boxes:
+            raise ValueError(
+                f"No text box on {found_page.title!r} has the uid {box!r}."
+            )
+        hits = [
+            (target, flat, at)
+            for target, flat in ((b, _flatten(b.html)) for b in boxes)
+            for at in _occurrences(flat.text, wanted)
+        ]
+        if not hits:
+            raise ValueError(f"Nothing written on {found_page.title!r} reads {wanted!r}.")
+        if len(hits) > 1:
+            listing = "; ".join(
+                f"{_context(flat.text, at, at + len(wanted))!r} in box {target.uid}"
+                for target, flat, at in hits[:6]
+            )
+            raise ValueError(
+                f"{wanted!r} is written {len(hits)} times on this page: "
+                f"{listing}. Quote more of the line, or pass the box it is in."
+            )
+        target, flat, at = hits[0]
+        target.html = _replace_run(target.html, flat, at, len(wanted), replace)
+        # Kept roughly right so the next thing written below still clears it;
+        # the app replaces it with the real layout height when it opens.
+        target.height = max(
+            _LINE_HEIGHT + 8.0,
+            target.height + (_line_count(replace) - _line_count(wanted)) * _LINE_HEIGHT,
+        )
+        target.modified_at = time.time()
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, found_page)
+        result["box"] = target.uid
+        result["text"] = _flatten(target.html).text
+        return result
 
     @server.tool()
     def rename_page(page: str, new_title: str, section: str | None = None) -> dict:
