@@ -74,3 +74,19 @@ def _release_clipboard() -> None:
     if data is None or not shiboken6.createdByPython(data):
         return
     clipboard.setText(data.text())
+
+
+def named_enum(enum_type: type, data: object):
+    """The enum member *data* stands for, or ``None`` if it stands for none.
+
+    A widget's stored ``userData`` makes a round trip through ``QVariant``, and
+    PySide6 does not bring a ``str``-valued enum member back as the member: it
+    hands over a plain ``str`` with the same text, where sip used to return the
+    member itself. So ``isinstance(combo.itemData(i), PageLayout)`` is False for
+    every item on PySide6, and a picker guarded that way quietly does nothing at
+    all. Name the value again instead of trusting what Qt gives back.
+    """
+    try:
+        return enum_type(data)
+    except (ValueError, TypeError):
+        return None

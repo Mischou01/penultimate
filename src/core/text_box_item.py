@@ -1792,6 +1792,12 @@ class TextBoxItem(QGraphicsTextItem):
             menu.exec(global_pos)
         finally:
             self._menu_active = False
+            # Nothing owns a parentless menu, and every action here hands its
+            # handler a closure over the menu, so the menu and its actions hold
+            # each other up. shiboken6 will not take that cycle apart the way
+            # sip did, so without this each right-click strands a menu — and the
+            # glass backdrop pixmap it cached — for the life of the process.
+            menu.deleteLater()
 
     def sceneEvent(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:

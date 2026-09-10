@@ -44,7 +44,7 @@ from ..core.island import paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core.glass_slider import GlassSlider
 from ..core.preferences import get_pref, set_pref
-from ..core.qt_compat import is_deleted
+from ..core.qt_compat import is_deleted, named_enum
 from ..core.sliding_pill import SlidingPill
 from ..core.spell_checker import available_languages, resolve_language
 from ..core.tools import ToolType
@@ -1612,16 +1612,17 @@ class ToolBar(QWidget):
         self._underline_btn.blockSignals(False)
 
     def _on_background_changed(self, index: int) -> None:
-        style = self._background_combo.itemData(index)
-        if isinstance(style, BackgroundStyle):
-            if style == BackgroundStyle.CUSTOM:
-                self.custom_background_requested.emit()
-                return
-            self.background_style_changed.emit(style)
+        style = named_enum(BackgroundStyle, self._background_combo.itemData(index))
+        if style is None:
+            return
+        if style == BackgroundStyle.CUSTOM:
+            self.custom_background_requested.emit()
+            return
+        self.background_style_changed.emit(style)
 
     def _on_page_format_changed(self, index: int) -> None:
-        layout_value = self._page_format_combo.itemData(index)
-        if isinstance(layout_value, PageLayout):
+        layout_value = named_enum(PageLayout, self._page_format_combo.itemData(index))
+        if layout_value is not None:
             self.page_layout_changed.emit(layout_value)
 
     def set_page_layout(self, layout: PageLayout | None) -> None:
