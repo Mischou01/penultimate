@@ -7,7 +7,7 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
-## [Unreleased]
+## [0.14.0] — 2026-09-10
 
 ### Added
 - **Sections live inside other sections.** Right-click a section for **New

@@ -4,7 +4,7 @@ A fast, local **infinite-canvas note-taking app** for Linux desktops, built with
 PySide6. Pen-and-paper inking, real text and equations on the same page, and a
 notebook that is nothing but a folder of small files on your own disk.
 
-> v0.13.0 · actively developed · Linux, X11 / XWayland
+> v0.14.0 · actively developed · Linux, X11 / XWayland
 
 ```bash
 git clone https://github.com/Mischou01/penultimate.git && cd penultimate
