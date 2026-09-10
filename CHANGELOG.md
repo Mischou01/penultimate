@@ -7,6 +7,121 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [Unreleased]
+
+### Added
+- **Sections live inside other sections.** Right-click a section for **New
+  Subsection**, or **Move Section** to nest one somewhere else; the move that
+  would swallow a section into its own subsection is refused, by the drag cursor
+  and by the menu. Deleting a branch takes what is inside it, outermost first,
+  so nothing ends up buried in the trash under a section that has already gone.
+  Folders on disk stay flat and another device merges the nesting like any other
+  field, so a subsection is found, saved, renamed and synced by exactly what
+  already did those things.
+- **Your notebooks are a list, not one folder at a time.** The app used to
+  remember exactly one, so keeping a school notebook, a journal and a pile of
+  personal notes meant finding each in a file dialog every time. Every notebook
+  you have opened is now on a list hanging off the sidebar's title — the name of
+  the notebook you are in is the way to every other one. They are listed by their
+  own titles rather than folder slugs, newest first. A notebook on a drive that
+  is not plugged in stays on the list in italics rather than quietly vanishing
+  from it, which is what a laptop away from its desk would otherwise do to the
+  whole list every time; click one anyway and it offers to take it off.
+- **An assistant can change what is already written.** The MCP server could only
+  ever add — a new page, or paragraphs on the end of one — so a note it got
+  wrong had to be written again underneath. It can now swap a run of words for
+  another: quote the words as the page reads them back and say what should stand
+  there instead. Everything the edit does not cover is left exactly as it was, so
+  a correction inside a heading stays a heading and the emphasis either side of
+  it survives. It will not write over an equation, act on words written twice on
+  the same page, or take half of one paragraph and half of the next. Read-only
+  under **Settings → Assistants** still means read-only, and every edit is
+  snapshotted on both sides, so what it replaced stays one **Restore** away.
+
+### Changed
+- **Built on PySide6** rather than PyQt6. No feature differs; it is the binding
+  that lets the app pick its own licence rather than inherit one, and the only
+  one with an Android path.
+- **The app has a licence** — GNU GPL, version 3 or later. See `LICENSE`.
+- **Deleting a notebook is the delete that asks properly**, and deleting a
+  section is an ordinary confirm again. A section goes to Recently Deleted and
+  comes back out of it; a notebook is the thing that *holds* that trash, so there
+  is nothing underneath it to catch the fall. A notebook now needs two boxes
+  ticked and its name typed, and it goes to the desktop's trash rather than being
+  erased — your file manager can still get it back even though this app cannot.
+  A section's confirm says how many pages go with it and how long the trash will
+  hold them, read off the retention setting rather than assumed.
+- **The sidebar's right-click menus read in the order you reach for them.**
+  Rename is near the top of a page's menu instead of under a submenu;
+  **Delete Empty Sections…** has moved off all three menus onto the blank-space
+  one, and only appears when there is something to sweep; both move submenus are
+  called **Move to**; and right-clicking a tab offers **Open Beside**, and
+  **Close Others** / **Close All Tabs** beside **Close Tab**.
+
+### Fixed
+- **A snapped shape stays snapped.** Holding the pen still locked a shape in and
+  then lifting the pen put the squiggle back. Ink also stops going missing in
+  three places it could be interrupted: putting the pen down a second time before
+  the first stroke ended, switching tools mid-stroke with a side button, and a pen
+  crossing over the toolbar or a panel — each left the stroke on screen but in
+  nothing, so it could not be undone, erased, selected or found after a reload.
+  The countdown ring is made to be watched now: it closes fully, holds shut for a
+  moment rather than vanishing the instant the shape lands, and turns a short
+  sweep while recognition is thinking instead of sitting there as a bare circle
+  that looked like it had given up. Letting go of Shift no longer stands
+  hold-to-snap down for the rest of the stroke.
+- **The app opens in a moment again, not in a few seconds.** Launch took three and
+  a half seconds before the window appeared, and all of it was the trash: a
+  trashed section holds every stroke of every page it had, and opening the
+  notebook read all of it twice over to learn a title and a date from each entry.
+  Those live in the first few hundred bytes of the file, so that is all that gets
+  read now. Startup is about a quarter of a second, and listing or emptying the
+  trash is a millisecond rather than nearly two seconds.
+- **Logging out no longer costs you the last page.** A logout, a reboot or
+  `systemctl --user stop` sends SIGTERM, which went unanswered: the process ended
+  where it stood and whatever had been drawn since the last autosave tick went
+  with it. Ctrl+C in a terminal was the same story. Both are an ordinary close
+  now — pages written, session and window geometry remembered, quit snapshot
+  taken. A session shutdown is the one close that does not stop to ask, since
+  there is nobody at the screen to answer; sending a second signal gives up on
+  the orderly close, so a wedged window still answers Ctrl+C twice.
+- **Switching notebooks writes the one it is leaving.** Opening another notebook
+  replaced the one in memory outright, so anything done in the thirty seconds
+  since the last autosave tick had nowhere left to be written from.
+- **A heading is the size you wrote it at.** Qt's HTML reader tags `<h1>`–`<h6>`
+  with a font-size *adjustment* that overrules the size written on the run, so a
+  title typed at 32pt reopened at 18, and pressing Return out of a reloaded
+  heading typed the next line at 9. The adjustment is dropped wherever a size was
+  actually written down. The assistant server sizes its own headings off your text
+  size now, rather than a hardcoded 11pt.
+- **A right-clicked row says that it is the one.** Right-clicking a page in the
+  sidebar highlighted nothing — the menu's grab takes the hover off the row the
+  instant it opens — so the menu looked like it was about a page you had not
+  clicked. The row a menu is acting on keeps its highlight for as long as the menu
+  is up, in the tree and in the open-tabs list.
+- **An empty section animates again**, when opened from a page rather than only
+  from another empty one.
+- **Esc closes a panel the first time.** Recently Deleted, Page History, Settings,
+  Shortcuts and the history settings put themselves on screen without taking the
+  keyboard, so Esc went to the canvas and the panel sat there until you clicked
+  inside it. Closing one panel and opening another was the version of this that
+  looked like waiting: the first one's fade handed the keyboard back to the canvas,
+  off the panel that had just arrived.
+- **The paper-size and background-style pickers work again**, and right-click
+  menus stop piling up behind the page. Both were silent consequences of the
+  binding change above.
+- **A page with edges keeps only the slack it needs.** A4, A5, Letter, Legal and
+  the columns that repeat downwards no longer scroll a whole empty screen off each
+  side — only what an anchored zoom needs to land.
+- **A frame dragged towards the edge of a page takes the canvas with it**, so a
+  presentation can always reach the frame it has to show.
+- **Renaming a notebook asks in a glass prompt**, and the folder on disk keeps the
+  name it has — which is what the recent list and any sync client know it by.
+- Smaller things: the burger card no longer grows a gap when a notebook leaves its
+  list, the sidebar title's hover is a pill rather than a square band, the notebook
+  switcher no longer repeats **Open Notebook…** and **New Notebook…** from the
+  burger menu, and the dots in the app icon are evenly spaced.
+
 ## [0.13.0] — 2026-08-31
 
 ### Added
