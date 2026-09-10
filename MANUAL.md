@@ -1,0 +1,150 @@
+# Penultimate — manual
+
+The parts that do not fit on the [README](README.md): where your notes live, how
+printing and publishing lay a page out, how two devices share a notebook, and what
+an assistant can do with one.
+
+[Your notes on disk](#your-notes-on-disk) ·
+[Printing, export and publishing](#printing-export-and-publishing) ·
+[Syncing between devices](#syncing-between-devices) ·
+[Notes in an assistant](#notes-in-an-assistant-mcp) ·
+[Project structure](#project-structure)
+
+---
+
+## Your notes on disk
+
+A workspace is a folder of small files, one per page, and it is the live notebook:
+
+```
+penultimate_workspace/
+├── workspace.json     notebook title and section order
+├── Maths/ Physics/    one folder per section, <uid>.page inside
+├── assets/            images and PDFs, named by content hash
+├── .history/          version snapshots
+├── .index/            recognised handwriting, if switched on
+└── .trash/            deleted pages, kept 30 days
+```
+
+A page holds strokes (sampled points with pressure and timing), text boxes (HTML
+rich text, equation models included), media items and frames. A `.note` file is the
+*export* of all that, one zip with a `notebook.json` manifest inside. Older
+notebooks are migrated on load.
+
+Autosave writes the open page atomically and only when something moved, so leaving
+the app open costs no disk writes. Deleted pages and sections go to `.trash/`,
+listed under **Recently Deleted** in the sidebar. Every page also keeps snapshots —
+on open, at most every fifteen minutes while you work, before bulk deletes and on
+quit, never per autosave — reachable by right-click → **Page History…**; restoring
+one snapshots the current state first, so it is itself undoable. Intervals,
+retention, disk budget and whether history lives outside the notebook folder are
+under **Settings → Saving → Autosave & History…**.
+
+---
+
+## Printing, export and publishing
+
+**Ctrl+Alt+P** asks whether you mean this page, this section or the notebook, then
+previews the sheet as the printer will lay it out. A note page is not always one
+piece of paper — sheets stacked with the `+`, a page that keeps growing downward,
+an inserted PDF — so **Sheets → Separate** gives each its own paper and
+**Together** shrinks the lot onto one; **Fit** scales to the sheet, **Actual size**
+prints it as drawn, **Title** decides whether the heading and chip row print at
+all. With no printer set up you still get **Save as PDF**.
+
+**Ctrl+E** exports PDF, PNG, SVG or a web page, chosen by the save dialog's
+file-type list. A web page is a folder with `index.html` in it: ink becomes one SVG
+with the text boxes over it as real HTML, so the words stay selectable and
+searchable. Right-click a page or section to export just that one.
+
+**Settings → Tools → Publish…** puts that same site on GitHub Pages via the
+[GitHub CLI](https://cli.github.com) — run `gh auth login` once and the app borrows
+that login, storing no token of its own. **A published site can be read by anyone
+with the address**: *Private repository* keeps the files it is built from out of
+view, never the site itself. **Preview…** builds it locally so you can see exactly
+what would go public; **Take it down** stops it serving, notebook untouched.
+
+---
+
+## Syncing between devices
+
+No account, no server. Put the workspace **folder** — not a `.note` file, which is
+an export and would conflict on every save — in Syncthing, Dropbox, Nextcloud or
+iCloud Drive. Assets and snapshots are named by content, so those never conflict
+however many devices write them.
+
+Two things to get right when adding a second device:
+
+1. **Let the first sync finish before opening the app there.** The folder picker
+   accepts a folder only if it holds a `workspace.json` or is completely empty. One
+   still filling up gives *Invalid Workspace*; an empty one gets a second, empty
+   notebook that then collides with your real notes as they land behind it.
+2. **On Syncthing**, turn on *Watch for Changes* — otherwise edits wait for the
+   next scan — and add the ignore pattern `(?d).*.tmp`, or the temporary files a
+   save is written through get synced as though they were notes.
+
+Nothing is overwritten to make this work. A page you are not drawing on updates
+itself as the other device's version lands, and pages appearing or disappearing
+show up in the sidebar with no restart. If the same page changed in both places,
+**yours stays where it is** and the other is kept beside it in that page's history
+under **From another device**: **Keep this** swaps them, snapshotting yours first,
+and **✕** throws the copy away. The conflict files Syncthing, Dropbox and Nextcloud
+make on their own are recognised too, and **Copies From Elsewhere** in the sidebar
+takes you to whichever has waited longest.
+
+A page is never merged — you keep one version or the other. Titles and ordering are
+the exception and *are* merged field by field, there being no sensible way to ask
+which copy of a section title you meant.
+
+---
+
+## Notes in an assistant (MCP)
+
+The workspace can be handed to any assistant that speaks MCP — Claude Code, Claude
+Desktop, Cursor, Zed, your own. It is a separate little program over stdin/stdout:
+the app need not be running, and nothing leaves the machine.
+
+**Settings → Assistants** is the switch. Until *Allow access* is on, the server
+refuses every request with a sentence saying where to turn it on, so nothing
+reaches your notes because a config file somewhere still mentions it. That page also
+carries **Read-only**, names the notebook that would be served, says whether an
+assistant is connected, and does the setup for you. By hand:
+`pip install -e '.[mcp]'` then `claude mcp add penultimate -- penultimate-mcp`.
+Where there is no app to switch anything on — a server, a container —
+`PENULTIMATE_MCP_ALLOW=1` stands in for it.
+
+| Tool | |
+|---|---|
+| `list_sections`, `list_pages`, `recent_pages` | what is in the notebook |
+| `read_page`, `search_notes` | a page's text; full-text search with a snippet per hit |
+| `create_page`, `create_section`, `append_to_page`, `rename_page` | somewhere to write, and writing |
+| `edit_text_box` | change words already written, a quoted run at a time |
+| `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
+| `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
+
+Nothing there deletes a page or a section, moves anything, or draws — a notebook is
+the one thing here you cannot re-derive. Only typed text is readable; handwriting is
+counted, never transcribed. Writes go through the same code the app saves with, so
+one lands like an edit from another device: merged into what you are typing rather
+than parked as a conflict copy, marked by a slim bar in the margin until you next
+edit that page, and snapshotted on both sides so **Page History…** keeps what it
+replaced one **Restore** away.
+
+---
+
+## Project structure
+
+```
+src/
+  main.py            App entry point
+  cli_convert.py     Command-line notebook converter (penultimate-convert)
+  mcp_server.py      MCP server over a workspace folder
+  ui/                Main window, toolbar, sidebar, settings, command palette,
+                     split panes, graph plotter, search, voice orb, presentation
+  core/              Canvas scene and view, tools, stroke rendering, equation
+                     editor (math_*.py), search, handwriting recognition, PDF
+                     pipeline, liquid-glass UI, undo stack, shortcuts
+  model/             Notebook / Section / Page / Stroke / Frame data models
+  io/                Workspace read and write, importers, trash, version
+                     history, sync merge, handwriting index, web publishing
+```
