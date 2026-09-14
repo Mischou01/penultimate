@@ -356,6 +356,16 @@ def _daily_page(path: QPainterPath) -> None:
     _dot(path, 8.0, 10.2, 1.0)  # today
 
 
+def _year_in_ink(path: QPainterPath) -> None:
+    """A line of ink over the hours it was written in — the recap's own pictures."""
+    path.moveTo(2.4, 4.6)
+    path.cubicTo(4.4, 1.8, 6.0, 6.4, 8.0, 4.0)
+    path.cubicTo(9.8, 2.0, 11.4, 5.8, 13.6, 3.4)
+    for x, top in ((3.4, 10.4), (6.4, 8.0), (9.4, 11.4), (12.4, 9.0)):
+        path.moveTo(x, 14.0)
+        path.lineTo(x, top)
+
+
 # ── tools ────────────────────────────────────────────────────────────
 def _highlighter(path: QPainterPath) -> None:
     """A chisel nib, and the band it just laid down."""
@@ -651,6 +661,7 @@ GLYPHS: dict[str, Glyph] = {
     "publish": _publish,
     "export_copy": _copy,
     "import": _import,
+    "year_in_ink": _year_in_ink,
     "tour": _tour,
     # settings pages
     "appearance": _appearance,

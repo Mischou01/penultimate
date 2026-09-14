@@ -7,6 +7,21 @@ features and the patch number when it only fixes them.
 Formal version tracking starts at 0.3.0. Earlier entries are reconstructed from
 the git history and are summaries rather than complete lists.
 
+## [Unreleased]
+
+### Added
+- **Your year in ink.** A look back at a year of writing, a card at a time: how
+  far your pen travelled, a calendar of the days you wrote and a strip of the
+  hours you wrote at, the busiest page of each month, your colours and how hard
+  you press, the longest stroke and the longest sitting, and what you typed. It
+  covers every notebook on your list, says which ones went into it, and names any
+  it could not reach instead of quietly counting less. Nothing new is recorded to
+  make it — every stroke already knows when it was written — so it works on
+  everything written before today, and it is worked out on this device and never
+  sent anywhere. Open it for any year with ink in it from **Settings → Tools →
+  Year in Ink** or the command palette; in January it offers last year, once.
+  Any card saves as a picture.
+
 ## [0.14.0] — 2026-09-10
 
 ### Added

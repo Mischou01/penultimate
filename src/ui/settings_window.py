@@ -235,6 +235,7 @@ class SettingsWindow(QWidget):
     graph_plotter_requested = Signal()
     graph_view_requested = Signal()
     presentation_panel_requested = Signal()
+    year_in_ink_requested = Signal()
     shortcuts_requested = Signal()
     tour_requested = Signal(str)  # chapter uid
     math_suggestions_toggled = Signal(bool)
@@ -863,6 +864,14 @@ class SettingsWindow(QWidget):
         )
         presentation_btn.clicked.connect(self.presentation_panel_requested.emit)
         row.addWidget(presentation_btn)
+
+        recap_btn = self._chip(page, "Year in Ink")
+        recap_btn.setToolTip(
+            "A look back at a year of your writing, any year — worked out on "
+            "this device from your notebooks"
+        )
+        recap_btn.clicked.connect(self.year_in_ink_requested.emit)
+        row.addWidget(recap_btn)
 
         row.addStretch()
         layout.addLayout(row)

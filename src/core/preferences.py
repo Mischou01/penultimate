@@ -91,6 +91,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "tips_enabled": (True, bool),
     "tips_seen": ("", str),
     "sessions_started": (0, int),
+    # The last finished year the recap was offered for, so the January nudge
+    # comes once per year and never again after it was seen.
+    "recap_offered_year": (0, int),
     # Experimental. Both default to **off**, and off has to mean absent rather
     # than merely hidden: the assistant holds the microphone and wants a 670 MB
     # model, and 3D surfaces pull in a matplotlib toolkit and a heavier render
