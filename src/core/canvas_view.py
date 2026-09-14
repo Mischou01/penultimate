@@ -20,8 +20,8 @@ from typing import Callable, cast
 # events. Used to diagnose the pen-only "cursor stuck after toolbar click" bug.
 _CURSOR_DEBUG = bool(os.environ.get("CURSOR_DEBUG"))
 
-# How far past the edges of a fixed-width page the view may scroll, as a
-# fraction of the window. A whole window of it — what every page used to get —
+# How far past a page's edge the view may scroll — both sides of a fixed-width
+# page, the left of a Semi-Infinite one — as a fraction of the window. A whole window of it — what every page used to get —
 # is most of the sideways travel on an A4 spent over nothing.
 #
 # Not a taste value: it is the least slack that still lets an anchored zoom
@@ -1108,24 +1108,33 @@ class CanvasView(QGraphicsView):
         not care — its rect still says where the page and its content are, which
         is what everything else asks it for.
 
-        Sideways, a page with a fixed width gets far less than that. A4, A5,
-        Letter, Legal and the A4/A5 columns that repeat downwards forever all
-        have edges, and a screen of slack past each of them meant most of the
-        sideways travel on such a page was over nothing at all. Those get only
-        what the scrolling itself needs — see _horizontal_slack.
+        Sideways, a side of the page that has an edge gets far less than that.
+        A4, A5, Letter, Legal and the A4/A5 columns that repeat downwards
+        forever have two, Semi-Infinite has a left one, and a screen of slack
+        past an edge meant most of the sideways travel there was over nothing
+        at all. Those get only what the scrolling itself needs — see
+        _horizontal_slack — measured from the paper, not from the scene rect:
+        that already carries a margin of its own, and the two stacked left half
+        a window of blank past the edge on a narrow pane.
         """
         viewport = self.viewport()
         if viewport is None or self._zoom_factor <= 0:
             return
         scene_rect = self._scene.sceneRect()
         view_w = viewport.width() / self._zoom_factor
-        slack_x = (
-            self._horizontal_slack(scene_rect.width(), view_w)
-            if self._scene.has_bounded_width()
-            else view_w
-        )
         slack_y = viewport.height() / self._zoom_factor
-        extent = scene_rect.adjusted(-slack_x, -slack_y, slack_x, slack_y)
+        extent = scene_rect.adjusted(0.0, -slack_y, 0.0, slack_y)
+        left, right = self._scene.horizontal_edges()
+        if left is not None and right is not None:
+            slack_x = self._horizontal_slack(right - left, view_w)
+            extent.setLeft(left - slack_x)
+            extent.setRight(right + slack_x)
+        else:
+            margin = view_w * _BOUNDED_SLACK_FRACTION
+            extent.setLeft(
+                scene_rect.left() - view_w if left is None else min(left, scene_rect.left()) - margin
+            )
+            extent.setRight(scene_rect.right() + view_w)
         if extent != self.sceneRect():
             self.setSceneRect(extent)
 

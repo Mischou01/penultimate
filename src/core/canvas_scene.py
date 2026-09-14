@@ -382,19 +382,31 @@ class CanvasScene(QGraphicsScene):
         width = float(template_size[0])
         return (-side_margin, width + side_margin)
 
-    def has_bounded_width(self) -> bool:
-        """True when the page is a column of a known width, not an open plane.
+    def horizontal_edges(self) -> tuple[float | None, float | None]:
+        """(left, right) of the paper in scene x, None on a side that is open.
 
-        Every fixed sheet, and the A4/A5 templates that repeat downwards
-        forever — the layouts where "further right" is not a place. The view
-        asks so it can stop handing out a screen of empty paper either side.
+        Every fixed sheet and the A4/A5 templates that repeat downwards have
+        both; Semi-Infinite has a left edge and runs on to the right; Infinite
+        has neither. The view asks so it can stop handing out a screen of empty
+        canvas past an edge.
         """
         page = self.current_page
         if page is None:
-            return False
-        if page.size_px is not None:
-            return True
-        return self._template_scene_x_bounds(page) is not None
+            return None, None
+        size = page.size_px
+        if size is not None:
+            return 0.0, float(size[0])
+        if self._template_scene_x_bounds(page) is not None:
+            template = page.layout_template_size_px
+            return 0.0, float(template[0])
+        if page.layout == PageLayout.SEMI_INFINITE:
+            return 0.0, None
+        return None, None
+
+    def has_bounded_width(self) -> bool:
+        """True when the page is a column of a known width, not an open plane."""
+        left, right = self.horizontal_edges()
+        return left is not None and right is not None
 
     def recalculate_scene_rect(self) -> None:
         if self.current_page is None:
