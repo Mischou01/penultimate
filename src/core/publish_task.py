@@ -75,30 +75,25 @@ class _PublishTask(QRunnable):
 
     def run(self) -> None:
         try:
-            self._signals.step.emit("Preparing the repository…")
+            _answer(self._signals, "step", "Preparing the repository…")
             ensure_repo(self._target)
 
-            self._signals.step.emit("Uploading the site…")
+            _answer(self._signals, "step", "Uploading the site…")
             publish_site(self._site, self._target)
 
-            self._signals.step.emit("Turning on the web page…")
+            _answer(self._signals, "step", "Turning on the web page…")
             url = enable_pages(self._target)
 
-            self._signals.finished.emit(
-                PublishResult(
-                    target=self._target,
-                    url=url or self._target.url,
-                    pages_declined=url is None,
-                )
+            result = PublishResult(
+                target=self._target,
+                url=url or self._target.url,
+                pages_declined=url is None,
             )
         except PublishError as exc:
-            self._signals.finished.emit(
-                PublishResult(target=self._target, error=str(exc))
-            )
+            result = PublishResult(target=self._target, error=str(exc))
         except Exception as exc:  # noqa: BLE001 - nothing may escape a pool thread
-            self._signals.finished.emit(
-                PublishResult(target=self._target, error=f"{type(exc).__name__}: {exc}")
-            )
+            result = PublishResult(target=self._target, error=f"{type(exc).__name__}: {exc}")
+        _answer(self._signals, "finished", result)
 
 
 class _StatusSignals(QObject):

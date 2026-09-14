@@ -60,6 +60,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCursor,
+    QEventPoint,
     QInputDevice,
     QKeyEvent,
     QKeySequence,
@@ -997,7 +998,10 @@ class CanvasView(QGraphicsView):
         points = [
             point
             for point in event.points()
-            if point.state() != Qt.TouchPointState.TouchPointReleased
+            # QEventPoint.State, never Qt.TouchPointState: PySide6 enums of
+            # different classes never compare equal, so that spelling matched
+            # nothing and a lifted finger was still counted as down.
+            if point.state() != QEventPoint.State.Released
         ]
         event_type = event.type()
         if event_type == QEvent.Type.TouchCancel:

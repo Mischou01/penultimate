@@ -182,7 +182,9 @@ class RevealEffect(QGraphicsEffect):
         if self._progress >= 1.0:
             self.drawSource(painter)
             return
-        pixmap, offset = self.sourcePixmap(Qt.CoordinateSystem.DeviceCoordinates)
+        # PySide6 returns only the pixmap and fills the offset out-parameter in place.
+        offset = QPoint()
+        pixmap = self.sourcePixmap(Qt.CoordinateSystem.DeviceCoordinates, offset)
         lift = (1.0 - self._progress) * 5.0 * self._owner.devicePixelRatioF()
         painter.save()
         painter.setWorldTransform(QTransform())

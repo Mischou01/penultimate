@@ -7433,7 +7433,11 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        moved, destination = QFile.moveToTrash(str(target))
+        # PySide6's static form drops the trash path; the member form writes it
+        # back into fileName().
+        trashed = QFile(str(target))
+        moved = trashed.moveToTrash()
+        destination = trashed.fileName() if moved else ""
         if not moved:
             glass_warn(
                 self,

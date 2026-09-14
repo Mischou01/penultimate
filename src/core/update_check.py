@@ -42,7 +42,10 @@ class _CheckTask(QRunnable):
             status = check_for_update()
         except Exception as exc:  # noqa: BLE001 — see above
             status = UpdateStatus(state="error", message=str(exc))
-        self._signals.finished.emit(status)
+        try:
+            self._signals.finished.emit(status)
+        except RuntimeError:
+            pass  # the window closed during the fetch; nobody is left to tell
 
 
 class UpdateChecker(QObject):
