@@ -68,8 +68,10 @@ from .math_model import (
     symbol_atom,
 )
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
+from .math_layout import layout_formula
 from .math_object import (
     MathPainter,
+    alignment_for,
     equation_id_of,
     equation_name,
     iter_equations,
@@ -112,6 +114,16 @@ def canonical_html(html: str) -> str:
     """
     doc = QTextDocument()
     doc.setHtml(html)
+    # An equation's alignment follows from how deep its formula is, which the
+    # html cannot see, and is re-chosen whenever a box loads — not part of the
+    # text, and older files wrote every one as ``middle``.
+    plain = QTextCharFormat()
+    plain.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignNormal)
+    cursor = QTextCursor(doc)
+    for _eqid, pos, _fmt in list(iter_equations(doc)):
+        cursor.setPosition(pos)
+        cursor.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
+        cursor.mergeCharFormat(plain)
     return doc.toHtml()
 
 
@@ -234,6 +246,8 @@ class TextBoxItem(QGraphicsTextItem):
         self._math_painter = MathPainter(self)
         # Guards the re-entry from markContentsDirty back into contentsChanged.
         self._reserving_math = False
+        # True while Qt's own Ctrl+Z / Ctrl+Y runs (see keyPressEvent).
+        self._replaying_history = False
         self._hydrate_equations(text_box.equations)
 
         self.setHtml(text_box.html)
@@ -361,6 +375,9 @@ class TextBoxItem(QGraphicsTextItem):
         # New document, so no resources: without this every equation would lay
         # out against a missing image and draw as a broken-image icon.
         self._reserve_equation_space(force=True)
+        # Both passes above may rewrite formats; a freshly loaded document has
+        # no history, and Ctrl+Z must not find those fixes on it.
+        cast(QTextDocument, self.document()).clearUndoRedoStacks()
 
     def _keep_written_sizes(self) -> None:
         """Give a saved heading back the size it was written at.
@@ -988,8 +1005,11 @@ class TextBoxItem(QGraphicsTextItem):
         cursor = self.textCursor()
         fmt = QTextImageFormat()
         fmt.setName(equation_name(eqid))
-        fmt.setFont(cursor.charFormat().font())
-        fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignMiddle)
+        font = cursor.charFormat().font()
+        fmt.setFont(font)
+        # Aligned before it goes in: a retag afterwards would be an undo step
+        # of its own, since a bare insertion is no edit block to join.
+        fmt.setVerticalAlignment(alignment_for(layout_formula(model, font), font))
         cursor.insertImage(fmt)
         self.setTextCursor(cursor)
         self.sync_to_model()
@@ -1058,7 +1078,12 @@ class TextBoxItem(QGraphicsTextItem):
         doc = cast(QTextDocument, self.document())
         self._reserving_math = True
         try:
-            moved = self._math_painter.reserve(doc)
+            moved, misaligned = self._math_painter.reserve(doc)
+            # Not while Qt replays its history: an undo that took a retag back
+            # would otherwise be answered by a fresh edit, wiping the redo.
+            if misaligned and not self._replaying_history:
+                self._retag_equations(doc, misaligned)
+                moved, _ = self._math_painter.reserve(doc)
             for pos in moved:
                 doc.markContentsDirty(pos, 1)
         finally:
@@ -1068,6 +1093,23 @@ class TextBoxItem(QGraphicsTextItem):
             # re-measures the box: a formula outgrowing it used to wrap onto the
             # next line mid-expression rather than widen the box around itself.
             self._auto_fit_width()
+
+    @staticmethod
+    def _retag_equations(doc: QTextDocument, misaligned) -> None:
+        """Give each marker the alignment its formula now wants.
+
+        Joined onto the edit block that made it necessary, such as a paste, so
+        a single Ctrl+Z takes both back together.
+        """
+        cursor = QTextCursor(doc)
+        cursor.joinPreviousEditBlock()
+        for pos, alignment in misaligned:
+            fmt = QTextCharFormat()
+            fmt.setVerticalAlignment(alignment)
+            cursor.setPosition(pos)
+            cursor.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
+            cursor.mergeCharFormat(fmt)
+        cursor.endEditBlock()
 
     def _find_equation_pos(self, eqid: str) -> int | None:
         for found, pos in self._iter_equation_positions():
@@ -1999,7 +2041,13 @@ class TextBoxItem(QGraphicsTextItem):
             self._start_inline_equation()
             event.accept()
             return
-        super().keyPressEvent(event)
+        self._replaying_history = event.matches(
+            QKeySequence.StandardKey.Undo
+        ) or event.matches(QKeySequence.StandardKey.Redo)
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self._replaying_history = False
         self._active_latex_capture_range()
         self._apply_inline_markdown(event.text())
         self._check_for_completer()

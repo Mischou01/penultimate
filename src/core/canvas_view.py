@@ -1196,9 +1196,9 @@ class CanvasView(QGraphicsView):
     # declines a frame (a gesture mutating the scene, an unusual transform, no
     # memory budget) the view simply renders live — still whole-viewport.
 
-    def _on_scene_changed(self, _regions) -> None:
+    def _on_scene_changed(self, regions) -> None:
         if self._render_buffer is not None:
-            self._render_buffer.invalidate()
+            self._render_buffer.invalidate(regions)
 
     def set_render_buffer_enabled(self, enabled: bool) -> None:
         """Turn the buffer off to fall back on live whole-viewport rendering."""
@@ -1252,10 +1252,10 @@ class CanvasView(QGraphicsView):
                 return True
         if self._fly_anim.state() == QAbstractAnimation.State.Running:
             return True
-        scene = self._scene
-        if scene.is_text_editing_active():
-            return True
-        page = scene.current_page
+        # Typing is not on this list: a keystroke or a caret blink redraws only
+        # the box's rectangle into the buffer, where rendering live redrew
+        # every stroke on the page for each one.
+        page = self._scene.current_page
         return page is not None and page.ruler_style != RulerStyle.OFF
 
     # ── Flight (presentation) ────────────────────────────────────────

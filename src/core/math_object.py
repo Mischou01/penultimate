@@ -23,7 +23,9 @@ interface did are therefore split apart here:
 Sizing through a resource rather than through the format's own width/height
 keeps every edit out of the document: a keystroke inside a formula changes what
 it measures, and rewriting a char format for that would land on the undo stack
-and mark the page dirty for a change the text itself never saw.
+and mark the page dirty for a change the text itself never saw. The format is
+rewritten only when a formula crosses between shallow and deep, which changes
+how its marker has to be aligned (see :func:`alignment_for`).
 
 Text boxes don't use real inline images (media are separate scene items), so
 taking the ``eqn:`` namespace over is safe.
@@ -39,6 +41,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QImage,
     QPainter,
     QTextCharFormat,
@@ -54,6 +57,29 @@ EQN_SCHEME = "eqn:"
 PAD = 1.0
 
 _IMAGE_RESOURCE = QTextDocument.ResourceType.ImageResource
+
+
+_BASELINE = QTextCharFormat.VerticalAlignment.AlignBaseline
+_MIDDLE = QTextCharFormat.VerticalAlignment.AlignMiddle
+
+
+def alignment_for(box: LBox, font: QFont) -> QTextCharFormat.VerticalAlignment:
+    """How the marker for *box* should sit in its line.
+
+    ``AlignBaseline`` gives the object the font's own descent and lets its
+    height stand entirely above the baseline, so a formula no deeper than the
+    text reserves exactly what it draws: lines holding ``λ`` or ``m²`` keep
+    the spacing of the prose around them, even with no prose on the line.
+    Only ``AlignMiddle`` can reserve more depth than the font has, at the cost
+    of centring — so a fraction takes that, and the extra leading with it.
+
+    A formula may dip into the empty band above the capitals of the line
+    below before it counts as deep, which keeps a plain subscript on the
+    baseline too.
+    """
+    fm = QFontMetricsF(font)
+    slack = max(0.0, fm.ascent() - fm.capHeight()) / 2.0
+    return _BASELINE if box.descent <= fm.descent() + slack else _MIDDLE
 
 
 def _middle_offset(font: QFont) -> float:
@@ -85,18 +111,25 @@ def _reserved_height(box: LBox, font: QFont) -> float:
     return 2.0 * max(box.ascent - offset, box.descent + offset, 0.0)
 
 
-def spacer_size(box: LBox, font: QFont) -> tuple[int, int]:
-    """Pixel size of the blank the document must leave for *box*.
+def spacer_size(
+    box: LBox, font: QFont, alignment: QTextCharFormat.VerticalAlignment
+) -> tuple[int, int]:
+    """Pixel size of the blank the document must leave for *box*, as a marker
+    with *alignment* places it.
 
     Whole pixels because Qt rounds an inline image's size anyway, and rounded
     *up* because the reservation is what stops a formula from spilling onto the
     line above — a fraction short is a fraction too few. Never zero: a
     zero-sized image is a null one, and Qt draws its broken-image icon for that.
     """
-    return (
-        max(1, math.ceil(box.width + 2 * PAD)),
-        max(1, math.ceil(_reserved_height(box, font))),
-    )
+    if alignment == _MIDDLE:
+        height = _reserved_height(box, font)
+    elif alignment == _BASELINE:
+        height = box.ascent + QFontMetricsF(font).descent()
+    else:
+        # Anything else stands the object on the baseline with no depth.
+        height = box.ascent
+    return max(1, math.ceil(box.width + 2 * PAD)), max(1, math.ceil(height))
 
 
 def equation_name(eqid: str) -> str:
@@ -196,16 +229,24 @@ class MathPainter:
     def __init__(self, host: MathHost) -> None:
         self._host = host
 
-    def reserve(self, doc: QTextDocument) -> list[int]:
+    def reserve(
+        self, doc: QTextDocument
+    ) -> tuple[list[int], list[tuple[int, QTextCharFormat.VerticalAlignment]]]:
         """Refresh the blank each equation stands in.
 
         Returns the document positions whose size actually changed, so the
-        caller can relayout only those. Compared against the resource already in
-        the document rather than against a remembered size: ``setHtml`` empties
-        a document's resources, and a cache that outlived one would leave the
-        marker with no image at all — which draws as a broken-image icon.
+        caller can relayout only those, and the markers whose alignment no
+        longer suits their formula (see :func:`alignment_for`) with the one
+        they want. Sizes follow the alignment a marker has *now*, so a marker
+        the caller leaves as it is still gets the room it needs.
+
+        Compared against the resource already in the document rather than
+        against a remembered size: ``setHtml`` empties a document's resources,
+        and a cache that outlived one would leave the marker with no image at
+        all — which draws as a broken-image icon.
         """
         moved: list[int] = []
+        misaligned: list[tuple[int, QTextCharFormat.VerticalAlignment]] = []
         for eqid, pos, fmt in iter_equations(doc):
             model = self._host.resolve_equation(eqid)
             if model is None:
@@ -216,7 +257,12 @@ class MathPainter:
                 size = (1, 1)
             else:
                 font = equation_font(fmt)
-                size = spacer_size(layout_formula(model, font), font)
+                box = layout_formula(model, font)
+                aligned = fmt.verticalAlignment()
+                wanted = alignment_for(box, font)
+                if aligned != wanted:
+                    misaligned.append((pos, wanted))
+                size = spacer_size(box, font, aligned)
             url = QUrl(equation_name(eqid))
             current = doc.resource(_IMAGE_RESOURCE, url)
             if isinstance(current, QImage) and (
@@ -228,7 +274,7 @@ class MathPainter:
             blank.fill(Qt.GlobalColor.transparent)
             doc.addResource(_IMAGE_RESOURCE, url, blank)
             moved.append(pos)
-        return moved
+        return moved, misaligned
 
     def draw(self, painter: QPainter, doc: QTextDocument) -> None:
         """Paint every equation over the already-laid-out document."""

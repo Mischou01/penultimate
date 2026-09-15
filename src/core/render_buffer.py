@@ -109,6 +109,8 @@ class ViewportRenderBuffer:
         self._step = 1  # logical px the anchor may move by; see _lattice_step
         self._margin = _MARGIN_STEPS[0]
         self._dirty = True
+        #: Scene rectangles changed since the last blit, while the rest holds.
+        self._pending: list[QRectF] = []
         self._bypass: set[str] = set()
         self._enabled = os.environ.get("PENULTIMATE_RENDER_BUFFER") != "0"
         self._budget = _budget_bytes()
@@ -142,12 +144,29 @@ class ViewportRenderBuffer:
     def is_engaged(self) -> bool:
         return self._enabled and not self._bypass
 
-    def invalidate(self) -> None:
-        self._dirty = True
+    def invalidate(self, scene_rects=None) -> None:
+        """Mark what the scene changed; None means everything.
+
+        A stroke landing used to throw the whole buffer away, and re-rendering
+        a viewport and its margins at a phone's pixel density is a hitch of
+        tens of milliseconds at every pen lift — exactly where the next stroke
+        starts. Redrawing only the rectangles that changed costs the ink.
+
+        An empty list is Qt saying nothing changed, and a whole-scene update
+        arrives as the scene rect, which the size rule in _render_pending
+        turns back into a full render.
+        """
+        if scene_rects is None:
+            self._dirty = True
+        if self._dirty:
+            self._pending.clear()
+            return
+        self._pending.extend(QRectF(rect) for rect in scene_rects)
 
     def discard(self) -> None:
         self._pix = None
         self._dirty = True
+        self._pending.clear()
 
     # ── Painting ─────────────────────────────────────────────────────
 
@@ -170,8 +189,12 @@ class ViewportRenderBuffer:
         if self._dirty or vt.m11() != self._anchor.m11():
             if not self._render_all(vt):
                 return False
-        elif not self._covers(self._blit_offset(vt)):
-            if not self._reanchor(vt):
+        else:
+            # Before any re-anchor: the rectangles are where the content was
+            # when it changed, and a scroll would carry them off.
+            if self._pending and not self._render_pending(vt):
+                return False
+            if not self._covers(self._blit_offset(vt)) and not self._reanchor(vt):
                 return False
 
         pix = self._pix
@@ -321,9 +344,47 @@ class ViewportRenderBuffer:
         """
         if self._pix is None:
             return False
+        self._pending.clear()
         margin = self._margin_logical()
         self._anchor = self._shifted(vt, _whole(margin.x()), _whole(margin.y()))
         ok = self._render_rects([QRect(QPoint(0, 0), self._device)])
+        self._dirty = not ok
+        return ok
+
+    #: Logical px added round a changed rectangle, for the antialiased edge.
+    _CHANGE_SLACK_PX = 3
+
+    def _render_pending(self, vt: QTransform) -> bool:
+        """Redraw only the rectangles the scene said changed.
+
+        Past half the buffer the bookkeeping buys nothing, so that is a whole
+        render instead.
+        """
+        rects, self._pending = self._pending, []
+        scale = self._dpr
+        slack = self._CHANGE_SLACK_PX * scale
+        whole = QRect(QPoint(0, 0), self._device)
+        bands: list[QRect] = []
+        area = 0
+        for scene_rect in rects:
+            logical = self._anchor.mapRect(scene_rect)
+            band = (
+                QRectF(
+                    logical.x() * scale,
+                    logical.y() * scale,
+                    logical.width() * scale,
+                    logical.height() * scale,
+                )
+                .adjusted(-slack, -slack, slack, slack)
+                .toAlignedRect()
+                .intersected(whole)
+            )
+            if not band.isEmpty():
+                bands.append(band)
+                area += band.width() * band.height()
+        if area * 2 > whole.width() * whole.height():
+            return self._render_all(vt)
+        ok = self._render_rects(bands)
         self._dirty = not ok
         return ok
 
