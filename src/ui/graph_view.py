@@ -47,7 +47,6 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QPolygonF,
     QRadialGradient,
     QTransform,
@@ -67,6 +66,7 @@ from PySide6.QtWidgets import (
 
 from ..core.emoji_font import with_emoji
 from ..core.glass_popup import css_radius
+from ..core.hidpi import blank_pixmap
 from ..core.island import paint_island
 from ..model.notebook import Notebook
 
@@ -1165,9 +1165,7 @@ class _GraphControls(QWidget):
 
 
 def _dot_icon(color: QColor) -> QIcon:
-    pixmap = QPixmap(18, 18)
-    pixmap.setDevicePixelRatio(2.0)
-    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap = blank_pixmap(9)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)

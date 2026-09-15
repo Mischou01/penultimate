@@ -22,7 +22,6 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
 )
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -43,6 +42,7 @@ from ..core.accent import accent
 from ..core.island import paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core.glass_slider import GlassSlider
+from ..core.hidpi import blank_pixmap
 from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted, named_enum
 from ..core.sliding_pill import SlidingPill
@@ -57,8 +57,7 @@ from ..model.page import (
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
+    pix = blank_pixmap(size)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setBrush(QColor(color))
@@ -103,8 +102,7 @@ def release_pen_hover(btn: QToolButton) -> None:
 
 
 def tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
+    pix = blank_pixmap(size)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -184,8 +182,7 @@ def tool_icon(kind: ToolType, size: int = 24, *, dark: bool = False) -> QIcon:
 
 def _fullscreen_icon(active: bool, size: int = 22, *, dark: bool = False) -> QIcon:
     """Corner-bracket glyph: arms hug the corners to enter, point outward to exit."""
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
+    pix = blank_pixmap(size)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     color = QColor("#b7b5a9") if dark else QColor("#83827d")
