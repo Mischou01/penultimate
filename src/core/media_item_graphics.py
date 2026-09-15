@@ -438,6 +438,19 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self._refresh_scaled_pixmap()
         self.sync_to_model()
 
+    def take_arrived_asset(self) -> None:
+        """Draw the file that has just arrived in place of the empty card.
+
+        Unlike :meth:`reload_content` this leaves the model alone: nothing about
+        the page changed, so there is nothing to save.
+        """
+        if self.media_item.kind == "pdf":
+            self._render_failed = False
+            self._request_pdf_render(max(self._requested_px_width, _MIN_TARGET_PX_W))
+        else:
+            self._base_pixmap = self._load_base_pixmap()
+            self._refresh_scaled_pixmap()
+
     def set_display_size(self, width: float, height: float) -> None:
         self.media_item.width = max(1.0, float(width))
         self.media_item.height = max(1.0, float(height))

@@ -42,6 +42,9 @@ class WorkspaceWatcher(QObject):
     structure_changed = Signal()
     # How many conflict copies are sitting in the workspace, when that moves.
     conflicts_changed = Signal(int)
+    # A file landed in assets/. A sync client sends files in no set order, so a
+    # page can arrive before the PDF or picture it shows.
+    assets_arrived = Signal()
 
     def __init__(
         self,
@@ -56,6 +59,7 @@ class WorkspaceWatcher(QObject):
         self._known_pages: set[str] = set()
         self._meta: dict[str, tuple[int, int]] = {}
         self._conflicts = 0
+        self._assets: set[str] = set()
         self._enabled = True
 
         self._watcher = QFileSystemWatcher(self)
@@ -80,8 +84,10 @@ class WorkspaceWatcher(QObject):
         self._known_pages = set()
         self._meta = {}
         self._conflicts = 0
+        self._assets = set()
         if self._root is not None:
             self._known_pages, self._meta, self._conflicts = self._scan()
+            self._assets = self._scan_assets()
             self._arm()
 
     def pause(self) -> None:
@@ -107,6 +113,8 @@ class WorkspaceWatcher(QObject):
             return
         wanted = {str(root)}
         wanted.update(str(child) for child in sync.section_dirs(root))
+        if (root / "assets").is_dir():
+            wanted.add(str(root / "assets"))
         current = set(self._watcher.directories())
         gone = current - wanted
         if gone:
@@ -150,11 +158,29 @@ class WorkspaceWatcher(QObject):
                     pages.add(str(path))
         return pages, meta, conflicts
 
+    def _scan_assets(self) -> set[str]:
+        if self._root is None:
+            return set()
+        try:
+            entries = list((self._root / "assets").iterdir())
+        except OSError:
+            return set()
+        # Dot-names and .tmp are sync clients' half-written files; the real
+        # name only appears once the file is whole.
+        return {
+            entry.name
+            for entry in entries
+            if not entry.name.startswith(".") and entry.suffix != ".tmp"
+        }
+
     def _rescan(self) -> None:
         if self._root is None or not self._enabled:
             return
 
         pages, meta, conflicts = self._scan()
+        assets = self._scan_assets()
+        arrived = bool(assets - self._assets)
+        self._assets = assets
 
         changed: list[Path] = []
         for name in sorted(pages):
@@ -183,6 +209,8 @@ class WorkspaceWatcher(QObject):
         if conflicts != self._conflicts:
             self._conflicts = conflicts
             self.conflicts_changed.emit(conflicts)
+        if arrived:
+            self.assets_arrived.emit()
 
 
 def read_metadata(path: Path) -> dict | None:

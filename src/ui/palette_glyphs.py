@@ -460,6 +460,17 @@ def _present_here(path: QPainterPath) -> None:
     _dot(path, 7.8, 13.4, 1.1)
 
 
+def _present_rehearse(path: QPainterPath) -> None:
+    """A stopwatch: the talk, timed."""
+    path.addEllipse(QPointF(8.0, 9.0), 5.2, 5.2)
+    path.moveTo(6.6, 2.0)
+    path.lineTo(9.4, 2.0)
+    path.moveTo(8.0, 2.0)
+    path.lineTo(8.0, 3.8)
+    path.moveTo(8.0, 9.0)
+    path.lineTo(10.2, 6.8)
+
+
 # ── the doors that have no shortcut ──────────────────────────────────
 def _keyboard(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(1.4, 4.2, 13.2, 7.6), 1.5, 1.5)
@@ -653,6 +664,7 @@ GLYPHS: dict[str, Glyph] = {
     "presentation_panel": _frames,
     "present_start": _present_start,
     "present_here": _present_here,
+    "present_rehearse": _present_rehearse,
     # the doors with no shortcut of their own
     "shortcuts": _keyboard,
     "trash": _trash,

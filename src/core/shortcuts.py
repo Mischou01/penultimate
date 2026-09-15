@@ -95,6 +95,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ),
     ShortcutDef("present_start", "Present from the start", "Presentation", "F5"),
     ShortcutDef("present_here", "Present from this frame", "Presentation", "Shift+F5"),
+    ShortcutDef("present_rehearse", "Rehearse the timing", "Presentation", "Ctrl+F5"),
 ]
 
 _SETTINGS_GROUP = "shortcuts"

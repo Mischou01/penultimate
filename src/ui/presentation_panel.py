@@ -180,6 +180,7 @@ class PresentationPanel(QWidget):
 
     closed = Signal()
     present_requested = Signal()
+    rehearse_requested = Signal()
     auto_frame_requested = Signal()  # build the deck the page already holds
     frame_activated = Signal(str)  # uid — fly there without presenting
     frame_selected = Signal(object)  # Frame | None
@@ -374,12 +375,22 @@ class PresentationPanel(QWidget):
         editor_layout.addLayout(row)
         outer.addWidget(self._editor)
 
+        start_row = QHBoxLayout()
+        start_row.setSpacing(8)
+        self._rehearse_btn = QPushButton("Rehearse", self)
+        self._rehearse_btn.setObjectName("presRehearse")
+        self._rehearse_btn.setFixedHeight(34)
+        self._rehearse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._rehearse_btn.setToolTip("Time each frame of a run-through  ·  P pauses")
+        self._rehearse_btn.clicked.connect(self.rehearse_requested)
+        start_row.addWidget(self._rehearse_btn, 2)
         self._present_btn = QPushButton("Present  ·  F5", self)
         self._present_btn.setObjectName("presStart")
         self._present_btn.setFixedHeight(34)
         self._present_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._present_btn.clicked.connect(self.present_requested)
-        outer.addWidget(self._present_btn)
+        start_row.addWidget(self._present_btn, 3)
+        outer.addLayout(start_row)
 
     # ── public API ───────────────────────────────────────────────────
     def is_open(self) -> bool:
@@ -470,6 +481,7 @@ class PresentationPanel(QWidget):
         self._auto_btn.setVisible(count == 0 and bool(deck_offer))
         self._hint.setVisible(count == 0)
         self._present_btn.setEnabled(count > 0)
+        self._rehearse_btn.setEnabled(count > 0)
         self._list.setVisible(count > 0)
 
         row = next(
@@ -587,6 +599,15 @@ class PresentationPanel(QWidget):
             }}
             QPushButton#presStart:disabled {{
                 background: {c['border']}; color: {c['muted']};
+            }}
+            QPushButton#presRehearse {{
+                background: transparent;
+                border: 1px solid {c['accent']}; border-radius: {r(10)}px;
+                color: {c['accent']}; font-size: 13px;
+            }}
+            QPushButton#presRehearse:hover {{ background: {c['checked']}; }}
+            QPushButton#presRehearse:disabled {{
+                border: 1px solid {c['border']}; color: {c['muted']};
             }}
             QListWidget#frameList {{
                 background: transparent; border: none; outline: none;

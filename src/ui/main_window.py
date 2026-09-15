@@ -176,6 +176,7 @@ from ..ui.command_palette import Command, CommandPalette, key_note
 from ..ui.connections_popup import Candidate, ConnectionsPopup
 from ..ui.presentation_pacing import PacingBar
 from ..ui.presentation_panel import PresentationPanel
+from ..ui.presentation_rehearsal import RehearsalPanel, RehearsalReadout
 from ..ui.presentation_save_panel import PresentationSavePanel
 from ..ui.presentation_toolbar import PresentationToolbar
 from ..ui.search_panel import NotebookSearchPanel
@@ -566,9 +567,13 @@ class MainWindow(QMainWindow):
         self._presentation_minimap: PresentationMinimap | None = None
         self._save_panel: PresentationSavePanel | None = None
         self._pacing_bar: PacingBar | None = None
+        self._rehearsal_readout: RehearsalReadout | None = None
+        self._rehearsal_panel: RehearsalPanel | None = None
+        self._pending_annotations: dict | None = None
         self._presentation.index_changed.connect(self._on_presentation_index)
         self._presentation.minimap_toggled.connect(self._toggle_minimap)
         self._presentation.annotations_made.connect(self._on_annotations_made)
+        self._presentation.rehearsal_finished.connect(self._on_rehearsal_finished)
 
         # ── Signal wiring ────────────────────────────────────────────
         self._toolbar.tool_changed.connect(self._on_tool_changed)
@@ -729,6 +734,7 @@ class MainWindow(QMainWindow):
         self._watcher.pages_changed.connect(self._on_pages_changed_externally)
         self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
         self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
+        self._watcher.assets_arrived.connect(self._on_assets_arrived)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -1439,6 +1445,10 @@ class MainWindow(QMainWindow):
         reg("presentation_panel", self._toggle_presentation_panel)
         reg("present_start", lambda: self._start_presentation(from_here=False))
         reg("present_here", lambda: self._start_presentation(from_here=True))
+        reg(
+            "present_rehearse",
+            lambda: self._start_presentation(from_here=False, rehearse=True),
+        )
 
     # ── Guided tour ──────────────────────────────────────────────────
 
@@ -2248,6 +2258,17 @@ class MainWindow(QMainWindow):
         if refreshed:
             self._sidebar.refresh()
 
+    def _on_assets_arrived(self) -> None:
+        """A PDF or picture landed after the page that shows it. Draw it now."""
+        if not self.current_workspace_path or self._notebook is None:
+            return
+        for section in self._notebook.sections:
+            for page in section.pages:
+                arrived = page.resolve_missing_assets(self.current_workspace_path)
+                pane = self._pane_for_page(page) if arrived else None
+                if pane is not None:
+                    pane.scene.show_arrived_media(arrived)
+
     def _adopt_external_text(self, pane: CanvasPane, page: Page, path: Path) -> bool:
         """Take an external edit that only *added* text into the open page.
 
@@ -2843,8 +2864,9 @@ class MainWindow(QMainWindow):
             and self._presentation_minimap.isVisible()
         ):
             self._position_presentation_minimap()
-        if self._save_panel is not None and self._save_panel.isVisible():
-            self._position_save_panel()
+        self._position_prompts()
+        if self._rehearsal_readout is not None and self._rehearsal_readout.isVisible():
+            self._rehearsal_readout.pin()
         # Not a viewport child but anchored to one: the equation \command
         # popup is a top-level glass window pinned to a scene position.
         text_item = self._scene.active_text_item()
@@ -3260,6 +3282,7 @@ class MainWindow(QMainWindow):
             self._presentation_panel,
             self._presentation_minimap,
             self._save_panel,
+            self._rehearsal_panel,
         ):
             if panel is not None:
                 self._refresh_overlay_backdrop(panel)
@@ -3354,6 +3377,7 @@ class MainWindow(QMainWindow):
                 self._settings_window,
                 self._presentation_minimap,
                 self._save_panel,
+                self._rehearsal_panel,
             )
             if panel is not None and panel.is_open()
         ]
@@ -3469,6 +3493,9 @@ class MainWindow(QMainWindow):
             panel.present_requested.connect(
                 lambda: self._start_presentation(from_here=False)
             )
+            panel.rehearse_requested.connect(
+                lambda: self._start_presentation(from_here=False, rehearse=True)
+            )
             panel.frame_selected.connect(self._presentation.select_frame)
             panel.auto_frame_requested.connect(self._on_auto_frame_requested)
             panel.frame_activated.connect(self._on_frame_activated)
@@ -3571,7 +3598,7 @@ class MainWindow(QMainWindow):
         self._apply_tool()  # back to whatever the toolbar says
         self._return_focus_to_canvas()
 
-    def _start_presentation(self, *, from_here: bool) -> None:
+    def _start_presentation(self, *, from_here: bool, rehearse: bool = False) -> None:
         # Presenting takes the whole screen, and the controller was handed the
         # first pane's view and scene when the window was built. Fold back to
         # one canvas rather than teach it about two.
@@ -3587,7 +3614,7 @@ class MainWindow(QMainWindow):
         if from_here:
             self._presentation.start_here()
         else:
-            self._presentation.start(0)
+            self._presentation.start(0, rehearse=rehearse)
 
     def _on_presentation_started(self) -> None:
         # The render buffer is no longer stood down for the whole talk: the
@@ -3622,7 +3649,13 @@ class MainWindow(QMainWindow):
 
         page = self._scene.current_page
         minutes = page.presentation_minutes if page is not None else 0.0
-        if minutes > 0:
+        clock = self._presentation.rehearsal()
+        if clock is not None:
+            if self._rehearsal_readout is None:
+                self._rehearsal_readout = RehearsalReadout(self._view.viewport())
+                self._apply_presentation_theme()
+            self._rehearsal_readout.start(clock, self._presentation.frames(), minutes)
+        elif minutes > 0:
             bar = self._ensure_pacing_bar()
             if bar.start(self._presentation.frames(), minutes):
                 self._position_pacing_bar()
@@ -3636,6 +3669,8 @@ class MainWindow(QMainWindow):
             self._presentation_toolbar.end()
         if self._pacing_bar is not None:
             self._pacing_bar.stop()
+        if self._rehearsal_readout is not None:
+            self._rehearsal_readout.stop()
         if self._presentation_minimap is not None:
             # hide(), not close_animated(): the run is already over, so there is
             # nothing to animate away from. Drop the app-wide press filter by
@@ -3802,6 +3837,10 @@ class MainWindow(QMainWindow):
     def _open_save_panel(self, by_frame: dict) -> None:
         if not by_frame:
             return
+        if self._rehearsal_panel is not None and self._rehearsal_panel.isVisible():
+            # One card at a time: the marks are asked about once the times are.
+            self._pending_annotations = by_frame
+            return
         if self._save_panel is None:
             panel = PresentationSavePanel(self._view.viewport())
             panel.discard_requested.connect(self._on_annotations_discarded)
@@ -3810,7 +3849,7 @@ class MainWindow(QMainWindow):
             self._save_panel = panel
             self._apply_presentation_theme()
         self._save_panel.open_for(by_frame, self._presentation.frames())
-        self._position_save_panel()
+        self._position_prompts()
         self._refresh_overlay_backdrop(self._save_panel)
         self._save_panel.play_open()
         # Dismissing by clicking away means "keep" — the marks are already in
@@ -3822,14 +3861,56 @@ class MainWindow(QMainWindow):
         self._release_overlay_filter()
         self._return_focus_to_canvas()
 
-    def _position_save_panel(self) -> None:
-        panel = self._save_panel
-        if panel is None or not panel.isVisible():
-            return
+    def _position_prompts(self) -> None:
+        """The end-of-talk cards: the rehearsal's times and the kept marks."""
         viewport = self._view.viewport()
-        x = max(0, (viewport.width() - panel.card_rect().width()) // 2)
-        y = max(12, (viewport.height() - panel.card_rect().height()) // 3)
-        panel.move_card(x, y)
+        for panel in (self._save_panel, self._rehearsal_panel):
+            if panel is None or not panel.isVisible():
+                continue
+            x = max(0, (viewport.width() - panel.card_rect().width()) // 2)
+            y = max(12, (viewport.height() - panel.card_rect().height()) // 3)
+            panel.move_card(x, y)
+
+    # ── rehearsal times ──────────────────────────────────────────────
+    def _on_rehearsal_finished(self, seconds: list) -> None:
+        # Deferred for the same reason as the annotations prompt, and queued
+        # before it: stop() emits this first, so the times are asked first.
+        QTimer.singleShot(0, lambda: self._open_rehearsal_panel(seconds))
+
+    def _open_rehearsal_panel(self, seconds: list) -> None:
+        if self._rehearsal_panel is None:
+            panel = RehearsalPanel(self._view.viewport())
+            panel.apply_requested.connect(self._on_rehearsal_applied)
+            panel.closed.connect(self._on_rehearsal_panel_closed)
+            self._rehearsal_panel = panel
+            self._apply_presentation_theme()
+        page = self._scene.current_page
+        self._rehearsal_panel.open_for(
+            seconds,
+            self._presentation.frames(),
+            page.presentation_minutes if page is not None else 0.0,
+        )
+        self._position_prompts()
+        self._refresh_overlay_backdrop(self._rehearsal_panel)
+        self._rehearsal_panel.play_open()
+        # Clicking away is "Not now", and must not land on the page as ink.
+        QApplication.instance().installEventFilter(self)
+
+    def _on_rehearsal_panel_closed(self) -> None:
+        self._release_overlay_filter()
+        pending, self._pending_annotations = self._pending_annotations, None
+        if pending:
+            self._open_save_panel(pending)
+        else:
+            self._return_focus_to_canvas()
+
+    def _on_rehearsal_applied(self, seconds: list) -> None:
+        page = self._scene.current_page
+        if page is None:
+            return
+        page.presentation_minutes = self._presentation.apply_rehearsal(seconds)
+        self._mark_dirty()
+        self._refresh_presentation_panel()
 
     def _on_annotations_kept(self) -> None:
         self._mark_dirty()
@@ -3854,6 +3935,10 @@ class MainWindow(QMainWindow):
             self._presentation_minimap.set_theme(dark, palette)
         if self._save_panel is not None:
             self._save_panel.set_theme(dark, palette)
+        if self._rehearsal_panel is not None:
+            self._rehearsal_panel.set_theme(dark, palette)
+        if self._rehearsal_readout is not None:
+            self._rehearsal_readout.set_theme(dark, palette)
         if self._pacing_bar is not None:
             self._pacing_bar.set_theme(
                 dark, accent, "#9a978d" if dark else "#8a8678"

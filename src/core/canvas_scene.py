@@ -1028,6 +1028,14 @@ class CanvasScene(QGraphicsScene):
                 return candidate.asset_bytes
         return None
 
+    def show_arrived_media(self, media_items: list[MediaItem]) -> None:
+        """Redraw the cards whose file only landed after the page was open."""
+        for item in self.items():
+            if isinstance(item, MediaGraphicsItem) and any(
+                item.media_item is media for media in media_items
+            ):
+                item.take_arrived_asset()
+
     def delete_pdf_group_items(self, media_item: MediaItem) -> None:
         page = self.current_page
         if page is None or media_item.kind != "pdf":

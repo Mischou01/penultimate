@@ -29,7 +29,8 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
   page by name.
 - **Split view** — `Ctrl+\`, both panes live; drag a selection across the seam.
 - **Presentation mode** — save views of a page as frames and fly between them (`F5`),
-  annotate mid-talk, or replay a frame at the speed it was written.
+  annotate mid-talk, or replay a frame at the speed it was written. Rehearse (`Ctrl+F5`)
+  to time a run-through, frame by frame, and pace the talk by it.
 - **Rich text and media** — per-character formatting, spell-checking, markdown
   autoformat, images and multi-page PDFs dropped onto the page.
 - **Publish to the web** — a page, a section or the notebook as a small static site
@@ -122,7 +123,7 @@ cache); `PENULTIMATE_PAINT_STATS=1` prints paint timings once a second.
 | Two pages side by side | `Ctrl+\`, or Ctrl+click a page in the sidebar |
 | Add a picture or a PDF | Drag the file onto the page |
 | Graph / daily note | `Ctrl+G` / `Ctrl+D` |
-| Presentation frames | `Ctrl+Shift+P` to edit them, `F5` to present |
+| Presentation frames | `Ctrl+Shift+P` to edit them, `F5` to present, `Ctrl+F5` to rehearse |
 | Zoom / pan | `Ctrl` + wheel or pinch; middle-drag or hold `Space` |
 | Fullscreen | `F11`; `F9` or the screen-edge strip brings the sidebar back |
 | Print / export | `Ctrl+Alt+P` / `Ctrl+E` |

@@ -11,6 +11,7 @@ notebook needs to yield two different talks.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
@@ -29,6 +30,7 @@ from ..model.frame import REVEAL_REPLAY, Frame
 from .frame_item import FrameItem, SpotlightItem
 from .frame_tool import FrameTool
 from .page_deck import Deck, read_deck
+from .rehearsal import RehearsalClock, rehearsed_minutes
 
 if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
@@ -77,6 +79,11 @@ class PresentationController(QObject):
     # Emitted from stop(), before the run's bookkeeping is cleared, when the
     # talk gained ink or text: {frame index: [item, …]}.
     annotations_made = Signal(object)  # {frame index: [items drawn on it]}
+    # Emitted from stop(), after stopped, when the run was a rehearsal.
+    rehearsal_finished = Signal(object)  # [seconds spent on each frame]
+
+    # What the rehearsal clock reads; a test puts its own clock here.
+    rehearsal_now = staticmethod(time.monotonic)
 
     def __init__(self, view: CanvasView, scene: CanvasScene, parent=None) -> None:
         super().__init__(parent)
@@ -100,6 +107,7 @@ class PresentationController(QObject):
         # stood — together they say which erasures are the run's to reverse.
         self._baseline_uids: set[str] = set()
         self._undo_mark = 0
+        self._rehearsal: RehearsalClock | None = None
 
         # Replay: [(seconds into the replay, item)], and how far down it the
         # tick has already got. Held back items are hidden, never removed.
@@ -153,6 +161,13 @@ class PresentationController(QObject):
 
     def is_presenting(self) -> bool:
         return self._presenting
+
+    def is_rehearsing(self) -> bool:
+        return self._rehearsal is not None
+
+    def rehearsal(self) -> RehearsalClock | None:
+        """The run-through's clock, while one is being timed."""
+        return self._rehearsal
 
     def current_index(self) -> int:
         return self._index
@@ -405,6 +420,15 @@ class PresentationController(QObject):
         frame.duration = max(0.0, minutes)
         self.frames_changed.emit()
 
+    def apply_rehearsal(self, seconds: list[float]) -> float:
+        """Plan the deck by a rehearsal's times. Returns the talk's new length
+        in minutes: the frames' own times, added up."""
+        minutes = rehearsed_minutes(seconds)
+        for frame, value in zip(self.frames(), minutes):
+            frame.duration = value
+        self.frames_changed.emit()
+        return round(sum(minutes), 1)
+
     def set_frame_reveal(self, uid: str, reveal: str) -> None:
         frame = self._frame_by_uid(uid)
         if frame is None or frame.reveal == reveal:
@@ -556,12 +580,16 @@ class PresentationController(QObject):
             self._start_replay(index)
 
     # ── presenting ───────────────────────────────────────────────────
-    def start(self, index: int = 0) -> None:
+    def start(self, index: int = 0, *, rehearse: bool = False) -> None:
         if self._presenting or not self.can_present():
             return
         self.end_authoring()
         self._presenting = True
         self._index = max(0, min(index, self.frame_count() - 1))
+        self._rehearsal = None
+        if rehearse:
+            self._rehearsal = RehearsalClock(self.frame_count(), self.rehearsal_now)
+            self._rehearsal.start(self._index)
         self._gained = {}
         self._seen_uids = self._content_uids()
         self._baseline_uids = set(self._seen_uids)
@@ -594,6 +622,12 @@ class PresentationController(QObject):
         if not self._presenting:
             return
         self.finish_replay()  # never leave a frame's ink held back
+        # Only a run that ends on its own deck has times worth offering: a
+        # page switch (harvest=False) has already swapped the frames out.
+        timings = (
+            self._rehearsal.seconds() if harvest and self._rehearsal is not None else None
+        )
+        self._rehearsal = None
         annotations: dict[int, list] = {}
         if harvest:
             self._harvest()  # the frame we are standing on, before we leave it
@@ -625,6 +659,8 @@ class PresentationController(QObject):
         self._view.cancel_flight()
         self._view.set_max_zoom(None)
         self.stopped.emit()
+        if timings is not None:
+            self.rehearsal_finished.emit(timings)
         # After stopped: the window restores its chrome on that signal, and the
         # prompt this raises has to land against the restored window, not the
         # fullscreen one we are still in at this point.
@@ -659,6 +695,8 @@ class PresentationController(QObject):
         if self._presenting:
             # Bank what the outgoing frame gained before the index moves.
             self._harvest()
+        if self._rehearsal is not None:
+            self._rehearsal.enter(index)
         self.finish_replay()  # the frame we are leaving keeps all of its ink
         self._index = index
         rect = _rect_of(frames[index])
@@ -760,6 +798,8 @@ class PresentationController(QObject):
             self.goto(_NUMBER_KEYS[key])
         elif key == Qt.Key.Key_M:
             self.minimap_toggled.emit()
+        elif key == Qt.Key.Key_P and self._rehearsal is not None:
+            self._rehearsal.toggle_pause()
         elif key == Qt.Key.Key_Escape:
             # This filter is app-wide, so it sees Escape before the minimap it
             # is focused on ever could: the map has to be closed from here or

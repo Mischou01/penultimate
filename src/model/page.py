@@ -255,6 +255,28 @@ class Page:
                 except OSError:
                     media.asset_bytes = None
 
+    def resolve_missing_assets(self, workspace_path: str | object) -> list:
+        """Take up the media files that were not there when this page was read.
+
+        A sync client may deliver a page before the PDF it shows. Returns the
+        media that now have their file.
+        """
+        from pathlib import Path
+
+        wp = Path(str(workspace_path))
+        arrived = []
+        for media in self.media_items:
+            if media.asset_bytes or not media.asset_path:
+                continue
+            path = wp / media.asset_path
+            try:
+                media.asset_bytes = path.read_bytes()
+            except OSError:
+                continue
+            media.source_path = str(path.resolve())
+            arrived.append(media)
+        return arrived
+
     # ── Sheets ───────────────────────────────────────────────────────
     def sheet_layout_at(self, index: int) -> PageLayout:
         """Format of the stacked sheet at ``index`` (0 is the page itself)."""
