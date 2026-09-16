@@ -403,6 +403,27 @@ class CanvasScene(QGraphicsScene):
             return 0.0, None
         return None, None
 
+    def vertical_edges(self) -> tuple[float | None, float | None]:
+        """(top, bottom) of the paper in scene y, None on a side that is open.
+
+        A fixed sheet has both. Semi-Infinite has a top at the origin and runs
+        down for ever — the same shape as its left edge, and the reason ink,
+        text and media on such a page are all already held to y >= 0.
+
+        The A4/A5 columns are *not* bounded at the top, however much they look
+        it: their scene rect has always reached above the origin, so pages
+        exist with writing up there, and claiming an edge would strand it.
+        """
+        page = self.current_page
+        if page is None:
+            return None, None
+        size = page.size_px
+        if size is not None:
+            return 0.0, float(size[1])
+        if page.layout == PageLayout.SEMI_INFINITE:
+            return 0.0, None
+        return None, None
+
     def has_bounded_width(self) -> bool:
         """True when the page is a column of a known width, not an open plane."""
         left, right = self.horizontal_edges()

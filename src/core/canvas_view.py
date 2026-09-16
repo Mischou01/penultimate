@@ -1108,49 +1108,88 @@ class CanvasView(QGraphicsView):
         not care — its rect still says where the page and its content are, which
         is what everything else asks it for.
 
-        Sideways, a side of the page that has an edge gets far less than that.
+        A side of the page that has an edge gets far less than that. Sideways,
         A4, A5, Letter, Legal and the A4/A5 columns that repeat downwards
         forever have two, Semi-Infinite has a left one, and a screen of slack
         past an edge meant most of the sideways travel there was over nothing
         at all. Those get only what the scrolling itself needs — see
-        _horizontal_slack — measured from the paper, not from the scene rect:
-        that already carries a margin of its own, and the two stacked left half
-        a window of blank past the edge on a narrow pane.
+        _edge_slack — measured from the paper, not from the scene rect: that
+        already carries a margin of its own, and the two stacked left half a
+        window of blank past the edge on a narrow pane.
+
+        The same holds the other way up, which is what an edge *means*: a sheet
+        has a top and a bottom, and Semi-Infinite has a top at the origin to go
+        with its left edge. Held here rather than only in the model, the page
+        that refuses ink above y=0 no longer scrolls a whole blank window up
+        there anyway. Infinite, open on all four sides, is left as it was.
         """
         viewport = self.viewport()
         if viewport is None or self._zoom_factor <= 0:
             return
         scene_rect = self._scene.sceneRect()
         view_w = viewport.width() / self._zoom_factor
-        slack_y = viewport.height() / self._zoom_factor
-        extent = scene_rect.adjusted(0.0, -slack_y, 0.0, slack_y)
-        left, right = self._scene.horizontal_edges()
-        if left is not None and right is not None:
-            slack_x = self._horizontal_slack(right - left, view_w)
-            extent.setLeft(left - slack_x)
-            extent.setRight(right + slack_x)
-        else:
-            margin = view_w * _BOUNDED_SLACK_FRACTION
-            extent.setLeft(
-                scene_rect.left() - view_w if left is None else min(left, scene_rect.left()) - margin
-            )
-            extent.setRight(scene_rect.right() + view_w)
+        view_h = viewport.height() / self._zoom_factor
+        left_edge, right_edge = self._scene.horizontal_edges()
+        top_edge, bottom_edge = self._scene.vertical_edges()
+        left, right = self._axis_reach(
+            scene_rect.left(), scene_rect.right(), left_edge, right_edge, view_w
+        )
+        top, bottom = self._axis_reach(
+            scene_rect.top(), scene_rect.bottom(), top_edge, bottom_edge, view_h
+        )
+        extent = scene_rect.adjusted(0.0, 0.0, 0.0, 0.0)  # a copy, reshaped
+        extent.setLeft(left)
+        extent.setRight(right)
+        extent.setTop(top)
+        extent.setBottom(bottom)
         if extent != self.sceneRect():
             self.setSceneRect(extent)
 
+    @classmethod
+    def _axis_reach(
+        cls,
+        scene_low: float,
+        scene_high: float,
+        edge_low: float | None,
+        edge_high: float | None,
+        view_span: float,
+    ) -> tuple[float, float]:
+        """How far the view may travel on one axis, in scene units.
+
+        A side the paper has an edge on is held to a margin past that edge; a
+        side that runs on forever keeps its whole window of slack. Edges on
+        both sides means the paper's own span decides, so a sheet smaller than
+        the window still has somewhere to scroll (see :meth:`_edge_slack`).
+        """
+        if edge_low is not None and edge_high is not None:
+            slack = cls._edge_slack(edge_high - edge_low, view_span)
+            return edge_low - slack, edge_high + slack
+        margin = view_span * _BOUNDED_SLACK_FRACTION
+        low = (
+            scene_low - view_span
+            if edge_low is None
+            else min(edge_low, scene_low) - margin
+        )
+        high = (
+            scene_high + view_span
+            if edge_high is None
+            else max(edge_high, scene_high) + margin
+        )
+        return low, high
+
     @staticmethod
-    def _horizontal_slack(page_w: float, view_w: float) -> float:
+    def _edge_slack(page_span: float, view_span: float) -> float:
         """How far past a page's own edges its view may scroll, in scene units.
 
-        Enough that there is always *some* horizontal range — a scene narrower
+        Enough that there is always *some* range on the axis — a scene narrower
         than the viewport is the case QGraphicsView answers by centring it and
         emptying the scrollbar, which is what silently turned zoom-to-cursor
         into zoom-about-the-middle — plus the margin an anchored zoom pans
         into. Held to a fraction of the screen rather than the whole of it, so
         the paper stays substantially in the window at every magnification.
         """
-        margin = view_w * _BOUNDED_SLACK_FRACTION
-        return max(margin, (view_w - page_w) / 2.0 + margin)
+        margin = view_span * _BOUNDED_SLACK_FRACTION
+        return max(margin, (view_span - page_span) / 2.0 + margin)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(event)
