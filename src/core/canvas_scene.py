@@ -1014,6 +1014,11 @@ class CanvasScene(QGraphicsScene):
         item = self.item_for(MEDIA, media_item)
         if item is None:
             return
+        # Only a brand-new card is placed to fit the paper; rebuilding one (a
+        # page load, a redo) must leave it exactly where it was — see
+        # _build_item.
+        self.clamp_media_item_to_page_bounds(item)
+        item.sync_to_model()
         self.clearSelection()
         item.setSelected(True)
         self.push_command(
@@ -2920,8 +2925,11 @@ class CanvasScene(QGraphicsScene):
         if kind == MEDIA:
             item = MediaGraphicsItem(obj)
             self.addItem(item)
-            self.clamp_media_item_to_page_bounds(item)
-            item.sync_to_model()
+            # Shown where the model says, never moved to fit. This runs on every
+            # page load, so clamping here quietly rewrote a card's position each
+            # time the page was opened on a smaller sheet — which is how
+            # changing the page format walked an inserted PDF across the page.
+            # Placing a *new* card is add_media_item's job.
         elif kind == STROKE:
             item = StrokeItem(obj)
             item.set_theme_mode(self._theme_is_dark)

@@ -91,13 +91,29 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         # Qt stops caching a card whole and re-fills the exposed part instead.
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
 
-        self.setPos(initial_x, initial_y)
-        self.setRotation(initial_rotation)
+        # Placing the item fires itemChange, which writes straight back to the
+        # model — and the values came *from* the model, so the only thing that
+        # would really change there is the timestamp. Building a card is not
+        # editing it, so the write is held off with the flag sync_to_model
+        # already honours.
+        self._sync_in_progress = True
+        try:
+            self.setPos(initial_x, initial_y)
+            self.setRotation(initial_rotation)
+        finally:
+            self._sync_in_progress = False
 
         self._show_badge = True
         QTimer.singleShot(30000, self._hide_badge)
 
     def _hide_badge(self) -> None:
+        # A static singleShot has no receiver to die with — QGraphicsItem is not
+        # a QObject — so nothing cancels this when the card goes, and thirty
+        # seconds is a long time to hold a bound method to an item that a page
+        # switch, an undo or a format change can delete. Firing on the freed
+        # C++ object raised straight out of the timer's slot, which is a crash.
+        if is_deleted(self):
+            return
         self._show_badge = False
         if self.scene() is not None:
             self.update()
