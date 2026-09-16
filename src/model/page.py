@@ -139,6 +139,10 @@ class Page:
     # 0.0 means "predates the field" — pages written before 0.3.0 have no
     # honest answer, and guessing one would be worse than admitting it.
     created_at: float = field(default_factory=time.time)
+    # Stamped by whoever saves a real edit (autosave, on desktop), never by the
+    # save itself — a page opened and written back unchanged was not edited.
+    # 0.0 = predates the field; page_dates.edited_at falls back to the file.
+    modified_at: float = field(default_factory=time.time)
     file_path: str | None = None
     is_loaded: bool = True
     # What ``file_path`` held the last time we read or wrote it, so a save can
@@ -174,10 +178,15 @@ class Page:
         """
         self.title = d.get("title", "Untitled")
         self.created_at = self._parse_created_at(d.get("created_at"))
+        self.modified_at = self._parse_created_at(d.get("modified_at"))
         self.tags = list(d.get("tags", []) or [])
         self.links = self._parse_links(d.get("links"))
         self.sheet_count = d.get("sheet_count", 1)
         self.sheet_layouts = self._parse_sheet_layouts(d.get("sheet_layouts"))
+
+    def touch(self) -> None:
+        """Say this page has just been edited. The counterpart to Section.touch."""
+        self.modified_at = time.time()
 
     def note_disk_text(self, boxes: list | None = None) -> None:
         """Record the text the file holds — *boxes* when it is not ours yet."""
@@ -439,6 +448,8 @@ class Page:
             self.sheet_count,
             tuple(layout.value for layout in self.sheet_layouts),
             self.created_at,
+            # Not modified_at: autosave stamps it on the way to a write, so a
+            # token holding it would never match again and every tick would write.
             tuple(self.tags),
             tuple((link.kind, link.uid) for link in self.links),
             self.presentation_minutes,
@@ -468,6 +479,7 @@ class Page:
             "sheet_count": self.sheet_count,
             "sheet_layouts": [layout.value for layout in self.sheet_layouts],
             "created_at": self.created_at,
+            "modified_at": self.modified_at,
             "tags": self.tags,
             "links": [link.to_dict() for link in self.links],
             "strokes": [s.to_dict() for s in self.strokes],
@@ -496,6 +508,7 @@ class Page:
             sheet_count=d.get("sheet_count", 1),
             sheet_layouts=cls._parse_sheet_layouts(d.get("sheet_layouts")),
             created_at=cls._parse_created_at(d.get("created_at")),
+            modified_at=cls._parse_created_at(d.get("modified_at")),
             tags=d.get("tags", []),
             links=cls._parse_links(d.get("links")),
         )

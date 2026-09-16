@@ -1091,7 +1091,7 @@ class MainWindow(QMainWindow):
         self._frame_page(pane)
         # Opened, not edited: without this the next autosave tick would find no
         # record of the page and rewrite a file nothing has changed.
-        pane.dirty = False
+        pane.dirty = pane.edited = False
         pane.saved_page_token = (
             self.current_workspace_path,
             page.save_state_token(),
@@ -1317,9 +1317,10 @@ class MainWindow(QMainWindow):
             panel.setParent(viewport)
             panel.hide()
 
-    def _mark_dirty_for(self, pane: CanvasPane) -> None:
+    def _mark_dirty_for(self, pane: CanvasPane, *, edited: bool = True) -> None:
         """An edit landed in one pane. Only that pane's page has to be written."""
         pane.dirty = True
+        pane.edited = pane.edited or edited
         self._note_unsaved()
 
     def _attach_dirty_callback(self) -> None:
@@ -1340,8 +1341,9 @@ class MainWindow(QMainWindow):
 
     def _mark_dirty(self) -> None:
         # Anything that reaches here without naming a pane changed the page
-        # being looked at — notebook metadata, a menu, a paste.
-        self._mark_dirty_for(self._pane)
+        # being looked at — notebook metadata, a menu, a paste. None of that
+        # edits the page by itself: a paste also arrives through the scene.
+        self._mark_dirty_for(self._pane, edited=False)
 
     def _note_unsaved(self) -> None:
         """Light the save indicator. Says nothing about which page moved."""
@@ -1353,6 +1355,7 @@ class MainWindow(QMainWindow):
         self._dirty = False
         for pane in self._panes:
             pane.dirty = False
+            pane.edited = False
         self._toolbar.set_unsaved(False)
 
     def _init_workspace(self) -> None:
@@ -2304,6 +2307,8 @@ class MainWindow(QMainWindow):
                 held.html = incoming.html
                 held.equations = incoming.equations
                 pane.scene.refresh_text_box(held)
+        # Their edit is the newer one; our next write must not carry an older stamp over it.
+        page.modified_at = max(page.modified_at, disk.modified_at)
 
         # The guard compares these against the file; without them our next
         # save would still park the version we just took as a conflict. The
@@ -2382,7 +2387,7 @@ class MainWindow(QMainWindow):
             self.current_workspace_path,
             page.save_state_token(),
         )
-        pane.dirty = False
+        pane.dirty = pane.edited = False
         if pane is self._pane:
             self._mark_clean()
             self._sync_background_controls_from_current_page()
@@ -2801,6 +2806,7 @@ class MainWindow(QMainWindow):
             if spec.name in {"uid", "created_at", "file_path", "is_loaded"}:
                 continue
             setattr(page, spec.name, getattr(restored, spec.name))
+        page.modified_at = time.time()  # going back is itself an edit
         # A lazy stub that has just been handed a full body *is* loaded, and
         # save_page silently skips pages that claim otherwise — so restoring
         # onto a page the user has not opened this session would write nothing.
@@ -6072,6 +6078,10 @@ class MainWindow(QMainWindow):
         self._scene.update()
 
     def _save_current_page_metadata(self, page: Page) -> None:
+        # Everything that reaches here is the user reshaping the page itself —
+        # its layout, a sheet added or taken away — so it is an edit whether or
+        # not there is a workspace to write it to yet.
+        page.touch()
         if not self.current_workspace_path:
             return
         section = next(
@@ -6371,6 +6381,10 @@ class MainWindow(QMainWindow):
         page = self._notebook.find_page(section_uid, page_uid)
         if page:
             page.title = new_title
+            # A title is the one part of a page that can be rewritten without
+            # the canvas hearing about it: the rename signals carry no
+            # content_changed, so autosave would never stamp this one.
+            page.touch()
             self._notebook.touch()
             current = self._scene.current_page
             if current is not None and current.uid == page_uid:
@@ -6448,6 +6462,7 @@ class MainWindow(QMainWindow):
         if page is None:
             return
         page.title = title
+        page.touch()
         self._notebook.touch()
 
         section = None
@@ -7884,6 +7899,11 @@ class MainWindow(QMainWindow):
         )
         if section is None:
             return
+        # A token nobody recorded (another notebook was just adopted) says
+        # nothing about edits, so only a scene signal counts then.
+        moved = pane.saved_page_token is not None and token != pane.saved_page_token
+        if pane.edited or moved:
+            page.modified_at = time.time()
         conflict = save_page(
             self.current_workspace_path, section.title, page, section.uid
         )

@@ -236,6 +236,7 @@ class Notebook:
         duplicate = Page.from_dict(page.to_dict())
         duplicate.uid = uuid.uuid4().hex[:12]
         duplicate.title = f"{page.title} Copy"
+        duplicate.created_at = duplicate.modified_at = time.time()
         section.pages.append(duplicate)
         section.touch()
         self.touch()

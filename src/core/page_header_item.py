@@ -21,6 +21,7 @@ class PageHeaderItem(QGraphicsTextItem):
         self._editing = False
         self._before_edit_text = title
         self._line_color = QColor("#000000")
+        self._centered = True
 
         font = QFont(self.font())
         font.setPointSizeF(max(font.pointSizeF(), 18.0))
@@ -35,7 +36,8 @@ class PageHeaderItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
-        
+        self.setAcceptHoverEvents(True)
+
         # Capped width + center alignment: a long title wraps and grows
         # downward instead of running off the sides of the page.
         self.setTextWidth(self.DEFAULT_MAX_WIDTH)
@@ -51,6 +53,41 @@ class PageHeaderItem(QGraphicsTextItem):
         width = max(160.0, float(width))
         if abs(self.textWidth() - width) > 0.5:
             self.setTextWidth(width)
+
+    def set_alignment(self, centered: bool) -> None:
+        """Centre the title in its box, or run it from the box's left edge.
+
+        The box is as wide as the page, so alignment has to follow the axis the
+        page lays its content out against (``Page.content_anchor_x``). On a
+        Semi-Infinite page that axis is the left edge: a centred title floated
+        half a box away from the connections row anchored underneath it, and
+        took its underline and its clickable band with it.
+        """
+        if self._centered == centered:
+            return
+        self._centered = centered
+        option = self.document().defaultTextOption()
+        option.setAlignment(
+            Qt.AlignmentFlag.AlignCenter if centered else Qt.AlignmentFlag.AlignLeft
+        )
+        self.document().setDefaultTextOption(option)
+        self.update()
+
+    def _text_x_offset(self, box_width: float, text_width: float) -> float:
+        """Where the laid-out text starts inside the box it is aligned in."""
+        return (box_width - text_width) / 2.0 if self._centered else 0.0
+
+    def hoverEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        # Written on the way in rather than at load: "Edited" moves while the
+        # page is open, and "Today" goes stale overnight.
+        page = getattr(self.scene(), "current_page", None)
+        if page is not None and not self._editing:
+            from .page_dates import dates_tooltip
+
+            self.setToolTip(dates_tooltip(page))
+        else:
+            self.setToolTip("")
+        super().hoverEnterEvent(event)
 
     def _on_contents_changed(self) -> None:
         # Keep the chip row below the title tracking its height as it wraps
@@ -172,15 +209,11 @@ class PageHeaderItem(QGraphicsTextItem):
         if width <= 0.0:
             # An empty title still needs somewhere to click to rename it.
             width = 160.0
-        width = min(width + self._HIT_PAD_X * 2.0, rect.width())
-        path.addRect(
-            QRectF(
-                rect.left() + (rect.width() - width) / 2.0,
-                rect.top(),
-                width,
-                rect.height(),
-            )
-        )
+        left = rect.left() + self._text_x_offset(rect.width(), width)
+        # The slack is added around the words, then held inside the box.
+        left = max(rect.left(), left - self._HIT_PAD_X)
+        width = min(width + self._HIT_PAD_X * 2.0, rect.right() - left)
+        path.addRect(QRectF(left, rect.top(), width, rect.height()))
         return path
 
     def contains(self, point: QPointF) -> bool:
@@ -203,7 +236,7 @@ class PageHeaderItem(QGraphicsTextItem):
         painter.setPen(QPen(self._line_color, 1.6))
         y = rect.bottom() + 2.0
         if actual_width > 0:
-            x_start = (rect.width() - actual_width) / 2.0
+            x_start = self._text_x_offset(rect.width(), actual_width)
             painter.drawLine(
                 QLineF(QPointF(x_start, y), QPointF(x_start + actual_width, y))
             )

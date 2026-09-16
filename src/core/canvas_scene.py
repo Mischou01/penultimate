@@ -495,6 +495,9 @@ class CanvasScene(QGraphicsScene):
             return
         header.set_max_width(self._header_width_for_page(page))
         x_anchor, centered = self._header_anchor_x_for_page(page)
+        # The chip row below is anchored, not centred, so the title has to be
+        # laid out on the same axis or the two do not line up.
+        header.set_alignment(centered)
         y = _HEADER_TOP_MARGIN
         width = header.boundingRect().width()
         x = x_anchor - (width * 0.5) if centered else x_anchor

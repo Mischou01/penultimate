@@ -12,9 +12,6 @@ owning one.
 
 from __future__ import annotations
 
-import time
-from datetime import datetime
-
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
@@ -43,6 +40,7 @@ from PySide6.QtWidgets import (
 from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, tinted
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
+from ..core.page_dates import format_when
 from ..core.sliding_pill import hover_colors, spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..io.history import ASSISTANT_LABEL
@@ -54,25 +52,6 @@ _DEFAULTS = {
 
 THUMB_W = 92
 THUMB_H = 64
-
-
-def format_when(when: float, *, now: float | None = None) -> str:
-    """When a version was captured, at the precision that is actually useful.
-
-    Today's versions are a time of day — that is how you tell this morning's
-    draft from the one after lunch. Older ones get the date instead.
-    """
-    now = time.time() if now is None else now
-    stamp = datetime.fromtimestamp(when)
-    today = datetime.fromtimestamp(now).date()
-    days = (today - stamp.date()).days
-    if days <= 0:
-        return stamp.strftime("Today, %H:%M")
-    if days == 1:
-        return stamp.strftime("Yesterday, %H:%M")
-    if days < 7:
-        return stamp.strftime("%A, %H:%M")
-    return stamp.strftime("%d %b, %H:%M")
 
 
 class _ElidedLabel(QLabel):

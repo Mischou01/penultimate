@@ -319,6 +319,9 @@ def rename_page(
             with open(page_file, "r", encoding="utf-8") as f:
                 page_dict = json.load(f)
             page_dict["title"] = page.title
+            # The stamp travels with the title: this branch writes the file
+            # without going through save_page, so nothing else would carry it.
+            page_dict["modified_at"] = page.modified_at
             _atomic_write_json(page_file, page_dict, separators=(",", ":"))
 
 

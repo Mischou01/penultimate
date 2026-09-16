@@ -312,11 +312,9 @@ def _stamp(ts: float | None) -> str | None:
 
 
 def _page_mtime(page: Page) -> float:
-    """When the page was last written. A Page carries no modified_at of its own."""
-    try:
-        return Path(page.file_path).stat().st_mtime if page.file_path else 0.0
-    except OSError:
-        return 0.0
+    from .core.page_dates import edited_at
+
+    return edited_at(page)
 
 
 def _page_summary(section: Section, page: Page) -> dict:

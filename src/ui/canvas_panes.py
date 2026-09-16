@@ -139,6 +139,11 @@ class CanvasPane:
     view: CanvasView
     frame: PaneFrame
     dirty: bool = False
+    # Narrower than ``dirty``: a page can need writing without having been
+    # edited — a menu, a notebook rename — and only a real edit is allowed to
+    # move its modified_at. Declared here, not conjured by the page load, so a
+    # pane that has not opened anything yet still answers the question.
+    edited: bool = False
     saved_page_token: tuple | None = field(default=None, repr=False)
 
 
