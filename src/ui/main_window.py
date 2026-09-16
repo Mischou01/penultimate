@@ -1360,30 +1360,30 @@ class MainWindow(QMainWindow):
 
     def _init_workspace(self) -> None:
         settings = QSettings("Penultimate", "NoteTaking")
-        path = str(settings.value("last_workspace_path", "") or "")
-        workspace_path = Path(path) if path else None
+        last = str(settings.value("last_workspace_path", "") or "")
+        # A stale last path must not cost the notebooks on the switcher list:
+        # the dialog below, cancelled, overwrites it with an empty default.
+        candidates = [last] + [entry["path"] for entry in recent_notebooks.entries()]
+        for path in dict.fromkeys(candidates):
+            if not path or not recent_notebooks.is_notebook(path):
+                continue
+            try:
+                self._notebook = load_workspace(Path(path))
+            except Exception as e:
+                glass_warn(self, "Error", f"Failed to load workspace:\n{e}")
+                continue
+            self.current_workspace_path = path
+            settings.setValue("last_workspace_path", path)
+            recent_notebooks.remember(path, name=self._notebook.title)
+            return
 
-        if workspace_path is not None and workspace_path.is_dir():
-            workspace_file = workspace_path / "workspace.json"
-            if workspace_file.is_file():
-                self.current_workspace_path = str(workspace_path)
-                try:
-                    self._notebook = load_workspace(workspace_path)
-                    recent_notebooks.remember(
-                        workspace_path, name=self._notebook.title
-                    )
-                    return
-                except Exception as e:
-                    glass_warn(
-                        self, "Error", f"Failed to load workspace:\n{e}"
-                    )
-            else:
-                glass_info(
-                    self,
-                    "Workspace Not Found",
-                    "The last workspace folder is missing workspace.json. "
-                    "Please choose a workspace folder again.",
-                )
+        if last:
+            glass_info(
+                self,
+                "Notebook Not Found",
+                f"The last notebook was at {last}, and it is not there any more. "
+                "Please choose where your notebooks are.",
+            )
 
         selected_path = QFileDialog.getExistingDirectory(
             None, "Where would you like to store your notebooks?"
