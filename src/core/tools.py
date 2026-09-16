@@ -3077,6 +3077,26 @@ class SelectTool(CanvasTool):
         self._clear_selection_visuals()
         self._begin_lasso(pos)
 
+    def has_selection(self) -> bool:
+        """Something is selected and wearing handles right now.
+
+        Asked of the overlay rather than the scene's selection flags: items keep
+        those flags after a tool switch has taken the handles away, so the flags
+        alone would claim a selection the user can no longer see or grab.
+        """
+        overlay = self._overlay_alive()
+        return overlay is not None and overlay.isVisible()
+
+    def settle_gesture(self) -> None:
+        """Say so if a gesture has just ended with nothing left selected.
+
+        Only ever at the *end* of one. `on_press` empties the selection before
+        starting a fresh lasso, so anything that acted the moment the selection
+        went empty would pull the rug from under a drag just beginning.
+        """
+        if not self.has_selection():
+            self.scene.selection_emptied.emit()
+
     def is_moving_selection(self) -> bool:
         """A selection is being dragged bodily right now (not resized/turned)."""
         overlay = self._overlay_alive()
@@ -3143,9 +3163,11 @@ class SelectTool(CanvasTool):
             overlay.end_interaction()
             self._transforming = False
             self._sync_overlay()
+            self.settle_gesture()
             return
         if not self._lasso_points:
             self._sync_overlay()
+            self.settle_gesture()
             return
         self._extend_lasso(pos)
         tolerance = self._scene_click_tolerance()
@@ -3161,6 +3183,7 @@ class SelectTool(CanvasTool):
             self._lasso_points.clear()
             self._sync_overlay()
             self._clicked_media_candidate = None
+            self.settle_gesture()
             return
 
         self._clicked_media_candidate = None
@@ -3185,6 +3208,7 @@ class SelectTool(CanvasTool):
         self._remove_lasso_visual()
         self._lasso_points.clear()
         self._sync_overlay()
+        self.settle_gesture()
 
     def _best_click_item(
         self, pos: QPointF, tolerance: float

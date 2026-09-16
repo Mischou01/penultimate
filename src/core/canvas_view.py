@@ -46,6 +46,7 @@ def _cdebug(msg: str) -> None:
 
 from PySide6.QtCore import (
     QAbstractAnimation,
+    QChildEvent,
     QEasingCurve,
     QEvent,
     QObject,
@@ -99,7 +100,6 @@ from .tools import (
     PenTool,
     SelectTool,
     TextTool,
-    ToolType,
     place_caret_in_text_box,
     text_click_tolerance,
 )
@@ -273,7 +273,6 @@ class CanvasView(QGraphicsView):
         self._ruler_rotation_start_mouse_angle = 0.0
         self._hovering_ruler_handle = False
         self._hovering_ruler_rotation_handle = False
-        self.grabGesture(Qt.GestureType.PinchGesture)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents, True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TabletTracking, True)
@@ -329,7 +328,6 @@ class CanvasView(QGraphicsView):
         self._touch_pinch_anchor_distance: float | None = None
         self._touch_pinch_active = False
         self._touch_ruler_drag = False
-        self._gesture_last_scale_factor: float | None = None
         self._tablet_stroke_active = False
         self._last_tablet_activity_ts = 0.0
         self._last_cursor_view_pos: QPoint | None = None
@@ -659,6 +657,54 @@ class CanvasView(QGraphicsView):
         self._clear_override_cursor()
         self._set_pen_ring(None, False)
 
+    def _note_pointer_at(self, view_pos: QPoint) -> bool:
+        """Record where the pointer is, and answer whether that is the canvas.
+
+        The gate used to be *asserted* by whichever handler was running, but a
+        handler running is not the same thing as the pointer being over the
+        canvas. A widget that takes the mouse keeps receiving moves long after
+        the pointer has left it, so pressing on the page and dragging onto the
+        toolbar re-armed the gate from off-viewport coordinates and pushed the
+        tool cursor over the whole application — which is precisely what an
+        app-wide override does when nothing takes it back down.
+
+        Derived from the position instead, so every caller is right by
+        construction rather than by remembering to check.
+        """
+        viewport = self.viewport()
+        if viewport is None or not viewport.rect().contains(view_pos):
+            self._pointer_left_canvas()
+            return False
+        self._last_cursor_view_pos = view_pos
+        self._pointer_over_canvas = True
+        return True
+
+    def viewportEvent(self, event: QEvent | None) -> bool:  # noqa: N802 (Qt override)
+        """Keep the tool cursor from spreading to the panels stacked on us.
+
+        A floating panel is a *child of the viewport* — that is how it comes to
+        sit over the canvas — and a widget that declares no cursor of its own
+        wears its parent's. So every panel that happened not to set one showed
+        the pen or eraser bitmap across its labels, sliders and background.
+
+        Done here, once, where the child arrives: the alternative is a line in
+        each panel, and that list only grows. Four of the thirteen had it, and
+        the nine that didn't were simply the ones nobody thought of. A panel
+        that wants its own cursor still sets one and is left alone.
+        """
+        if isinstance(event, QTouchEvent):
+            # Claimed here, where fingers arrive, Qt synthesises no mouse from
+            # them: a finger navigates under every tool, and only the pen,
+            # mouse and touchpad use it.
+            return self._handle_touch_event(event)
+        if isinstance(event, QChildEvent) and event.type() == QEvent.Type.ChildAdded:
+            child = event.child()
+            if isinstance(child, QWidget) and not child.testAttribute(
+                Qt.WidgetAttribute.WA_SetCursor
+            ):
+                child.setCursor(Qt.CursorShape.ArrowCursor)
+        return super().viewportEvent(event)
+
     def _apply_tool_cursor(self, view_pos: QPoint | None = None) -> None:
         if self._is_panning or self._space_held:
             self._clear_override_cursor()
@@ -772,27 +818,14 @@ class CanvasView(QGraphicsView):
             self._selection_left_canvas = False
             if self._selection_hover is not None:
                 self._selection_hover(self, None)
-        if not self._touch_pan_zoom_enabled():
-            self._reset_touch_state()
         self._apply_tool_cursor()
+
+    def current_tool(self) -> CanvasTool:
+        """The tool object this canvas is driving right now."""
+        return self._tool
 
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:
         self._ignore_touch_while_pen_active = bool(enabled)
-        if not self._touch_pan_zoom_enabled():
-            self._reset_touch_state()
-
-    # Tools under which a bare finger must not touch the canvas, so it navigates
-    # instead.  The eraser belongs here as squarely as the pen — it only ever sat
-    # outside because it is not a PenTool *subclass*, and the cost of that was
-    # that this handler declined every touch event with the eraser selected and
-    # Qt's pinch recogniser picked them up, which zooms and can never pan.
-    _TOUCH_NAVIGATES_UNDER = {ToolType.PEN, ToolType.HIGHLIGHTER, ToolType.ERASER}
-
-    def _is_pen_like_tool_active(self) -> bool:
-        return getattr(self._tool, "tool_type", None) in self._TOUCH_NAVIGATES_UNDER
-
-    def _touch_pan_zoom_enabled(self) -> bool:
-        return self._is_pen_like_tool_active()
 
     def _should_suppress_touch_for_tablet_activity(self) -> bool:
         return self._ignore_touch_while_pen_active and self._tablet_recently_active()
@@ -888,7 +921,6 @@ class CanvasView(QGraphicsView):
         self._touch_last_point_count = 0
         self._touch_last_center_view_pos = None
         self._reset_pinch_tracking()
-        self._gesture_last_scale_factor = None
         if self._touch_ruler_drag:
             self._touch_ruler_drag = False
             self._end_ruler_drag()
@@ -987,14 +1019,6 @@ class CanvasView(QGraphicsView):
         )
 
     def _handle_touch_event(self, event: QTouchEvent) -> bool:
-        if not self._touch_pan_zoom_enabled():
-            return False
-
-        if self._should_suppress_touch_for_tablet_activity():
-            self._reset_touch_state()
-            event.accept()
-            return True
-
         points = [
             point
             for point in event.points()
@@ -1004,6 +1028,12 @@ class CanvasView(QGraphicsView):
             if point.state() != QEventPoint.State.Released
         ]
         event_type = event.type()
+
+        if self._should_suppress_touch_for_tablet_activity():
+            self._reset_touch_state()
+            event.accept()
+            return True
+
         if event_type == QEvent.Type.TouchCancel:
             self._reset_touch_state()
             event.accept()
@@ -1011,7 +1041,7 @@ class CanvasView(QGraphicsView):
 
         if event_type == QEvent.Type.TouchBegin:
             # A finger that lands on a ruler handle drags the ruler; without
-            # this the pen tools' single-finger pan swallows the gesture and
+            # this the single-finger pan swallows the gesture and
             # the handles are reachable by mouse only.
             if len(points) == 1 and self._begin_ruler_drag(
                 self._scene_pos(points[0].position()), self._RULER_GRAB_PX_TOUCH
@@ -1024,10 +1054,9 @@ class CanvasView(QGraphicsView):
             return True
 
         # Re-asserted on every event, not just TouchBegin: this flag is what
-        # keeps Qt's pinch recogniser off the same fingers, and anything that
-        # resets touch state mid-gesture (palm rejection engaging as the stylus
-        # comes near, a tool switch) used to clear it for good — leaving the
-        # recogniser free to zoom while this handler was still panning.
+        # keeps the mouse Qt synthesises from these fingers away from the tool,
+        # and palm rejection engaging as the stylus comes near resets it
+        # mid-gesture.
         self._touch_active = True
 
         point_count = len(points)
@@ -1540,8 +1569,7 @@ class CanvasView(QGraphicsView):
         QToolTip.hideText()
         glass_tooltip.hide_now()
         view_pos = a0.position().toPoint()
-        self._last_cursor_view_pos = view_pos
-        self._pointer_over_canvas = True
+        self._note_pointer_at(view_pos)
         pos = self._scene_pos(a0.position())
         pressure = a0.pressure()
 
@@ -1848,8 +1876,7 @@ class CanvasView(QGraphicsView):
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
             return
-        self._last_cursor_view_pos = event.position().toPoint()
-        self._pointer_over_canvas = True
+        self._note_pointer_at(event.position().toPoint())
         if self._suppress_mouse_for_tablet_activity(event):
             self._apply_tool_cursor(event.position().toPoint())
             event.accept()
@@ -2177,22 +2204,12 @@ class CanvasView(QGraphicsView):
     def _cursor_anchor_view_pos(self) -> QPointF:
         return QPointF(self.viewport().mapFromGlobal(QCursor.pos()))
 
-    def _best_available_anchor_view_pos(
-        self, event: QEvent, gesture=None
-    ) -> QPointF | None:
+    def _best_available_anchor_view_pos(self, event: QEvent) -> QPointF | None:
         position_getter = getattr(event, "position", None)
         if callable(position_getter):
             position = position_getter()
             if isinstance(position, QPointF):
                 return position
-
-        if gesture is not None:
-            for name in ("centerPoint", "lastCenterPoint", "startCenterPoint"):
-                getter = getattr(gesture, name, None)
-                if callable(getter):
-                    value = getter()
-                    if isinstance(value, QPointF):
-                        return value
 
         global_position_getter = getattr(event, "globalPosition", None)
         if callable(global_position_getter):
@@ -2223,76 +2240,6 @@ class CanvasView(QGraphicsView):
             self._reset_touch_state()
             self._end_ruler_drag()
             self._pointer_left_canvas()
-
-        touch_types = {
-            QEvent.Type.TouchBegin,
-            QEvent.Type.TouchUpdate,
-            QEvent.Type.TouchEnd,
-            QEvent.Type.TouchCancel,
-        }
-        if isinstance(event, QTouchEvent) or evt_type in touch_types:
-            touch_event = event if isinstance(event, QTouchEvent) else None
-            if touch_event is None and evt_type in touch_types:
-                self._reset_touch_state()
-                event.accept()
-                return True
-            if touch_event is not None and self._handle_touch_event(touch_event):
-                return True
-
-        if evt_type == QEvent.Type.Gesture:
-            if self._touch_active:
-                event.accept()
-                return True
-            gesture_getter = getattr(event, "gesture", None)
-            gesture = (
-                gesture_getter(Qt.GestureType.PinchGesture)
-                if callable(gesture_getter)
-                else None
-            )
-            if gesture is not None:
-                scale_factor_getter = getattr(gesture, "scaleFactor", None)
-                if callable(scale_factor_getter):
-                    scale_factor = scale_factor_getter()
-                    if isinstance(scale_factor, int | float):
-                        if self._should_suppress_touch_for_tablet_activity():
-                            event.accept()
-                            return True
-                        sf = float(scale_factor)
-                        gesture_state_getter = getattr(gesture, "state", None)
-                        gesture_state = (
-                            gesture_state_getter()
-                            if callable(gesture_state_getter)
-                            else None
-                        )
-
-                        if gesture_state == Qt.GestureState.GestureStarted:
-                            prev_scale = 1.0
-                        else:
-                            prev_scale = self._gesture_last_scale_factor
-                            if prev_scale is None:
-                                prev_scale = 1.0
-                        if prev_scale is None or abs(prev_scale) <= 1e-6:
-                            step = 1.0
-                        else:
-                            step = sf / prev_scale
-                        self._gesture_last_scale_factor = sf
-
-                        if gesture_state in {
-                            Qt.GestureState.GestureFinished,
-                            Qt.GestureState.GestureCanceled,
-                        }:
-                            self._gesture_last_scale_factor = None
-
-                        anchor_view_pos = self._best_available_anchor_view_pos(
-                            event, gesture
-                        )
-                        self._apply_zoom_factor(step, anchor_view_pos=anchor_view_pos)
-                        if anchor_view_pos is not None:
-                            self._apply_tool_cursor(anchor_view_pos.toPoint())
-                        else:
-                            self._apply_tool_cursor()
-                        event.accept()
-                        return True
 
         if isinstance(event, QNativeGestureEvent):
             if event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
@@ -2361,6 +2308,7 @@ class CanvasView(QGraphicsView):
             # told or Escape leaves the selection visibly intact.
             if isinstance(self._tool, SelectTool):
                 self._tool._sync_overlay()
+                self._tool.settle_gesture()
             event.accept()
             return
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():

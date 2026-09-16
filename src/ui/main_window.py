@@ -612,6 +612,8 @@ class MainWindow(QMainWindow):
             "right": ToolType.SELECT,
         }
         self._stylus_hold_prev_tool: ToolType | None = None
+        # Where to go home to once a selection a hold caught is put back down.
+        self._stylus_kept_selection_from: ToolType | None = None
         self._wire_pane(self._panes[0])
         self._sidebar.page_selected.connect(self._on_page_selected)
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
@@ -855,6 +857,7 @@ class MainWindow(QMainWindow):
         scene.page_loaded.connect(lambda p=pane: self._on_page_loaded(p))
         scene.undo_availability_changed.connect(self._sync_history_buttons)
         scene.tool_change_requested.connect(self._switch_tool)
+        scene.selection_emptied.connect(self._on_selection_emptied)
         scene.ruler_center_changed.connect(self._on_ruler_center_changed)
         scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         scene.pdf_text_requested.connect(self._open_pdf_text_selector)
@@ -4843,6 +4846,7 @@ class MainWindow(QMainWindow):
     def _on_tool_changed(self, ttype: ToolType) -> None:
         # An explicit toolbar pick overrides any pending hold-restore.
         self._stylus_hold_prev_tool = None
+        self._stylus_kept_selection_from = None
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
         self._sync_toolbar_for_tool(ttype)
@@ -4853,11 +4857,43 @@ class MainWindow(QMainWindow):
         mapped = self._stylus_hold_tools.get(channel) if channel else None
         if mapped is not None:
             if self._stylus_hold_prev_tool is None:
-                self._stylus_hold_prev_tool = self._current_tool_type
+                # A hold begun while a kept selection is still up inherits its
+                # way home: the pen is where this started, not the select tool
+                # that is only on screen because it caught something.
+                self._stylus_hold_prev_tool = (
+                    self._stylus_kept_selection_from or self._current_tool_type
+                )
+                self._stylus_kept_selection_from = None
             self._switch_tool(mapped)
         elif self._stylus_hold_prev_tool is not None:
             prev, self._stylus_hold_prev_tool = self._stylus_hold_prev_tool, None
+            # A hold that came away holding something is not a hold any more.
+            # Springing back here would drop the handles in the same instant
+            # they appeared — and the hold ends when the *tip lifts*, not when
+            # the button does, so circling something and picking the pen up to
+            # go and move it deselected it every time. Selecting nothing still
+            # springs back, so a stray button press leaves the pen as it was.
+            #
+            # The trip home is deferred, not cancelled: putting the selection
+            # back down finishes it in _on_selection_emptied.
+            tool = self._view.current_tool()
+            if isinstance(tool, SelectTool) and tool.has_selection():
+                self._stylus_kept_selection_from = prev
+                return
             self._switch_tool(prev)
+
+    def _on_selection_emptied(self) -> None:
+        """A kept selection has been put down — finish the trip home.
+
+        Only once the hold itself is over. A miss *during* a hold empties the
+        selection too, but the button is still down and the user is plainly
+        still selecting, so there is nothing to go home from yet.
+        """
+        prev = self._stylus_kept_selection_from
+        if prev is None or not isinstance(self._view.current_tool(), SelectTool):
+            return
+        self._stylus_kept_selection_from = None
+        self._switch_tool(prev)
 
     def _switch_tool(self, ttype: ToolType) -> None:
         """Switch to a tool via keyboard shortcut."""

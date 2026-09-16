@@ -204,6 +204,9 @@ class CanvasScene(QGraphicsScene):
     undo_availability_changed = Signal()  # undo/redo buttons enable state
     # A tool asking the window to hand the canvas to another one (ToolType).
     tool_change_requested = Signal(object)
+    # A select gesture finished having put everything down. Not the same as
+    # clearSelection, which also fires halfway through starting a new lasso.
+    selection_emptied = Signal()
     # The scene now holds a different page (or none). Anything keeping its own
     # items in the scene must rebuild: load_page clear()s them out from under it.
     page_loaded = Signal()

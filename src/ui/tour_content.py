@@ -120,7 +120,10 @@ PEN = TourChapter(
             body=(
                 "Hold a side button for a temporary tool — eraser by default — "
                 "and let go to drop straight back to what you were drawing "
-                "with. The eraser end of the stylus works too."
+                "with. If you picked something up with it, it stays selected "
+                "and the tool stays put so you can move it — put the selection "
+                "down and you are back on your pen. The eraser end of the "
+                "stylus works too."
             ),
             target="toolbar.tools",
         ),
