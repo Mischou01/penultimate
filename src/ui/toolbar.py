@@ -6,12 +6,14 @@ import os
 
 from PySide6.QtCore import (
     QEvent,
+    QObject,
     QPoint,
     QPointF,
     QRectF,
     QSignalBlocker,
     QSize,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import (
@@ -24,6 +26,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QColorDialog,
     QComboBox,
@@ -436,6 +439,282 @@ class _SettingsButton(QToolButton):
         painter.end()
 
 
+# ── Rearranging the tool row ─────────────────────────────────────────
+#
+# Which tools the bar offers is the app's business; the order they sit in is
+# the user's. Press and hold an icon and the row becomes rearrangeable: the
+# held one follows the pointer and the rest get out of its way.
+#
+# They are pulled aside by a spring rather than an easing curve, because the
+# two feel different. A curve moves every icon for the same length of time
+# whatever happened to it; a spring gives each one momentum, so the icon that
+# was shoved furthest overshoots, swings back and takes longest to settle,
+# and the row reads as a row of objects being pushed around rather than a set
+# of widgets being animated.
+
+_DEFAULT_TOOL_ORDER = [
+    ToolType.PEN,
+    ToolType.HIGHLIGHTER,
+    ToolType.ERASER,
+    ToolType.SELECT,
+    ToolType.TEXT,
+    ToolType.LASER,
+]
+
+
+def sanitise_tool_order(names: list[str]) -> list[ToolType]:
+    """Stored names to tools: unknown ones dropped, missing ones appended.
+
+    A tool added in a later version has to appear for someone who saved an
+    order before it existed, and one taken away must not strand the rest — so
+    what is stored stays a preference, never the list of what tools there are.
+    """
+    by_name = {tool.name: tool for tool in _DEFAULT_TOOL_ORDER}
+    order: list[ToolType] = []
+    for name in names:
+        tool = by_name.get(name.strip())
+        if tool is not None and tool not in order:
+            order.append(tool)
+    order.extend(tool for tool in _DEFAULT_TOOL_ORDER if tool not in order)
+    return order
+
+
+def saved_tool_order() -> list[ToolType]:
+    """The tool row's order as the user last left it."""
+    return sanitise_tool_order(str(get_pref("tool_order")).split(","))
+
+
+class _ToolArranger(QObject):
+    """Press and hold a tool icon to drag it somewhere else in the row.
+
+    The row is a QHBoxLayout, so the real order only changes on release. While
+    the drag is live every icon is moved by hand, and each is pulled towards
+    its slot by a spring integrated here rather than by QPropertyAnimation —
+    a spring can be retargeted mid-flight without restarting, which is exactly
+    what happens when the held icon crosses another one.
+    """
+
+    HOLD_MS = 280  # long enough that an ordinary click never arms it
+    DWELL_PX = 8.0  # a stylus never holds perfectly still
+    LIFT_PX = 6.0  # how far the held icon rises out of the row
+
+    _TICK_MS = 16
+    _DT = 1.0 / 60.0
+    _STIFFNESS = 260.0
+    # Under critical damping (2*sqrt(stiffness) ~= 32), so it overshoots a
+    # little and settles — the wobble is the point.
+    _DAMPING = 22.0
+    _AT_REST = 0.35  # px, and px/s: below both, the spring has arrived
+
+    def __init__(self, bar: "ToolBar") -> None:
+        super().__init__(bar)
+        self._bar = bar
+        self._press_tool: ToolType | None = None
+        self._press_pos = QPoint()
+        self._dragging: ToolType | None = None
+        self._dropped: ToolType | None = None
+        self._order: list[ToolType] = []
+        self._slot_x: dict[ToolType, float] = {}
+        self._springs: dict[ToolType, list[float]] = {}
+        self._lift = [0.0, 0.0]
+        self._grab_dx = 0.0
+        self._drag_x = 0.0
+        self._home_y = 0
+        self._row_start = 0.0
+
+        self._arm = QTimer(self)
+        self._arm.setSingleShot(True)
+        self._arm.timeout.connect(self._begin)
+        self._ticker = QTimer(self)
+        self._ticker.setInterval(self._TICK_MS)
+        self._ticker.timeout.connect(self._step)
+
+    def watch(self, button: QToolButton) -> None:
+        button.installEventFilter(self)
+
+    def is_dragging(self) -> bool:
+        return self._dragging is not None
+
+    # ── telling a click from a drag ──────────────────────────────────
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        etype = event.type()
+        if etype == QEvent.Type.MouseButtonPress:
+            self._on_press(obj, event)
+        elif etype == QEvent.Type.MouseMove:
+            return self._on_move(event)
+        elif etype == QEvent.Type.MouseButtonRelease:
+            return self._on_release()
+        return False
+
+    def _on_press(self, button: QToolButton, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or self._dragging is not None:
+            return
+        tool = button.property("tool_type")
+        if tool is None:
+            return
+        # A press on the chevron belongs to that button's menu, which takes the
+        # mouse on press — arming there would strand a drag with no pointer.
+        position = event.position().toPoint()
+        if button.menu() is not None and position.x() >= button.width() - 18:
+            return
+        self._press_tool = tool
+        self._press_pos = position
+        self._arm.start(self.HOLD_MS)
+
+    def _on_move(self, event) -> bool:
+        if self._dragging is None:
+            if self._arm.isActive():
+                moved = (event.position().toPoint() - self._press_pos).manhattanLength()
+                if moved > self.DWELL_PX:
+                    self._arm.stop()  # a swipe at the bar, not a rearrangement
+            return False
+        group = self._bar.tools_row()
+        local = group.mapFromGlobal(event.globalPosition().toPoint())
+        self._drag_x = float(local.x()) - self._grab_dx
+        self._reorder_under_pointer()
+        return True
+
+    def _begin(self) -> None:
+        tool = self._press_tool
+        button = self._bar.tool_button(tool) if tool is not None else None
+        if button is None or not (
+            QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+        ):
+            return  # the press has already gone elsewhere — a menu, a release
+        self._dragging = tool
+        self._dropped = None
+        self._order = self._bar.tool_order()
+        self._home_y = button.y()
+        first = self._bar.tool_button(self._order[0])
+        self._row_start = float(first.x()) if first is not None else 0.0
+        self._springs = {t: [0.0, 0.0] for t in self._order}
+        self._lift = [0.0, 0.0]
+        self._grab_dx = float(self._press_pos.x())
+        self._drag_x = float(button.x())
+        self._rebuild_slots()
+        button.raise_()
+        button.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._ticker.start()
+
+    # ── the row itself ───────────────────────────────────────────────
+    def _rebuild_slots(self) -> None:
+        """Re-space the row for the current order, without anything jumping.
+
+        A spring's position is an offset from its slot, so a slot that moves
+        has to hand the same screen position back: the offset is re-based
+        against the new slot, and the spring pulls it from there.
+        """
+        spacing = self._bar.tools_spacing()
+        previous = dict(self._slot_x)
+        x = self._row_start
+        for tool in self._order:
+            button = self._bar.tool_button(tool)
+            if button is None:
+                continue
+            self._slot_x[tool] = x
+            x += button.width() + spacing
+        for tool, slot in self._slot_x.items():
+            spring = self._springs.get(tool)
+            if spring is not None:
+                spring[0] += previous.get(tool, slot) - slot
+
+    def _reorder_under_pointer(self) -> None:
+        tool = self._dragging
+        button = self._bar.tool_button(tool)
+        if tool is None or button is None:
+            return
+        centre = self._drag_x + button.width() / 2.0
+        centres = []
+        for other in self._order:
+            slot_button = self._bar.tool_button(other)
+            width = slot_button.width() if slot_button is not None else 0
+            centres.append(self._slot_x[other] + width / 2.0)
+        target = min(range(len(centres)), key=lambda i: abs(centres[i] - centre))
+        current = self._order.index(tool)
+        if target == current:
+            return
+        self._order.insert(target, self._order.pop(current))
+        self._rebuild_slots()
+
+    def _step(self) -> None:
+        lifted = self._dragging or self._dropped
+        lift_target = -self.LIFT_PX if self._dragging is not None else 0.0
+        pos, vel = self._lift
+        vel += (-self._STIFFNESS * (pos - lift_target) - self._DAMPING * vel) * self._DT
+        pos += vel * self._DT
+        self._lift = [pos, vel]
+
+        moving = self._dragging is not None or abs(pos - lift_target) > self._AT_REST
+        for tool, spring in self._springs.items():
+            button = self._bar.tool_button(tool)
+            if button is None:
+                continue
+            y = self._home_y + (pos if tool is lifted else 0.0)
+            if tool is self._dragging:
+                button.move(round(self._drag_x), round(y))
+                continue
+            offset, velocity = spring
+            velocity += (-self._STIFFNESS * offset - self._DAMPING * velocity) * self._DT
+            offset += velocity * self._DT
+            spring[0], spring[1] = offset, velocity
+            if abs(offset) > self._AT_REST or abs(velocity) > self._AT_REST:
+                moving = True
+            button.move(round(self._slot_x[tool] + offset), round(y))
+
+        self._bar.sync_tool_pill()
+        if not moving:
+            self._settle()
+
+    def _settle(self) -> None:
+        self._ticker.stop()
+        self._dropped = None
+        self._lift = [0.0, 0.0]
+        for tool, slot in self._slot_x.items():
+            button = self._bar.tool_button(tool)
+            if button is not None:
+                button.move(round(slot), self._home_y)
+        self._springs = {}
+        self._bar.sync_tool_pill()
+
+    def _on_release(self) -> bool:
+        self._arm.stop()
+        self._press_tool = None
+        tool = self._dragging
+        if tool is None:
+            return False  # an ordinary click: let it pick the tool
+        button = self._bar.tool_button(tool)
+        # Where everything looks like it is right now, before the layout has
+        # its say — the row settles from there rather than snapping first.
+        visual = {t: float(self._bar.tool_button(t).x()) for t in self._order}
+        visual[tool] = self._drag_x
+        reordered = self._order != self._bar.tool_order()
+        self._dragging = None
+        self._dropped = tool
+        if button is not None:
+            button.unsetCursor()
+
+        if reordered:
+            self._bar.apply_tool_order(self._order)
+        for t in self._order:
+            moved = self._bar.tool_button(t)
+            if moved is None:
+                continue
+            slot = float(moved.x())
+            self._slot_x[t] = slot
+            self._springs.setdefault(t, [0.0, 0.0])[0] = visual[t] - slot
+        if not self._ticker.isActive():
+            self._ticker.start()
+
+        if not reordered:
+            # Held, then put back where it was. Nothing was rearranged, so the
+            # press was a slow click and still deserves to pick the tool.
+            return False
+        if button is not None:
+            # The release is being swallowed, so nothing else will lift it.
+            button.setDown(False)
+        return True  # a drag is not a click
+
+
 class ToolBar(QWidget):
     tool_changed = Signal(ToolType)
     color_changed = Signal(str)
@@ -537,17 +816,23 @@ class ToolBar(QWidget):
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
 
-        tool_defs = [
-            (ToolType.PEN, "Pen", "Ctrl+Shift+1"),
-            (ToolType.HIGHLIGHTER, "Highlighter", "Ctrl+Shift+2"),
-            (ToolType.ERASER, "Eraser", "Ctrl+Shift+3"),
-            (ToolType.SELECT, "Select", "Ctrl+Shift+4"),
-            (ToolType.TEXT, "Text", "Ctrl+Shift+5"),
-            (ToolType.LASER, "Laser pointer", "Ctrl+Shift+6"),
-        ]
+        # What the row is made of. The order it is built in is the user's —
+        # see _ToolArranger — so this is a lookup, not a sequence.
+        tool_defs: dict[ToolType, tuple[str, str]] = {
+            ToolType.PEN: ("Pen", "Ctrl+Shift+1"),
+            ToolType.HIGHLIGHTER: ("Highlighter", "Ctrl+Shift+2"),
+            ToolType.ERASER: ("Eraser", "Ctrl+Shift+3"),
+            ToolType.SELECT: ("Select", "Ctrl+Shift+4"),
+            ToolType.TEXT: ("Text", "Ctrl+Shift+5"),
+            ToolType.LASER: ("Laser pointer", "Ctrl+Shift+6"),
+        }
+        self._tool_order = saved_tool_order()
         tools_group = self._create_group(layout)
+        self._tools_layout = tools_group
+        self._arranger = _ToolArranger(self)
 
-        for ttype, tooltip, shortcut in tool_defs:
+        for ttype in self._tool_order:
+            tooltip, shortcut = tool_defs[ttype]
             has_menu = ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}
             button_cls = _MenuChevronToolButton if has_menu else QToolButton
             btn = button_cls()
@@ -567,6 +852,11 @@ class ToolBar(QWidget):
             self._tool_group.addButton(btn)
             tools_group.addWidget(btn)
             self._tool_buttons[ttype] = btn
+            self._arranger.watch(btn)
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda pos, b=btn: self._show_tool_row_menu(b, pos)
+            )
 
             if ttype == ToolType.PEN:
                 self._attach_line_style_menu(btn, ttype)
@@ -895,6 +1185,58 @@ class ToolBar(QWidget):
 
     def _release_pen_hover(self, btn: QToolButton) -> None:
         release_pen_hover(btn)
+
+    # ── the tool row's order ─────────────────────────────────────────
+    def tool_order(self) -> list[ToolType]:
+        """The tools in the order they are shown, left to right."""
+        return list(self._tool_order)
+
+    def tool_button(self, tool: ToolType | None) -> QToolButton | None:
+        return self._tool_buttons.get(tool) if tool is not None else None
+
+    def tools_row(self) -> QWidget:
+        """The widget the tool buttons are children of."""
+        return self._tools_group_widget
+
+    def tools_spacing(self) -> int:
+        return self._tools_layout.spacing()
+
+    def sync_tool_pill(self, animate: bool = False) -> None:
+        """Put the selection pill back under the active tool, wherever it is."""
+        pill = getattr(self, "_tool_pill", None)
+        if pill is not None:
+            pill.sync(animate=animate)
+
+    def apply_tool_order(self, order: list[ToolType]) -> None:
+        """Rearrange the tool row into *order* and remember it."""
+        order = sanitise_tool_order([tool.name for tool in order])
+        self._tool_order = order
+        layout = self._tools_layout
+        # Detach and re-append each in turn: after the last one the layout
+        # holds them in exactly this sequence.
+        for tool in order:
+            button = self._tool_buttons[tool]
+            layout.removeWidget(button)
+            layout.addWidget(button)
+        set_pref("tool_order", ",".join(tool.name for tool in order))
+        layout.activate()
+        self.sync_tool_pill()
+
+    def reset_tool_order(self) -> None:
+        self.apply_tool_order(list(_DEFAULT_TOOL_ORDER))
+
+    def _show_tool_row_menu(self, button: QToolButton, pos: QPoint) -> None:
+        """Right-click in the tool row: say it can be rearranged, and undo it."""
+        menu = GlassMenu(button)
+        hint = QAction("Hold an icon to drag it somewhere else", menu)
+        hint.setEnabled(False)
+        menu.addAction(hint)
+        menu.addSeparator()
+        reset = QAction("Reset tool order", menu)
+        reset.setEnabled(self._tool_order != _DEFAULT_TOOL_ORDER)
+        reset.triggered.connect(self.reset_tool_order)
+        menu.addAction(reset)
+        menu.popup(button.mapToGlobal(pos))
 
     def island_rect(self) -> QRectF:
         left, top, right, bottom = self.ISLAND_INSET

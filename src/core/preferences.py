@@ -70,6 +70,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "eraser_radius": (12.0, float),
     "pen_style": ("solid", str),
     "select_style": ("lasso", str),
+    # The order of the icons in the toolbar's tool group, comma-joined ToolType
+    # names. Empty means the order they ship in. A stored name the build no
+    # longer has is dropped and a tool it does not mention is appended, so this
+    # stays a preference rather than the list of what tools exist.
+    "tool_order": ("", str),
     "stroke_recognition_mode": ("auto", str),
     "pen_stabilization": (0.35, float),
     "pressure_smoothing": (0.35, float),
