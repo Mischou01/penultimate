@@ -112,6 +112,15 @@ def _read_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _read_bytes_json(raw: bytes) -> dict | None:
+    """The same, for bytes already read."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _object_path(root: Path, digest: str) -> Path:
     return root / "objects" / digest[:2] / digest[2:]
 
@@ -188,7 +197,14 @@ def _scan(workspace_path: Path) -> tuple[dict[str, dict], list[dict]]:
                 raw = page_file.read_bytes()
             except OSError:
                 continue
-            page = _read_json(page_file)
+            # A uid and a title, off bytes we are holding anyway: the snapshot
+            # stores the file whole, so parsing the ink to index it is work
+            # thrown away — and this walks every page of the workspace on the
+            # tick that takes the snapshot. Parsed from `raw` rather than the
+            # file so the hash and the title describe the same bytes.
+            page = sync.page_header(raw)
+            if page is None:
+                page = _read_bytes_json(raw)
             if page is None:
                 continue
             uid = page.get("uid") or page_file.stem
