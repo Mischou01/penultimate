@@ -21,8 +21,103 @@ the git history and are summaries rather than complete lists.
   sent anywhere. Open it for any year with ink in it from **Settings → Tools →
   Year in Ink** or the command palette; in January it offers last year, once.
   Any card saves as a picture.
+- **Rehearse a talk before you give it.** **Rehearse**, beside Present or on
+  `Ctrl+F5`, runs the talk with a clock in the corner: the time on this frame
+  against the time it was given, and the whole run so far. Time is counted per
+  frame, so going back to a slide adds to that slide, and `P` pauses the clock.
+  At the end a card lists every frame's time and how the run compares with the
+  length you planned. **Use these times** makes them the plan — each frame keeps
+  its time and the talk's length becomes their sum.
+- **Rearrange the toolbar by dragging a tool.** Hold a tool icon for a moment and
+  it lifts out of the row and follows the pointer; the icons it passes spring out
+  of its way, and letting go drops it into its new place. A quick click still just
+  picks the tool. The order is remembered, right-clicking any tool offers **Reset
+  tool order**, and each shortcut stays with its tool wherever it sits.
+- **Paste a screenshot or a copied file straight onto the page.** `Ctrl+V` on the
+  canvas now pastes whatever was copied last: a screenshot or a picture copied
+  from another app lands under the pointer as an image, and images or PDFs copied
+  in a file manager arrive as though they had been dropped there. Strokes and
+  boxes copied on the canvas still paste as before, unless something newer was
+  copied after them. The same thing can be pasted as often as you like, and a
+  repeat without moving the pointer steps down and right of the copy before it
+  rather than hiding underneath it. Insert Image, Insert PDF and the custom
+  background picker also open in the folder the last file came from, including
+  after a restart.
+- **Hover a page's title to see when it was made and last edited.** Today's times
+  read as a time of day, this week's by weekday, older ones by date, with the year
+  once it is not this one. Only a real change moves *Edited* — writing, drawing,
+  renaming the page, changing its layout or restoring an older version; opening a
+  page, or changing the notebook around it, leaves it alone. Pages saved before
+  this show when their file was last written, a duplicated page starts with fresh
+  dates, and the assistant connection reports the same edit time.
+
+### Changed
+- **A finger pans and pinches under every tool.** Select, Text and the laser used
+  to treat a finger as a mouse, so a hand resting on the screen lassoed, dropped
+  text boxes or pointed. Those belong to the pen, mouse and touchpad now, and a
+  finger navigates whatever tool is in hand.
+- **A stylus side-button selection keeps what it caught.** Selecting with the side
+  button no longer lets go the moment the tip lifts: if the hold caught something,
+  the selection and the select tool stay so you can move it, and putting it down —
+  Escape, or a click on empty canvas — goes back to the pen. A hold that caught
+  nothing springs straight back.
+- **If the notebook you had open is gone, launch opens a recent one.** When the
+  last notebook had moved or been deleted, launch asked where your notebooks are,
+  and cancelling that pointed the app at an empty default folder. It now opens the
+  next notebook on the recent list, and only asks when none of them can be found.
+
+### Fixed
+- **Menus open again, and a deleted notebook reaches the trash.** Two more calls
+  that PySide6 answers differently from PyQt6: every menu's reveal animation
+  raised the moment it drew, and deleting a notebook raised after the folder had
+  already gone to the desktop trash, before the notebook list heard about it. A
+  finger lifted off the canvas was still counted as down. Closing the window while
+  an update check or a publish was still running no longer ends in the crash
+  dialog either.
+- **A page with edges keeps its paper in the window.** Scrolling sideways past an
+  A4, A5, Letter or Legal page, or an A4/A5 column, could still show most of a
+  window of blank past the edge once zoomed in, because the allowance was added on
+  top of the space already around the paper. It is now the same small slice of the
+  window at every zoom — on a pane 800 px wide, 242 px past the edge where it used
+  to be up to 682. Those sheets stop the same distance past their top and bottom,
+  Semi-Infinite pages stop past their top and left edge and run on to the right,
+  and the A4/A5 columns stay open at the top where their pages can hold writing.
+  Zooming with the pointer over blank canvas past an edge stops at the edge.
+- **An inserted PDF stays put when the page format changes.** Switching a page to
+  a smaller format moved every PDF and picture on it to fit the new paper and saved
+  them there — a little further each time. Opening a page no longer moves anything
+  on it; only a newly inserted card is placed onto the paper. Switching page,
+  undoing or changing the format within half a minute of opening a page with a PDF
+  on it could also bring up the crash dialog, and no longer does.
+- **An equation keeps its line's spacing.** A line holding an inline equation such
+  as λ or x₁ came out noticeably taller than the plain text around it, because
+  every equation was centred and got as much room below as above. An equation no
+  deeper than the text now sits on the baseline and leaves the spacing alone; a
+  superscript only adds room above, and fractions and sums are still centred. Notes
+  written before open with the new spacing, and opening them does not count as an
+  edit.
+- **Icons stay sharp on high-density screens.** The tool, colour and fullscreen
+  icons in the toolbar, and the dots in the graph's legend, were painted at one
+  pixel per point, so a screen with more pixels than that stretched them and every
+  edge came out soft. They are painted at the screen's own density now.
+- **Two fingers pan instead of zooming.** Panning with two fingers could zoom in or
+  out instead, most often with the pen held in the same hand: while the pen is in
+  range the canvas ignores fingers, and right at the edge of that range it kept
+  dropping in and out, each gap letting a second, zoom-only pinch handler take a
+  frame. That handler is gone. A test pan that used to end at 47% zoom now stays
+  at 100%.
+- **The tool cursor stays on the canvas.** Dragging from the page onto the toolbar
+  left the pen or eraser cursor over the whole window, and most panels over the
+  canvas showed it too. They show the normal pointer now.
+- **The page title lines up on a Semi-Infinite page.** It sits on the left with the
+  tags and links under it, rather than floating in the middle of the page, and its
+  underline and click area go with it.
 
 ### Performance
+- **Typing stays quick on an inky page.** Typing in a text box redrew the whole
+  page, every stroke included, on each keystroke and each blink of the caret. It
+  now redraws only the box. On a page with 2,000 strokes a keystroke costs about
+  12 ms instead of 19.
 - **Opening a notebook no longer reads the ink in it.** A page is opened lazily:
   the notebook only wants its title, its dates, its tags and links, and reaches
   for the drawing itself the moment you turn to it. But finding those few fields

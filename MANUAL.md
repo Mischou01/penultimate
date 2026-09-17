@@ -141,6 +141,7 @@ src/
   mcp_server.py      MCP server over a workspace folder
   ui/                Main window, toolbar, sidebar, settings, command palette,
                      split panes, graph plotter, search, voice orb, presentation
+                     and rehearsal, printing, the year-in-ink recap
   core/              Canvas scene and view, tools, stroke rendering, equation
                      editor (math_*.py), search, handwriting recognition, PDF
                      pipeline, liquid-glass UI, undo stack, shortcuts

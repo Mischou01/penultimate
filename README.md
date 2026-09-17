@@ -23,6 +23,8 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
   to maxima, minima, roots and intersections. (3D surfaces: experimental.)
 - **Linked notes** — `[[wiki-links]]`, `#tags`, a connections row under every page
   title, all mapped as a graph (`Ctrl+G`).
+- **As many notebooks as you keep** — every one you have opened hangs off the
+  sidebar's title, listed by its own name; sections nest inside sections.
 - **Search that reads handwriting** — `Ctrl+F` across the notebook; with the optional
   recogniser on, it finds handwriting too.
 - **Command palette** — `Ctrl+K` reaches every command, notebook action and settings
@@ -40,6 +42,9 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
   beside what you have rather than over it.
 - **Sync without a server** — hand the folder to Syncthing, Dropbox or Nextcloud; a
   page edited in two places keeps both versions.
+- **Your year in ink** — how far your pen travelled, the days and hours you wrote
+  at, the busiest page of each month; worked out on this device, for any year with
+  ink in it.
 - **Experimental, opt-in** — a voice assistant that dictates into the page and takes
   spoken commands, and the plotter's 3D surfaces.
 
@@ -115,6 +120,7 @@ cache); `PENULTIMATE_PAINT_STATS=1` prints paint timings once a second.
 | Action | How |
 | --- | --- |
 | Switch tools | Toolbar — Pen, Highlighter, Eraser, Select, Text, Image, PDF |
+| Reorder the toolbar | Hold a tool icon and drag it; right-click → Reset tool order |
 | Text size, paper, background | The chevrons and dropdowns beside those tools |
 | Start an equation | Text tool, click to place a box, type `\` |
 | Snap a shape | Draw it, then hold the pen still — drag to resize before lifting |
