@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
@@ -94,7 +95,7 @@ def page_header(raw: bytes) -> dict | None:
 
     A lazy stub wants a title, two dates and a handful of scalars. Parsing every
     stroke to reach them and dropping them on the floor is most of the cost of
-    opening a notebook — on a 270 MB one it is twelve seconds of the thirteen.
+    opening a notebook — on a 270 MB one, 2.9 s of the 3.1.
 
     Returns None for anything not in our compact shape (a pretty-printed file, a
     foreign writer, a truncated one), and the caller reads the whole file
@@ -105,14 +106,53 @@ def page_header(raw: bytes) -> dict | None:
     sync client interrupted mid-copy. Without it such a file would quietly
     become a stub with nothing behind it, where before it was refused.
     """
+    return _cut_header(raw) if raw.endswith(b"}") else None
+
+
+def _cut_header(raw: bytes) -> dict | None:
+    """Parse what comes before the ink in *raw*, whether or not the rest is here."""
     at = raw.find(_PAGE_BODY_KEY)
-    if at < 0 or not raw.endswith(b"}"):
+    if at < 0:
         return None
     try:
         data = json.loads(raw[:at] + b"}")
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+# Generous: the header is a title, two dates, a handful of scalars and however
+# many tags and links the page carries. Past this it is not our shape and the
+# caller reads the file properly.
+_HEADER_BYTES = 64 * 1024
+
+
+def read_page_header(path: Path) -> dict | None:
+    """:func:`page_header`, without reading the file to find out.
+
+    For a caller that wants only what a page says about itself and has no use
+    for its bytes — the watcher asking what arrived from another device, which
+    was reading a notebook's worth of ink to read its titles.
+
+    The last byte is fetched separately rather than trusting the prefix, because
+    that byte is the whole truncation guard and a prefix cannot see the end of a
+    file it did not reach.
+    """
+    try:
+        with open(path, "rb") as f:
+            prefix = f.read(_HEADER_BYTES)
+            if f.seek(0, os.SEEK_END) > len(prefix):
+                f.seek(-1, os.SEEK_END)
+                tail = f.read(1)
+            else:
+                tail = prefix[-1:]
+    except OSError:
+        return None
+    if tail != b"}":
+        return None
+    # A prefix that stops short of the key reads as "not our shape", which is
+    # the right answer and the same fall-back.
+    return _cut_header(prefix)
 
 
 def file_stamp(path: Path) -> tuple[int, int] | None:
