@@ -259,6 +259,8 @@ class CanvasView(QGraphicsView):
         self._zoom_factor = 1.0
         self._max_zoom = self._MAX_ZOOM
         self._space_held = False
+        self._paste_anchor: tuple[str | None, QPointF] | None = None
+        self._paste_cascade = 0
 
         # Eased flights to a scene rect (presentation). State lives in _flight
         # so the animation is connected once rather than re-wired per flight.
@@ -2047,6 +2049,34 @@ class CanvasView(QGraphicsView):
         event.accept()
         self.files_dropped.emit(paths, self._scene_pos(event.position()))
 
+    # A repeat paste steps by one card corner, the same step a multi-file drop
+    # cascades by.
+    _PASTE_CASCADE = 28.0
+
+    def _cascaded(self, at: QPointF) -> QPointF:
+        """*at*, stepped clear of the copies already pasted onto that spot.
+
+        The clipboard is not spent by a paste, so Ctrl+V twice over the same
+        point would drop the second copy exactly onto the first: one picture to
+        look at, two in the notebook, and the duplicate only found much later.
+        Moving the mouse (or turning the page) is taken as meaning *there*, and
+        starts the count again.
+        """
+        page = self._scene.current_page
+        key = (page.uid if page is not None else None, at)
+        anchor = self._paste_anchor
+        if (
+            anchor is not None
+            and anchor[0] == key[0]
+            and (anchor[1] - at).manhattanLength() < 1.0
+        ):
+            self._paste_cascade += 1
+        else:
+            self._paste_anchor = key
+            self._paste_cascade = 0
+        step = self._PASTE_CASCADE * self._paste_cascade
+        return at + QPointF(step, step)
+
     def _paste(self) -> None:
         """The canvas's own copy, unless a file or image was copied since."""
         clipboard = QApplication.clipboard()
@@ -2059,11 +2089,11 @@ class CanvasView(QGraphicsView):
             at = self._scene_pos(QPointF(local))
             paths = self._dropped_paths(mime)
             if paths:
-                self.files_dropped.emit(paths, at)
+                self.files_dropped.emit(paths, self._cascaded(at))
                 return
             image = mime.imageData() if mime.hasImage() else None
             if isinstance(image, QImage) and not image.isNull():
-                self.image_pasted.emit(image, at)
+                self.image_pasted.emit(image, self._cascaded(at))
                 return
         self._scene.paste_copied_items()
 
