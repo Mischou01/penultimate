@@ -16,7 +16,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from PySide6.QtCore import (
+    QByteArray,
     QLineF,
+    QMimeData,
     QPointF,
     QRectF,
     Qt,
@@ -42,7 +44,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QPainterPath,
 )
-from .qt_compat import is_deleted
+from .qt_compat import hand_clipboard_back, is_deleted
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
 from . import paint_stats
@@ -182,6 +184,9 @@ def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
 # are two scenes and still only one user: a clipboard per scene means copying
 # in one half and pasting in the other quietly does nothing.
 _SHARED_CLIPBOARD: list[dict[str, Any]] = []
+# Put on the system clipboard by a canvas copy. Its absence at paste time means
+# something was copied since — a screenshot, a file — and that is what to paste.
+CANVAS_COPY_MIME = "application/x-penultimate-canvas-copy"
 
 
 class CanvasScene(QGraphicsScene):
@@ -3170,6 +3175,13 @@ class CanvasScene(QGraphicsScene):
 
     def copy_selected_items(self) -> None:
         _SHARED_CLIPBOARD[:] = self.selection_payload()[0]
+        clipboard = QApplication.clipboard()
+        if not _SHARED_CLIPBOARD or clipboard is None:
+            return
+        marker = QMimeData()
+        marker.setData(CANVAS_COPY_MIME, QByteArray(b"1"))
+        clipboard.setMimeData(marker)
+        hand_clipboard_back()
 
     def selection_payload(self) -> tuple[list[dict[str, Any]], QRectF]:
         """The current selection as plain data, with the scene rect it spans.

@@ -62,6 +62,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QCursor,
     QEventPoint,
+    QImage,
     QInputDevice,
     QKeyEvent,
     QKeySequence,
@@ -86,7 +87,7 @@ from PySide6.QtWidgets import (
 from .qt_compat import is_deleted
 
 from . import glass_tooltip, paint_stats
-from .canvas_scene import CanvasScene
+from .canvas_scene import CANVAS_COPY_MIME, CanvasScene
 from .pan_coalescer import PanCoalescer
 from .render_buffer import ViewportRenderBuffer
 from .smooth_scroll import attach_smooth_scrolling
@@ -201,6 +202,8 @@ class CanvasView(QGraphicsView):
     # Files let go over the canvas: the paths, and where in the scene they
     # landed. The window decides what a path is worth inserting.
     files_dropped = Signal(object, QPointF)  # list[Path], scene position
+    # An image pasted from outside (a screenshot), and where it should land.
+    image_pasted = Signal(QImage, QPointF)
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -2044,6 +2047,26 @@ class CanvasView(QGraphicsView):
         event.accept()
         self.files_dropped.emit(paths, self._scene_pos(event.position()))
 
+    def _paste(self) -> None:
+        """The canvas's own copy, unless a file or image was copied since."""
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData() if clipboard is not None else None
+        if mime is not None and not mime.hasFormat(CANVAS_COPY_MIME):
+            viewport = self.viewport()
+            local = viewport.mapFromGlobal(QCursor.pos())
+            if not viewport.rect().contains(local):
+                local = viewport.rect().center()
+            at = self._scene_pos(QPointF(local))
+            paths = self._dropped_paths(mime)
+            if paths:
+                self.files_dropped.emit(paths, at)
+                return
+            image = mime.imageData() if mime.hasImage() else None
+            if isinstance(image, QImage) and not image.isNull():
+                self.image_pasted.emit(image, at)
+                return
+        self._scene.paste_copied_items()
+
     # ── Zoom (scroll wheel) ──────────────────────────────────────────
 
     def _begin_zoom_preview(self) -> None:
@@ -2327,7 +2350,7 @@ class CanvasView(QGraphicsView):
             return
 
         if event.matches(QKeySequence.StandardKey.Paste):
-            self._scene.paste_copied_items()
+            self._paste()
             event.accept()
             return
 

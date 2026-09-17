@@ -20,8 +20,10 @@ import uuid
 
 from PySide6.QtCore import QEvent as QtEvent
 from PySide6.QtCore import (
+    QBuffer,
     QByteArray,
     QFile,
+    QIODevice,
     QMarginsF,
     QPoint,
     QPointF,
@@ -230,6 +232,12 @@ def _format_bytes(size: int) -> str:
 _STROKE_WIDTH_RANGE = (0.5, 15.0)
 _ERASER_RADIUS_RANGE = (4.0, 40.0)
 _QPDF_DOCUMENT_CLASS = _QPDF_DOCUMENT_CLASS_UNSET
+
+
+def _fit_image_size(width: float, height: float) -> tuple[float, float]:
+    """A new image card's size: its own, shrunk to fit a comfortable box."""
+    scale = min(520.0 / width, 380.0 / height, 1.0)
+    return max(64.0, width * scale), max(64.0, height * scale)
 
 
 def _get_qpdf_document_class():
@@ -849,6 +857,9 @@ class MainWindow(QMainWindow):
         view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
         view.files_dropped.connect(
             lambda paths, pos, p=pane: self._on_files_dropped(p, paths, pos)
+        )
+        view.image_pasted.connect(
+            lambda image, pos, p=pane: self._on_image_pasted(p, image, pos)
         )
         view.set_selection_handoff(
             self._take_dragged_selection, self._hover_dragged_selection
@@ -5240,11 +5251,8 @@ class MainWindow(QMainWindow):
         if page is None:
             self._sync_background_controls_from_current_page()
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Choose Background Image",
-            "",
-            "Images (*.png *.jpg *.jpeg *.bmp *.webp)",
+        path = self._pick_media_file(
+            "Choose Background Image", "Images (*.png *.jpg *.jpeg *.bmp *.webp)"
         )
         if not path:
             self._sync_background_controls_from_current_page()
@@ -5261,15 +5269,21 @@ class MainWindow(QMainWindow):
         self._sync_background_controls_from_current_page()
         self._scene.update()
 
+    def _pick_media_file(self, title: str, name_filter: str) -> str:
+        """Ask for a file, starting in the folder the last one came from."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, title, get_pref("media_dialog_dir"), name_filter
+        )
+        if path:
+            set_pref("media_dialog_dir", str(Path(path).parent))
+        return path
+
     def _on_insert_image_requested(self) -> None:
         if self._scene.current_page is None:
             glass_info(self, "Insert Image", "Select a page first.")
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Insert Image",
-            "",
-            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg)",
+        path = self._pick_media_file(
+            "Insert Image", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg)"
         )
         if not path:
             return
@@ -5279,12 +5293,7 @@ class MainWindow(QMainWindow):
         if self._scene.current_page is None:
             glass_info(self, "Insert PDF", "Select a page first.")
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Insert PDF",
-            "",
-            "PDF Files (*.pdf)",
-        )
+        path = self._pick_media_file("Insert PDF", "PDF Files (*.pdf)")
         if not path:
             return
         # How much to bring in is only worth asking once the page count is
@@ -5313,7 +5322,7 @@ class MainWindow(QMainWindow):
             self._set_active_pane(index)
         if self._scene.current_page is None:
             glass_info(
-                self, "Drop", "Open a page first — a drop needs somewhere to land."
+                self, "Insert", "Open a page first — files need somewhere to land."
             )
             return
 
@@ -5354,10 +5363,10 @@ class MainWindow(QMainWindow):
                 listed += f" and {len(unsupported) - 4} more"
             glass_warn(
                 self,
-                "Drop",
+                "Insert",
                 f"Nothing to place from {listed}.",
                 detail="Images (PNG, JPEG, GIF, BMP, WebP, SVG) and PDFs can be "
-                "dropped onto a page.",
+                "dropped or pasted onto a page.",
             )
 
     def _insert_media_file(
@@ -5381,6 +5390,46 @@ class MainWindow(QMainWindow):
             return
 
         width, height = self._default_media_size(kind, path, page_index=page_index)
+        suffix = source.suffix.lower() or (".pdf" if kind == "pdf" else ".bin")
+        self._place_media(
+            kind,
+            data,
+            suffix,
+            (width, height),
+            source_path=path,
+            page_index=page_index,
+            at=at,
+        )
+
+    def _on_image_pasted(self, pane: CanvasPane, image: QImage, at: QPointF) -> None:
+        """A screenshot or copied picture, kept as a PNG inside the notebook."""
+        if pane in self._panes:
+            self._set_active_pane(self._panes.index(pane))
+        if self._scene.current_page is None:
+            return
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buffer, "PNG")
+        buffer.close()
+        size = _fit_image_size(float(image.width()), float(image.height()))
+        self._place_media("image", data.data(), ".png", size, at=at)
+
+    def _place_media(
+        self,
+        kind: str,
+        data: bytes,
+        suffix: str,
+        size: tuple[float, float],
+        *,
+        source_path: str | None = None,
+        page_index: int = 0,
+        at: QPointF | None = None,
+    ) -> None:
+        page = self._scene.current_page
+        if page is None:
+            return
+        width, height = size
         center = (
             at
             if at is not None
@@ -5394,13 +5443,10 @@ class MainWindow(QMainWindow):
             y=center.y() - (height / 2.0),
             width=width,
             height=height,
-            source_path=path,
+            source_path=source_path,
             page_index=max(0, page_index),
             asset_bytes=data,
         )
-        suffix = source.suffix.lower()
-        if not suffix:
-            suffix = ".pdf" if kind == "pdf" else ".bin"
         media_item.asset_path = f"assets/{media_item.uid}{suffix}"
 
         self._scene.add_media_item(media_item)
@@ -5577,18 +5623,14 @@ class MainWindow(QMainWindow):
                 if renderer.isValid():
                     svg_size = renderer.defaultSize()
                     if svg_size.isValid() and svg_size.width() > 0 and svg_size.height() > 0:
-                        width = float(svg_size.width())
-                        height = float(svg_size.height())
-                        scale = min(520.0 / width, 380.0 / height, 1.0)
-                        return max(64.0, width * scale), max(64.0, height * scale)
+                        return _fit_image_size(
+                            float(svg_size.width()), float(svg_size.height())
+                        )
                 return (320.0, 220.0)
             reader = QImageReader(path)
             size = reader.size()
             if size.isValid() and size.width() > 0 and size.height() > 0:
-                width = float(size.width())
-                height = float(size.height())
-                scale = min(520.0 / width, 380.0 / height, 1.0)
-                return max(64.0, width * scale), max(64.0, height * scale)
+                return _fit_image_size(float(size.width()), float(size.height()))
             return (320.0, 220.0)
 
         qpdf_document = _get_qpdf_document_class()

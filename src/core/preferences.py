@@ -19,6 +19,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "autosave_interval_ms": (30_000, int),
     # Days a deleted page or section stays in .trash/. 0 keeps them forever.
     "trash_retention_days": (30, int),
+    # The folder the last inserted image or PDF came from, so the next insert
+    # opens there. Empty means Qt's own default.
+    "media_dialog_dir": ("", str),
     # Version history. The interval is the *floor* between snapshots while the
     # notebook is dirty, not a timer — 0 turns history off entirely. Retention
     # is short on purpose: this is an undo that survives restarts, not an
