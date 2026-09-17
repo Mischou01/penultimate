@@ -80,6 +80,41 @@ def page_files(section_dir: Path) -> list[Path]:
     )
 
 
+# Where a page file stops being about itself and starts being what is drawn on
+# it. Every field a stub carries is written before this key — ``Page.to_dict``
+# has put the content last since the first revision that had it — and pages are
+# written compact, so this exact byte pattern is where the header ends. It
+# cannot occur inside a title either: a quote in a JSON string is escaped, so an
+# unescaped one is always structure.
+_PAGE_BODY_KEY = b',"strokes":'
+
+
+def page_header(raw: bytes) -> dict | None:
+    """A page's own fields, read without parsing the ink under them.
+
+    A lazy stub wants a title, two dates and a handful of scalars. Parsing every
+    stroke to reach them and dropping them on the floor is most of the cost of
+    opening a notebook — on a 270 MB one it is twelve seconds of the thirteen.
+
+    Returns None for anything not in our compact shape (a pretty-printed file, a
+    foreign writer, a truncated one), and the caller reads the whole file
+    instead: the fall-back costs time and never correctness.
+
+    The closing brace is checked because the header alone cannot tell a whole
+    file from half of one, and half a page file is the realistic corruption — a
+    sync client interrupted mid-copy. Without it such a file would quietly
+    become a stub with nothing behind it, where before it was refused.
+    """
+    at = raw.find(_PAGE_BODY_KEY)
+    if at < 0 or not raw.endswith(b"}"):
+        return None
+    try:
+        data = json.loads(raw[:at] + b"}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def file_stamp(path: Path) -> tuple[int, int] | None:
     """``(mtime_ns, size)`` for *path*, or None when it is not there."""
     try:
@@ -234,9 +269,13 @@ def list_conflicts(workspace_path: Path | str) -> list[dict]:
         for path in sorted(child.glob("*.page")):
             if not is_conflict_name(path.name):
                 continue
+            # The uid and the title are in the header; the ink under them is
+            # only ever read once the user asks to look at this copy.
             try:
                 raw = path.read_bytes()
-                page = json.loads(raw)
+                page = page_header(raw)
+                if page is None:
+                    page = json.loads(raw)
             except (OSError, json.JSONDecodeError):
                 continue
             if not isinstance(page, dict):

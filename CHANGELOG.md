@@ -22,6 +22,19 @@ the git history and are summaries rather than complete lists.
   Year in Ink** or the command palette; in January it offers last year, once.
   Any card saves as a picture.
 
+### Performance
+- **Opening a notebook no longer reads the ink in it.** A page is opened lazily:
+  the notebook only wants its title, its dates, its tags and links, and reaches
+  for the drawing itself the moment you turn to it. But finding those few fields
+  meant parsing the whole file — every stroke of every page, built into memory
+  and dropped again a line later. Those fields are all written before the
+  drawing is, so reading now stops where the ink starts. On a notebook of 180
+  heavily-inked pages (270 MB) that is 3.1 seconds down to 0.15. The same saving
+  applies to a page arriving from another device, which the watcher was reading
+  whole to see what had changed, and to listing sync conflicts. A file not in
+  that shape, or a half-written one, is read the old way or refused exactly as
+  before.
+
 ## [0.14.0] — 2026-09-10
 
 ### Added

@@ -218,11 +218,19 @@ def read_metadata(path: Path) -> dict | None:
 
     Used for the ``section.json`` of a section that appeared and for the stub
     fields of a page that did — never to pull a page's ink into memory, which
-    is the whole point of a lazy stub.
+    is the whole point of a lazy stub. A page therefore stops at its header;
+    a ``section.json`` has no header to find and is read whole, which is what
+    it is for.
     """
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    data = sync.page_header(raw)
+    if data is not None:
+        return data
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None

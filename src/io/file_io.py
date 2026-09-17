@@ -730,9 +730,13 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
         if not _is_section_dir(child):
             continue
         for page_file in sync.page_files(child):
+            # Header only: what follows is built into a lazy stub, so parsing
+            # the strokes here would be work thrown away a line later.
             try:
                 raw = page_file.read_bytes()
-                page_dict = json.loads(raw)
+                page_dict = sync.page_header(raw)
+                if page_dict is None:
+                    page_dict = json.loads(raw)
             except (OSError, json.JSONDecodeError):
                 continue
             page_uid = page_dict.get("uid", "")
