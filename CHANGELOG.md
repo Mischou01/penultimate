@@ -30,10 +30,19 @@ the git history and are summaries rather than complete lists.
   and dropped again a line later. Those fields are all written before the
   drawing is, so reading now stops where the ink starts. On a notebook of 180
   heavily-inked pages (270 MB) that is 3.1 seconds down to 0.15. The same saving
-  applies to a page arriving from another device, which the watcher was reading
-  whole to see what had changed, and to listing sync conflicts. A file not in
-  that shape, or a half-written one, is read the old way or refused exactly as
-  before.
+  applies to listing sync conflicts. A file not in that shape, or a half-written
+  one, is read the old way or refused exactly as before.
+- **Storing a version no longer stops the app for a moment.** A history snapshot
+  keeps page files whole and files them under a uid and a title, but it read
+  every page twice to do it — once for the bytes it keeps, once more to parse the
+  whole file for those two fields — on the thread drawing the window. On the same
+  notebook that was a three-second freeze every history interval, and is now
+  0.14 s.
+- **A page arriving from another device is read by its header.** Noticing an
+  arrival asks every page in that section what it is, and each answer used to
+  cost the whole file; it now reads the first 64 KB and the last byte. Small
+  when the folder is in memory, much less so when it is on a slow disk or a
+  network share — which is exactly where a synced folder tends to live.
 
 ## [0.14.0] — 2026-09-10
 
