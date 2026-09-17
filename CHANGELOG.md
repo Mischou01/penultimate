@@ -114,6 +114,14 @@ the git history and are summaries rather than complete lists.
   underline and click area go with it.
 
 ### Performance
+- **A zoom burst costs a third of the processor it did.** While you zoom, the
+  canvas shows a rescaled copy of the last real frame until the zooming stops.
+  Rescaling it smoothly spread the work over five cores of this machine to save
+  a millisecond; it is now done the cheap way on one. A zoom step costs about
+  4.5 ms of processor instead of 11.8, and interleaved scrolling and zooming
+  3.2 ms a frame instead of 10.9, at the price of a fractionally blockier
+  picture for the tenth of a second before the page is drawn properly again.
+  `PENULTIMATE_ZOOM_PREVIEW_SMOOTH=1` brings the old one back.
 - **Typing stays quick on an inky page.** Typing in a text box redrew the whole
   page, every stroke included, on each keystroke and each blink of the caret. It
   now redraws only the box. On a page with 2,000 strokes a keystroke costs about

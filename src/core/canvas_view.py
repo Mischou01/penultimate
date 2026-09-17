@@ -20,6 +20,15 @@ from typing import Callable, cast
 # events. Used to diagnose the pen-only "cursor stuck after toolbar click" bug.
 _CURSOR_DEBUG = bool(os.environ.get("CURSOR_DEBUG"))
 
+# The zoom preview's frozen frame is rescaled on every frame of a burst. Qt's
+# smooth scaler is threaded, so it wins on latency and loses badly on CPU: a
+# 3420x2000 frame at scale 1.15 costs 12.5 ms of CPU across ~5 cores to arrive
+# in 2.24 ms, against 3.35 ms on one core to arrive in 3.36. The frame is a
+# stand-in that lives ~130 ms and is replaced by a real render, so a
+# millisecond of latency buys back four fifths of the cost. Set
+# PENULTIMATE_ZOOM_PREVIEW_SMOOTH=1 for the old blit.
+_SMOOTH_ZOOM_PREVIEW = os.environ.get("PENULTIMATE_ZOOM_PREVIEW_SMOOTH") == "1"
+
 # How far past a page's edge the view may scroll — both sides of a fixed-width
 # page, the left of a Semi-Infinite one — as a fraction of the window. A whole window of it — what every page used to get —
 # is most of the sideways travel on an A4 spent over nothing.
@@ -2180,7 +2189,9 @@ class CanvasView(QGraphicsView):
             p.setClipRegion(uncovered)
             p.fillRect(self.viewport().rect(), self._scene.surround_color())
             p.setClipping(False)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform, _SMOOTH_ZOOM_PREVIEW
+        )
         p.setTransform(blit_transform)
         p.drawPixmap(0, 0, pm)
         p.end()
