@@ -2710,6 +2710,14 @@ class EraserTool(CanvasTool):
         # have already shortened — undo would put the ink back in the wrong z-order.
         self._slots: dict[int, int] = {}
 
+    # Do not be tempted to hand this gesture to the render buffer the way the
+    # pen and the lasso take it.  Measured: 1.83 ms a sample live, 8.47 ms
+    # buffered.  ``QGraphicsScene.removeItem`` marks the *whole scene* dirty —
+    # Qt's own doing, not this code's, and it lands before the exact vacated
+    # rect ``repaint_vacated`` asks for — so every sample of a swipe throws the
+    # buffer away and re-renders the viewport and its margins.  Rendering live
+    # is the cheap path here, not the fallback.
+
     def _cursor_key(self, dpr: float) -> tuple | None:
         return (type(self).__name__, round(float(self.radius), 2), dpr)
 

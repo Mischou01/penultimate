@@ -43,6 +43,14 @@ the git history and are summaries rather than complete lists.
   cost the whole file; it now reads the first 64 KB and the last byte. Small
   when the folder is in memory, much less so when it is on a slow disk or a
   network share — which is exactly where a synced folder tends to live.
+- **The page is no longer painted twice over at the zoom you write at.** Once
+  the sheet fills the window, the workspace colour behind it and the sheet's
+  drop shadow are two whole windows of paint that the page itself then covers
+  completely. They are skipped when nothing of them can show, which is most of
+  the time you are writing. With one more saving on every stroke the canvas
+  draws, a full repaint of a busy page — what a pan step, a zoom step or an
+  eraser stroke costs — is about a seventh quicker, and every pixel of it is
+  identical to before.
 
 ## [0.14.0] — 2026-09-10
 

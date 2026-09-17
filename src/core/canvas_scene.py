@@ -3383,14 +3383,33 @@ class CanvasScene(QGraphicsScene):
         if sz is not None:
             if page_rect is None:
                 return
-            painter.fillRect(rect, paint["fixed_workspace"])
+            sheets = page.sheet_rects()
+            # A viewport sitting entirely inside one sheet — the zoom people
+            # write at — is about to have every one of its pixels filled with
+            # the opaque page colour. The workspace colour under that, and the
+            # sheet's drop shadow, are then a whole viewport of paint each that
+            # nothing ever sees.
+            #
+            # Only the whole-viewport case is worth skipping. Filling just the
+            # margin the sheet leaves was measured *slower* than filling
+            # everything: a fillRect covering the clip is a memset, and a
+            # handful of antialiased bands adding up to less area are not.
+            enclosed = any(
+                x <= rect.left()
+                and y <= rect.top()
+                and x + w >= rect.right()
+                and y + h >= rect.bottom()
+                for x, y, w, h in sheets
+            )
+            if not enclosed:
+                painter.fillRect(rect, paint["fixed_workspace"])
 
             clip_path = QPainterPath()
             page_fill = paint["page_fill"]
             shadow = self._theme_colors["fixed_shadow"]
             border_pen = paint["fixed_border_pen"]
 
-            for x, y, sheet_w, sheet_h in page.sheet_rects():
+            for x, y, sheet_w, sheet_h in sheets:
                 sheet_rect = QRectF(x, y, sheet_w, sheet_h)
                 # A sheet outside the exposed rect can neither be painted nor
                 # narrow the clip (the painter is already clipped to rect and
@@ -3399,8 +3418,8 @@ class CanvasScene(QGraphicsScene):
                 if not rect.intersects(sheet_rect):
                     continue
 
-                shadow_rect = sheet_rect.translated(2.0, 3.0)
-                painter.fillRect(shadow_rect, shadow)
+                if not enclosed:
+                    painter.fillRect(sheet_rect.translated(2.0, 3.0), shadow)
                 painter.fillRect(sheet_rect, page_fill)
 
                 painter.setPen(border_pen)
