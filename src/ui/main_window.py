@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from math import ceil
 from typing import TYPE_CHECKING, Any, Callable, cast
 import hashlib
 import importlib.util
@@ -24,28 +23,22 @@ from PySide6.QtCore import (
     QByteArray,
     QFile,
     QIODevice,
-    QMarginsF,
     QPoint,
     QPointF,
     QRect,
     QRectF,
     QSettings,
     QSize,
-    QSizeF,
     QTimer,
 )
 from PySide6.QtGui import (
     QColor,
     QImage,
     QImageReader,
-    QPageLayout,
-    QPageSize,
     QPainter,
-    QPdfWriter,
     QPixmap,
 )
 from PySide6.QtPrintSupport import QPrinter
-from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -127,15 +120,13 @@ from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
 from ..model.page import (
     BackgroundStyle,
-    MM_TO_PX,
-    PAGE_SIZES_MM,
     Page,
     PageLayout,
     RulerStyle,
 )
 from ..model.section import Section
 from ..model.text_box import TextBox
-from ..core import page_deck
+from ..core import page_export
 from ..core.presentation import PresentationController
 from ..io.import_sources import (
     SOURCES,
@@ -2387,7 +2378,7 @@ class MainWindow(QMainWindow):
 
         scene.load_page(page)
         scene.prepare_media_for_export()
-        source = self._pdf_export_rect(scene, page)
+        source = page_export.export_rect(scene, page)
 
         dpr = self.devicePixelRatioF()
         pixmap = QPixmap(round(THUMB_W * dpr), round(THUMB_H * dpr))
@@ -5951,7 +5942,7 @@ class MainWindow(QMainWindow):
         page = self._notebook.find_page(section_uid, page_uid)
         if page is None:
             return
-        filename = self._safe_export_filename(page.title)
+        filename = page_export.safe_filename(page.title, "notebook")
         self._export_pages_to_pdf([page], filename, "Export Page")
 
     def _section_tree_pages(self, section_uid: str) -> list[Page]:
@@ -5972,7 +5963,7 @@ class MainWindow(QMainWindow):
                 self, "Export Section", "This section has no pages to export."
             )
             return
-        filename = self._safe_export_filename(section.title)
+        filename = page_export.safe_filename(section.title, "notebook")
         self._export_pages_to_pdf(pages, filename, "Export Section")
 
     def _on_page_renamed(self, section_uid: str, page_uid: str, new_title: str) -> None:
@@ -6130,7 +6121,7 @@ class MainWindow(QMainWindow):
             glass_info(self, "Export", "There are no pages to export.")
             return
 
-        default_name = self._safe_export_filename(self._notebook.title)
+        default_name = page_export.safe_filename(self._notebook.title, "notebook")
         self._export_pages_to_pdf(pages, default_name, "Export")
 
     # The save dialog's filter list *is* the format picker — choosing "PNG"
@@ -6167,14 +6158,20 @@ class MainWindow(QMainWindow):
             suffix = self._FILTER_SUFFIX.get(chosen.split(" ")[0], ".pdf")
             output_path = output_path.with_suffix(suffix)
 
+        options = dict(
+            title=self._notebook.title,
+            workspace=self.current_workspace_path,
+            dark=self._theme_is_dark,
+        )
         try:
             if suffix == ".pdf":
-                self._write_pages_pdf(output_path, pages)
-                written = [output_path]
+                written = [page_export.write_pages_pdf(output_path, pages, **options)]
             elif suffix == ".html":
                 written = [self._write_pages_site(output_path, pages)]
             else:
-                written = self._write_pages_images(output_path, pages, suffix)
+                written = page_export.write_pages_images(
+                    output_path, pages, suffix, **options
+                )
         except Exception as exc:
             glass_warn(self, dialog_title, f"Failed to export:\n{exc}")
             return
@@ -6188,36 +6185,6 @@ class MainWindow(QMainWindow):
                 f"Exported {len(written)} pages to",
                 path=str(written[0].parent),
             )
-
-    def _write_pages_images(
-        self, output_path: Path, pages: list[Page], suffix: str
-    ) -> list[Path]:
-        """One image per page — PNG raster or SVG vector.
-
-        Neither format has a concept of multiple pages, so a multi-page export
-        gets numbered files next to the name the user picked.
-        """
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        export_scene = self._build_export_scene()
-        written: list[Path] = []
-        try:
-            for index, page in enumerate(pages, start=1):
-                export_rect = self._load_page_into(export_scene, page)
-                if len(pages) == 1:
-                    target_path = output_path
-                else:
-                    target_path = output_path.with_name(
-                        f"{output_path.stem}-{index:02d}{suffix}"
-                    )
-
-                if suffix == ".svg":
-                    self._render_scene_svg(export_scene, export_rect, target_path)
-                else:
-                    self._render_scene_png(export_scene, export_rect, target_path)
-                written.append(target_path)
-        finally:
-            export_scene.clear_active_page()
-        return written
 
     def _write_pages_site(
         self, output_path: Path, pages: list[Page], *, text_mode: str | None = None
@@ -6235,7 +6202,8 @@ class MainWindow(QMainWindow):
             text_mode = str(get_pref("publish_text_mode"))
 
         wanted = {page.uid for page in pages}
-        export_scene = self._build_export_scene()
+        workspace = self.current_workspace_path
+        export_scene = page_export.build_export_scene(dark=self._theme_is_dark)
         sections: list[RenderedSection] = []
         try:
             for section in self._notebook.sections:
@@ -6243,9 +6211,9 @@ class MainWindow(QMainWindow):
                     render_page(
                         export_scene,
                         page,
-                        self._load_page_into(export_scene, page),
+                        page_export.load_into(export_scene, page, workspace),
                         text_mode=text_mode,
-                        workspace=self.current_workspace_path,
+                        workspace=workspace,
                     )
                     for page in section.pages
                     if page.uid in wanted
@@ -6265,56 +6233,6 @@ class MainWindow(QMainWindow):
             text_mode=text_mode,
         )
         return root / "index.html"
-
-    # 2x keeps ink crisp when the PNG is zoomed or dropped into a document,
-    # while staying well clear of any single-image memory cliff.
-    _PNG_SCALE = 2.0
-
-    def _render_scene_png(
-        self, scene: CanvasScene, export_rect: QRectF, target_path: Path
-    ) -> None:
-        width = max(1, round(export_rect.width() * self._PNG_SCALE))
-        height = max(1, round(export_rect.height() * self._PNG_SCALE))
-        image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
-        image.fill(Qt.GlobalColor.transparent)
-
-        painter = QPainter()
-        if not painter.begin(image):
-            raise RuntimeError("Could not initialize the image painter.")
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            scene.render(
-                painter, QRectF(0.0, 0.0, float(width), float(height)), export_rect
-            )
-        finally:
-            painter.end()
-
-        if not image.save(str(target_path), "PNG"):
-            raise RuntimeError(f"Could not write {target_path}.")
-
-    def _render_scene_svg(
-        self, scene: CanvasScene, export_rect: QRectF, target_path: Path
-    ) -> None:
-        generator = QSvgGenerator()
-        generator.setFileName(str(target_path))
-        width = max(1, round(export_rect.width()))
-        height = max(1, round(export_rect.height()))
-        generator.setSize(QSize(width, height))
-        generator.setViewBox(QRectF(0.0, 0.0, float(width), float(height)))
-        generator.setTitle(self._notebook.title)
-        generator.setDescription("Exported from penultimate")
-
-        painter = QPainter()
-        if not painter.begin(generator):
-            raise RuntimeError("Could not initialize the SVG painter.")
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            scene.render(
-                painter, QRectF(0.0, 0.0, float(width), float(height)), export_rect
-            )
-        finally:
-            painter.end()
 
     # ── publishing to the web ─────────────────────────────────────────
 
@@ -6583,9 +6501,10 @@ class MainWindow(QMainWindow):
 
         from ..ui.print_dialog import PrintDialog, PrintOptions
 
+        doc_name = page_export.safe_filename(self._notebook.title, "notebook")
         # One scene for the whole session: every preview reloads the page into
         # it, and building a CanvasScene per repaint is the expensive half.
-        preview_scene = self._build_export_scene()
+        preview_scene = page_export.build_export_scene(dark=self._theme_is_dark)
         # Which page that scene is currently holding, and how big it came out.
         # The dialog asks for a sheet count and then for a render of the same
         # page; without this each of those is a fresh load of its content.
@@ -6595,16 +6514,18 @@ class MainWindow(QMainWindow):
             key = (id(page), include_header)
             if held["key"] != key:
                 preview_scene._suppress_page_header = not include_header
-                held["rect"] = self._load_page_into(preview_scene, page)
+                held["rect"] = page_export.load_into(
+                    preview_scene, page, self.current_workspace_path
+                )
                 held["key"] = key
             return cast(QRectF, held["rect"])
 
         def sheets_of(page: Page, options: PrintOptions) -> tuple[list[QRectF], bool]:
             rect = export_rect_for(page, options.include_header)
-            sheets = self._print_sheet_rects(page, rect)
+            sheets = page_export.print_sheet_rects(page, rect)
             if options.split:
                 return sheets, options.fit
-            return [rect], self._one_sheet_fit(options.fit, len(sheets))
+            return [rect], page_export.one_sheet_fit(options.fit, len(sheets))
 
         def sheet_count(index: int, options: PrintOptions) -> int:
             page = pages[index]
@@ -6620,8 +6541,8 @@ class MainWindow(QMainWindow):
         ) -> QPixmap | None:
             rects, fit = sheets_of(pages[index], options)
             source = rects[min(max(0, sheet), len(rects) - 1)]
-            return self._render_print_preview(
-                preview_scene, source, printer, size, options, fit=fit
+            return page_export.render_print_preview(
+                preview_scene, source, printer, size, fit=fit, dpr=self.devicePixelRatioF()
             )
 
         try:
@@ -6631,8 +6552,8 @@ class MainWindow(QMainWindow):
                 page_count=len(pages),
                 render=render,
                 sheet_count=sheet_count,
-                can_split=any(self._page_splits(page) for page in pages),
-                doc_name=self._safe_export_filename(self._notebook.title),
+                can_split=any(page_export.page_splits(page) for page in pages),
+                doc_name=doc_name,
                 start_dir=self._notebook_dialog_dir(ensure_notebooks_dir=False),
             ).exec()
         finally:
@@ -6640,11 +6561,13 @@ class MainWindow(QMainWindow):
         if request is None:
             return
 
-        request.printer.setDocName(self._safe_export_filename(self._notebook.title))
+        request.printer.setDocName(doc_name)
         try:
-            self._paint_pages_to_device(
+            page_export.paint_pages_to_device(
                 request.printer,
                 [pages[index] for index in request.pages],
+                workspace=self.current_workspace_path,
+                dark=self._theme_is_dark,
                 fit_to_device=True,
                 include_header=request.options.include_header,
                 fit=request.options.fit,
@@ -6656,412 +6579,6 @@ class MainWindow(QMainWindow):
 
         if request.pdf_path:
             glass_info(self, dialog_title, "Saved to", path=request.pdf_path)
-
-    # Layouts with no bottom edge. Printing one means cutting the roll into
-    # pieces of paper, because nothing else says where a sheet ends.
-    _BANDED_LAYOUTS = {
-        PageLayout.SEMI_INFINITE,
-        PageLayout.A4_INFINITE,
-        PageLayout.A5_INFINITE,
-    }
-
-    @staticmethod
-    def _one_sheet_fit(fit: bool, sheets: int) -> bool:
-        """Whether a page printed on one piece of paper is shrunk to fit it.
-
-        "Together" promises the whole page on a single sheet however tall it
-        is, and "actual size" promises it at the size it was drawn — for a page
-        that is several sheets tall those cannot both be kept, and cropping it
-        to the paper keeps neither: a column of inserted PDF pages came out as
-        the middle of page two with the rest of the PDF nowhere. The page that
-        was asked for wins; a page that does fit is still printed 1:1.
-        """
-        return fit or sheets > 1
-
-    @classmethod
-    def _page_splits(cls, page: Page) -> bool:
-        """Whether *page* could need more than one sheet — no content load.
-
-        A column of inserted PDF cards is several pieces of paper on any
-        layout, including the plain infinite canvas that is most notes' format
-        — without this the choice is never offered there and a whole PDF is
-        squeezed onto one sheet. A page still waiting on ``load_content()`` has
-        no media to look at and answers from its stub alone.
-        """
-        if page.sheet_count > 1 or page.layout in cls._BANDED_LAYOUTS:
-            return True
-        return cls._pdf_card_column(page) is not None
-
-    @classmethod
-    def _print_sheet_rects(cls, page: Page, export_rect: QRectF) -> list[QRectF]:
-        """The regions of *page* that each get their own piece of paper.
-
-        A stacked page hands back its sheets — an A5 under an A4 really is
-        smaller, and each goes on paper at its own size. A page holding an
-        inserted PDF is cut between its cards. Anything else that only grows
-        downward is cut into bands the height of its own format, all of them
-        full height so every sheet comes out at the same scale.
-        """
-        rects = page.sheet_rects()
-        if rects:
-            return [QRectF(x, y, w, h) for x, y, w, h in rects]
-
-        # Before the format's own bands, because a column of inserted PDF cards
-        # is paper already — and it is paper on the plain infinite canvas too,
-        # which has no bands of its own to fall back on.
-        cards = cls._pdf_card_sheet_rects(page, export_rect)
-        if cards is not None:
-            return cards
-
-        if page.layout not in cls._BANDED_LAYOUTS:
-            return [QRectF(export_rect)]
-
-        template = page.layout_template_size_px
-        band = (
-            float(template[1])
-            if template is not None
-            else PAGE_SIZES_MM[PageLayout.A4][1] * MM_TO_PX
-        )
-        # A stroke a few pixels past the fold is not worth a second sheet —
-        # the same 2% of slack whether it is the first fold or the fourth.
-        if band <= 0.0 or export_rect.height() <= band * 1.02:
-            return [QRectF(export_rect)]
-        count = max(1, ceil(export_rect.height() / band - 0.02))
-        return [
-            QRectF(export_rect.x(), export_rect.y() + index * band,
-                   export_rect.width(), band)
-            for index in range(count)
-        ]
-
-    @classmethod
-    def _pdf_card_column(cls, page: Page) -> list[MediaItem] | None:
-        """The inserted-PDF cards of *page* top to bottom, if it is a column.
-
-        Shared with presentation, which reads the same column as a deck.
-        """
-        return page_deck.pdf_card_column(page)
-
-    @classmethod
-    def _pdf_card_sheet_rects(
-        cls, page: Page, export_rect: QRectF
-    ) -> list[QRectF] | None:
-        """The sheets of a page that is an inserted PDF, or ``None`` if it isn't.
-
-        Inserting a PDF's pages lays them out as a column of linked cards with a
-        gap between each. Those cards are already pages of paper, and they are
-        not the note format's height, so cutting the column at fixed intervals
-        puts a fold through every one of them — a four-page PDF comes back as
-        three or five sheets of halves. Cut it between the cards instead.
-
-        The cuts run down the middle of each gap and tile the whole export rect,
-        so ink written beside or between the cards goes with the card it is
-        nearest rather than being dropped. Cards dragged into each other have no
-        gap to cut down the middle of, so their sheets reach far enough to hold
-        their whole card and overlap by as much as the cards do: the seam prints
-        on both sheets rather than off the end of either.
-        """
-        cards = cls._pdf_card_column(page)
-        if cards is None:
-            return None
-
-        folds = [
-            (above.y + above.height + below.y) / 2.0
-            for above, below in zip(cards, cards[1:])
-        ]
-        # Overlapping cards can put a fold at or above the one before it, and
-        # sheets have to come off the page in order.
-        if any(later <= earlier for earlier, later in zip(folds, folds[1:])):
-            return None
-
-        top = min(export_rect.top(), cards[0].y)
-        bottom = max(export_rect.bottom(), cards[-1].y + cards[-1].height)
-        edges = [top, *folds, bottom]
-        sheets = []
-        for index, card in enumerate(cards):
-            sheet_top = min(edges[index], card.y)
-            sheet_bottom = max(edges[index + 1], card.y + card.height)
-            sheets.append(
-                QRectF(
-                    export_rect.x(),
-                    sheet_top,
-                    export_rect.width(),
-                    sheet_bottom - sheet_top,
-                )
-            )
-        return sheets
-
-    def _render_print_preview(
-        self,
-        export_scene: CanvasScene,
-        export_rect: QRectF,
-        printer: QPrinter,
-        size: QSize,
-        options,
-        fit: bool | None = None,
-    ) -> QPixmap | None:
-        """Draw one sheet of the loaded page as the printer's layout will place it.
-
-        The whole paper is drawn, not just the printable area — the margin is
-        the point of the preview, and a sheet with none looks different from a
-        sheet with a centimetre of it. *fit* overrides the option of the same
-        name for callers that have already resolved it against the page.
-        """
-        if fit is None:
-            fit = options.fit
-        layout = printer.pageLayout()
-        paper = layout.fullRect(QPageLayout.Unit.Point)
-        printable = layout.paintRect(QPageLayout.Unit.Point)
-        if paper.width() <= 0.0 or paper.height() <= 0.0 or size.isEmpty():
-            return None
-
-        scale = min(size.width() / paper.width(), size.height() / paper.height())
-        width = max(1, round(paper.width() * scale))
-        height = max(1, round(paper.height() * scale))
-
-        dpr = self.devicePixelRatioF()
-        pixmap = QPixmap(round(width * dpr), round(height * dpr))
-        pixmap.setDevicePixelRatio(dpr)
-        pixmap.fill(Qt.GlobalColor.white)
-
-        painter = QPainter(pixmap)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            area = QRectF(
-                (printable.x() - paper.x()) * scale,
-                (printable.y() - paper.y()) * scale,
-                printable.width() * scale,
-                printable.height() * scale,
-            )
-            painter.setClipRect(area)
-            # Points, not the printer's device pixels: the sheet is drawn at
-            # `scale` px per point, and a note page is 96 px to the inch.
-            target = self._page_target_rect(
-                area.size(), export_rect, scale * 72.0 / 96.0, fit=fit
-            )
-            export_scene.render(painter, target.translated(area.topLeft()), export_rect)
-        finally:
-            painter.end()
-        return pixmap
-
-    @staticmethod
-    def _safe_export_filename(title: str) -> str:
-        cleaned = "".join(
-            char if char.isalnum() or char in {" ", "-", "_"} else "_"
-            for char in title.strip()
-        ).strip()
-        return cleaned or "notebook"
-
-    def _write_notebook_pdf(self, output_path: Path) -> None:
-        pages = [page for section in self._notebook.sections for page in section.pages]
-        self._write_pages_pdf(output_path, pages)
-
-    def _build_export_scene(self, *, include_header: bool | None = None) -> CanvasScene:
-        """A detached scene that paints page content without editor chrome.
-
-        The title and the tag/link row under it are page content, not chrome, so
-        they are the user's call — kept by default, dropped when the print
-        dialog (or a previous one) says so. The ghost "+" that opens the
-        connection picker is chrome and never comes along either way.
-        """
-        if include_header is None:
-            include_header = bool(get_pref("export_page_header"))
-        export_scene = CanvasScene()
-        export_scene.set_theme_mode(dark=self._theme_is_dark)
-        export_scene._suppress_interactive_foreground = True
-        export_scene._suppress_media_badges = True
-        export_scene._suppress_ui_affordances = True
-        export_scene._suppress_page_header = not include_header
-        return export_scene
-
-    def _load_page_into(self, scene: CanvasScene, page: Page) -> QRectF:
-        if not page.is_loaded and self.current_workspace_path:
-            page.load_content(self.current_workspace_path)
-        scene.load_page(page)
-        scene.prepare_media_for_export()
-        return self._pdf_export_rect(scene, page)
-
-    def _paint_pages_to_device(
-        self,
-        device: Any,
-        pages: list[Page],
-        *,
-        fit_to_device: bool,
-        include_header: bool | None = None,
-        fit: bool = True,
-        split: bool = False,
-    ) -> None:
-        """Render *pages* onto any paged paint device — PDF writer or printer.
-
-        A printer owns its paper size, so there each page is laid out inside the
-        paintable area; a PDF instead takes its page size *from* the note page,
-        which is what keeps an A5 sheet exporting as A5. *fit* only reaches the
-        first case: fitted to the paper, or printed at the size it was drawn.
-        With *split*, a page that is several sheets tall gets that many pieces
-        of paper rather than being shrunk onto one.
-        """
-        export_scene = self._build_export_scene(include_header=include_header)
-        painter = QPainter()
-        started = False
-        printed = 0
-        try:
-            for page in pages:
-                export_rect = self._load_page_into(export_scene, page)
-                sheets = self._print_sheet_rects(page, export_rect)
-                sources = sheets if split else [export_rect]
-                page_fit = fit if split else self._one_sheet_fit(fit, len(sheets))
-                for source in sources:
-                    if not fit_to_device:
-                        self._apply_pdf_page_layout(device, source)
-
-                    if not started:
-                        if not painter.begin(device):
-                            raise RuntimeError("Could not initialize the page painter.")
-                        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                        painter.setRenderHint(
-                            QPainter.RenderHint.SmoothPixmapTransform, True
-                        )
-                        started = True
-                    elif not device.newPage():
-                        raise RuntimeError(f"Could not create page {printed + 1}.")
-                    printed += 1
-
-                    if fit_to_device:
-                        target = self._fitted_target(device, source, fit=page_fit)
-                    else:
-                        target = QRectF(0.0, 0.0, source.width(), source.height())
-                    export_scene.render(painter, target, source)
-        finally:
-            if started:
-                painter.end()
-            export_scene.clear_active_page()
-
-    @classmethod
-    def _fitted_target(
-        cls, device: Any, export_rect: QRectF, *, fit: bool = True
-    ) -> QRectF:
-        """Place *export_rect* inside the device's paintable area, aspect kept."""
-        paint_rect = device.pageLayout().paintRectPixels(device.resolution())
-        return cls._page_target_rect(
-            QSizeF(paint_rect.size()),
-            export_rect,
-            device.resolution() / 96.0,
-            fit=fit,
-        )
-
-    @staticmethod
-    def _page_target_rect(
-        available: QSizeF, export_rect: QRectF, device_px_per_note_px: float, *,
-        fit: bool,
-    ) -> QRectF:
-        """Where a page lands in *available*, centred and never distorted.
-
-        Fitted, it takes as much of the area as its aspect allows. Unfitted, it
-        is drawn at the size it was made — a note page is 96 px to the inch —
-        and whatever falls outside is the caller's to clip.
-        """
-        avail_w = max(1.0, available.width())
-        avail_h = max(1.0, available.height())
-        if export_rect.width() <= 0.0 or export_rect.height() <= 0.0:
-            return QRectF(0.0, 0.0, avail_w, avail_h)
-        scale = (
-            min(avail_w / export_rect.width(), avail_h / export_rect.height())
-            if fit
-            else device_px_per_note_px
-        )
-        width = export_rect.width() * scale
-        height = export_rect.height() * scale
-        return QRectF(
-            (avail_w - width) * 0.5, (avail_h - height) * 0.5, width, height
-        )
-
-    def _write_pages_pdf(self, output_path: Path, pages: list[Page]) -> None:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        writer = QPdfWriter(str(output_path))
-        writer.setCreator("penultimate")
-        writer.setTitle(self._notebook.title)
-        writer.setResolution(96)
-        self._paint_pages_to_device(writer, pages, fit_to_device=False)
-
-    @staticmethod
-    def _apply_pdf_page_layout(writer: QPdfWriter, export_rect: QRectF) -> None:
-        px_to_pt = 72.0 / 96.0
-        size_pt = QSizeF(
-            max(1.0, export_rect.width() * px_to_pt),
-            max(1.0, export_rect.height() * px_to_pt),
-        )
-        page_size = QPageSize(size_pt, QPageSize.Unit.Point, "penultimate-export")
-        layout = QPageLayout(
-            page_size,
-            QPageLayout.Orientation.Portrait,
-            QMarginsF(0.0, 0.0, 0.0, 0.0),
-            QPageLayout.Unit.Point,
-        )
-        writer.setPageLayout(layout)
-
-    @staticmethod
-    def _sheet_origin_y(scene: CanvasScene, content: QRectF) -> float:
-        """Where the first sheet of a downward-growing page starts.
-
-        Normally the page origin, because that is where the title band sits and
-        the sheets are that format's height measured from it. Content on such a
-        page is inserted *below* the band (see ``content_safe_top_y``), so with
-        the title dropped the top of the first sheet is empty space — and empty
-        space at the top pushes the bottom of every sheet onto the next one's
-        paper, which turns four pages of notes into five cut across the fold.
-        Dropping the title has to drop the space it occupied with it, so the
-        sheets start at the topmost content instead.
-        """
-        top = content.top()
-        return top if scene._suppress_page_header else min(0.0, top)
-
-    @classmethod
-    def _pdf_export_rect(cls, scene: CanvasScene, page: Page) -> QRectF:
-        fixed_size = page.size_px
-        if fixed_size is not None:
-            return QRectF(0.0, 0.0, float(fixed_size[0]), float(fixed_size[1]))
-
-        fallback_w_mm, fallback_h_mm = PAGE_SIZES_MM[PageLayout.A4]
-        fallback = QRectF(
-            0.0,
-            0.0,
-            fallback_w_mm * MM_TO_PX,
-            fallback_h_mm * MM_TO_PX,
-        )
-        content = scene.itemsBoundingRect()
-        if content.isNull() or content.isEmpty():
-            content = fallback
-
-        padding = 48.0
-        rect = content.adjusted(-padding, -padding, padding, padding)
-
-        if page.layout == PageLayout.SEMI_INFINITE:
-            rect = rect.united(fallback)
-            top = cls._sheet_origin_y(scene, content)
-            return QRectF(
-                0.0,
-                top,
-                max(fallback.width(), rect.right()),
-                max(fallback.height(), rect.bottom() - top),
-            )
-
-        template_size = page.layout_template_size_px
-        if template_size is not None and page.layout in {
-            PageLayout.A4_INFINITE,
-            PageLayout.A5_INFINITE,
-        }:
-            width = float(template_size[0])
-            # No padding here: on a page cut into sheets of its own format, the
-            # band is the margin, and 48px of it is enough to spill onto a sheet
-            # of its own.
-            top = cls._sheet_origin_y(scene, content)
-            height = max(float(template_size[1]), content.bottom() - top)
-            return QRectF(0.0, top, width, height)
-
-        if rect.width() < fallback.width() or rect.height() < fallback.height():
-            rect = rect.united(fallback)
-        return rect
 
     def _load_or_init_workspace(
         self, selected_dir: Path, *, confirm_existing: bool = False
