@@ -7,8 +7,6 @@ gets outside-click dismissal for free.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -23,7 +21,13 @@ from PySide6.QtWidgets import (
 from ..core.glass_menu import capture_backdrop
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
+from ..core.navigation_controller import Candidate
 from ..core.sliding_pill import PillListWidget, hover_colors
+
+# Re-exported: what a page can connect to is a fact about the notebook, so it
+# is the navigation controller's, but this popup has always been where callers
+# import it from and the compact shell will want the same list.
+__all__ = ["Candidate", "ConnectionsPopup"]
 
 _ROLE_PAYLOAD = Qt.ItemDataRole.UserRole  # (kind, value)
 _ROLE_LABEL = Qt.ItemDataRole.UserRole + 1
@@ -33,16 +37,6 @@ _ROW_H = 34
 _ROW_PAD_X = 13.0
 _MAX_ROWS = 7
 _KIND_ORDER = {"section": 0, "page": 1, "tag": 2}
-
-
-@dataclass(frozen=True)
-class Candidate:
-    """Something the current page can connect to."""
-
-    kind: str  # "page" | "section" | "tag"
-    value: str  # uid, or the tag name
-    label: str
-    note: str  # the dim right-hand column ("section", a parent title, …)
 
 
 class RowDelegate(QStyledItemDelegate):

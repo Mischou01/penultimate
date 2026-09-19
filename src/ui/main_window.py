@@ -88,6 +88,7 @@ from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
 from ..core.history_controller import HistoryController
+from ..core.navigation_controller import Destination, NavigationController
 from ..core.trash_controller import Restore, TrashController
 from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
 from ..core.workspace_watcher import WorkspaceWatcher
@@ -405,6 +406,7 @@ class MainWindow(QMainWindow):
         # below read through to it.
         self._workspace = WorkspaceController()
         self._trash = TrashController(self._workspace)
+        self._navigation = NavigationController(self._workspace)
         # Commands address models by identity, and after a restore none of
         # those models are on the page any more.
         self._history = HistoryController(
@@ -889,8 +891,8 @@ class MainWindow(QMainWindow):
         scene.text_format_changed.connect(self._toolbar.set_text_style)
         scene.text_color_state_changed.connect(self._toolbar.set_current_text_color)
         scene.navigation_requested.connect(self._on_navigation_requested)
-        scene.set_title_suggestion_provider(self._get_title_suggestions)
-        scene.set_connection_resolver(self._resolve_connection_title)
+        scene.set_title_suggestion_provider(self._navigation.title_suggestions)
+        scene.set_connection_resolver(self._navigation.connection_title)
         scene.connection_add_requested.connect(self._open_connections_picker)
         # Save-status: any stroke, media or text edit flags unsaved changes —
         # on the pane it happened in, which is the pane autosave will write.
@@ -2629,11 +2631,7 @@ class MainWindow(QMainWindow):
     def _pick_insert_target_page(self) -> tuple[str, str] | None:
         """Ask which page to insert into. Graph/plotter windows aren't pages,
         so they never appear as targets."""
-        entries: list[tuple[str, str, str]] = []  # label, section_uid, page_uid
-        for section in self._notebook.sections:
-            for page in section.pages:
-                entries.append((f"{section.title} / {page.title}", section.uid, page.uid))
-
+        entries = self._navigation.page_choices()  # label, section_uid, page_uid
         if not entries:
             glass_info(
                 self, "Insert Plot", "Create a page first to insert the plot into."
@@ -2663,78 +2661,21 @@ class MainWindow(QMainWindow):
 
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
         """Handle navigation requests from the canvas (links/tags/urls)."""
-        if nav_type == "url":
+        where = self._navigation.resolve(nav_type, target)
+        if where.destination is Destination.URL:
             from PySide6.QtCore import QUrl
             from PySide6.QtGui import QDesktopServices
 
-            QDesktopServices.openUrl(QUrl(target))
-            return
-        if nav_type == "page_uid":
-            location = self._workspace.locate_page(target)
-            if location is not None:
-                self._sidebar.select_page(*location)
-            return
-        if nav_type == "section_uid":
-            section = self._workspace.find_section(target)
-            if section is not None and section.pages:
-                self._sidebar.select_page(section.uid, section.pages[0].uid)
-            elif section is not None:
-                self._sidebar.select_section(section.uid)
-            return
-        if nav_type == "page":
-            # Find page by title
-            for section in self._notebook.sections:
-                for page in section.pages:
-                    if page.title.strip() == target.strip():
-                        self._sidebar.select_page(section.uid, page.uid)
-                        return
-            # If not found, maybe show a "Create Page?" message or just ignore
-        elif nav_type == "tag":
-            # For tags, we might eventually filter the sidebar or open the graph view
-            # For now, let's just open the graph view (if not open) and highlight? 
-            # Or just ignore for now as filtering isn't implemented.
+            QDesktopServices.openUrl(QUrl(where.url))
+        elif where.location is not None:
+            self._sidebar.select_page(*where.location)
+        elif where.destination is Destination.SECTION:
+            self._sidebar.select_section(where.section_uid)
+        elif where.destination is Destination.TAG:
+            # A tag has no single home; the link graph shows everything wearing it.
             self._open_graph_view()
 
     # ── Connections row (tag/link chips under the page title) ────────
-    def _resolve_connection_title(self, kind: str, uid: str) -> str:
-        """Title for a linked page/section, or "" once the target is gone."""
-        if kind == "section":
-            section = self._workspace.find_section(uid)
-            return section.title if section is not None else ""
-        for section in self._notebook.sections:
-            for page in section.pages:
-                if page.uid == uid:
-                    return page.title
-        return ""
-
-    def _connection_candidates(self) -> list[Candidate]:
-        current = self._scene.current_page
-        current_uid = current.uid if current is not None else None
-        candidates: list[Candidate] = []
-        tags: set[str] = set()
-        for section in self._notebook.sections:
-            if getattr(section, "hidden", False):
-                continue  # daily notes aren't a place you link to on purpose
-            count = len(section.pages)
-            candidates.append(
-                Candidate(
-                    "section",
-                    section.uid,
-                    section.title,
-                    f"{count} page{'s' if count != 1 else ''}",
-                )
-            )
-            for page in section.pages:
-                if page.uid != current_uid:  # a page linking to itself is noise
-                    candidates.append(
-                        Candidate("page", page.uid, page.title, section.title)
-                    )
-                tags.update(tag for tag in page.tags if tag)
-        candidates.extend(
-            Candidate("tag", tag, f"#{tag}", "tag") for tag in sorted(tags)
-        )
-        return candidates
-
     def _open_connections_picker(self, scene_pos) -> None:
         page = self._scene.current_page
         if page is None:
@@ -2749,19 +2690,7 @@ class MainWindow(QMainWindow):
         taken = {("tag", tag) for tag in page.tags}
         taken |= {(link.kind, link.uid) for link in page.links}
         anchor = self._view.viewport().mapToGlobal(self._view.mapFromScene(scene_pos))
-        popup.open_at(anchor, self._connection_candidates(), taken)
-
-    def _get_title_suggestions(self, prefix: str) -> list[str]:
-        """Return list of page titles starting with or containing prefix."""
-        prefix = prefix.lower()
-        titles = []
-        for section in self._notebook.sections:
-            for page in section.pages:
-                if prefix in page.title.lower():
-                    titles.append(page.title)
-        # Sort by relevance (starts with first, then contains)
-        titles.sort(key=lambda t: (not t.lower().startswith(prefix), t))
-        return titles[:10]
+        popup.open_at(anchor, self._navigation.candidates(page.uid), taken)
 
     # ── Command palette (Ctrl+K) ─────────────────────────────────────
     def _palette_extras(self) -> dict[str, tuple[str, str, Callable[[], None]]]:
