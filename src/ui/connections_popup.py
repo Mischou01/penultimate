@@ -22,7 +22,8 @@ from ..core.glass_menu import capture_backdrop
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.navigation_controller import Candidate
-from ..core.sliding_pill import PillListWidget, hover_colors
+from ..core.sliding_pill import PillListWidget
+from ..core.theme import Theme, build
 
 # Re-exported: what a page can connect to is a fact about the notebook, so it
 # is the navigation controller's, but this popup has always been where callers
@@ -149,7 +150,7 @@ class ConnectionsPopup(QWidget):
         outer.addWidget(self._list)
 
         self.setFixedWidth(self.CARD_W + 2 * self.PAD)
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     # ── public API ───────────────────────────────────────────────────
     def open_at(
@@ -273,46 +274,28 @@ class ConnectionsPopup(QWidget):
     def _card_rect(self) -> QRect:
         return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-
-        def p(key: str, fallback: str) -> str:
-            return (palette.get(key) if palette else None) or fallback
-
-        bg = p("settings_bg", "#262624" if dark else "#faf9f5")
-        border = p("group_border", "#3e3e38" if dark else "#dad9d4")
-        field = p("combo_popup_bg", "#30302e" if dark else "#fdfcf8")
-        text = p("text", "#e8e5dc" if dark else "#3d3929")
-        muted = p("muted_text", "#9a978d" if dark else "#8a8678")
-        accent = p("checked_border", "#d97757" if dark else "#c96442")
-
+    def set_theme(self, theme: Theme) -> None:
+        t = theme
+        self._dark = t.dark
         delegate = self._list.itemDelegate()
         if isinstance(delegate, RowDelegate):
-            delegate.set_colors(QColor(text), QColor(muted))
-
-        fill = QColor(p("checked", "#3a302b" if dark else "#f5ddd0"))
-        fill.setAlpha(165 if dark else 150)
-        hover_fill, hover_edge = hover_colors(dark)
-        self._list.set_pill_colors(
-            fill, QColor(255, 255, 255, 70 if dark else 130), hover_fill, hover_edge
-        )
-
-        self._tint = QColor(bg)
-        self._tint.setAlpha(210 if dark else 202)
+            delegate.set_colors(QColor(t.text), QColor(t.muted))
+        self._list.set_pill_colors(t.pill_fill, t.pill_edge, t.hover_fill, t.hover_edge)
+        self._tint = t.card_tint(210, 202)
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#connectionsPopup {{ background: transparent; }}
             QLineEdit#connectionsField {{
-                background: {field};
-                border: 1px solid {border};
+                background: {t.field};
+                border: 1px solid {t.border};
                 border-radius: {r(9)}px;
                 padding: 0px 11px;
-                color: {text};
+                color: {t.text};
                 font-size: 13px;
-                selection-background-color: {accent};
+                selection-background-color: {t.accent};
                 selection-color: #fffaf6;
             }}
-            QLineEdit#connectionsField:focus {{ border: 1px solid {accent}; }}
+            QLineEdit#connectionsField:focus {{ border: 1px solid {t.accent}; }}
             QListWidget#connectionsList {{
                 background: transparent; border: none; outline: none;
             }}

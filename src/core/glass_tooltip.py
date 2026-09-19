@@ -26,6 +26,7 @@ from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QGraphicsView, QWidget
 
 from .island import paint_island
+from .theme import Theme
 
 RADIUS = 10.0
 SHADOW_PAD = 9  # room around the glass for the shadow to fade into
@@ -90,12 +91,12 @@ _text_color = QColor("#3d3929")
 _manager: _Tips | None = None
 
 
-def set_theme(dark: bool, palette: dict) -> None:
+def set_theme(theme: Theme) -> None:
     """Wear the toolbar's surface, so a tip reads as a piece of the chrome."""
     global _dark, _tint, _text_color
-    _dark = dark
-    _tint = QColor(palette.get("toolbar", "#262624" if dark else "#f5f4ee"))
-    _text_color = QColor(palette.get("text", "#f0ede4" if dark else "#3d3929"))
+    _dark = theme.dark
+    _tint = QColor(theme.toolbar)
+    _text_color = QColor(theme.text)
     hide_now()
 
 

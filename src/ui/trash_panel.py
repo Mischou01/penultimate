@@ -17,7 +17,6 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -32,13 +31,8 @@ from PySide6.QtWidgets import (
 from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_color, css_radius
 from ..core.emoji_font import font_stack_css
-from ..core.sliding_pill import hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
-
-_DEFAULTS = {
-    True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757"),
-    False: dict(bg="#faf9f5", text="#3d3929", muted="#83827d", accent="#c96442"),
-}
+from ..core.theme import SANS, Theme, build
 
 
 def format_age(deleted_at: float, *, now: float | None = None) -> str:
@@ -78,7 +72,7 @@ class TrashPanel(OverlayPanel):
         self._row_count = 0
         self._build_ui()
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     def _build_ui(self) -> None:
         inset = self.PAD + 14
@@ -218,65 +212,45 @@ class TrashPanel(OverlayPanel):
         return self.CHROME_H + self.ROW_H * max(1, self._row_count)
 
     # ── theming / painting ───────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        accent = p("checked_border", d["accent"])
-
-        hover_fill, hover_edge = hover_colors(dark)
-        chip_fill = QColor(hover_fill)
-        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
-        chip_edge = QColor(hover_edge)
-        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
-        row_fill = QColor(hover_fill)
-        row_fill.setAlpha(round(hover_fill.alpha() * 0.35))
-
-        self._tint = QColor(p("settings_bg", d["bg"]))
-        self._tint.setAlpha(208 if dark else 200)
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#trashPanel, QWidget#trContent {{ background: transparent; }}
             QLabel {{
-                color: {text};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
                 font-size: 13px;
                 background: transparent;
             }}
             QLabel#trTitle {{ font-size: 16px; font-weight: bold; }}
-            QLabel#trIntro, QLabel#trEmpty {{ color: {muted}; font-size: 12px; }}
+            QLabel#trIntro, QLabel#trEmpty {{ color: {t.muted}; font-size: 12px; }}
             QWidget#trRow {{
-                background: {css_color(row_fill)};
-                border: 1px solid {css_color(chip_edge)};
+                background: {css_color(t.row_fill)};
+                border: 1px solid {css_color(t.chip_edge)};
                 border-radius: {r(10)}px;
             }}
             QLabel#trRowTitle {{ font-size: 13px; font-weight: 600; }}
-            QLabel#trRowSub {{ color: {muted}; font-size: 11px; }}
+            QLabel#trRowSub {{ color: {t.muted}; font-size: 11px; }}
             QPushButton {{
-                background: {css_color(chip_fill)};
-                border: 1px solid {css_color(chip_edge)};
+                background: {css_color(t.chip_fill)};
+                border: 1px solid {css_color(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 padding: 5px 11px;
                 font-size: 12px;
             }}
             QPushButton:hover {{
-                background: {css_color(hover_fill)};
-                border-color: {accent};
+                background: {css_color(t.hover_fill)};
+                border-color: {t.accent};
             }}
             QToolButton#trClose, QToolButton#trPurge {{
-                background: transparent; border: none; color: {muted};
+                background: transparent; border: none; color: {t.muted};
                 font-size: 13px; border-radius: {r(12)}px;
             }}
             QToolButton#trClose:hover, QToolButton#trPurge:hover {{
-                color: {text}; background: {css_color(hover_fill)};
+                color: {t.text}; background: {css_color(t.hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
         """)
-        self.update()

@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.emoji_font import font_stack_css
-from ..core.glass_popup import css_radius, paint_glass, radius_for
+from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.island import paint_shadow
 from ..core.recap import (
     INK,
@@ -60,17 +60,12 @@ from ..core.recap import (
     month_name,
     short_date,
 )
-from ..core.sliding_pill import hover_colors
+from ..core.theme import Theme, build
 from .tour_overlay import TourTip
 
 _SANS = "'Segoe UI', 'Inter', sans-serif"
 _MONO = "'JetBrains Mono', 'DejaVu Sans Mono', 'Menlo', 'Consolas', monospace"
 _MONO_FAMILIES = ["JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Consolas", "monospace"]
-
-_DEFAULTS = {
-    True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757", line="#3e3e38"),
-    False: dict(bg="#faf9f5", text="#3d3929", muted="#83827d", accent="#c96442", line="#dad9d4"),
-}
 
 
 def _mix(a: QColor, b: QColor, t: float) -> QColor:
@@ -82,20 +77,15 @@ def _mix(a: QColor, b: QColor, t: float) -> QColor:
 
 
 class Tokens:
-    """The card's colours, derived once from the app palette."""
+    """The card's colours, derived once from the app theme."""
 
-    def __init__(self, dark: bool, palette: dict | None) -> None:
-        d = _DEFAULTS[dark]
-
-        def pick(key: str, fallback: str) -> QColor:
-            return QColor((palette.get(key) if palette else None) or fallback)
-
-        self.dark = dark
-        self.bg = pick("settings_bg", d["bg"])
-        self.text = pick("text", d["text"])
-        self.muted = pick("muted_text", d["muted"])
-        self.accent = pick("checked_border", d["accent"])
-        self.line = pick("group_border", d["line"])
+    def __init__(self, theme: Theme) -> None:
+        dark = self.dark = theme.dark
+        self.bg = QColor(theme.card)
+        self.text = QColor(theme.text)
+        self.muted = QColor(theme.muted)
+        self.accent = QColor(theme.accent)
+        self.line = QColor(theme.border)
         self.faint = _mix(self.muted, self.bg, 0.35)
         empty = _mix(self.line, self.bg, 0.3)
         # One hue, five steps: the calendar's shading is ink, not a heat scale.
@@ -771,7 +761,7 @@ class RecapCard(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.tokens = Tokens(False, {})
+        self.tokens = Tokens(build(dark=False))
         self._applied_sheet = ""
         self._cards: list[_Card] = []
         self._index = 0
@@ -798,7 +788,7 @@ class RecapCard(QWidget):
         self._fade.setEndValue(1.0)
         self._fade.valueChanged.connect(lambda v: self._fade_effect.setOpacity(float(v)))
         self._fade.finished.connect(lambda: self._fade_effect.setEnabled(False))
-        self.set_theme(False, {})
+        self.set_theme(build(dark=False))
 
     def _build_ui(self) -> None:
         inset = self.PAD + 22
@@ -900,12 +890,11 @@ class RecapCard(QWidget):
         self.setFixedWidth(int(width) + 2 * self.PAD)
 
     # ── theme ────────────────────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self.tokens = Tokens(dark, palette)
+    def set_theme(self, theme: Theme) -> None:
+        self.tokens = Tokens(theme)
         self._dots.tokens = self.tokens
         t = self.tokens
-        fill, _edge = hover_colors(dark)
-        ghost_hover = f"rgba({fill.red()}, {fill.green()}, {fill.blue()}, {fill.alpha()})"
+        ghost_hover = css_color(theme.hover_fill)
         sans, mono, r = font_stack_css(_SANS), font_stack_css(_MONO), css_radius
         sheet = f"""
             QWidget#recapCard {{ background: transparent; }}
@@ -1425,7 +1414,6 @@ class RecapOverlay(QObject):
         super().__init__(host)
         self._host = host
         self._dark = False
-        self._palette: dict = {}
         self._recap: Recap | None = None
         self._year: int | None = None
         self._queue: list[tuple[int, PageRef]] = []
@@ -1452,12 +1440,13 @@ class RecapOverlay(QObject):
     def is_open(self) -> bool:
         return self._card.isVisible()
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
+    def set_theme(self, theme: Theme) -> None:
+        dark = theme.dark
         changed = dark != self._dark
-        self._dark, self._palette = dark, palette
+        self._dark = dark
         self._scrim.dark = dark
         self._scrim.update()
-        self._card.set_theme(dark, palette)
+        self._card.set_theme(theme)
         if changed and self._recap is not None and self._year in self._recap.years:
             # Rich-text figures carry their colour in the markup: rebuild.
             index = self._card.card_uids().index(self._card.current_uid())

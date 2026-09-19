@@ -72,8 +72,9 @@ from .glass_popup import (
 )
 from .emoji_font import font_stack_css
 from .island import paint_shadow
-from .sliding_pill import hover_colors, spring_curve
+from .sliding_pill import spring_curve
 from .smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from .theme import SANS, Theme, of
 
 __all__ = [
     "glass_info",
@@ -98,14 +99,6 @@ _BUTTON_PAD_X = 16
 _BUTTON_FONT_PX = 13
 # Room left between a widened card and the window edge.
 _CARD_INSET = 48
-
-# Fallbacks used when the host window exposes no live palette.
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
-               accent="#d97757"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
-                accent="#c96442"),
-}
 
 # Input the rest of the app must not see while a prompt is up.
 _BLOCKED = {
@@ -191,14 +184,6 @@ class _PathButton(QPushButton):
         )
 
 
-def _host_and_theme(parent: QWidget | None) -> tuple[QWidget | None, bool, dict]:
-    """The window to cover, and the theme it is currently wearing."""
-    window = parent.window() if parent is not None else None
-    dark = bool(getattr(window, "_theme_is_dark", True))
-    palette = getattr(window, "_palette", None) or {}
-    return window, dark, palette
-
-
 class GlassDialog(QWidget):
     """A frosted, modal card centred over the window that owns *host*.
 
@@ -255,17 +240,16 @@ class GlassDialog(QWidget):
         self._backdrop: QPixmap | None = None
         self._backdrop_mean: QColor | None = None
 
-        _, dark, palette = _host_and_theme(host)
-        self._dark = dark
+        theme = of(host)
+        self._dark = theme.dark
         self._tone = tone
-        self._scrim = QColor(0, 0, 0, 110 if dark else 60)
-        self._tint = QColor(_DEFAULTS[dark]["bg"])
+        self._scrim = QColor(0, 0, 0, 110 if theme.dark else 60)
 
         self._build(
             title, message, detail, choices, buttons, spin, default_index, path,
             checks, verify_label, text, placeholder,
         )
-        self._apply_theme(dark, palette)
+        self._apply_theme(theme)
         self._fit_actions()
 
         self._fade_effect = QGraphicsOpacityEffect(self)
@@ -672,21 +656,11 @@ class GlassDialog(QWidget):
             a0.accept()
 
     # ── theme & paint ────────────────────────────────────────────────
-    def _apply_theme(self, dark: bool, palette: dict) -> None:
-        d = _DEFAULTS[dark]
-
-        def p(key: str, fallback: str) -> str:
-            return palette.get(key) or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        border = p("group_border", d["border"])
-        accent = p("checked_border", d["accent"])
-        danger = "#c0563c" if dark else "#b8452a"
-        hover_fill, hover_edge = hover_colors(dark)
-
-        self._tint = QColor(p("settings_bg", d["bg"]))
-        self._tint.setAlpha(212 if dark else 206)
+    def _apply_theme(self, t: Theme) -> None:
+        text, muted, border, accent = t.text, t.muted, t.border, t.accent
+        danger = "#c0563c" if t.dark else "#b8452a"
+        hover_fill, hover_edge = t.hover_fill, t.hover_edge
+        self._tint = t.card_tint(212, 206)
         title_color = accent if self._tone == "warning" else text
 
         r = css_radius
@@ -694,7 +668,7 @@ class GlassDialog(QWidget):
             QWidget#glassDialog, QWidget#glassCard {{ background: transparent; }}
             QLabel {{
                 background: transparent;
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-family: {font_stack_css(SANS)};
             }}
             QLabel#dlgTitle {{
                 color: {title_color}; font-size: 15px; font-weight: 600;
@@ -725,7 +699,7 @@ class GlassDialog(QWidget):
             QSpinBox#dlgSpin:focus {{ border-color: {accent}; }}
             QCheckBox#dlgCheck {{
                 color: {text}; font-size: 12px; spacing: 9px;
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-family: {font_stack_css(SANS)};
             }}
             QCheckBox#dlgCheck::indicator {{
                 width: 14px; height: 14px; border-radius: {r(4)}px;
@@ -837,7 +811,7 @@ def _fallback(
 
 
 def _run(parent: QWidget | None, **kwargs) -> Any:
-    host, _, _ = _host_and_theme(parent)
+    host = parent.window() if parent is not None else None
     if host is None or not host.isVisible():
         return _fallback(**kwargs)
     return GlassDialog(host, **kwargs).exec()

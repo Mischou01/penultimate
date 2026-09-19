@@ -12,7 +12,7 @@ from __future__ import annotations
 from PySide6.QtCore import (
     Qt,
 )
-from PySide6.QtGui import QColor, QKeySequence
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -30,14 +30,9 @@ from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_color, css_radius
 from ..core.emoji_font import font_stack_css
 from ..core.shortcuts import ShortcutManager
-from ..core.sliding_pill import hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from ..core.theme import SANS, Theme, build
 
-# Fallbacks used until set_theme() supplies the live palette.
-_DEFAULTS = {
-    True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757"),
-    False: dict(bg="#faf9f5", text="#3d3929", muted="#83827d", accent="#c96442"),
-}
 
 class ShortcutsPanel(OverlayPanel):
     """A frosted, floating shortcut editor. Bindings apply live through the
@@ -69,7 +64,7 @@ class ShortcutsPanel(OverlayPanel):
             lambda action_id, _available: self._apply_availability(action_id)
         )
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     def _build_ui(self) -> None:
         inset = self.PAD + 14
@@ -246,87 +241,69 @@ class ShortcutsPanel(OverlayPanel):
         self._refresh_bindings()
 
     # ── theming / painting ───────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        accent = p("checked_border", d["accent"])
-
-        # The same thin pours of hover glass the settings chips use.
-        hover_fill, hover_edge = hover_colors(dark)
-        chip_fill = QColor(hover_fill)
-        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
-        chip_edge = QColor(hover_edge)
-        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
-
-        self._tint = QColor(p("settings_bg", d["bg"]))
-        self._tint.setAlpha(208 if dark else 200)
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#shortcutsPanel, QWidget#scContent {{ background: transparent; }}
             QLabel {{
-                color: {text};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
                 font-size: 13px;
                 background: transparent;
             }}
             QLabel#scTitle {{ font-size: 16px; font-weight: bold; }}
-            QLabel#scIntro {{ color: {muted}; font-size: 12px; }}
-            QLabel[scOff="true"] {{ color: {muted}; font-style: italic; }}
+            QLabel#scIntro {{ color: {t.muted}; font-size: 12px; }}
+            QLabel[scOff="true"] {{ color: {t.muted}; font-style: italic; }}
             QLabel[scSection="true"] {{
                 font-weight: 700;
                 font-size: 12px;
-                color: {accent};
+                color: {t.accent};
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
                 margin-top: 8px;
             }}
             QKeySequenceEdit {{ background: transparent; }}
             QKeySequenceEdit QLineEdit {{
-                background: {css_color(chip_fill)};
-                border: 1px solid {css_color(chip_edge)};
+                background: {css_color(t.chip_fill)};
+                border: 1px solid {css_color(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 padding: 4px 8px;
                 min-width: 120px;
-                selection-background-color: {accent};
+                selection-background-color: {t.accent};
                 selection-color: #fffaf6;
             }}
-            QKeySequenceEdit QLineEdit:focus {{ border-color: {accent}; }}
+            QKeySequenceEdit QLineEdit:focus {{ border-color: {t.accent}; }}
             QKeySequenceEdit QLineEdit:disabled {{
                 background: transparent;
-                border-color: {css_color(chip_edge)};
-                color: {muted};
+                border-color: {css_color(t.chip_edge)};
+                color: {t.muted};
             }}
             QPushButton {{
-                background: {css_color(chip_fill)};
-                border: 1px solid {css_color(chip_edge)};
+                background: {css_color(t.chip_fill)};
+                border: 1px solid {css_color(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 padding: 6px 12px;
                 font-size: 12px;
             }}
             QPushButton:hover {{
-                background: {css_color(hover_fill)};
-                border-color: {css_color(hover_edge)};
+                background: {css_color(t.hover_fill)};
+                border-color: {css_color(t.hover_edge)};
             }}
             QPushButton:disabled {{
                 background: transparent;
-                border-color: {css_color(chip_edge)};
-                color: {muted};
+                border-color: {css_color(t.chip_edge)};
+                color: {t.muted};
             }}
             QToolButton#scClose {{
-                background: transparent; border: none; color: {muted};
+                background: transparent; border: none; color: {t.muted};
                 font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#scClose:hover {{
-                color: {text}; background: {css_color(hover_fill)};
+                color: {t.text}; background: {css_color(t.hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
         """)

@@ -51,6 +51,7 @@ from ..core.glass_popup import css_radius
 from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
 from ..core.sliding_pill import SlidingPill, spring_curve
+from ..core.theme import Theme, build
 from ..core.tools import ToolType
 from .toolbar import ToolBar, tool_icon, release_pen_hover
 
@@ -123,13 +124,6 @@ _PEN_DWELL_MS = 300
 # to the laser. Long enough that crossing a button never opens them, short
 # enough that meaning to open them doesn't feel like waiting.
 _OPTIONS_DWELL_MS = 450
-
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
-               accent="#d97757", checked="#3a302b"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
-                accent="#c96442", checked="#f5ddd0"),
-}
 
 
 class _ToolButton(QToolButton):
@@ -261,7 +255,7 @@ class PresentationToolbar(QWidget):
         self._grow_colors.valueChanged.connect(lambda _: self._on_grow())
         self._grow_colors.finished.connect(self._on_grow_done)
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
         self.hide()
 
     def _build_ui(self) -> None:
@@ -693,44 +687,29 @@ class PresentationToolbar(QWidget):
         self.tool_changed.emit(ttype)
 
     # ── theme & paint ────────────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        c = dict(
-            bg=p("settings_bg", d["bg"]),
-            border=p("group_border", d["border"]),
-            text=p("text", d["text"]),
-            muted=d["muted"],
-            accent=p("checked_border", d["accent"]),
-        )
+    def set_theme(self, theme: Theme) -> None:
+        t = theme
+        self._dark = t.dark
         for ttype, button in self._buttons.items():
-            button.setIcon(tool_icon(ttype, dark=dark))
+            button.setIcon(tool_icon(ttype, dark=t.dark))
 
-        fill = QColor(c["accent"])
-        fill.setAlpha(70 if dark else 55)
-        edge = QColor(255, 255, 255, 70 if dark else 130)
+        fill = QColor(t.accent)
+        fill.setAlpha(70 if t.dark else 55)
+        edge = QColor(255, 255, 255, 70 if t.dark else 130)
         self._pill.set_colors(fill, edge)
         self._swatch_pill.set_colors(fill, edge)
-        rim = QColor(255, 255, 255, 90) if dark else QColor(0, 0, 0, 60)
+        rim = QColor(255, 255, 255, 90) if t.dark else QColor(0, 0, 0, 60)
         for swatch in self._swatches.values():
             swatch.set_rim(rim)
-        self._slider.set_theme(
-            QColor(c["border"]), QColor(c["accent"]), dark
-        )
+        self._slider.set_theme(QColor(t.border), QColor(t.accent), t.dark)
 
-        self._tint = QColor(c["bg"])
-        self._tint.setAlpha(214 if dark else 206)
+        self._tint = t.card_tint(214, 206)
         # Checked/hover backgrounds stay transparent: the pill *is* the
         # selection, and a second lozenge under it reads as a double highlight.
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationToolbar {{ background: transparent; }}
-            QLabel#presToolValue {{ color: {c['muted']}; font-size: 12px; }}
+            QLabel#presToolValue {{ color: {t.faint}; font-size: 12px; }}
             QToolButton {{
                 background: transparent; border: none; border-radius: {r(15)}px;
             }}

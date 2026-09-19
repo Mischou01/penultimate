@@ -65,9 +65,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.emoji_font import with_emoji
-from ..core.glass_popup import css_radius
+from ..core.glass_popup import css_color, css_radius
 from ..core.hidpi import blank_pixmap
 from ..core.island import paint_island
+from ..core.theme import Theme, build
 from ..model.notebook import Notebook
 
 # ── layout physics ───────────────────────────────────────────────────
@@ -155,16 +156,11 @@ def _alpha(color: QColor, alpha: int) -> QColor:
     return out
 
 
-def build_theme(dark: bool, palette: dict) -> GraphTheme:
-    """Map the app palette onto the graph's own warm, blue-free ramp."""
-
-    def p(key: str, fallback: str) -> QColor:
-        return QColor((palette or {}).get(key) or fallback)
-
-    accent = p("checked_border", "#d97757" if dark else "#c96442")
-    ink = p("text", "#e8e5dc" if dark else "#3d3929")
-    muted = p("muted_text", "#b7b5a9" if dark else "#83827d")
-    bg = p("window", "#1f1e1d" if dark else "#ece9df")
+def build_theme(theme: Theme) -> GraphTheme:
+    """Map the app theme onto the graph's own warm, blue-free ramp."""
+    dark = theme.dark
+    accent = QColor(theme.accent)
+    ink = QColor(theme.text)
 
     if dark:
         page = QColor("#bcae95")  # warm sand
@@ -175,9 +171,9 @@ def build_theme(dark: bool, palette: dict) -> GraphTheme:
 
     return GraphTheme(
         dark=dark,
-        bg=bg,
+        bg=QColor(theme.window),
         ink=ink,
-        muted=muted,
+        muted=QColor(theme.muted),
         accent=accent,
         node={"section": accent, "page": page, "tag": tag},
         edge={
@@ -469,7 +465,7 @@ class GraphScene(QGraphicsScene):
         self._all_edges: List[GraphEdge] = []
         self.neighbours: Dict[str, Set[str]] = {}
 
-        self._theme = build_theme(True, {})
+        self._theme = build_theme(build(dark=True))
         self._edge_layer = EdgeLayer(self.sceneRect())
         self._edge_layer.set_theme(self._theme)
         self.addItem(self._edge_layer)
@@ -1110,22 +1106,9 @@ class _GraphControls(QWidget):
     def card_rect(self) -> QRect:
         return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
 
-    def set_theme(self, theme: GraphTheme, palette: dict) -> None:
-        self._dark = theme.dark
-        tint = QColor((palette or {}).get("settings_bg") or ("#262624" if theme.dark else "#faf9f5"))
-        tint.setAlpha(214 if theme.dark else 206)
-        self._tint = tint
-
-        text = (palette or {}).get("text") or ("#e8e5dc" if theme.dark else "#3d3929")
-        checked_text = (palette or {}).get("chip_checked_text") or (
-            "#f0b79c" if theme.dark else "#9a4a2c"
-        )
-        hover = (palette or {}).get("tool_hover") or (
-            "rgba(232, 229, 220, 0.10)" if theme.dark else "rgba(61, 57, 41, 0.07)"
-        )
-        checked = _alpha(QColor((palette or {}).get("checked") or ("#3a302b" if theme.dark else "#f5ddd0")), 165)
-        border = _alpha(theme.accent, 150)
-        sep = _alpha(QColor(text), 55)
+    def set_theme(self, t: Theme, graph: GraphTheme) -> None:
+        self._dark = t.dark
+        self._tint = t.card_tint(214, 206)
 
         r = css_radius
         self.setStyleSheet(f"""
@@ -1134,26 +1117,26 @@ class _GraphControls(QWidget):
                 background: transparent;
                 border: 1px solid transparent;
                 border-radius: {r(11)}px;
-                color: {text};
+                color: {t.text};
                 padding: 5px 11px;
                 font-family: '{_FONT_FAMILY}', sans-serif;
                 font-size: 12px;
             }}
-            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:hover {{ background: {t.tool_hover}; }}
             QPushButton:checked {{
-                background: rgba({checked.red()}, {checked.green()}, {checked.blue()}, {checked.alpha()});
-                border-color: rgba({border.red()}, {border.green()}, {border.blue()}, {border.alpha()});
-                color: {checked_text};
+                background: {css_color(_alpha(QColor(t.accent_fill), 165))};
+                border-color: {css_color(_alpha(graph.accent, 150))};
+                color: {t.accent_text};
                 font-weight: 600;
             }}
             QFrame#graphSep {{
-                background: rgba({sep.red()}, {sep.green()}, {sep.blue()}, {sep.alpha()});
+                background: {css_color(_alpha(QColor(t.text), 55))};
                 border: none;
             }}
         """)
 
         for button, key in self._dots.items():
-            color = theme.node.get(key) or theme.edge.get(key) or theme.accent
+            color = graph.node.get(key) or graph.edge.get(key) or graph.accent
             button.setIcon(_dot_icon(QColor(color)))
         self.update()
 
@@ -1188,9 +1171,7 @@ class GraphWindow(QWidget):
         self.resize(900, 700)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self._dark = True
-        self._palette: dict = {}
-        self._theme = build_theme(True, {})
+        self._theme = build_theme(build(dark=True))
         self._notebook: Optional[Notebook] = None
         self._auto_fit = True
 
@@ -1225,15 +1206,13 @@ class GraphWindow(QWidget):
         self.controls.btn_fit.clicked.connect(self.view.fit)
         self.controls.btn_refresh.clicked.connect(self.refresh_graph)
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     # ── theme ────────────────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        self._palette = palette or {}
-        self._theme = build_theme(dark, self._palette)
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = build_theme(theme)
         self.scene.apply_theme(self._theme)
-        self.controls.set_theme(self._theme, self._palette)
+        self.controls.set_theme(theme, self._theme)
         # Scoped, not a blanket QWidget rule: an ancestor sheet would leak into
         # the controls island and flatten its glass.
         self.setStyleSheet(f"QWidget#graphRoot {{ background: {self._theme.bg.name()}; }}")

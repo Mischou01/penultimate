@@ -36,6 +36,7 @@ from ..core.frame_item import FRAME_Z
 from ..core.glass_popup import paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import hover_colors, paint_pill
+from ..core.theme import Theme, build
 from ..core.undo import MEDIA
 from ..model.frame import Frame
 
@@ -52,13 +53,6 @@ _GAP = 12.0
 _LABEL_H = 18.0
 _MARGIN = 24.0  # air between the card and the edges of the viewport
 
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
-               accent="#d97757"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
-                accent="#c96442"),
-}
-
 
 class PresentationMinimap(OverlayPanel):
     """A grid of frame thumbnails; click one to fly there.
@@ -72,6 +66,7 @@ class PresentationMinimap(OverlayPanel):
 
     FADE_MS = 160
     RISE = -8  # from below, out of the presentation toolbar
+    TINT_ALPHA = (214, 206)
 
     def __init__(self, view, scene, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -92,28 +87,13 @@ class PresentationMinimap(OverlayPanel):
         self._thumb_h = _THUMB_W_MAX * 9 / 16
         self._label_h = _LABEL_H
 
-        self._c = _DEFAULTS[True]
+        self._theme = build(dark=True)
         self.hide()
 
     # ── theme ────────────────────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        self._c = dict(
-            bg=p("settings_bg", d["bg"]),
-            border=p("group_border", d["border"]),
-            text=p("text", d["text"]),
-            muted=d["muted"],
-            accent=p("checked_border", d["accent"]),
-        )
-        self._tint = QColor(self._c["bg"])
-        self._tint.setAlpha(214 if dark else 206)
-        self.update()
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        self._theme = theme
 
     # ── open / close ─────────────────────────────────────────────────
     def open_for(self, frames: list[Frame], current: int) -> None:
@@ -386,7 +366,7 @@ class PresentationMinimap(OverlayPanel):
             is_current = i == self._current
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(
-                QColor(self._c["accent"]) if is_current
+                QColor(self._theme.accent) if is_current
                 else QColor(255, 255, 255, 40) if self._dark
                 else QColor(0, 0, 0, 38)
             )
@@ -397,7 +377,7 @@ class PresentationMinimap(OverlayPanel):
                 continue
 
             p.setFont(label_font)
-            p.setPen(QColor(self._c["text"] if is_current else self._c["muted"]))
+            p.setPen(QColor(self._theme.text if is_current else self._theme.faint))
             title = (frame.title or "").strip() or f"Frame {i + 1}"
             label = f"{i + 1}  {title}"
             p.drawText(
@@ -425,7 +405,7 @@ class PresentationMinimap(OverlayPanel):
             15.0,
         )
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(self._c["accent"]) if current else QColor(0, 0, 0, 150))
+        p.setBrush(QColor(self._theme.accent) if current else QColor(0, 0, 0, 150))
         p.drawRoundedRect(chip, 4.0, 4.0)
         p.setPen(QColor("#fffaf6"))
         p.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), text)

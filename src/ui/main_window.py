@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.accent import accent, set_accent
+from ..core.accent import set_accent
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
@@ -77,11 +77,11 @@ from ..core.text_box_item import canonical_html
 from ..core.undo import TEXT
 from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
-from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.history_controller import HistoryController
 from ..core.navigation_controller import Destination, NavigationController
 from ..core.search_controller import SearchController
+from ..core.theme import build as build_theme
 from ..core.trash_controller import Restore, TrashController
 from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
 from ..core.workspace_watcher import WorkspaceWatcher
@@ -160,6 +160,7 @@ from ..ui.presentation_toolbar import PresentationToolbar
 from ..ui.search_panel import NotebookSearchPanel
 from ..ui.sidebar import Sidebar
 from ..ui.toolbar import ToolBar
+from ..ui.window_style import window_sheet
 
 if TYPE_CHECKING:
     from ..ui.graph_plotter import GraphPlotterWindow
@@ -690,8 +691,7 @@ class MainWindow(QMainWindow):
         # Before anything paints: the material is module state, and a panel
         # built during __init__ would otherwise get one frame of the wrong one.
         set_ui_style(self._ui_style == "plain")
-        self._theme_is_dark = False
-        self._palette: dict = {}
+        self._theme = build_theme(dark=False)
         self._applying_style = False
         # Fires once the restyle has actually reached the pixels — see the tail
         # of _apply_style. Owned by the window so teardown cancels it.
@@ -920,16 +920,15 @@ class MainWindow(QMainWindow):
         view.set_render_buffer_enabled(self._render_mode != "compatibility")
         view.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
         view.setFrameShape(QFrame.Shape.NoFrame)  # styled directly, never QSS
-        if not self._palette:
-            return  # the first pane exists before the first restyle
-        scene.set_theme_mode(dark=self._theme_is_dark)
+        t = self._theme
+        scene.set_theme_mode(dark=t.dark)
         scene.set_selection_theme_colors(
-            outline=QColor(self._palette["checked_border"]),
-            handle_fill=QColor(self._palette["control"]),
-            handle_border=QColor(self._palette["checked_border"]),
-            guide=QColor(self._palette["checked"]),
+            outline=QColor(t.accent),
+            handle_fill=QColor(t.control),
+            handle_border=QColor(t.accent),
+            guide=QColor(t.accent_fill),
         )
-        pane.frame.set_accent(QColor(accent("border")))
+        pane.frame.set_accent(QColor(t.accent))
 
     def _refresh_canvas_settings(self) -> None:
         for pane in self._panes:
@@ -1027,7 +1026,7 @@ class MainWindow(QMainWindow):
             popup = ConnectionsPopup(self)
             popup.chosen.connect(self._on_split_page_chosen)
             self._split_popup = popup
-        popup.set_theme(self._theme_is_dark, self._palette)
+        popup.set_theme(self._theme)
         top_left = self.mapToGlobal(self.rect().topLeft())
         anchor = QPoint(
             top_left.x() + (self.width() - popup.CARD_W) // 2,
@@ -1489,7 +1488,7 @@ class MainWindow(QMainWindow):
             from ..ui.tour import TourController
 
             self._tour = TourController(self, self._tour_targets())
-            self._tour.set_theme(self._theme_is_dark, self._palette)
+            self._tour.set_theme(self._theme)
             self._tour.finished.connect(self._view.setFocus)
         return self._tour
 
@@ -1567,7 +1566,7 @@ class MainWindow(QMainWindow):
             from ..ui.recap_view import RecapOverlay
 
             self._recap = RecapOverlay(self)
-            self._recap.set_theme(self._theme_is_dark, self._palette)
+            self._recap.set_theme(self._theme)
             self._recap.closed.connect(self._view.setFocus)
             self._recap.save_requested.connect(self._save_recap_image)
             self._recap.year_requested.connect(self._show_recap_year)
@@ -1669,7 +1668,7 @@ class MainWindow(QMainWindow):
         from ..ui.recap_view import RecapOffer
 
         offer = RecapOffer(self, year)
-        offer.set_theme(self._theme_is_dark, self._palette)
+        offer.set_theme(self._theme)
         offer.accepted.connect(lambda: self._open_year_in_ink(year))
         offer.declined.connect(self._dismiss_recap_offer)
         self._recap_offer = offer
@@ -1705,7 +1704,7 @@ class MainWindow(QMainWindow):
             )
             self._shortcuts_panel.hide()
             self._shortcuts_panel.closed.connect(self._on_shortcuts_closed)
-        self._shortcuts_panel.set_theme(self._theme_is_dark, self._palette)
+        self._shortcuts_panel.set_theme(self._theme)
         self._present_overlay(self._shortcuts_panel, self._position_shortcuts_panel)
 
     def _position_shortcuts_panel(self) -> None:
@@ -1740,7 +1739,7 @@ class MainWindow(QMainWindow):
             # with it. Any download under way carries on regardless.
             self._voice_orb.closed.connect(self._hide_voice_setup)
         orb = self._voice_orb
-        orb.set_theme(self._theme_is_dark, self._palette)
+        orb.set_theme(self._theme)
         orb.open_animated()
         self._position_voice_orb()
         orb.play_open()
@@ -1778,7 +1777,7 @@ class MainWindow(QMainWindow):
         else:
             card.set_size(size)
         card.set_needs_install(self._voice_needs_install)
-        card.set_theme(self._theme_is_dark, self._palette)
+        card.set_theme(self._theme)
         card.show()
         card.raise_()
         self._position_voice_setup()
@@ -1936,7 +1935,7 @@ class MainWindow(QMainWindow):
             self._trash_panel.purge_requested.connect(self._purge_trash_entry)
             self._trash_panel.empty_requested.connect(self._empty_trash)
         panel = self._trash_panel
-        panel.set_theme(self._theme_is_dark, self._palette)
+        panel.set_theme(self._theme)
         panel.set_entries(
             self._trash.entries(), retention_days=self._trash_retention_days()
         )
@@ -2239,7 +2238,7 @@ class MainWindow(QMainWindow):
             self._history_panel.closed.connect(self._on_history_closed)
             self._history_panel.restore_requested.connect(self._restore_page_version)
             self._history_panel.discard_requested.connect(self._discard_page_conflict)
-        self._history_panel.set_theme(self._theme_is_dark, self._palette)
+        self._history_panel.set_theme(self._theme)
         # Refreshing the list is what positions it.
         self._present_overlay(self._history_panel, self._refresh_history_panel)
 
@@ -2465,9 +2464,7 @@ class MainWindow(QMainWindow):
 
         header = ToolHeader(title)
         header.back.clicked.connect(self._show_canvas)
-        header.set_island_theme(
-            QColor(self._palette.get("toolbar", "#262624")), self._theme_is_dark
-        )
+        header.set_island_theme(QColor(self._theme.toolbar), self._theme.dark)
         self._tool_headers.append(header)
         lay.addWidget(header)
         lay.addWidget(widget, 1)
@@ -2511,7 +2508,7 @@ class MainWindow(QMainWindow):
             )
             self._center_stack.addWidget(self._graph_view_page)
 
-        self._graph_window.set_theme(self._theme_is_dark, self._palette)
+        self._graph_window.set_theme(self._theme)
         self._graph_window.build_graph(self._notebook)
         self._center_stack.setCurrentWidget(self._graph_view_page)
 
@@ -2534,7 +2531,7 @@ class MainWindow(QMainWindow):
             )
             self._center_stack.addWidget(self._plotter_page)
 
-        self._graph_plotter.set_theme(self._theme_is_dark, self._palette)
+        self._graph_plotter.set_theme(self._theme)
         self._center_stack.setCurrentWidget(self._plotter_page)
 
     def _on_plot_insert_requested(self, path: str) -> None:
@@ -2613,7 +2610,7 @@ class MainWindow(QMainWindow):
             popup = ConnectionsPopup(self)
             popup.chosen.connect(self._scene.add_page_connection)
             self._connections_popup = popup
-        popup.set_theme(self._theme_is_dark, self._palette)
+        popup.set_theme(self._theme)
 
         taken = {("tag", tag) for tag in page.tags}
         taken |= {(link.kind, link.uid) for link in page.links}
@@ -2702,7 +2699,7 @@ class MainWindow(QMainWindow):
         if self._command_palette is None:
             self._command_palette = CommandPalette(self)
             self._command_palette.chosen.connect(self._on_palette_chosen)
-        self._command_palette.set_theme(self._theme_is_dark, self._palette)
+        self._command_palette.set_theme(self._theme)
         self._command_palette.open_over(self, self._palette_commands())
 
     def _on_palette_chosen(self, kind: str, value: str) -> None:
@@ -2721,7 +2718,7 @@ class MainWindow(QMainWindow):
     def _open_search(self) -> None:
         self._dismiss_settings()
         self._show_canvas()
-        self._search_panel.set_theme(self._theme_is_dark, self._palette)
+        self._search_panel.set_theme(self._theme)
         self._present_overlay(self._search_panel, self._position_search_panel)
         self._search_panel.focus_input()
         self._on_search_query(self._search_panel.query())
@@ -3036,10 +3033,8 @@ class MainWindow(QMainWindow):
             self._presentation_panel = panel
 
         panel = self._presentation_panel
-        panel.set_theme(self._theme_is_dark, self._palette)
-        self._presentation.set_theme(
-            self._theme_is_dark, self._palette["checked_border"]
-        )
+        panel.set_theme(self._theme)
+        self._presentation.set_theme(self._theme.dark, self._theme.accent)
         self._presentation.begin_authoring()
         # Shown before it is filled: _refresh_presentation_panel skips a panel
         # that is not visible, so filling it first left the filmstrip — and the
@@ -3454,25 +3449,16 @@ class MainWindow(QMainWindow):
         self._view.setFocus()
 
     def _apply_presentation_theme(self) -> None:
-        dark = self._theme_is_dark
-        palette = self._palette
-        accent = palette.get("checked_border") or (
-            "#d97757" if dark else "#c96442"
-        )
-        if self._presentation_toolbar is not None:
-            self._presentation_toolbar.set_theme(dark, palette)
-        if self._presentation_minimap is not None:
-            self._presentation_minimap.set_theme(dark, palette)
-        if self._save_panel is not None:
-            self._save_panel.set_theme(dark, palette)
-        if self._rehearsal_panel is not None:
-            self._rehearsal_panel.set_theme(dark, palette)
-        if self._rehearsal_readout is not None:
-            self._rehearsal_readout.set_theme(dark, palette)
-        if self._pacing_bar is not None:
-            self._pacing_bar.set_theme(
-                dark, accent, "#9a978d" if dark else "#8a8678"
-            )
+        for surface in (
+            self._presentation_toolbar,
+            self._presentation_minimap,
+            self._save_panel,
+            self._rehearsal_panel,
+            self._rehearsal_readout,
+            self._pacing_bar,
+        ):
+            if surface is not None:
+                surface.set_theme(self._theme)
 
     def _on_sidebar_toggled(self) -> None:
         # A reveal in fullscreen is on loan for one errand, so it must not
@@ -3939,7 +3925,7 @@ class MainWindow(QMainWindow):
             self._handwriting_setup = card
         card.set_size(size)
         card.set_needs_install(not installed)
-        card.set_theme(self._theme_is_dark, self._palette)
+        card.set_theme(self._theme)
         card.show()
         card.raise_()
         self._position_handwriting_setup()
@@ -5084,17 +5070,17 @@ class MainWindow(QMainWindow):
         editor = QTextEdit(dialog)
         editor.setReadOnly(True)
         editor.setPlainText(text)
-        pal = self._palette
+        t = self._theme
         editor.setStyleSheet(
             f"""
             QTextEdit {{
-                border: 1px solid {pal["group_border"]};
+                border: 1px solid {t.border};
                 border-radius: {css_radius(10)}px;
-                background: {pal["control"]};
-                color: {pal["text"]};
+                background: {t.control};
+                color: {t.text};
                 padding: 10px;
-                selection-background-color: {pal["selection"]};
-                selection-color: {pal["text"]};
+                selection-background-color: {t.selection};
+                selection-color: {t.text};
             }}
             """
         )
@@ -5181,7 +5167,7 @@ class MainWindow(QMainWindow):
             lambda: self._open_settings_window("help")
         )
         self._settings_popup = popup
-        popup.update_theme(self._palette, self._theme_is_dark)
+        popup.set_theme(self._theme)
         return popup
 
     # ── Settings window ──────────────────────────────────────────────
@@ -5189,7 +5175,7 @@ class MainWindow(QMainWindow):
         self._hide_settings_popup()  # not _dismiss_settings: we are the window
         self._show_canvas()
         window = self._ensure_settings_window()
-        window.set_theme(self._theme_is_dark, self._palette)
+        window.set_theme(self._theme)
         self._sync_settings_window_from_state()
         self._refresh_gh_account()
         if category:
@@ -5344,7 +5330,7 @@ class MainWindow(QMainWindow):
             self._history_settings_panel = panel
 
         panel = self._history_settings_panel
-        panel.set_theme(self._theme_is_dark, self._palette)
+        panel.set_theme(self._theme)
         panel.set_options(
             autosave_ms=self._autosave_interval_ms,
             interval_min=self._history.interval_min,
@@ -7059,126 +7045,42 @@ class MainWindow(QMainWindow):
             return
         self._applying_style = True
         try:
-            # The material is app-wide module state rather than a palette entry,
+            # The material is app-wide module state rather than a theme token,
             # because the popups and menus that read it outlive this window.
             set_ui_style(self._ui_style == "plain")
-            r = css_radius  # every corner below is quoted at its glass radius
             dark = self._resolved_theme_is_dark()
-            theme_changed = dark != self._theme_is_dark
-            self._theme_is_dark = dark
+            theme_changed = dark != self._theme.dark
             # Publish the accent first: the tool glyphs are drawn in it.
-            accent_roles = set_accent(self._accent, dark)
+            set_accent(self._accent, dark)
+            t = self._theme = build_theme(dark, self._accent)
             self._toolbar.set_tool_icon_theme(dark)
-            if dark:
-                palette = {
-                    "window": "#1f1e1d",
-                    "toolbar": "#262624",
-                    "group": "#2f2f2d",
-                    "group_border": "#3e3e38",
-                    "control": "#30302e",
-                    "control_border": "#52514a",
-                    "text": "#e8e5dc",
-                    "muted_text": "#b7b5a9",
-                    "tree": "#262624",
-                    "tree_border": "#3e3e38",
-                    "tree_text": "#e8e5dc",
-                    "tree_selected_bg": accent_roles["bg"],
-                    "tree_selected_text": accent_roles["text"],
-                    "hover": "#383836",
-                    # Translucent so the sliding pill still reads through a
-                    # button it happens to pass under.
-                    "tool_hover": "rgba(232, 229, 220, 0.10)",
-                    "checked": accent_roles["bg"],
-                    "checked_border": accent_roles["border"],
-                    "checked_text": accent_roles["text"],
-                    "chip": "#30302e",
-                    "chip_checked_text": accent_roles["text"],
-                    "slider": "#3e3e38",
-                    "slider_handle": accent_roles["border"],
-                    "selection": accent_roles["selection"],
-                    "combo_popup_bg": "#30302e",
-                    "combo_popup_hover": "#383836",
-                    "combo_popup_selected": accent_roles["bg"],
-                    "combo_arrow": "#b7b5a9",
-                    "settings_bg": "#262624",
-                }
-            else:
-                palette = {
-                    "window": "#ece9df",
-                    "toolbar": "#f5f4ee",
-                    "group": "#faf9f5",
-                    "group_border": "#dad9d4",
-                    "control": "#fdfcf8",
-                    "control_border": "#cbc9bf",
-                    "text": "#3d3929",
-                    "muted_text": "#83827d",
-                    "tree": "#fdfcf8",
-                    "tree_border": "#e3e1d8",
-                    "tree_text": "#3d3929",
-                    "tree_selected_bg": accent_roles["bg"],
-                    "tree_selected_text": accent_roles["text"],
-                    "hover": "#eae6db",
-                    "tool_hover": "rgba(61, 57, 41, 0.07)",
-                    "checked": accent_roles["bg"],
-                    "checked_border": accent_roles["border"],
-                    "checked_text": accent_roles["text"],
-                    "chip": "#f1eee4",
-                    "chip_checked_text": accent_roles["text"],
-                    "slider": "#dad9d4",
-                    "slider_handle": accent_roles["border"],
-                    "selection": accent_roles["selection"],
-                    "combo_popup_bg": "#fdfcf8",
-                    "combo_popup_hover": "#f1ede2",
-                    "combo_popup_selected": accent_roles["bg"],
-                    "combo_arrow": "#83827d",
-                    "settings_bg": "#faf9f5",
-                }
-
-            self._toolbar.set_background_combo_arrow_color(palette["combo_arrow"])
+            self._toolbar.set_background_combo_arrow_color(t.muted)
             set_glass_theme(dark)  # menus/combo popups are their own windows
-            set_tooltip_theme(dark, palette)
-            self._palette = palette
-            # Both halves, not "the canvas": a pane left on the old palette is
+            set_tooltip_theme(t)
+            # Both halves, not "the canvas": a pane left on the old theme is
             # what a theme switch looked like with the split open.
             self._refresh_canvas_settings()
-            self._empty_state.set_theme(dark, palette)
-
-            if self._settings_popup is not None:
-                self._settings_popup.update_theme(palette, dark)
-            if self._settings_window is not None:
-                self._settings_window.set_theme(dark, palette)
-
-            if self._graph_window is not None:
-                self._graph_window.set_theme(dark, palette)
-
-            if self._graph_plotter is not None:
-                self._graph_plotter.set_theme(dark, palette)
-
-            self._search_panel.set_theme(dark, palette)
-
-            if self._shortcuts_panel is not None:
-                self._shortcuts_panel.set_theme(dark, palette)
-            if self._voice_orb is not None:
-                self._voice_orb.set_theme(dark, palette)
-            if self._voice_setup is not None:
-                self._voice_setup.set_theme(dark, palette)
-            if self._trash_panel is not None:
-                self._trash_panel.set_theme(dark, palette)
-            if self._history_panel is not None:
-                self._history_panel.set_theme(dark, palette)
-            if self._history_settings_panel is not None:
-                self._history_settings_panel.set_theme(dark, palette)
-
-            if self._tour is not None:
-                self._tour.set_theme(dark, palette)
-            if self._recap is not None:
-                self._recap.set_theme(dark, palette)
-            if self._recap_offer is not None:
-                self._recap_offer.set_theme(dark, palette)
-
-            if self._presentation_panel is not None:
-                self._presentation_panel.set_theme(dark, palette)
-            self._presentation.set_theme(dark, palette["checked_border"])
+            self._empty_state.set_theme(t)
+            self._search_panel.set_theme(t)
+            for surface in (
+                self._settings_popup,
+                self._settings_window,
+                self._graph_window,
+                self._graph_plotter,
+                self._shortcuts_panel,
+                self._voice_orb,
+                self._voice_setup,
+                self._trash_panel,
+                self._history_panel,
+                self._history_settings_panel,
+                self._tour,
+                self._recap,
+                self._recap_offer,
+                self._presentation_panel,
+            ):
+                if surface is not None:
+                    surface.set_theme(t)
+            self._presentation.set_theme(dark, t.accent)
             self._apply_presentation_theme()
 
             if self._pen_color_auto and theme_changed:
@@ -7188,511 +7090,20 @@ class MainWindow(QMainWindow):
                 self._apply_tool()
 
             # Selection pills replace the checked-state backgrounds below.
-            pill_fill = QColor(palette["checked"])
-            pill_edge = QColor(palette["checked_border"])
-            hover_fill, hover_edge = hover_colors(dark)
+            pill_fill, pill_edge = QColor(t.accent_fill), QColor(t.accent)
             self._toolbar.set_pill_colors(pill_fill, pill_edge)
-            self._toolbar.set_slider_theme(
-                QColor(palette["slider"]), QColor(palette["slider_handle"]), dark
-            )
-            self._sidebar.set_pill_colors(
-                pill_fill, pill_edge, hover_fill, hover_edge
-            )
+            self._toolbar.set_slider_theme(QColor(t.slider), QColor(t.accent), dark)
+            self._sidebar.set_pill_colors(pill_fill, pill_edge, t.hover_fill, t.hover_edge)
 
             # The toolbar and sidebar paint themselves as floating islands, so
             # their surface comes from here rather than from the stylesheet.
-            island_tint = QColor(palette["toolbar"])
+            island_tint = QColor(t.toolbar)
             self._toolbar.set_island_theme(island_tint, dark)
             self._sidebar.set_island_theme(island_tint, dark)
             for header in self._tool_headers:
                 header.set_island_theme(island_tint, dark)
 
-            # Nothing below may match QGraphicsView. Even `border: none`
-            # alone puts the widget under QStyleSheetStyle, which repaints the
-            # full viewport on every scroll instead of blitting the old pixels
-            # and drawing only the newly exposed strip — measured at 1152x824:
-            # 20.6 ms -> 0.39 ms of CPU per pan frame. The view is styled
-            # directly instead, in _apply_canvas_settings. No background brush
-            # either: QGraphicsView only defers to the scene's drawBackground
-            # while its own brush is NoBrush, and CanvasScene paints every
-            # pixel itself (sheets, surround, grid).
-            self.setStyleSheet(
-                f"""
-            QMainWindow {{ background: {palette["window"]}; }}
-            #topToolbar {{
-                background: transparent;
-                border: none;
-            }}
-            #toolbarGroup {{
-                background: {palette["group"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(18)}px;
-                padding: 0px 2px;
-            }}
-            #topToolbar QToolButton {{
-                font-size: 16px;
-                border: 1px solid transparent;
-                border-radius: {r(15)}px;
-                background: {palette["control"]};
-                min-width: 32px;
-                min-height: 32px;
-                padding: 2px 8px;
-                color: {palette["text"]};
-                outline: none;
-            }}
-            #topToolbar QToolButton:hover {{
-                background: {palette["hover"]};
-            }}
-            #topToolbar QToolButton:checked {{
-                background: {palette["checked"]};
-                border-color: {palette["checked_border"]};
-                color: {palette["checked_text"]};
-            }}
-            /* The tool group is a segmented control: the sliding pill *is* the
-               selected segment's background, so the segments themselves must
-               never paint an opaque fill — one would occlude the pill mid-flight
-               (it is lowered behind them) and flash on the button being left. */
-            #topToolbar QToolButton[isToolButton="true"][toolActive="false"] {{
-                background: transparent;
-                border-color: transparent;
-                color: {palette["text"]};
-            }}
-            #topToolbar QToolButton[isToolButton="true"][toolActive="false"]:hover {{
-                background: {palette["tool_hover"]};
-                border-color: transparent;
-            }}
-            #topToolbar QToolButton[isToolButton="true"][toolActive="true"] {{
-                background: transparent;
-                border-color: transparent;
-                color: {palette["checked_text"]};
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"] {{
-                padding-right: 20px;
-            }}
-            /* The ⋯ glyph already reads as "more"; a menu arrow beside it is
-               noise, and the drop-menu padding would shove it off-centre. */
-            #topToolbar QToolButton#overflowBtn::menu-indicator,
-            #topToolbar QToolButton#overflowBtn::menu-arrow {{
-                image: none;
-                width: 0px;
-                height: 0px;
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"]:hover {{
-                background: {palette["hover"]};
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"][isToolButton="true"][toolActive="false"]:hover {{
-                background: {palette["tool_hover"]};
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"][isToolButton="true"][toolActive="true"] {{
-                background: transparent;
-                border-color: transparent;
-                color: {palette["checked_text"]};
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"]::menu-button {{
-                width: 18px;
-                border: none;
-                background: none;
-                margin-right: 1px;
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"]::menu-indicator {{
-                image: none;
-                width: 0px;
-                height: 0px;
-            }}
-            #topToolbar QToolButton[hasDropMenu="true"]::menu-arrow {{
-                image: none;
-                width: 0px;
-                height: 0px;
-                border: none;
-            }}
-            #topToolbar QToolButton#colorSwatchBtn {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(15)}px;
-                padding: 0px 18px 0px 0px;
-            }}
-            #topToolbar QToolButton#colorSwatchBtn::menu-button {{
-                width: 0px;
-                margin: 0px;
-            }}
-            #topToolbar QToolButton#colorSwatchBtn:hover {{
-                border-color: {palette["checked_border"]};
-            }}
-            #topToolbar QToolButton#textColorBtn {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(15)}px;
-                padding: 0px 18px 0px 0px;
-            }}
-            #topToolbar QToolButton#textColorBtn::menu-button {{
-                width: 0px;
-                margin: 0px;
-            }}
-            #topToolbar QToolButton#textColorBtn:hover {{
-                border-color: {palette["checked_border"]};
-            }}
-            #topToolbar QLabel {{ color: {palette["text"]}; }}
-            #zoomLabel {{
-                color: {palette["muted_text"]};
-                font-size: 12px;
-                font-weight: 500;
-                letter-spacing: 0.5px;
-            }}
-            #settingsBtn {{
-                font-size: 18px;
-                border: 1px solid transparent;
-                border-radius: {r(12)}px;
-                background: transparent;
-                color: {palette["muted_text"]};
-            }}
-            #settingsBtn:hover {{
-                background: {palette["hover"]};
-                color: {palette["text"]};
-            }}
-            #fullscreenBtn {{
-                border: 1px solid transparent;
-                border-radius: {r(12)}px;
-                background: transparent;
-            }}
-            #fullscreenBtn:hover {{
-                background: {palette["hover"]};
-            }}
-            #topToolbar QComboBox, #topToolbar QLineEdit {{
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(14)}px;
-                background: {palette["control"]};
-                color: {palette["text"]};
-                padding: 5px 28px 5px 12px;
-                min-height: 20px;
-                outline: none;
-            }}
-            #topToolbar QComboBox::drop-down {{
-                subcontrol-origin: padding;
-                subcontrol-position: top right;
-                width: 22px;
-                border-left: 1px solid {palette["group_border"]};
-                border-top-right-radius: 13px;
-                border-bottom-right-radius: 13px;
-                background: transparent;
-            }}
-            #topToolbar QComboBox::down-arrow {{
-                image: none;
-                width: 0px;
-                height: 0px;
-                border-left: 5px solid transparent;
-                border-right: 5px solid transparent;
-                border-top: 7px solid {palette["combo_arrow"]};
-            }}
-            /* Every _ChevronComboBox paints its own chevron — leaving the CSS
-               triangle on too stacks the two into a grey box. */
-            #topToolbar QComboBox#backgroundCombo::down-arrow,
-            #topToolbar QComboBox#pageFormatCombo::down-arrow,
-            #topToolbar QComboBox#spellLanguageCombo::down-arrow {{
-                image: none;
-                width: 0px;
-                height: 0px;
-                border: none;
-            }}
-            #topToolbar QComboBox#spellLanguageCombo {{
-                padding: 6px 12px 6px 10px;
-                font-size: 14px;
-                min-width: 36px;
-            }}
-            #topToolbar QComboBox#spellLanguageCombo::drop-down {{
-                border-left: none;
-                background: transparent;
-            }}
-            #topToolbar QPushButton {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(15)}px;
-                background: {palette["control"]};
-                color: {palette["text"]};
-                padding: 4px 8px;
-                outline: none;
-            }}
-            #topToolbar QPushButton:hover {{ background: {palette["hover"]}; }}
-            /* The header paints its own island; a background here would be a
-               bar behind it, which is exactly what it stopped being. */
-            #embeddedToolHeader, #embeddedToolChrome {{
-                background: transparent;
-                border: none;
-            }}
-            #embeddedToolBack {{
-                border: 1px solid transparent;
-                border-radius: {r(11)}px;
-                background: transparent;
-                color: {palette["text"]};
-                padding: 5px 12px;
-                font-size: 13px;
-                outline: none;
-            }}
-            #embeddedToolBack:hover {{
-                background: {palette["tool_hover"]};
-                border-color: {palette["checked_border"]};
-            }}
-            #embeddedToolSep {{
-                background: {palette["group_border"]};
-                border: none;
-            }}
-            #embeddedToolTitle {{
-                color: {palette["muted_text"]};
-                font-size: 13px;
-                font-weight: 600;
-                letter-spacing: 0.3px;
-            }}
-            QLabel {{ color: {palette["text"]}; }}
-            #sidebarRoot, #sidebarHeader, #sidebarButtons {{
-                background: transparent;
-                border: none;
-            }}
-            /* The notebook's name, which is also the switcher. Sits flush
-               with the header until the pointer is on it — a heading that
-               happens to be a button, not a button dressed as a heading. */
-            #sidebarTitle {{
-                color: {palette["muted_text"]};
-                font-size: 13px;
-                font-weight: 600;
-                letter-spacing: 0.3px;
-                background: transparent;
-                border: 1px solid transparent;
-                /* Half the row's height: a pill, like the segment under it
-                   and the buttons on every glass card.
-
-                   No negative margin to pull the label back flush with the
-                   panel edge — Qt lays the background box out *outside* the
-                   widget rect and then clips it, which takes the rounded ends
-                   off with it and leaves a square band. The label is inset by
-                   the padding instead, and the pill spans the full row. */
-                border-radius: {r(15)}px;
-                padding: 4px 10px;
-                text-align: left;
-                outline: none;
-            }}
-            #sidebarTitle:hover {{
-                color: {palette["text"]};
-                background: {palette["tool_hover"]};
-                border-color: {palette["group_border"]};
-            }}
-            #sidebarSegment {{
-                background: {palette["window"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(13)}px;
-            }}
-            #sidebarTab {{
-                border: none;
-                background: transparent;
-                color: {palette["muted_text"]};
-                padding: 5px 8px;
-                font-size: 12px;
-                font-weight: 600;
-                outline: none;
-            }}
-            #sidebarTab:checked {{
-                color: {palette["checked_text"]};
-            }}
-            QListWidget#openPagesList {{
-                border: none;
-                background: transparent;
-                padding: 0px;
-                outline: none;
-            }}
-            QListWidget#openPagesList::item {{
-                border-radius: {r(10)}px;
-                margin: 2px 0;
-                padding: 0px;
-            }}
-            QListWidget#openPagesList::item:selected {{
-                background: transparent;
-            }}
-            #openTabLabel {{
-                color: {palette.get("tree_text", palette["text"])};
-                font-size: 13px;
-                background: transparent;
-            }}
-            #openTabClose {{
-                border: none;
-                border-radius: {r(9)}px;
-                background: transparent;
-                color: {palette["muted_text"]};
-                font-size: 11px;
-                padding: 0px;
-            }}
-            #openTabClose:hover {{
-                background: {palette["hover"]};
-                color: {palette["text"]};
-            }}
-            QTreeWidget {{
-                border: none;
-                background: transparent;
-                color: {palette.get("tree_text", palette["text"])};
-                font-size: 13px;
-                padding: 0px;
-                outline: none;
-                selection-background-color: transparent;
-                selection-color: {palette.get("tree_selected_text", palette["text"])};
-            }}
-            /* The row backgrounds are painted by the tree itself (a pill that
-               slides between rows), so the stylesheet only sets text colour —
-               any background here would come out as two lozenges, one over the
-               indent strip and one over the label. */
-            QTreeWidget::item {{
-                padding: 7px 8px;
-                background: transparent;
-                color: {palette.get("tree_text", palette["text"])};
-            }}
-            QTreeWidget::item:selected {{
-                background: transparent;
-                color: {palette.get("tree_selected_text", palette["text"])};
-            }}
-            QTreeWidget QMenu {{
-                background: {palette["group"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(10)}px;
-                padding: 6px;
-                color: {palette["text"]};
-            }}
-            QTreeWidget QMenu::item {{
-                padding: 6px 10px;
-                border-radius: {r(7)}px;
-            }}
-            QTreeWidget QMenu::item:selected {{
-                background: {palette["hover"]};
-                color: {palette["text"]};
-            }}
-            QTreeWidget QMenu::separator {{
-                height: 1px;
-                background: {palette["group_border"]};
-                margin: 4px 8px;
-            }}
-            #sidebarRoot QScrollBar:vertical {{
-                background: transparent;
-                width: 8px;
-                margin: 2px 0;
-            }}
-            #sidebarRoot QScrollBar::handle:vertical {{
-                background: {palette["slider"]};
-                border-radius: {r(4)}px;
-                min-height: 28px;
-            }}
-            #sidebarRoot QScrollBar::handle:vertical:hover {{
-                background: {palette["slider_handle"]};
-            }}
-            #sidebarRoot QScrollBar::add-line:vertical,
-            #sidebarRoot QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            #sidebarRoot QScrollBar::add-page:vertical,
-            #sidebarRoot QScrollBar::sub-page:vertical {{
-                background: transparent;
-            }}
-            QPushButton {{
-                padding: 4px 10px;
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(8)}px;
-                background: {palette["control"]};
-                color: {palette["text"]};
-                outline: none;
-            }}
-            QPushButton:hover {{ background: {palette["hover"]}; }}
-            QPushButton:pressed {{ background: {palette["checked"]}; }}
-            #sidebarBtn {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(10)}px;
-                background: {palette["control"]};
-                color: {palette["text"]};
-                padding: 6px 12px;
-                font-size: 13px;
-                outline: none;
-            }}
-            #sidebarBtn:hover {{
-                background: {palette["hover"]};
-                border-color: {palette["checked_border"]};
-            }}
-            #sidebarBtn:pressed {{
-                background: {palette["checked"]};
-            }}
-            #sidebarTrashBtn {{
-                border: none;
-                background: transparent;
-                color: {palette["muted_text"]};
-                padding: 4px 6px;
-                font-size: 12px;
-                text-align: left;
-                outline: none;
-            }}
-            #sidebarTrashBtn:hover {{
-                color: {palette["text"]};
-                background: {palette["hover"]};
-                border-radius: {r(8)}px;
-            }}
-            QSlider::groove:horizontal {{
-                height: 4px;
-                background: {palette["slider"]};
-                border-radius: {r(2)}px;
-            }}
-            QSlider::handle:horizontal {{
-                background: {palette["slider_handle"]};
-                width: 14px;
-                margin: -5px 0;
-                border-radius: {r(7)}px;
-            }}
-            #settingsPopup {{
-                background: transparent;
-                border: none;
-            }}
-            #settingsPopup #settingsPopupPanel {{
-                background: {palette["settings_bg"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(14)}px;
-            }}
-            #settingsPopup QLabel[sectionTitle="true"] {{
-                font-weight: 600;
-                color: {palette["muted_text"]};
-            }}
-            #settingsPopup QPushButton[chip="true"] {{
-                border: 1px solid {palette["control_border"]};
-                border-radius: {r(15)}px;
-                background: {palette["chip"]};
-                padding: 4px 10px;
-                color: {palette["text"]};
-                outline: none;
-            }}
-            #settingsPopup QPushButton[chip="true"]:hover {{
-                background: {palette["hover"]};
-            }}
-            #settingsPopup QPushButton[chip="true"]:checked {{
-                background: {palette["checked"]};
-                border-color: {palette["checked_border"]};
-                color: {palette["chip_checked_text"]};
-            }}
-            #settingsPopup #settingsPopupContent {{
-                background: transparent;
-            }}
-            QMenu {{
-                background: {palette["group"]};
-                border: 1px solid {palette["group_border"]};
-                border-radius: {r(10)}px;
-                padding: 6px;
-                color: {palette["text"]};
-            }}
-            QMenu::item {{
-                padding: 6px 10px 6px 30px;
-                border-radius: {r(7)}px;
-            }}
-            QMenu::indicator {{
-                width: 14px;
-                height: 14px;
-                left: 8px;
-            }}
-            QMenu::item:selected {{
-                background: {palette["hover"]};
-                color: {palette["text"]};
-            }}
-            QMenu::separator {{
-                height: 1px;
-                background: {palette["group_border"]};
-                margin: 4px 8px;
-            }}
-                """
-            )
+            self.setStyleSheet(window_sheet(t))
             # Not inline: the canvas repaints in the new theme on the next turn
             # of the event loop (QGraphicsScene defers its changed signal, and
             # the render buffer only drops on that), so a snapshot taken here
@@ -7704,6 +7115,10 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _default_pen_color(dark: bool) -> str:
         return "#ffffff" if dark else "#000000"
+
+    @property
+    def _theme_is_dark(self) -> bool:
+        return self._theme.dark
 
     def _resolved_theme_is_dark(self) -> bool:
         if self._theme_mode == "dark":

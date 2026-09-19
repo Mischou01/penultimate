@@ -42,7 +42,8 @@ from PySide6.QtWidgets import (
 
 from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_radius
-from ..core.sliding_pill import PillListWidget, hover_colors
+from ..core.sliding_pill import PillListWidget
+from ..core.theme import Theme, build
 from ..model.frame import Frame, REVEAL_INSTANT, REVEAL_REPLAY, plan_durations
 
 _ROLE_UID = Qt.ItemDataRole.UserRole
@@ -56,6 +57,7 @@ _ROW_PAD_X = 12.0
 _BADGE_R = 11.0
 _MAX_VISIBLE_ROWS = 8
 
+
 def _minutes(text: str) -> float:
     """Parse a duration field. Blank or nonsense means 'not set', not zero."""
     try:
@@ -63,22 +65,16 @@ def _minutes(text: str) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", field="#1f1f1d", text="#e8e5dc",
-               muted="#9a978d", accent="#d97757", checked="#3a302b"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", field="#ffffff", text="#3d3929",
-                muted="#8a8678", accent="#c96442", checked="#f5ddd0"),
-}
 
 class _FrameDelegate(QStyledItemDelegate):
     """One row per frame: a numbered badge, the title, and a replay marker."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._c = _DEFAULTS[True]
+        self._theme = build(dark=True)
 
-    def set_colors(self, colors: dict) -> None:
-        self._c = colors
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 (Qt override)
         return QSize(0, _ROW_H)
@@ -93,7 +89,7 @@ class _FrameDelegate(QStyledItemDelegate):
         center_y = rect.center().y()
         badge_x = rect.left() + _ROW_PAD_X + _BADGE_R
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(self._c["accent"]))
+        painter.setBrush(QColor(self._theme.accent))
         painter.drawEllipse(QPointF(badge_x, center_y), _BADGE_R, _BADGE_R)
 
         font = QFont(option.font)
@@ -113,7 +109,7 @@ class _FrameDelegate(QStyledItemDelegate):
         if index.data(_ROLE_REPLAY):
             marker = "↻"
             painter.setFont(font)
-            painter.setPen(QColor(self._c["accent"]))
+            painter.setPen(QColor(self._theme.accent))
             width = QFontMetricsF(font).horizontalAdvance(marker)
             painter.drawText(
                 QRectF(right - width, rect.top(), width, rect.height()),
@@ -127,10 +123,10 @@ class _FrameDelegate(QStyledItemDelegate):
         body.setWeight(QFont.Weight.Normal)
         painter.setFont(body)
         if title:
-            painter.setPen(QColor(self._c["text"] if selected else self._c["muted"]))
+            painter.setPen(QColor(self._theme.text if selected else self._theme.faint))
         else:
             title = "Untitled frame"
-            painter.setPen(QColor(self._c["muted"]))
+            painter.setPen(QColor(self._theme.faint))
         metrics = QFontMetricsF(body)
         painter.drawText(
             QRectF(left, rect.top(), max(0.0, right - left), rect.height()),
@@ -138,6 +134,7 @@ class _FrameDelegate(QStyledItemDelegate):
             metrics.elidedText(title, Qt.TextElideMode.ElideRight, right - left),
         )
         painter.restore()
+
 
 class _FrameList(PillListWidget):
     """The filmstrip. Rows drag to reorder; the drop reports the new order."""
@@ -157,6 +154,7 @@ class _FrameList(PillListWidget):
         target = self.currentRow()
         if source != -1 and target != -1 and source != target:
             self.reordered.emit(source, target)
+
 
 class PresentationPanel(OverlayPanel):
     """Frosted filmstrip: reorder frames, name them, set reveal, start the run.
@@ -180,6 +178,7 @@ class PresentationPanel(OverlayPanel):
     duration_edited = Signal(str, float)  # uid, minutes (0 = auto)
 
     CARD_W = 300
+    TINT_ALPHA = (208, 202)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -193,7 +192,7 @@ class PresentationPanel(OverlayPanel):
 
         self._build_ui()
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     def _build_ui(self) -> None:
         inset = self.PAD + 12
@@ -410,103 +409,80 @@ class PresentationPanel(OverlayPanel):
         self._syncing = False
         self._sync_editor()
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        c = dict(
-            bg=p("settings_bg", d["bg"]),
-            border=p("group_border", d["border"]),
-            field=p("combo_popup_bg", d["field"]),
-            text=p("text", d["text"]),
-            muted=d["muted"],
-            accent=p("checked_border", d["accent"]),
-            checked=p("checked", d["checked"]),
-        )
-        self._delegate.set_colors(c)
-
-        fill = QColor(c["checked"])
-        fill.setAlpha(165 if dark else 150)
-        hover_fill, hover_edge = hover_colors(dark)
-        self._list.set_pill_colors(
-            fill, QColor(255, 255, 255, 70 if dark else 130), hover_fill, hover_edge
-        )
-
-        self._tint = QColor(c["bg"])
-        self._tint.setAlpha(208 if dark else 202)
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
+        self._delegate.set_theme(t)
+        self._list.set_pill_colors(t.pill_fill, t.pill_edge, t.hover_fill, t.hover_edge)
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationPanel {{ background: transparent; }}
             QLabel#presTitle {{
-                color: {c['text']}; font-size: 14px; font-weight: 600;
+                color: {t.text}; font-size: 14px; font-weight: 600;
             }}
-            QLabel#presCount {{ color: {c['muted']}; font-size: 12px; }}
-            QLabel#presHint {{ color: {c['muted']}; font-size: 12px; }}
+            QLabel#presCount {{ color: {t.faint}; font-size: 12px; }}
+            QLabel#presHint {{ color: {t.faint}; font-size: 12px; }}
             QToolButton#presAuto {{
                 background: transparent;
-                border: 1px solid {c['accent']};
+                border: 1px solid {t.accent};
                 border-radius: {r(9)}px;
                 padding: 6px 10px;
-                color: {c['accent']};
+                color: {t.accent};
                 font-size: 12px;
             }}
-            QToolButton#presAuto:hover {{ background: {c['checked']}; }}
-            QLabel#presFieldLabel {{ color: {c['text']}; font-size: 12px; }}
-            QLabel#presFieldSuffix {{ color: {c['muted']}; font-size: 12px; }}
+            QToolButton#presAuto:hover {{ background: {t.accent_fill}; }}
+            QLabel#presFieldLabel {{ color: {t.text}; font-size: 12px; }}
+            QLabel#presFieldSuffix {{ color: {t.faint}; font-size: 12px; }}
             QToolButton#presClose {{
-                background: transparent; border: none; color: {c['muted']};
+                background: transparent; border: none; color: {t.faint};
                 font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#presClose:hover {{
-                color: {c['text']}; background: {c['border']};
+                color: {t.text}; background: {t.border};
             }}
             QLineEdit#presField {{
-                background: {c['field']};
-                border: 1px solid {c['border']};
+                background: {t.field};
+                border: 1px solid {t.border};
                 border-radius: {r(9)}px;
                 padding: 0px 10px;
-                color: {c['text']};
+                color: {t.text};
                 font-size: 13px;
-                selection-background-color: {c['accent']};
+                selection-background-color: {t.accent};
                 selection-color: #fffaf6;
             }}
-            QLineEdit#presField:focus {{ border: 1px solid {c['accent']}; }}
+            QLineEdit#presField:focus {{ border: 1px solid {t.accent}; }}
             QToolButton#presReplay, QToolButton#presDelete,
             QToolButton#presDuplicate {{
                 background: transparent;
-                border: 1px solid {c['border']};
+                border: 1px solid {t.border};
                 border-radius: {r(9)}px;
                 padding: 6px 10px;
-                color: {c['muted']};
+                color: {t.faint};
                 font-size: 12px;
             }}
             QToolButton#presReplay:hover, QToolButton#presDelete:hover,
             QToolButton#presDuplicate:hover {{
-                color: {c['text']};
+                color: {t.text};
             }}
             QToolButton#presReplay:checked {{
-                color: {c['accent']}; border: 1px solid {c['accent']};
+                color: {t.accent}; border: 1px solid {t.accent};
             }}
             QPushButton#presStart {{
-                background: {c['accent']};
+                background: {t.accent};
                 border: none; border-radius: {r(10)}px;
                 color: #fffaf6; font-size: 13px; font-weight: 600;
             }}
             QPushButton#presStart:disabled {{
-                background: {c['border']}; color: {c['muted']};
+                background: {t.border}; color: {t.faint};
             }}
             QPushButton#presRehearse {{
                 background: transparent;
-                border: 1px solid {c['accent']}; border-radius: {r(10)}px;
-                color: {c['accent']}; font-size: 13px;
+                border: 1px solid {t.accent}; border-radius: {r(10)}px;
+                color: {t.accent}; font-size: 13px;
             }}
-            QPushButton#presRehearse:hover {{ background: {c['checked']}; }}
+            QPushButton#presRehearse:hover {{ background: {t.accent_fill}; }}
             QPushButton#presRehearse:disabled {{
-                border: 1px solid {c['border']}; color: {c['muted']};
+                border: 1px solid {t.border}; color: {t.faint};
             }}
             QListWidget#frameList {{
                 background: transparent; border: none; outline: none;

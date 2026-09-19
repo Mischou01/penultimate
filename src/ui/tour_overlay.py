@@ -31,30 +31,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_radius, paint_glass, radius_for
+from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
-from ..core.sliding_pill import hover_colors
-
-# Used until set_theme() supplies the live palette (same keys as ShortcutsPanel).
-_DEFAULTS = {
-    True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d", accent="#d97757"),
-    False: dict(bg="#faf9f5", text="#3d3929", muted="#83827d", accent="#c96442"),
-}
-
-
-def _palette_colors(dark: bool, palette: dict) -> dict:
-    d = _DEFAULTS[dark]
-
-    def pick(key: str, fallback: str) -> str:
-        return (palette.get(key) if palette else None) or fallback
-
-    return dict(
-        bg=pick("settings_bg", d["bg"]),
-        text=pick("text", d["text"]),
-        muted=pick("muted_text", d["muted"]),
-        accent=pick("checked_border", d["accent"]),
-    )
+from ..core.theme import SANS, Theme, build
 
 
 class TourScrim(QWidget):
@@ -198,7 +178,7 @@ class TourCard(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self._dark = False
         self._tint = QColor(38, 38, 36, 208)
-        self._base = QColor(_DEFAULTS[False]["bg"])
+        self._base = QColor(build(dark=False).card)
         self._build_ui()
 
         self._fade_effect = QGraphicsOpacityEffect(self)
@@ -300,36 +280,30 @@ class TourCard(QWidget):
 
     # ── Appearance ───────────────────────────────────────────────────
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        c = _palette_colors(dark, palette)
-        self._base = QColor(c["bg"])
-        self._tint = QColor(c["bg"])
-        self._tint.setAlpha(212 if dark else 205)
-
-        hover_fill, hover_edge = hover_colors(dark)
-        ghost_hover = (
-            f"rgba({hover_fill.red()}, {hover_fill.green()}, "
-            f"{hover_fill.blue()}, {hover_fill.alpha()})"
-        )
+    def set_theme(self, theme: Theme) -> None:
+        t = theme
+        self._dark = t.dark
+        self._base = QColor(t.card)
+        self._tint = t.card_tint(212, 205)
+        ghost_hover = css_color(t.hover_fill)
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#tourCard {{ background: transparent; }}
             QLabel {{
                 background: transparent;
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
-                color: {c["text"]};
+                font-family: {font_stack_css(SANS)};
+                color: {t.text};
             }}
             QLabel#tourCounter {{
-                color: {c["muted"]};
+                color: {t.muted};
                 font-size: 11px;
                 font-weight: 600;
                 letter-spacing: 0.6px;
             }}
             QLabel#tourTitle {{ font-size: 16px; font-weight: 700; }}
-            QLabel#tourBody {{ font-size: 13px; color: {c["muted"]}; }}
+            QLabel#tourBody {{ font-size: 13px; color: {t.muted}; }}
             QPushButton {{
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-family: {font_stack_css(SANS)};
                 font-size: 12px;
                 border-radius: {r(9)}px;
                 padding: 7px 13px;
@@ -337,20 +311,20 @@ class TourCard(QWidget):
             QPushButton#tourGhost {{
                 background: transparent;
                 border: none;
-                color: {c["muted"]};
+                color: {t.muted};
             }}
             QPushButton#tourGhost:hover {{
                 background: {ghost_hover};
-                color: {c["text"]};
+                color: {t.text};
             }}
             QPushButton#tourPrimary {{
-                background: {c["accent"]};
+                background: {t.accent};
                 border: none;
                 color: #ffffff;
                 font-weight: 600;
                 padding: 7px 17px;
             }}
-            QPushButton#tourPrimary:hover {{ background: {c["accent"]}; }}
+            QPushButton#tourPrimary:hover {{ background: {t.accent}; }}
         """)
         self.update()
 

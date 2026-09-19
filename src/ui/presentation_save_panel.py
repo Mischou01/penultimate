@@ -16,7 +16,6 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -28,15 +27,8 @@ from PySide6.QtWidgets import (
 
 from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_radius
+from ..core.theme import Theme, build
 from ..model.frame import Frame
-
-
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
-               accent="#d97757"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
-                accent="#c96442"),
-}
 
 
 def _plural(n: int, word: str) -> str:
@@ -56,6 +48,7 @@ class PresentationSavePanel(OverlayPanel):
     discard_requested = Signal(object)  # list of the items to remove
 
     CARD_W = 320
+    TINT_ALPHA = (208, 202)
 
     FOCUS_ON_OPEN = False
 
@@ -71,7 +64,7 @@ class PresentationSavePanel(OverlayPanel):
 
         self._build_ui()
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
         self.hide()
 
     def _build_ui(self) -> None:
@@ -209,47 +202,32 @@ class PresentationSavePanel(OverlayPanel):
         super().keyPressEvent(event)  # which closes on Esc
 
     # ── theme & paint ────────────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        c = dict(
-            bg=p("settings_bg", d["bg"]),
-            border=p("group_border", d["border"]),
-            text=p("text", d["text"]),
-            muted=d["muted"],
-            accent=p("checked_border", d["accent"]),
-        )
-        self._tint = QColor(c["bg"])
-        self._tint.setAlpha(208 if dark else 202)
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#presentationSavePanel {{ background: transparent; }}
             QLabel#saveTitle {{
-                color: {c['text']}; font-size: 14px; font-weight: 600;
+                color: {t.text}; font-size: 14px; font-weight: 600;
             }}
-            QLabel#saveSubtitle {{ color: {c['muted']}; font-size: 12px; }}
-            QCheckBox {{ color: {c['text']}; font-size: 12px; spacing: 8px; }}
+            QLabel#saveSubtitle {{ color: {t.faint}; font-size: 12px; }}
+            QCheckBox {{ color: {t.text}; font-size: 12px; spacing: 8px; }}
             QCheckBox::indicator {{
                 width: 14px; height: 14px; border-radius: {r(4)}px;
-                border: 1px solid {c['border']}; background: transparent;
+                border: 1px solid {t.border}; background: transparent;
             }}
             QCheckBox::indicator:checked {{
-                background: {c['accent']}; border: 1px solid {c['accent']};
+                background: {t.accent}; border: 1px solid {t.accent};
             }}
             QPushButton#saveKeep {{
-                background: {c['accent']}; border: none; border-radius: {r(10)}px;
+                background: {t.accent}; border: none; border-radius: {r(10)}px;
                 color: #fffaf6; font-size: 13px; font-weight: 600;
             }}
             QPushButton#saveDiscard {{
                 background: transparent;
-                border: 1px solid {c['border']}; border-radius: {r(10)}px;
-                color: {c['muted']}; font-size: 13px;
+                border: 1px solid {t.border}; border-radius: {r(10)}px;
+                color: {t.faint}; font-size: 13px;
             }}
-            QPushButton#saveDiscard:hover {{ color: {c['text']}; }}
+            QPushButton#saveDiscard:hover {{ color: {t.text}; }}
         """)
-        self.update()

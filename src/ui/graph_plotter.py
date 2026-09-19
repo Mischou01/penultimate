@@ -61,7 +61,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.accent import accent as accent_color
 from ..core.emoji_font import font_stack_css
 from ..core.glass_dialog import glass_warn
 from ..core.glass_popup import css_radius
@@ -70,6 +69,7 @@ from ..core.island import paint_island
 from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import SlidingPill, hover_colors, paint_pill
 from ..core.smooth_scroll import attach_smooth_scrolling
+from ..core.theme import SANS, Theme, build
 
 try:
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
@@ -628,24 +628,20 @@ class FunctionRow(QWidget):
         self._edit.style().polish(self._edit)
         self._edit.setToolTip(message if has_error else "")
 
-    def apply_palette(self, dark: bool, p: dict) -> None:
-        text = p.get("text", "#e8e5dc" if dark else "#3d3929")
-        ctrl = p.get("control", "#30302e" if dark else "#fdfcf8")
-        bdr = p.get("control_border", "#52514a" if dark else "#cbc9bf")
-        hov = p.get("hover", "#383836" if dark else "#f1ede2")
+    def set_theme(self, t: Theme) -> None:
         r = css_radius
         self._edit.setStyleSheet(
-            f"QLineEdit{{color:{text};background:{ctrl};border:1px solid {bdr};"
+            f"QLineEdit{{color:{t.text};background:{t.control};"
+            f"border:1px solid {t.control_border};"
             f"border-radius:{r(8)}px;padding:5px 8px;selection-background-color:"
-            f"{accent_color('border')};}}"
-            f"QLineEdit:focus{{border-color:{accent_color('border')};}}"
+            f"{t.accent};}}"
+            f"QLineEdit:focus{{border-color:{t.accent};}}"
             f"QLineEdit[hasError=true]{{border-color:#EF4444;}}"
         )
         self._del_btn.setStyleSheet(
-            f"QPushButton#funcRowDel{{background:transparent;"
-            f"color:{'#b7b5a9' if dark else '#83827d'};"
+            f"QPushButton#funcRowDel{{background:transparent;color:{t.muted};"
             f"border:none;border-radius:{r(11)}px;font-size:15px;font-weight:bold;}}"
-            f"QPushButton#funcRowDel:hover{{background:{hov};color:#EF4444;}}"
+            f"QPushButton#funcRowDel:hover{{background:{t.hover};color:#EF4444;}}"
         )
 
     def _pick_color(self) -> None:
@@ -1056,8 +1052,7 @@ class GraphPlotterWindow(QWidget):
             | Qt.WindowType.WindowMinMaxButtonsHint
         )
 
-        self._dark = True
-        self._palette: dict = {}
+        self._theme = build(dark=True)
         self._pills: list[SlidingPill] = []
         self._sliders: list[GlassSlider] = []
         self._func_rows: list[FunctionRow] = []
@@ -1688,7 +1683,7 @@ class GraphPlotterWindow(QWidget):
         row.set_plot_type(self._plot_type, idx + 1)
         row.changed.connect(self._schedule_replot)
         row.remove_requested.connect(self._remove_function_row)
-        row.apply_palette(self._dark, self._palette)
+        row.set_theme(self._theme)
         self._func_layout.addWidget(row)
         self._func_rows.append(row)
         self._add_btn.setEnabled(len(self._func_rows) < _MAX_FUNCTIONS)
@@ -2831,7 +2826,7 @@ class GraphPlotterWindow(QWidget):
 
     def _apply_plot_style(self) -> None:
         theme = self._current_plot_theme
-        use_dark = theme == "Dark" or (theme == "Default" and self._dark)
+        use_dark = theme == "Dark" or (theme == "Default" and self._theme.dark)
 
         if use_dark:
             bg, fg, spine = "#262624", "#e8e5dc", "#3e3e38"
@@ -2892,7 +2887,7 @@ class GraphPlotterWindow(QWidget):
 
     def _style_legend(self, legend) -> None:
         use_dark = self._current_plot_theme == "Dark" or (
-            self._current_plot_theme == "Default" and self._dark
+            self._current_plot_theme == "Default" and self._theme.dark
         )
         frame = legend.get_frame()
         frame.set_linewidth(0.8)
@@ -2973,17 +2968,16 @@ class GraphPlotterWindow(QWidget):
 
     # ── Theming ───────────────────────────────────────────────────────
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        self._palette = palette
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
         self._apply_stylesheet()
         self._style_pills()
         for row in self._func_rows:
-            row.apply_palette(dark, palette)
+            row.set_theme(theme)
         # Paint canvas background immediately so there's no white flash before replot.
         if _HAS_MPL and hasattr(self, "_canvas"):
             use_dark = self._current_plot_theme == "Dark" or (
-                self._current_plot_theme == "Default" and dark
+                self._current_plot_theme == "Default" and theme.dark
             )
             bg = "#262624" if use_dark else "#fbfaf4"
             fg = "#e8e5dc" if use_dark else "#3d3929"
@@ -2998,32 +2992,17 @@ class GraphPlotterWindow(QWidget):
         self._schedule_replot()
 
     def _style_pills(self) -> None:
-        dark = self._dark
-        p = self._palette
-        fill = QColor(p.get("checked", "#3a302b" if dark else "#f5ddd0"))
-        fill.setAlpha(165 if dark else 150)
-        edge = QColor(255, 255, 255, 70 if dark else 130)
+        t = self._theme
         for pill in self._pills:
-            pill.set_colors(fill, edge)
-        track = QColor(p.get("slider", "#3e3e38" if dark else "#dad9d4"))
-        knob = QColor(accent_color("border"))
-        for slider in getattr(self, "_sliders", []):
-            slider.set_theme(track, knob, dark)
+            pill.set_colors(t.pill_fill, t.pill_edge)
+        for slider in self._sliders:
+            slider.set_theme(QColor(t.slider), QColor(t.accent), t.dark)
 
     def _apply_stylesheet(self) -> None:
-        dark = self._dark
-        p = self._palette
-        win = p.get("window", "#1f1e1d" if dark else "#ece9df")
-        panel = p.get("toolbar", "#262624" if dark else "#f5f4ee")
-        text = p.get("text", "#e8e5dc" if dark else "#3d3929")
-        muted = p.get("muted_text", "#b7b5a9" if dark else "#83827d")
-        ctrl = p.get("control", "#30302e" if dark else "#fdfcf8")
-        bdr = p.get("group_border", "#3e3e38" if dark else "#dad9d4")
-        cbdr = p.get("control_border", "#52514a" if dark else "#cbc9bf")
-        hov = p.get("hover", "#383836" if dark else "#eae6db")
-        chip = p.get("chip", "#30302e" if dark else "#f1eee4")
-        chk_txt = p.get("checked_text", "#f0b79c" if dark else "#9a4a2c")
-        accent = accent_color("border")
+        t = self._theme
+        win, panel, text, muted = t.window, t.toolbar, t.text, t.muted
+        ctrl, bdr, cbdr, hov, chip = t.control, t.border, t.control_border, t.hover, t.chip
+        chk_txt, accent = t.accent_text, t.accent
         accent_hov = QColor(accent).darker(115).name()
         cta_txt = "#fdf6f2"
 
@@ -3037,7 +3016,7 @@ class GraphPlotterWindow(QWidget):
             QWidget {{
                 background: transparent;
                 color: {text};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-family: {font_stack_css(SANS)};
                 font-size: 13px;
             }}
             #plotterRoot, #plotterRight {{

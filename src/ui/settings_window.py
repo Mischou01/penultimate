@@ -63,8 +63,9 @@ from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius
-from ..core.sliding_pill import SlidingPill, hover_colors
+from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from ..core.theme import SANS, Theme, build
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
 
@@ -93,27 +94,6 @@ def _handwriting_message(state: str, done: int, total: int) -> str:
             return f"All {total} pages read. Ctrl+F finds handwriting too."
         return "Nothing to read yet."
     return "Ink is read on this machine; your pages are never changed."
-
-
-# Fallbacks used until the host's first set_theme() supplies the live palette.
-_DEFAULTS = {
-    True: dict(
-        bg="#262624",
-        text="#e8e5dc",
-        muted="#9a978d",
-        accent="#d97757",
-        checked="#3a302b",
-        checked_text="#f0b79c",
-    ),
-    False: dict(
-        bg="#faf9f5",
-        text="#3d3929",
-        muted="#83827d",
-        accent="#c96442",
-        checked="#f0e6dd",
-        checked_text="#8a3d22",
-    ),
-}
 
 
 def _rgba(hex_color: str, alpha: int) -> str:
@@ -297,7 +277,7 @@ class SettingsWindow(OverlayPanel):
         #: The stylesheet currently on the window, so set_theme can tell when
         #: it would be applying the same one twice.
         self._applied_sheet = ""
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     # ── construction ─────────────────────────────────────────────────
     def _build_ui(self) -> None:
@@ -1601,41 +1581,19 @@ class SettingsWindow(OverlayPanel):
         return max(300, hint - 2 * self.PAD)
 
     # ── theming / painting ───────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        accent = p("checked_border", d["accent"])
-        self._link_colour = accent
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
+        self._link_colour = t.accent
         self._refresh_publish_url()
-        checked = p("checked", d["checked"])
-        checked_text = p("checked_text", d["checked_text"])
-
-        # Chips are thinner pours of the same hover glass the menus use.
-        hover_fill, hover_edge = hover_colors(dark)
-        chip_fill = QColor(hover_fill)
-        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
-        chip_edge = QColor(hover_edge)
-        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
 
         # Checked chips in exclusive groups wear the sliding pill instead.
-        pill_fill = QColor(checked)
-        pill_fill.setAlpha(165 if dark else 150)
-        pill_edge = QColor(255, 255, 255, 70 if dark else 130)
         for pill in (*self._pills, self._rail_pill):
-            pill.set_colors(pill_fill, pill_edge)
+            pill.set_colors(t.pill_fill, t.pill_edge)
 
         for swatch in self._accent_buttons.values():
-            swatch.set_ring_color(QColor(text))
+            swatch.set_ring_color(QColor(t.text))
 
-        self._tint = QColor(p("settings_bg", d["bg"]))
-        self._tint.setAlpha(208 if dark else 200)
         r = css_radius
         sheet = f"""
             QWidget#settingsWindow, QWidget#swRail, QWidget#swStack,
@@ -1643,74 +1601,74 @@ class SettingsWindow(OverlayPanel):
                 background: transparent;
             }}
             QLabel {{
-                color: {text};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
                 font-size: 13px;
                 background: transparent;
             }}
             QLabel#swTitle {{ font-size: 17px; font-weight: bold; }}
             QLabel[group="true"] {{
-                color: {accent};
+                color: {t.accent};
                 font-size: 12px;
                 font-weight: 700;
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
                 margin-top: 6px;
             }}
-            QLabel[hint="true"] {{ color: {muted}; font-size: 12px; }}
+            QLabel[hint="true"] {{ color: {t.muted}; font-size: 12px; }}
             QFrame#swDivider {{
-                background: {_css(chip_edge)};
+                background: {_css(t.chip_edge)};
                 border: none;
             }}
             QPushButton[rail="true"] {{
                 background: transparent;
                 border: 1px solid transparent;
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 font-size: 13px;
                 padding: 6px 10px;
                 text-align: left;
             }}
             QPushButton[rail="true"]:hover {{
-                background: {_css(chip_fill)};
-                border-color: {_css(chip_edge)};
+                background: {_css(t.chip_fill)};
+                border-color: {_css(t.chip_edge)};
             }}
             QPushButton[rail="true"]:checked {{
                 background: transparent;
                 border-color: transparent;
-                color: {checked_text};
+                color: {t.accent_text};
                 font-weight: 600;
             }}
             QPushButton[chip="true"] {{
-                background-color: {_css(chip_fill)};
-                border: 1px solid {_css(chip_edge)};
+                background-color: {_css(t.chip_fill)};
+                border: 1px solid {_css(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 padding: 6px 12px;
                 font-size: 13px;
             }}
             QPushButton[chip="true"]:hover {{
-                background-color: {_css(hover_fill)};
-                border-color: {_css(hover_edge)};
+                background-color: {_css(t.hover_fill)};
+                border-color: {_css(t.hover_edge)};
             }}
-            QPushButton[chip="true"]:disabled {{ color: {muted}; }}
+            QPushButton[chip="true"]:disabled {{ color: {t.muted}; }}
             QPushButton[chip="true"]:checked {{
                 background-color: transparent;
                 border-color: transparent;
-                color: {checked_text};
+                color: {t.accent_text};
                 font-weight: 600;
             }}
             QPushButton[toggleChip="true"]:checked {{
-                background-color: {_rgba(checked, 150)};
-                border: 1px solid {_rgba(accent, 150)};
-                color: {checked_text};
+                background-color: {_rgba(t.accent_fill, 150)};
+                border: 1px solid {_rgba(t.accent, 150)};
+                color: {t.accent_text};
             }}
             QToolButton#swClose {{
-                background: transparent; border: none; color: {muted};
+                background: transparent; border: none; color: {t.muted};
                 font-size: 14px; border-radius: {r(13)}px;
             }}
             QToolButton#swClose:hover {{
-                color: {text}; background: {_css(hover_fill)};
+                color: {t.text}; background: {_css(t.hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
         """

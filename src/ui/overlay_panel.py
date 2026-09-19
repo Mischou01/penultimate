@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 from ..core.glass_popup import mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import spring_curve
+from ..core.theme import Theme
 
 
 class OverlayPanel(QWidget):
@@ -40,6 +41,7 @@ class OverlayPanel(QWidget):
     RADIUS = 16.0
     FADE_MS = 170
     RISE = 10  # how far the card drifts on open/close
+    TINT_ALPHA = (208, 200)  # the card's opacity, dark and light
     #: Whether :meth:`play_open` takes keyboard focus. A panel that hands it to
     #: one of its own children instead turns this off.
     FOCUS_ON_OPEN = True
@@ -163,6 +165,12 @@ class OverlayPanel(QWidget):
         super().keyPressEvent(a0)
 
     # ── Glass ────────────────────────────────────────────────────────
+
+    def set_theme(self, theme: Theme) -> None:
+        """Wear *theme*'s glass. Subclasses add their stylesheet after this."""
+        self._dark = theme.dark
+        self._tint = theme.card_tint(*self.TINT_ALPHA)
+        self.update()
 
     def set_backdrop(self, pixmap: QPixmap | None) -> None:
         self._backdrop = pixmap

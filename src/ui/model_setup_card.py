@@ -32,7 +32,8 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
 from PySide6.QtWidgets import QLabel, QWidget
 
 from ..core.glass_popup import css_color, css_radius
-from .tour_overlay import TourCard, _palette_colors
+from ..core.theme import Theme
+from .tour_overlay import TourCard
 
 _POLL_MS = 100  # the bar is pulled, not pushed; ten times a second is plenty
 
@@ -267,11 +268,11 @@ class ModelSetupCard(TourCard):
 
     # ── Appearance ───────────────────────────────────────────────────
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        super().set_theme(dark, palette)
-        colors = _palette_colors(dark, palette)
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        dark = theme.dark
         track = QColor(255, 255, 255, 34) if dark else QColor(0, 0, 0, 34)
-        self._progress.set_colors(track, QColor(colors["accent"]))
+        self._progress.set_colors(track, QColor(theme.accent))
         # The card's own sheet is rebuilt from scratch above, so the one rule
         # it does not know about has to be re-appended each time.
         well = QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 16)
@@ -284,7 +285,7 @@ class ModelSetupCard(TourCard):
                 padding: 8px 10px;
                 font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
                 font-size: 12px;
-                color: {colors["text"]};
+                color: {theme.text};
             }}
         """
         )

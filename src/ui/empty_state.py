@@ -17,6 +17,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from ..core.theme import Theme
+
 
 def _clamp(x: float) -> float:
     return 0.0 if x < 0.0 else 1.0 if x > 1.0 else x
@@ -86,9 +88,9 @@ class EmptyStateView(QWidget):
 
     # ── Theming ──────────────────────────────────────────────────────
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._bg = QColor(palette.get("window", "#1f1e1d" if dark else "#ece9df"))
-        self._ink = QColor(palette.get("text", "#e8e5dc" if dark else "#3d3929"))
+    def set_theme(self, theme: Theme) -> None:
+        self._bg = QColor(theme.window)
+        self._ink = QColor(theme.text)
         self.update()
 
     # ── Animation lifecycle ──────────────────────────────────────────

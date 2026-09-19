@@ -38,17 +38,7 @@ from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
-from ..core.sliding_pill import hover_colors
-
-# Used until the host's first update_theme() supplies the live palette.
-_FALLBACK_DARK = {
-    "settings_bg": "#262624",
-    "text": "#e8e5dc",
-    "muted_text": "#9a978d",
-    "checked": "#3a302b",
-    "checked_border": "#d97757",
-    "checked_text": "#f0b79c",
-}
+from ..core.theme import SANS, Theme, build
 
 
 class SettingsPopup(QFrame):
@@ -91,7 +81,7 @@ class SettingsPopup(QFrame):
         self._backdrop_timer.timeout.connect(self._settle_backdrop)
 
         self._build_ui()
-        self.update_theme(_FALLBACK_DARK, dark=True)
+        self.set_theme(build(dark=True))
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -333,52 +323,44 @@ class SettingsPopup(QFrame):
         self.move(QPoint(x, y))
         self.show()  # showEvent grabs the backdrop and runs the reveal
 
-    def update_theme(self, palette: dict[str, str], dark: bool) -> None:
+    def set_theme(self, theme: Theme) -> None:
         """Apply current theme colors to the glass and the chips."""
-        self._dark = dark
-        self._tint = QColor(palette["settings_bg"])
-        self._tint.setAlpha(208 if dark else 200)
-
-        # Chips are thinner pours of the same hover glass the menus use.
-        hover_fill, hover_edge = hover_colors(dark)
-        chip_fill = QColor(hover_fill)
-        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
-        chip_edge = QColor(hover_edge)
-        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
-
+        t = theme
+        self._dark = t.dark
+        self._tint = t.card_tint()
         r = css_radius
         self.setStyleSheet(f"""
             #settingsPopup, #settingsPopupContent {{
                 background-color: transparent;
             }}
             QLabel {{
-                color: {palette["text"]};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
                 background: transparent;
             }}
             QLabel#settingsTitle {{
                 font-size: 18px;
                 font-weight: bold;
-                color: {palette["text"]};
+                color: {t.text};
             }}
             QLabel[sectionTitle="true"] {{
                 font-weight: 700;
                 font-size: 13px;
-                color: {palette["checked_border"]};
+                color: {t.accent};
                 margin-top: 4px;
                 margin-bottom: 2px;
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
             }}
             QFrame#settingsDivider {{
-                background: {_css(chip_edge)};
+                background: {_css(t.chip_edge)};
                 border: none;
             }}
             QPushButton[chip="true"] {{
-                background-color: {_css(chip_fill)};
-                border: 1px solid {_css(chip_edge)};
+                background-color: {_css(t.chip_fill)};
+                border: 1px solid {_css(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {palette["text"]};
+                color: {t.text};
                 padding: 6px 12px;
                 font-size: 13px;
             }}
@@ -387,19 +369,19 @@ class SettingsPopup(QFrame):
                 padding: 6px 14px;
             }}
             QPushButton[chip="true"]:hover {{
-                background-color: {_css(hover_fill)};
-                border-color: {_css(hover_edge)};
+                background-color: {_css(t.hover_fill)};
+                border-color: {_css(t.hover_edge)};
             }}
             #settingsCloseBtn {{
                 background: transparent;
-                color: {palette["muted_text"]};
+                color: {t.muted};
                 font-size: 16px;
                 border: none;
                 border-radius: {r(12)}px;
             }}
             #settingsCloseBtn:hover {{
-                color: {palette["text"]};
-                background: {_css(hover_fill)};
+                color: {t.text};
+                background: {_css(t.hover_fill)};
             }}
         """)
         if self.isVisible():

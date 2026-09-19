@@ -21,6 +21,7 @@ from ..core.preferences import (
     get_pref_set,
     set_pref,
 )
+from ..core.theme import Theme, build
 from .tour_overlay import TourCard, TourScrim, TourTip
 
 # Where the card sits relative to the spotlight. AUTO picks the side with the
@@ -71,8 +72,7 @@ class TourController(QObject):
         self._targets = targets
         self._chapter: TourChapter | None = None
         self._index = 0
-        self._dark = False
-        self._palette: dict = {}
+        self._theme = build(dark=False)
 
         self._scrim = TourScrim(host)
         self._scrim.hide()
@@ -93,13 +93,12 @@ class TourController(QObject):
     def is_running(self) -> bool:
         return self._chapter is not None
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        self._palette = palette
-        self._scrim.set_theme(dark)
-        self._card.set_theme(dark, palette)
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self._scrim.set_theme(theme.dark)
+        self._card.set_theme(theme)
         if self._tip is not None:
-            self._tip.set_theme(dark, palette)
+            self._tip.set_theme(theme)
 
     # ── Running a chapter ────────────────────────────────────────────
 
@@ -300,7 +299,7 @@ class TourController(QObject):
         self._tip_shown_this_session = True
         if self._tip is None:
             self._tip = TourTip(self._host)
-            self._tip.set_theme(self._dark, self._palette)
+            self._tip.set_theme(self._theme)
             self._tip.dismissed.connect(self._dismiss_tip)
             self._tip.disable_tips.connect(self._disable_tips)
         self._tip_uid = uid

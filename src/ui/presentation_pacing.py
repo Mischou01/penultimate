@@ -24,6 +24,7 @@ from PySide6.QtCore import QElapsedTimer, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QWidget
 
+from ..core.theme import Theme
 from ..model.frame import Frame, plan_durations
 
 _BAR_H = 3.0
@@ -125,11 +126,11 @@ class PacingBar(QWidget):
             self._index = index
             self.update()  # the tick moved even though the fill did not
 
-    def set_theme(self, dark: bool, accent: str, muted: str) -> None:
-        self._dark = dark
-        self._accent = QColor(accent)
-        self._muted = QColor(muted)
-        self._track = QColor(255, 255, 255, 28) if dark else QColor(0, 0, 0, 24)
+    def set_theme(self, theme: Theme) -> None:
+        self._dark = theme.dark
+        self._accent = QColor(theme.accent)
+        self._muted = QColor(theme.faint)
+        self._track = QColor(255, 255, 255, 28) if theme.dark else QColor(0, 0, 0, 24)
         self.update()
 
     # ── timing ───────────────────────────────────────────────────────

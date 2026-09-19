@@ -62,6 +62,7 @@ from ..core.accent import accent
 from ..core.glass_popup import radius_for
 from ..core.island import paint_island
 from ..core.sliding_pill import hover_colors, spring_curve
+from ..core.theme import Theme, build
 
 
 class OrbState(Enum):
@@ -70,12 +71,6 @@ class OrbState(Enum):
     WORKING = "working"
     DONE = "done"
 
-
-# Fallbacks until set_theme() supplies the live palette.
-_DEFAULTS = {
-    True: dict(bg="#262624", text="#e8e5dc", muted="#9a978d"),
-    False: dict(bg="#faf9f5", text="#3d3929", muted="#8a8678"),
-}
 
 _STATUS = {
     OrbState.IDLE: "Click to speak",
@@ -218,7 +213,7 @@ class VoiceOrb(QWidget):
         self.setCursor(Qt.CursorShape.ArrowCursor)
 
         self._dark = True
-        self._colors = _DEFAULTS[True]
+        self._theme = build(dark=True)
         self._tint = QColor(38, 38, 36, 214)
 
         self._state = OrbState.IDLE
@@ -363,16 +358,10 @@ class VoiceOrb(QWidget):
 
     # ── Theming ──────────────────────────────────────────────────────
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        source = palette or {}
-        fallback = _DEFAULTS[dark]
-        self._colors = {
-            key: source.get(key) or fallback[key] for key in ("text", "muted")
-        }
-        tint = QColor(source.get("settings_bg") or fallback["bg"])
-        tint.setAlpha(214 if dark else 206)
-        self._tint = tint
+    def set_theme(self, theme: Theme) -> None:
+        self._dark = theme.dark
+        self._theme = theme
+        self._tint = theme.card_tint(214, 206)
         self.update()
 
     # ── State ────────────────────────────────────────────────────────
@@ -1144,7 +1133,7 @@ class VoiceOrb(QWidget):
         align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         p.setFont(font)
-        p.setPen(QColor(self._colors["text" if speaking else "muted"]))
+        p.setPen(QColor(self._theme.text if speaking else self._theme.faint))
         p.drawText(
             status,
             align,
@@ -1158,7 +1147,7 @@ class VoiceOrb(QWidget):
             return
         sub_font = self._sub_font()
         p.setFont(sub_font)
-        p.setPen(QColor(self._colors["muted"]))
+        p.setPen(QColor(self._theme.faint))
         p.drawText(
             sub_rect,
             align,
@@ -1184,7 +1173,7 @@ class VoiceOrb(QWidget):
         if not text:
             return
         p.setFont(self._sub_font())
-        p.setPen(QColor(self._colors["muted"]))
+        p.setPen(QColor(self._theme.faint))
         p.drawText(
             self._elapsed_rect(),
             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
@@ -1199,7 +1188,7 @@ class VoiceOrb(QWidget):
             p.setBrush(fill)
             p.drawEllipse(rect)
 
-        glyph = QColor(self._colors["text" if self._hover_close else "muted"])
+        glyph = QColor(self._theme.text if self._hover_close else self._theme.faint)
         pen = QPen(glyph, 1.4)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)

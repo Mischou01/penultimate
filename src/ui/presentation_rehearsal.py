@@ -22,9 +22,10 @@ from PySide6.QtWidgets import (
 
 from ..core.glass_popup import css_radius
 from ..core.rehearsal import RehearsalClock
+from ..core.theme import Theme
 from ..model.frame import Frame, plan_durations
 from .presentation_pacing import _OVER_COLOR, _mmss
-from .presentation_save_panel import _DEFAULTS, PresentationSavePanel
+from .presentation_save_panel import PresentationSavePanel
 
 _TICK_MS = 250
 _PAD_X = 12.0
@@ -75,11 +76,9 @@ class RehearsalReadout(QWidget):
     def text(self) -> str:
         return self._text
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        d = _DEFAULTS[dark]
-        self._fill = QColor((palette or {}).get("settings_bg") or d["bg"])
-        self._fill.setAlpha(200)
-        self._ink = QColor((palette or {}).get("text") or d["text"])
+    def set_theme(self, theme: Theme) -> None:
+        self._fill = theme.card_tint(200, 200)
+        self._ink = QColor(theme.text)
         self.update()
 
     def pin(self) -> None:
@@ -229,10 +228,9 @@ class RehearsalPanel(PresentationSavePanel):
     def _on_discard(self) -> None:
         self.close_animated()
 
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        super().set_theme(dark, palette)
-        d = _DEFAULTS[dark]
-        text = (palette or {}).get("text") or d["text"]
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
         self.setStyleSheet(self.styleSheet() + f"""
             QScrollArea#rehearsalScroll, QWidget#rehearsalList {{
                 background: transparent;
@@ -241,7 +239,7 @@ class RehearsalPanel(PresentationSavePanel):
                 width: 6px; background: transparent; margin: 0;
             }}
             QScrollArea#rehearsalScroll QScrollBar::handle:vertical {{
-                background: {d['border']}; border-radius: {css_radius(3)}px;
+                background: {t.border}; border-radius: {css_radius(3)}px;
                 min-height: 24px;
             }}
             QScrollArea#rehearsalScroll QScrollBar::add-line:vertical,
@@ -252,8 +250,8 @@ class RehearsalPanel(PresentationSavePanel):
             QScrollArea#rehearsalScroll QScrollBar::sub-page:vertical {{
                 background: transparent;
             }}
-            QLabel#rehearsalName {{ color: {text}; font-size: 12px; }}
-            QLabel#rehearsalTime {{ color: {d['muted']}; font-size: 12px; }}
+            QLabel#rehearsalName {{ color: {t.text}; font-size: 12px; }}
+            QLabel#rehearsalTime {{ color: {t.faint}; font-size: 12px; }}
             QLabel#rehearsalOver {{
                 color: {_OVER_COLOR}; font-size: 12px; font-weight: 600;
             }}

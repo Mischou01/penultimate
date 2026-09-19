@@ -75,8 +75,9 @@ from ..core.glass_popup import (
 )
 from ..core.island import paint_shadow
 from ..core.preferences import get_pref, set_pref
-from ..core.sliding_pill import hover_colors, spring_curve
+from ..core.sliding_pill import spring_curve
 from ..core.smooth_scroll import attach_smooth_scrolling
+from ..core.theme import SANS, Theme, of
 
 RADIUS = 18.0
 _FADE_MS = 150
@@ -89,14 +90,6 @@ _ZOOM_STEP = 1.35
 # caps what one preview may cost: 4000 px a side is ~64 MB at 32 bpp.
 _MAX_PREVIEW_PX = 4000
 _CACHE_LIMIT = 8  # zoomed previews are large; keep only a working set
-
-# Fallbacks used when the host window exposes no live palette.
-_DEFAULTS = {
-    True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
-               accent="#d97757"),
-    False: dict(bg="#fdfcf8", border="#dad9d4", text="#3d3929", muted="#8a8678",
-                accent="#c96442"),
-}
 
 # Input the rest of the app must not see while the dialog is up.
 _BLOCKED = {
@@ -428,13 +421,11 @@ class PrintDialog(QWidget):
             split=bool(get_pref("print_split_sheets")) and self._can_split,
         )
 
-        window = host.window()
-        self._dark = bool(getattr(window, "_theme_is_dark", True))
-        palette = getattr(window, "_palette", None) or {}
+        theme = of(host)
+        self._dark = theme.dark
         # Deeper than the app's other scrims: the point of a print dialog is
         # the sheet, and the page it covers is not meant to compete with it.
         self._scrim = QColor(0, 0, 0, 165 if self._dark else 105)
-        self._tint = QColor(_DEFAULTS[self._dark]["bg"])
 
         # Before _build: reflecting the stored settings into the widgets can
         # already ask for a preview, and an exception in a Qt slot aborts.
@@ -444,7 +435,7 @@ class PrintDialog(QWidget):
         self._preview_timer.timeout.connect(self._render_preview)
 
         self._build(title)
-        self._apply_theme(self._dark, palette)
+        self._apply_theme(theme)
         self._sync_printer()
         self._refresh_paper_menu()
 
@@ -1336,28 +1327,17 @@ class PrintDialog(QWidget):
             a0.accept()
 
     # ── theme & paint ────────────────────────────────────────────────
-    def _apply_theme(self, dark: bool, palette: dict) -> None:
-        d = _DEFAULTS[dark]
-
-        def p(key: str, fallback: str) -> str:
-            return palette.get(key) or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        border = p("group_border", d["border"])
-        accent = p("checked_border", d["accent"])
-        hover_fill, hover_edge = hover_colors(dark)
-        field = QColor(hover_fill)
-        field.setAlpha(round(hover_fill.alpha() * 0.55))
-        field_edge = QColor(hover_edge)
-        field_edge.setAlpha(round(hover_edge.alpha() * 0.6))
+    def _apply_theme(self, t: Theme) -> None:
+        dark = t.dark
+        text, muted, border, accent = t.text, t.muted, t.border, t.accent
+        hover_fill, hover_edge = t.hover_fill, t.hover_edge
+        field, field_edge = t.chip_fill, t.chip_edge
         groove = "rgba(0, 0, 0, 45)" if dark else "rgba(61, 57, 41, 28)"
         handle = "rgba(255, 255, 255, 60)" if dark else "rgba(61, 57, 41, 60)"
 
-        self._tint = QColor(p("settings_bg", d["bg"]))
         # Near-solid, unlike the app's other glass: this card is a workspace of
         # its own, and the page showing through it competes with the sheet.
-        self._tint.setAlpha(247 if dark else 244)
+        self._tint = t.card_tint(247, 244)
         self._sheet.set_dark(dark)
 
         r = css_radius
@@ -1368,7 +1348,7 @@ class PrintDialog(QWidget):
             }}
             QLabel {{
                 background: transparent; color: {text}; font-size: 13px;
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                font-family: {font_stack_css(SANS)};
             }}
             QLabel#prTitle {{ font-size: 15px; font-weight: 600; }}
             QLabel#prCaption {{ color: {muted}; font-size: 12px; }}

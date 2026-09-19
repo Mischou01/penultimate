@@ -88,7 +88,7 @@ def _colors() -> dict[str, str]:
 
 
 def _tint() -> QColor:
-    # The island's own surface colours (palette["toolbar"]), thinned so the
+    # The island's own surface colours (`Theme.toolbar`), thinned so the
     # blurred page shows through — that shared hue is what makes the menu read
     # as a detached piece of the toolbar.
     return QColor(38, 38, 36, 192) if _dark else QColor(245, 244, 238, 172)

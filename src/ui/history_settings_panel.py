@@ -35,26 +35,7 @@ from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_color, css_radius
 from ..core.glass_slider import GlassSlider
 from ..core.emoji_font import font_stack_css
-from ..core.sliding_pill import hover_colors
-
-_DEFAULTS = {
-    True: dict(
-        bg="#262624",
-        text="#e8e5dc",
-        muted="#9a978d",
-        accent="#d97757",
-        track="#3a3a37",
-        handle="#d97757",
-    ),
-    False: dict(
-        bg="#faf9f5",
-        text="#3d3929",
-        muted="#83827d",
-        accent="#c96442",
-        track="#dad9d4",
-        handle="#c96442",
-    ),
-}
+from ..core.theme import SANS, Theme, build
 
 # (label, stored value). "Off"/"Forever" are the zero sentinels the preferences
 # already use; they sit at the end of the ramp they belong to.
@@ -192,7 +173,7 @@ class HistorySettingsPanel(OverlayPanel):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._build_ui()
 
-        self.set_theme(True, {})
+        self.set_theme(build(dark=True))
 
     def _build_ui(self) -> None:
         inset = self.PAD + 14
@@ -333,19 +314,9 @@ class HistorySettingsPanel(OverlayPanel):
         return max(240, hint - 2 * self.PAD)
 
     # ── theming / painting ───────────────────────────────────────────
-    def set_theme(self, dark: bool, palette: dict) -> None:
-        self._dark = dark
-        d = _DEFAULTS[dark]
-
-        def p(key, fallback):
-            value = palette.get(key) if palette else None
-            return value or fallback
-
-        text = p("text", d["text"])
-        muted = p("muted_text", d["muted"])
-        accent = p("checked_border", d["accent"])
-        checked = p("checked", d["accent"])
-
+    def set_theme(self, theme: Theme) -> None:
+        super().set_theme(theme)
+        t = theme
         for row in (
             self._autosave,
             self._interval,
@@ -353,65 +324,51 @@ class HistorySettingsPanel(OverlayPanel):
             self._budget,
             self._trash,
         ):
-            row.set_slider_theme(
-                QColor(p("slider", d["track"])),
-                QColor(p("slider_handle", d["handle"])),
-                dark,
-            )
-
-        hover_fill, hover_edge = hover_colors(dark)
-        chip_fill = QColor(hover_fill)
-        chip_fill.setAlpha(round(hover_fill.alpha() * 0.55))
-        chip_edge = QColor(hover_edge)
-        chip_edge.setAlpha(round(hover_edge.alpha() * 0.6))
-        toggle_fill = QColor(checked)
+            row.set_slider_theme(QColor(t.slider), QColor(t.accent), t.dark)
+        toggle_fill = QColor(t.accent_fill)
         toggle_fill.setAlpha(150)
-
-        self._tint = QColor(p("settings_bg", d["bg"]))
-        self._tint.setAlpha(208 if dark else 200)
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#historySettingsPanel {{ background: transparent; }}
             QLabel {{
-                color: {text};
-                font-family: {font_stack_css("'Segoe UI', 'Inter', sans-serif")};
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
                 font-size: 13px;
                 background: transparent;
             }}
             QLabel#hsTitle {{ font-size: 16px; font-weight: bold; }}
-            QLabel#hsIntro, QLabel#hsStatus {{ color: {muted}; font-size: 12px; }}
+            QLabel#hsIntro, QLabel#hsStatus {{ color: {t.muted}; font-size: 12px; }}
             QLabel#hsSection {{
-                color: {accent};
+                color: {t.accent};
                 font-size: 12px;
                 font-weight: 700;
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
                 margin-top: 4px;
             }}
-            QLabel#hsValue {{ color: {accent}; font-weight: 600; }}
+            QLabel#hsValue {{ color: {t.accent}; font-weight: 600; }}
             QPushButton {{
-                background: {css_color(chip_fill)};
-                border: 1px solid {css_color(chip_edge)};
+                background: {css_color(t.chip_fill)};
+                border: 1px solid {css_color(t.chip_edge)};
                 border-radius: {r(8)}px;
-                color: {text};
+                color: {t.text};
                 padding: 6px 12px;
                 font-size: 12px;
             }}
             QPushButton:hover {{
-                background: {css_color(hover_fill)};
-                border-color: {accent};
+                background: {css_color(t.hover_fill)};
+                border-color: {t.accent};
             }}
             QPushButton#hsToggle:checked {{
                 background: {css_color(toggle_fill)};
-                border-color: {accent};
-                color: {p("checked_text", text)};
+                border-color: {t.accent};
+                color: {t.accent_text};
             }}
             QToolButton#hsClose {{
-                background: transparent; border: none; color: {muted};
+                background: transparent; border: none; color: {t.muted};
                 font-size: 13px; border-radius: {r(12)}px;
             }}
             QToolButton#hsClose:hover {{
-                color: {text}; background: {css_color(hover_fill)};
+                color: {t.text}; background: {css_color(t.hover_fill)};
             }}
         """)
-        self.update()
