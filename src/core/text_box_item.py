@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import re
 import time
@@ -171,7 +170,7 @@ class TextBoxItem(QGraphicsTextItem):
         return None
 
     @staticmethod
-    def is_latex_capture_shortcut(event: QKeyEvent | None) -> bool:
+    def is_inline_equation_shortcut(event: QKeyEvent | None) -> bool:
         if event is None:
             return False
         return (
@@ -217,7 +216,6 @@ class TextBoxItem(QGraphicsTextItem):
         self._last_tab_keypress_monotonic = 0.0
         self._spell_highlighter: MultiLanguageSpellChecker | None = None
         self._auto_text_color = "color:" not in text_box.html.lower()
-        self._latex_capture_start_pos: int | None = None
         self._dark = False
         # True while one of our QMenus is open: suppresses the focus-out
         # finalize so an empty box isn't removed before the chosen action runs.
@@ -714,8 +712,6 @@ class TextBoxItem(QGraphicsTextItem):
         return apply_fmt, off_fmt
 
     def _apply_inline_markdown(self, typed_text: str) -> bool:
-        if self._latex_capture_start_pos is not None:
-            return False
         if typed_text not in ("*", "_", "`", "~"):
             return False
         cursor = self.textCursor()
@@ -877,92 +873,6 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.endEditBlock()
         self.setTextCursor(cursor)
         self.sync_to_model()
-
-    def _start_latex_capture_at(self, start_pos: int) -> None:
-        self._latex_capture_start_pos = max(0, start_pos)
-
-    def _cancel_latex_capture(self) -> bool:
-        if self._latex_capture_start_pos is None:
-            return False
-        self._latex_capture_start_pos = None
-        return True
-
-    def _active_latex_capture_range(self) -> tuple[int, int] | None:
-        start = self._latex_capture_start_pos
-        if start is None:
-            return None
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            self._latex_capture_start_pos = None
-            return None
-        end = cursor.position()
-        if end <= start:
-            self._latex_capture_start_pos = None
-            return None
-        plain = self.toPlainText()
-        if start >= len(plain) or plain[start] != "\\":
-            self._latex_capture_start_pos = None
-            return None
-        return start, end
-
-    def _commit_active_latex_capture(self) -> bool:
-        capture = self._active_latex_capture_range()
-        if capture is None:
-            return False
-        start, end = capture
-        plain = self.toPlainText()
-        expression = plain[start:end]
-        latex_expression = expression.rstrip()
-        trailing_whitespace = expression[len(latex_expression) :]
-        if not latex_expression:
-            self._latex_capture_start_pos = None
-            return False
-        scene_obj: Any = self.scene()
-        html_converter = getattr(scene_obj, "convert_latex_to_html", None)
-        text_converter = getattr(scene_obj, "convert_latex_to_text", None)
-        if not callable(html_converter) and not callable(text_converter):
-            self._latex_capture_start_pos = None
-            return False
-
-        converted_html: str | None = None
-        converted_text: str | None = None
-        if callable(html_converter):
-            html_result = html_converter(latex_expression)
-            if html_result and html_result != html.escape(latex_expression):
-                converted_html = html_result
-            elif callable(text_converter):
-                text_result = text_converter(latex_expression)
-                if text_result == latex_expression:
-                    self._latex_capture_start_pos = None
-                    return False
-                converted_text = text_result
-            else:
-                self._latex_capture_start_pos = None
-                return False
-        elif callable(text_converter):
-            converted_text = text_converter(latex_expression)
-        else:
-            self._latex_capture_start_pos = None
-            return False
-
-        cursor = self.textCursor()
-        typing_format = QTextCharFormat(cursor.charFormat())
-        typing_format.setVerticalAlignment(
-            QTextCharFormat.VerticalAlignment.AlignNormal
-        )
-        cursor.setPosition(start)
-        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-        if converted_html is not None:
-            cursor.insertHtml(converted_html)
-            cursor.setCharFormat(typing_format)
-            if trailing_whitespace:
-                cursor.insertText(trailing_whitespace)
-        else:
-            cursor.insertText((converted_text or "") + trailing_whitespace)
-        self.setTextCursor(cursor)
-        self._latex_capture_start_pos = None
-        self.sync_to_model()
-        return True
 
     # ── Interactive equations ────────────────────────────────────────
     def _hydrate_equations(self, data: dict | None) -> None:
@@ -1908,9 +1818,6 @@ class TextBoxItem(QGraphicsTextItem):
                 return
 
         if event.key() == Qt.Key.Key_Escape:
-            if self._cancel_latex_capture():
-                event.accept()
-                return
             handled = False
             scene_obj: Any = self.scene()
             if scene_obj is not None:
@@ -1949,20 +1856,13 @@ class TextBoxItem(QGraphicsTextItem):
                 self._paste_with_equations(event)
                 event.accept()
                 return
-        if self.is_latex_capture_shortcut(event):
+        if self.is_inline_equation_shortcut(event):
             self._start_inline_equation()
             event.accept()
             return
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
-            and self._active_latex_capture_range() is not None
-        ) and self._commit_active_latex_capture():
-            event.accept()
-            return
-        if (
-            event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
-            and self._active_latex_capture_range() is None
         ) and (self._handle_return_markdown() or self._handle_list_return()):
             event.accept()
             return
@@ -2040,7 +1940,6 @@ class TextBoxItem(QGraphicsTextItem):
             super().keyPressEvent(event)
         finally:
             self._replaying_history = False
-        self._active_latex_capture_range()
         self._apply_inline_markdown(event.text())
         self._check_for_completer()
 
@@ -2369,7 +2268,6 @@ class TextBoxItem(QGraphicsTextItem):
             if rect is not None:
                 self.update(rect)
         super().mouseReleaseEvent(event)
-        self._active_latex_capture_range()
         self._notify_format_change()
         self.sync_to_model()
 
