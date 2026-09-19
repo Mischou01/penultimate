@@ -88,7 +88,8 @@ from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
-from ..core.workspace_watcher import WorkspaceWatcher, read_metadata
+from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
+from ..core.workspace_watcher import WorkspaceWatcher
 from .page_html import render_page
 from ..core.tools import (
     EraserTool,
@@ -112,8 +113,6 @@ from ..io.site import RenderedSection, build_site
 from ..io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
-    refresh_workspace_metadata,
-    load_workspace,
     save_page,
     rename_section,
     rename_page,
@@ -422,8 +421,9 @@ class MainWindow(QMainWindow):
         self._restore_window_geometry()
 
         # ── Data ─────────────────────────────────────────────────────
-        self.current_workspace_path: str | None = None
-        self._notebook = None  # Will be initialized in _init_workspace
+        # The open folder and notebook; current_workspace_path and _notebook
+        # below read through to it.
+        self._workspace = WorkspaceController()
         self._dirty = False  # Unsaved-changes flag driving the save indicator
         # Set while a write to the workspace is failing, cleared by the next
         # one that works. Read on the way out: it is the difference between
@@ -741,7 +741,7 @@ class MainWindow(QMainWindow):
             self._autosave_timer.start(self._autosave_interval_ms)
 
         # ── Other devices writing into the same folder ────────────────
-        self._watcher = WorkspaceWatcher(self._held_page_stamp, self)
+        self._watcher = WorkspaceWatcher(self._workspace.held_page_stamp, self)
         self._watcher.pages_changed.connect(self._on_pages_changed_externally)
         self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
         self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
@@ -801,7 +801,24 @@ class MainWindow(QMainWindow):
         # aborting the process (see core/crash_guard).
         crash_guard.on_crash(self._on_unexpected_failure)
 
-    # ── Helpers ──────────────────────────────────────────────────────
+    # ── The open notebook ────────────────────────────────────────────
+    # Both live on the WorkspaceController; these names predate it.
+
+    @property
+    def current_workspace_path(self) -> str | None:
+        return self._workspace.path
+
+    @current_workspace_path.setter
+    def current_workspace_path(self, path: str | None) -> None:
+        self._workspace.path = path
+
+    @property
+    def _notebook(self) -> Notebook:
+        return self._workspace.notebook
+
+    @_notebook.setter
+    def _notebook(self, notebook: Notebook) -> None:
+        self._workspace.notebook = notebook
 
     # ── The active canvas ────────────────────────────────────────────
     # Read 236 times across this file, from before there was more than one of
@@ -1194,7 +1211,7 @@ class MainWindow(QMainWindow):
             page = pane.scene.current_page
             if index == self._active_pane or page is None:
                 continue
-            if self._find_page_location(page.uid) is None:
+            if self._workspace.locate_page(page.uid) is None:
                 self._set_split(False)
                 return
 
@@ -1283,7 +1300,7 @@ class MainWindow(QMainWindow):
         page = self._scene.current_page
         if page is not None:
             self._toolbar.set_ruler_style(page.ruler_style)
-            location = self._find_page_location(page.uid)
+            location = self._workspace.locate_page(page.uid)
             if location is not None:
                 self._sidebar.select_page(*location)
         self._toolbar.set_zoom_text(self._view.zoom_level)
@@ -1382,13 +1399,12 @@ class MainWindow(QMainWindow):
         for path in dict.fromkeys(candidates):
             if not path or not recent_notebooks.is_notebook(path):
                 continue
-            try:
-                self._notebook = load_workspace(Path(path))
-            except Exception as e:
-                glass_warn(self, "Error", f"Failed to load workspace:\n{e}")
+            result = self._workspace.open(Path(path))
+            if not result.ok:
+                glass_warn(self, "Error", f"Failed to load workspace:\n{result.error}")
                 continue
-            self.current_workspace_path = path
-            settings.setValue("last_workspace_path", path)
+            self._workspace.path = path  # as listed, never normalised
+            self._workspace.remember_path()
             recent_notebooks.remember(path, name=self._notebook.title)
             return
 
@@ -1403,23 +1419,21 @@ class MainWindow(QMainWindow):
         selected_path = QFileDialog.getExistingDirectory(
             None, "Where would you like to store your notebooks?"
         )
-        if not selected_path:
-            selected_path = str(Path.home() / "Documents" / "penultimate_workspace")
-
-        selected_dir = Path(selected_path)
+        fallback = Path.home() / "Documents" / "penultimate_workspace"
+        selected_dir = Path(selected_path) if selected_path else fallback
         selected_dir.mkdir(parents=True, exist_ok=True)
 
         if not self._load_or_init_workspace(selected_dir):
             # Selected folder wasn't usable (not a workspace, not empty) —
             # fall back to a guaranteed-safe default rather than leaving
             # the app without a notebook.
-            selected_dir = Path.home() / "Documents" / "penultimate_workspace"
+            selected_dir = fallback
             selected_dir.mkdir(parents=True, exist_ok=True)
             if not self._load_or_init_workspace(selected_dir):
-                self._notebook = self._create_default_notebook("My Notebook")
+                self._workspace.adopt(selected_dir, default_notebook("My Notebook"))
 
-        settings.setValue("last_workspace_path", str(selected_dir))
-        self.current_workspace_path = str(selected_dir)
+        self._workspace.path = str(selected_dir)
+        self._workspace.remember_path()
         recent_notebooks.remember(selected_dir, name=self._notebook.title)
 
     def _register_shortcuts(self) -> None:
@@ -1926,7 +1940,7 @@ class MainWindow(QMainWindow):
         actionable = [
             entry
             for entry in conflicts
-            if self._find_page_location(entry["page_uid"]) is not None
+            if self._workspace.locate_page(entry["page_uid"]) is not None
         ]
         self._sidebar.set_conflict_count(len(actionable))
         return actionable
@@ -1948,7 +1962,7 @@ class MainWindow(QMainWindow):
         longest-waiting one goes first, so repeated clicks work down the pile.
         """
         for entry in reversed(self._refresh_conflicts()):
-            location = self._find_page_location(entry["page_uid"])
+            location = self._workspace.locate_page(entry["page_uid"])
             if location is not None:
                 self._sidebar.select_page(*location)
                 self._open_history_panel(*location)
@@ -2220,21 +2234,6 @@ class MainWindow(QMainWindow):
     # changes, and the app has to take them rather than carry on from a copy
     # of the folder that is no longer true.
 
-    def _page_for_file(self, path: Path) -> Page | None:
-        target = str(path.resolve())
-        for section in self._notebook.sections:
-            for page in section.pages:
-                if page.file_path == target:
-                    return page
-        return None
-
-    def _held_page_stamp(self, path: Path):
-        """What we hold for a page file — the watcher's "is this ours?"."""
-        page = self._page_for_file(path)
-        if page is None:
-            return None
-        return (page.disk_stamp, page.disk_digest)
-
     def _has_unsaved_edits(self, page: Page) -> bool:
         """Whether this page holds anything the last save did not write.
 
@@ -2253,7 +2252,7 @@ class MainWindow(QMainWindow):
             return
         refreshed = False
         for raw in paths:
-            page = self._page_for_file(Path(raw))
+            page = self._workspace.page_for_file(Path(raw))
             if page is None:
                 continue
             pane = self._pane_for_page(page)
@@ -2271,7 +2270,7 @@ class MainWindow(QMainWindow):
                 # Words appearing with nobody typing are worth pointing at.
                 pane.scene.mark_text_arrivals(before)
             else:
-                self._restub_page(page, Path(raw))
+                self._workspace.restub_page(page, Path(raw))
             refreshed = True
         if refreshed:
             self._sidebar.refresh()
@@ -2391,12 +2390,8 @@ class MainWindow(QMainWindow):
 
     def _reload_open_page(self, pane: CanvasPane, page: Page) -> None:
         """Re-read an open page off disk and put it back on its canvas."""
-        data = read_metadata(Path(page.file_path)) if page.file_path else None
-        if data is None:
+        if not self._workspace.refresh_page(page):
             return
-        page.apply_stub_fields(data)
-        page.is_loaded = False
-        page.load_content(self.current_workspace_path)
         pane.scene.load_page(page)
         pane.saved_page_token = (
             self.current_workspace_path,
@@ -2408,135 +2403,15 @@ class MainWindow(QMainWindow):
             self._sync_background_controls_from_current_page()
             self._toolbar.set_ruler_style(page.ruler_style)
 
-    def _restub_page(self, page: Page, path: Path) -> None:
-        """Put a page nobody is looking at back to a lazy stub of the new file.
-
-        Cheaper than reloading it, and it is what keeps the stale copy in
-        memory from being written back over the new one: a stub has nothing to
-        write, and the next open reads the file as it now stands.
-        """
-        data = read_metadata(path)
-        if data is None:
-            return
-        page.apply_stub_fields(data)
-        page.strokes = []
-        page.text_boxes = []
-        page.media_items = []
-        page.frames = []
-        page.is_loaded = False
-        page.disk_stamp = sync.file_stamp(path)
-        page.disk_digest = sync.file_digest(path)
-
     def _on_workspace_structure_changed(self) -> None:
-        """Pages or sections came or went in the folder — or were renamed or
-        reordered there, which is the same signal and the same answer.
-
-        A diff against what we hold rather than a fresh load_workspace(): the
-        ordinary case is that *we* were the writer, and a page we just created
-        is already both on disk and in the notebook, so comparing the two makes
-        our own work a no-op — no muting the watcher around every operation.
-        """
-        if not self.current_workspace_path:
-            return
-        root = Path(self.current_workspace_path)
-        if not root.is_dir():
-            return
-
-        changed = False
-        by_uid = {section.uid: section for section in self._notebook.sections}
-        seen_sections: set[str] = set()
-
-        for child in sync.section_dirs(root):
-            meta = read_metadata(child / "section.json")
-            if meta is None:
-                continue
-            uid = meta.get("uid") or child.name
-            seen_sections.add(uid)
-            section = by_uid.get(uid)
-            if section is None:
-                section = Section(
-                    uid=uid,
-                    title=meta.get("title", "Untitled Section"),
-                    created_at=meta.get("created_at", 0.0),
-                    modified_at=meta.get("modified_at", 0.0),
-                    hidden=bool(meta.get("hidden", False)),
-                )
-                self._notebook.sections.append(section)
-                by_uid[uid] = section
-                changed = True
-            if self._reconcile_section_pages(section, child, meta):
-                changed = True
-
-        for section in list(self._notebook.sections):
-            if section.uid in seen_sections:
-                continue
-            if any(self._pane_for_page(page) is not None for page in section.pages):
-                continue  # a page on either canvas is not a page that has gone
-            # A page with no file was made here and not written yet — it is not
-            # missing from disk, it has never been there.
-            if all(page.file_path for page in section.pages):
-                self._notebook.sections.remove(section)
-                changed = True
-
-        # Last, so a section that only just arrived can still be placed by the
-        # order the file it came with names.
-        if refresh_workspace_metadata(root, self._notebook):
-            changed = True
-
-        if changed:
+        """Pages or sections came or went in the folder; see
+        :meth:`WorkspaceController.reconcile_structure`. A page on either
+        canvas is not a page that has gone."""
+        if self._workspace.reconcile_structure(
+            lambda page: self._pane_for_page(page) is not None
+        ):
             self._sidebar.refresh()
             self._drop_orphaned_pane()
-
-    def _reconcile_section_pages(
-        self, section: Section, section_dir: Path, meta: dict
-    ) -> bool:
-        """Add pages that arrived in *section_dir*, drop ones that left."""
-        on_disk: dict[str, tuple[Path, dict]] = {}
-        for path in sync.page_files(section_dir):
-            data = read_metadata(path)
-            uid = (data or {}).get("uid")
-            if uid:
-                on_disk[uid] = (path, data)
-
-        # Where the section.json that came with them says they go. Appending
-        # instead would read, to the next merge of that file, as a place
-        # somebody here chose for them — see sync.merge_metadata.
-        order = meta.get("page_order") or []
-        rank = {uid: index for index, uid in enumerate(order)}
-        here = {page.uid for page in section.pages}
-        arrived = sorted(
-            (uid for uid in on_disk if uid not in here),
-            key=lambda uid: rank.get(uid, len(rank)),
-        )
-
-        changed = bool(arrived)
-        for uid in arrived:
-            path, data = on_disk[uid]
-            page = Page(uid=uid)
-            page.apply_stub_fields(data)
-            page.file_path = str(path.resolve())
-            page.is_loaded = False
-            page.disk_stamp = sync.file_stamp(path)
-            page.disk_digest = sync.file_digest(path)
-            place = rank.get(uid, len(rank))
-            at = next(
-                (
-                    index
-                    for index, held in enumerate(section.pages)
-                    if rank.get(held.uid, -1) > place
-                ),
-                len(section.pages),
-            )
-            section.pages.insert(at, page)
-
-        for page in list(section.pages):
-            if page.uid in on_disk or not page.file_path:
-                continue
-            if self._pane_for_page(page) is not None:
-                continue  # somebody is looking at it, in either half
-            section.pages.remove(page)
-            changed = True
-        return changed
 
     # ── Page history panel ───────────────────────────────────────────
     def _page_versions(self, page_uid: str) -> list[dict]:
@@ -2566,16 +2441,10 @@ class MainWindow(QMainWindow):
             found.append({**entry, "key": _CONFLICT_KEY + entry["path"]})
         return found
 
-    def _find_page(self, section_uid: str, page_uid: str) -> Page | None:
-        section = self._notebook.find_section(section_uid)
-        if section is None:
-            return None
-        return next((p for p in section.pages if p.uid == page_uid), None)
-
     def _open_history_panel(self, section_uid: str, page_uid: str) -> None:
         if not self.current_workspace_path:
             return
-        page = self._find_page(section_uid, page_uid)
+        page = self._workspace.find_page(section_uid, page_uid)
         if page is None:
             return
         self._dismiss_settings()
@@ -2610,7 +2479,7 @@ class MainWindow(QMainWindow):
         if panel is None or not panel.isVisible() or self._history_page is None:
             return
         section_uid, page_uid = self._history_page
-        page = self._find_page(section_uid, page_uid)
+        page = self._workspace.find_page(section_uid, page_uid)
         if page is None:
             return
         panel.set_versions(
@@ -2685,7 +2554,7 @@ class MainWindow(QMainWindow):
                 page = Page.from_dict(body)
                 page.resolve_assets(self.current_workspace_path)
             else:
-                page = self._find_page(section_uid, page_uid)
+                page = self._workspace.find_page(section_uid, page_uid)
                 if page is None:
                     return None
                 if not page.is_loaded:
@@ -2733,7 +2602,7 @@ class MainWindow(QMainWindow):
             return
         section_uid, page_uid = self._history_page
         section = self._notebook.find_section(section_uid)
-        page = self._find_page(section_uid, page_uid)
+        page = self._workspace.find_page(section_uid, page_uid)
         if section is None or page is None:
             return
 
@@ -3011,7 +2880,7 @@ class MainWindow(QMainWindow):
         current = self._scene.current_page
         default_index = 0
         if current is not None:
-            location = self._find_page_location(current.uid)
+            location = self._workspace.locate_page(current.uid)
             if location is not None:
                 for index, entry in enumerate(entries):
                     if (entry[1], entry[2]) == location:
@@ -3038,12 +2907,12 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(target))
             return
         if nav_type == "page_uid":
-            location = self._find_page_location(target)
+            location = self._workspace.locate_page(target)
             if location is not None:
                 self._sidebar.select_page(*location)
             return
         if nav_type == "section_uid":
-            section = self._find_section(target)
+            section = self._workspace.find_section(target)
             if section is not None and section.pages:
                 self._sidebar.select_page(section.uid, section.pages[0].uid)
             elif section is not None:
@@ -3067,7 +2936,7 @@ class MainWindow(QMainWindow):
     def _resolve_connection_title(self, kind: str, uid: str) -> str:
         """Title for a linked page/section, or "" once the target is gone."""
         if kind == "section":
-            section = self._find_section(uid)
+            section = self._workspace.find_section(uid)
             return section.title if section is not None else ""
         for section in self._notebook.sections:
             for page in section.pages:
@@ -3153,7 +3022,7 @@ class MainWindow(QMainWindow):
 
     def _open_current_page_history(self) -> None:
         page = self._scene.current_page
-        location = self._find_page_location(page.uid) if page is not None else None
+        location = self._workspace.locate_page(page.uid) if page is not None else None
         if location is not None:
             self._open_history_panel(*location)
 
@@ -4138,7 +4007,7 @@ class MainWindow(QMainWindow):
         if active_key is not None:
             page = self._scene.current_page
             location = (
-                self._find_page_location(page.uid) if page is not None else None
+                self._workspace.locate_page(page.uid) if page is not None else None
             )
             settings.setValue(
                 active_key, f"{location[0]}|{location[1]}" if location else ""
@@ -4171,7 +4040,7 @@ class MainWindow(QMainWindow):
         """Drop the previous session's tabs, keeping only where we are now."""
         page = self._scene.current_page
         location = (
-            self._find_page_location(page.uid) if page is not None else None
+            self._workspace.locate_page(page.uid) if page is not None else None
         )
         self._sidebar.restore_open_pages([location] if location else [])
         self._persist_session()
@@ -6176,19 +6045,6 @@ class MainWindow(QMainWindow):
                     self._on_delete_page_requested(section.uid, page.uid)
                     return
 
-    def _find_section(self, section_uid: str):
-        for section in self._notebook.sections:
-            if section.uid == section_uid:
-                return section
-        return None
-
-    def _find_page_location(self, page_uid: str) -> tuple[str, str] | None:
-        for section in self._notebook.sections:
-            for page in section.pages:
-                if page.uid == page_uid:
-                    return section.uid, page.uid
-        return None
-
     def _reselect_after_delete(
         self,
         *,
@@ -6199,7 +6055,7 @@ class MainWindow(QMainWindow):
         self._sidebar.refresh()
 
         if keep_page_uid is not None:
-            keep_location = self._find_page_location(keep_page_uid)
+            keep_location = self._workspace.locate_page(keep_page_uid)
             if keep_location is not None:
                 self._sidebar.select_page(*keep_location)
                 self._drop_orphaned_pane()
@@ -6304,7 +6160,7 @@ class MainWindow(QMainWindow):
         doomed_uids = {candidate.uid for candidate in doomed}
         keep_page_uid = None
         if current_page_uid is not None:
-            keep_location = self._find_page_location(current_page_uid)
+            keep_location = self._workspace.locate_page(current_page_uid)
             if keep_location is not None and keep_location[0] not in doomed_uids:
                 keep_page_uid = current_page_uid
 
@@ -6374,7 +6230,7 @@ class MainWindow(QMainWindow):
             if self._scene.current_page is not None
             else None
         )
-        old_location = self._find_page_location(page_uid)
+        old_location = self._workspace.locate_page(page_uid)
         moved_location = self._notebook.move_page_to_section(
             page_uid, target_section_uid
         )
@@ -6417,7 +6273,7 @@ class MainWindow(QMainWindow):
             return
 
         if current_page_uid is not None:
-            keep_location = self._find_page_location(current_page_uid)
+            keep_location = self._workspace.locate_page(current_page_uid)
             if keep_location is not None:
                 self._sidebar.select_page(*keep_location)
                 return
@@ -6520,7 +6376,7 @@ class MainWindow(QMainWindow):
 
         self._sidebar.refresh()
         if current_page_uid is not None:
-            keep_location = self._find_page_location(current_page_uid)
+            keep_location = self._workspace.locate_page(current_page_uid)
             if keep_location is not None:
                 self._sidebar.select_page(*keep_location)
                 return
@@ -6805,8 +6661,8 @@ class MainWindow(QMainWindow):
         self._scene.sync_text_items_to_model()
 
         page = self._scene.current_page
-        location = self._find_page_location(page.uid) if page is not None else None
-        section = self._find_section(location[0]) if location is not None else None
+        location = self._workspace.locate_page(page.uid) if page is not None else None
+        section = self._workspace.find_section(location[0]) if location is not None else None
         visible = [s for s in self._notebook.sections if not s.hidden]
         all_pages = [p for s in visible for p in s.pages]
         if not all_pages:
@@ -7007,8 +6863,8 @@ class MainWindow(QMainWindow):
         self._scene.sync_text_items_to_model()
 
         page = self._scene.current_page
-        location = self._find_page_location(page.uid) if page is not None else None
-        section = self._find_section(location[0]) if location is not None else None
+        location = self._workspace.locate_page(page.uid) if page is not None else None
+        section = self._workspace.find_section(location[0]) if location is not None else None
         all_pages = [p for s in self._notebook.sections for p in s.pages]
 
         choices: list[tuple[str, str]] = []
@@ -7040,14 +6896,14 @@ class MainWindow(QMainWindow):
             self._print_pages(all_pages, "Print")
 
     def _on_print_page_requested(self, section_uid: str, page_uid: str) -> None:
-        page = self._find_page(section_uid, page_uid)
+        page = self._workspace.find_page(section_uid, page_uid)
         if page is None:
             return
         self._scene.sync_text_items_to_model()
         self._print_pages([page], "Print Page")
 
     def _on_print_section_requested(self, section_uid: str) -> None:
-        section = self._find_section(section_uid)
+        section = self._workspace.find_section(section_uid)
         if section is None:
             return
         self._scene.sync_text_items_to_model()
@@ -7540,11 +7396,6 @@ class MainWindow(QMainWindow):
             rect = rect.united(fallback)
         return rect
 
-    @staticmethod
-    def _dir_is_empty(path: Path) -> bool:
-        junk = {".DS_Store", "Thumbs.db"}
-        return not any(entry.name not in junk for entry in path.iterdir())
-
     def _load_or_init_workspace(
         self, selected_dir: Path, *, confirm_existing: bool = False
     ) -> bool:
@@ -7553,31 +7404,29 @@ class MainWindow(QMainWindow):
         Returns False (after showing a message) if the folder is neither a
         valid workspace nor empty enough to become one.
         """
-        workspace_file = selected_dir / "workspace.json"
-        if workspace_file.is_file():
-            if confirm_existing and not glass_confirm(
+        if (
+            confirm_existing
+            and self._workspace.holds_workspace(selected_dir)
+            and not glass_confirm(
                 self,
                 "Notebook Already Exists",
                 f'"{selected_dir.name}" already contains a notebook. '
                 "Open it instead?",
                 confirm="Open",
                 destructive=False,
-            ):
-                return False
-            try:
-                self._notebook = load_workspace(selected_dir)
-                return True
-            except Exception as e:
-                glass_warn(self, "Error", f"Failed to open workspace:\n{e}")
-                return False
-
-        if not self._dir_is_empty(selected_dir):
-            note_hint = ""
-            if any(selected_dir.glob("*.note")):
-                note_hint = (
-                    "\n\nHint: This folder contains .note files. "
-                    "Use Import notes from another app to bring them in."
-                )
+            )
+        ):
+            return False
+        result = self._workspace.open(selected_dir)
+        if result.outcome is Opened.LOAD_FAILED:
+            glass_warn(self, "Error", f"Failed to open workspace:\n{result.error}")
+        elif result.outcome is Opened.NOT_A_WORKSPACE:
+            note_hint = (
+                "\n\nHint: This folder contains .note files. "
+                "Use Import notes from another app to bring them in."
+                if result.has_legacy_notes
+                else ""
+            )
             glass_info(
                 self,
                 "Invalid Workspace",
@@ -7585,11 +7434,7 @@ class MainWindow(QMainWindow):
                 "Select a folder that contains workspace.json, or an empty "
                 f"folder to start a new notebook there.{note_hint}",
             )
-            return False
-
-        self._notebook = self._create_default_notebook(selected_dir.name or "New Notebook")
-        save_workspace(selected_dir, self._notebook)
-        return True
+        return result.ok
 
     def _leave_current_notebook(self) -> None:
         """Write the notebook being closed before another takes its place.
@@ -7610,9 +7455,8 @@ class MainWindow(QMainWindow):
 
     def _adopt_notebook(self, path: str) -> None:
         """Put an already-loaded notebook on screen and remember we were in it."""
-        self.current_workspace_path = path
-        settings = QSettings("Penultimate", "NoteTaking")
-        settings.setValue("last_workspace_path", path)
+        self._workspace.path = path
+        self._workspace.remember_path()
         recent_notebooks.remember(path, name=self._notebook.title)
         self.setWindowTitle(f"penultimate — {Path(path).name}")
         self._sidebar.load_notebook(self._notebook)
@@ -8835,8 +8679,3 @@ class MainWindow(QMainWindow):
         self._toolbar.set_background_style(page.background)
         self._toolbar.set_page_layout(page.layout)
 
-    def _create_default_notebook(self, title: str) -> Notebook:
-        notebook = Notebook(title=title)
-        section = notebook.add_section(Section(title="Section 1"))
-        notebook.add_page(Page(title="Page 1"), section_uid=section.uid)
-        return notebook
