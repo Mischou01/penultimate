@@ -3,13 +3,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
     QEvent,
-    QParallelAnimationGroup,
     QPoint,
-    QPropertyAnimation,
-    QRect,
     QRectF,
     QSize,
     Qt,
@@ -21,10 +16,8 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QPainter,
-    QPixmap,
 )
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,9 +29,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
-from ..core.island import paint_shadow
-from ..core.sliding_pill import PillListWidget, hover_colors, spring_curve
+from .overlay_panel import OverlayPanel
+from ..core.glass_popup import css_radius
+from ..core.sliding_pill import PillListWidget, hover_colors
 from ..core.text_search import SearchHit
 
 # Item-data roles for the result list.
@@ -69,7 +62,6 @@ _DEFAULTS = {
                 checked_border="#c96442", hover="#f1ede2"),
 }
 
-
 def _variant(base: QFont, scale: float, weight: QFont.Weight) -> QFont:
     """A resized/reweighted copy of *base* that survives point- or pixel-sized fonts."""
     font = QFont(base)
@@ -79,7 +71,6 @@ def _variant(base: QFont, scale: float, weight: QFont.Weight) -> QFont:
         font.setPixelSize(max(1, round(base.pixelSize() * scale)))
     font.setWeight(weight)
     return font
-
 
 class _ResultDelegate(QStyledItemDelegate):
     """Two-line rows: 'Section · Page' over a snippet with the match picked out.
@@ -195,7 +186,6 @@ class _ResultDelegate(QStyledItemDelegate):
 
         painter.restore()
 
-
 class _ResultList(PillListWidget):
     """Search results, wearing the shared sliding-lozenge selection."""
 
@@ -204,8 +194,7 @@ class _ResultList(PillListWidget):
         self.setObjectName("searchList")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # keep focus in the field
 
-
-class NotebookSearchPanel(QWidget):
+class NotebookSearchPanel(OverlayPanel):
     """A frosted, floating find panel. The host owns the actual searching:
     it listens for ``query_changed`` and feeds results back via ``set_results``.
 
@@ -218,18 +207,14 @@ class NotebookSearchPanel(QWidget):
     query_changed = Signal(str)
     # section_uid, page_uid, text_box_uid
     activated = Signal(str, str, str, object)
-    closed = Signal()
 
     CARD_W = 520
-    PAD = 12  # shadow slack around the card
-    RADIUS = 16.0
-    FADE_MS = 170
-    RISE = 10  # how far the card drifts on open/close
+
+    FOCUS_ON_OPEN = False
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("searchPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFixedWidth(self.CARD_W + 2 * self.PAD)
 
         inset = self.PAD + 12
@@ -278,29 +263,6 @@ class NotebookSearchPanel(QWidget):
         self._shown_query: str | None = None
         self._shown_hits: list[SearchHit] = []
 
-        # Frosted-glass backdrop, painted in paintEvent (set by the host).
-        self._backdrop: QPixmap | None = None
-        self._backdrop_mean: QColor | None = None
-        self._tint = QColor(38, 38, 36, 205)
-
-        # Only enabled while opening or closing: a live opacity effect would
-        # re-render the whole panel into a pixmap on every pill frame.
-        self._fade_effect = QGraphicsOpacityEffect(self)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_effect.setEnabled(False)
-        self.setGraphicsEffect(self._fade_effect)
-
-        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
-        self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
-        self._transition = QParallelAnimationGroup(self)
-        self._transition.addAnimation(self._fade)
-        self._transition.addAnimation(self._slide)
-        self._transition.finished.connect(self._on_transition_done)
-        self._closing = False
-
-        self._dark = True
         self.set_theme(True, {})
         self._list.hide()
 
@@ -308,71 +270,9 @@ class NotebookSearchPanel(QWidget):
     def query(self) -> str:
         return self._field.text().strip()
 
-    def is_open(self) -> bool:
-        """Visible and not already animating away."""
-        return self.isVisible() and not self._closing
-
-    def card_rect(self) -> QRect:
-        """The glass card, in local coordinates (the widget is bigger)."""
-        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-
-    def card_geometry(self) -> QRect:
-        """The glass card, in the parent's coordinates — what the backdrop covers."""
-        return self.card_rect().translated(self.pos())
-
-    def move_card(self, x: int, y: int) -> None:
-        """Put the card's top-left at (*x*, *y*) in the parent's coordinates."""
-        target = QPoint(x - self.PAD, y - self.PAD)
-        if self._slide.state() == QAbstractAnimation.State.Running:
-            # Re-aim the flight instead of snapping: a resize mid-open would
-            # otherwise cancel the drift and teleport the panel.
-            self._slide.setEndValue(target)
-            return
-        self.move(target)
-
-    def contains_global(self, pos: QPoint) -> bool:
-        """Is *pos* (global) over the card? The shadow slack doesn't count."""
-        return self.card_rect().contains(self.mapFromGlobal(pos))
-
     def focus_input(self) -> None:
         self._field.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self._field.selectAll()
-
-    def open_animated(self) -> None:
-        """Show the panel, drifting down into place."""
-        self._transition.stop()
-        self._closing = False
-        self._fade_effect.setEnabled(True)
-        self._fade_effect.setOpacity(0.0)
-        self.show()
-        self.raise_()
-
-    def play_open(self) -> None:
-        """Run the entrance. Call once the panel has been positioned."""
-        end = self.pos()
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide.setStartValue(end - QPoint(0, self.RISE))
-        self._slide.setEndValue(end)
-        self._slide.setEasingCurve(spring_curve())
-        self._transition.start()
-
-    def close_animated(self) -> None:
-        """Drift up and fade out, then hide and emit :attr:`closed`."""
-        if not self.isVisible() or self._closing:
-            return
-        self._closing = True
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        start = self.pos()
-        self._fade.setStartValue(self._fade_effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._slide.setStartValue(start)
-        self._slide.setEndValue(start - QPoint(0, self.RISE))
-        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._transition.start()
 
     def set_results(self, hits: list[SearchHit]) -> None:
         # The debounce can re-fire a query the list is already showing (opening
@@ -416,11 +316,6 @@ class NotebookSearchPanel(QWidget):
             self._count.setText("No results")
             self._list.hide()
         self._resize_to_contents()
-
-    def set_backdrop(self, pixmap: QPixmap | None) -> None:
-        self._backdrop = pixmap
-        self._backdrop_mean = mean_color(pixmap)
-        self.update()
 
     def set_theme(self, dark: bool, palette: dict) -> None:
         self._dark = dark
@@ -478,30 +373,7 @@ class NotebookSearchPanel(QWidget):
             QListWidget#searchList::item {{ border: none; background: transparent; }}
         """)
 
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        paint_shadow(painter, card, self.RADIUS, self._dark)
-        paint_glass(
-            painter,
-            card,
-            self.RADIUS,
-            self._backdrop,
-            tinted(self._tint, self._backdrop_mean),
-            self._dark,
-        )
-        painter.end()
-
     # ── internals ────────────────────────────────────────────────────
-    def _on_transition_done(self) -> None:
-        self._fade_effect.setEnabled(False)  # back to painting straight to screen
-        self._fade_effect.setOpacity(1.0)
-        if self._closing:
-            self._closing = False
-            self.hide()
-            self.closed.emit()
-
     def _resize_to_contents(self) -> None:
         rows = self._list.count()
         # isHidden(), not isVisible(): the latter is False until the whole panel

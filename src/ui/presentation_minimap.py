@@ -23,23 +23,19 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPoint,
     QPointF,
-    QPropertyAnimation,
-    QRect,
     QRectF,
     Qt,
     Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
+from PySide6.QtWidgets import QWidget
 
+from .overlay_panel import OverlayPanel
 from ..core.frame_item import FRAME_Z
-from ..core.glass_popup import mean_color, paint_glass, tinted
+from ..core.glass_popup import paint_glass, tinted
 from ..core.island import paint_shadow
-from ..core.sliding_pill import hover_colors, paint_pill, spring_curve
+from ..core.sliding_pill import hover_colors, paint_pill
 from ..core.undo import MEDIA
 from ..model.frame import Frame
 
@@ -55,8 +51,6 @@ _LABEL_MIN_W = 132.0
 _GAP = 12.0
 _LABEL_H = 18.0
 _MARGIN = 24.0  # air between the card and the edges of the viewport
-_FADE_MS = 160
-_RISE = 8
 
 _DEFAULTS = {
     True: dict(bg="#262624", border="#3e3e38", text="#e8e5dc", muted="#9a978d",
@@ -66,23 +60,22 @@ _DEFAULTS = {
 }
 
 
-class PresentationMinimap(QWidget):
+class PresentationMinimap(OverlayPanel):
     """A grid of frame thumbnails; click one to fly there.
 
     Thumbnails are cached against a signature of the page's contents, so
     reopening is instant but ink added since the last look still shows up.
     """
 
-    closed = Signal()
     frame_chosen = Signal(int)
 
-    PAD = 12
-    RADIUS = 16.0
+
+    FADE_MS = 160
+    RISE = -8  # from below, out of the presentation toolbar
 
     def __init__(self, view, scene, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("presentationMinimap")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
 
@@ -98,49 +91,11 @@ class PresentationMinimap(QWidget):
         self._thumb_w = _THUMB_W_MAX
         self._thumb_h = _THUMB_W_MAX * 9 / 16
         self._label_h = _LABEL_H
-        self._closing = False
 
-        self._backdrop: QPixmap | None = None
-        self._backdrop_mean: QColor | None = None
-        self._tint = QColor(38, 38, 36, 205)
-        self._dark = True
         self._c = _DEFAULTS[True]
-
-        self._fade_effect = QGraphicsOpacityEffect(self)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_effect.setEnabled(False)
-        self.setGraphicsEffect(self._fade_effect)
-        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(_FADE_MS)
-        self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(_FADE_MS)
-        self._transition = QParallelAnimationGroup(self)
-        self._transition.addAnimation(self._fade)
-        self._transition.addAnimation(self._slide)
-        self._transition.finished.connect(self._on_transition_done)
         self.hide()
 
-    # ── overlay contract ─────────────────────────────────────────────
-    def card_rect(self) -> QRect:
-        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-
-    def card_geometry(self) -> QRect:
-        return self.card_rect().translated(self.pos())
-
-    def move_card(self, x: int, y: int) -> None:
-        self.move(QPoint(x - self.PAD, y - self.PAD))
-
-    def is_open(self) -> bool:
-        return self.isVisible() and not self._closing
-
-    def contains_global(self, pos: QPoint) -> bool:
-        return self.card_rect().contains(self.mapFromGlobal(pos))
-
-    def set_backdrop(self, pixmap: QPixmap | None) -> None:
-        self._backdrop = pixmap
-        self._backdrop_mean = mean_color(pixmap)
-        self.update()
-
+    # ── theme ────────────────────────────────────────────────────────
     def set_theme(self, dark: bool, palette: dict) -> None:
         self._dark = dark
         d = _DEFAULTS[dark]
@@ -166,46 +121,7 @@ class PresentationMinimap(QWidget):
         self._current = current
         self._hover = -1
         self._rebuild()
-        self._closing = False
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        self._fade_effect.setOpacity(0.0)
-        self.show()
-        self.raise_()
-        self.setFocus()
-
-    def play_open(self) -> None:
-        end = self.pos()
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide.setStartValue(end + QPoint(0, _RISE))
-        self._slide.setEndValue(end)
-        self._slide.setEasingCurve(spring_curve())
-        self._transition.start()
-
-    def close_animated(self) -> None:
-        if not self.isVisible() or self._closing:
-            return
-        self._closing = True
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        start = self.pos()
-        self._fade.setStartValue(self._fade_effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._slide.setStartValue(start)
-        self._slide.setEndValue(start + QPoint(0, _RISE))
-        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._transition.start()
-
-    def _on_transition_done(self) -> None:
-        self._fade_effect.setEnabled(False)
-        self._fade_effect.setOpacity(1.0)
-        if self._closing:
-            self._closing = False
-            self.hide()
-            self.closed.emit()
+        self.open_animated()
 
     def set_current(self, index: int) -> None:
         if index != self._current:

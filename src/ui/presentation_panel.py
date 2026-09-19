@@ -12,13 +12,7 @@ needs no room there.
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPoint,
     QPointF,
-    QPropertyAnimation,
-    QRect,
     QRectF,
     QSize,
     Qt,
@@ -30,11 +24,9 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QPainter,
-    QPixmap,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -48,9 +40,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
-from ..core.island import paint_shadow
-from ..core.sliding_pill import PillListWidget, hover_colors, spring_curve
+from .overlay_panel import OverlayPanel
+from ..core.glass_popup import css_radius
+from ..core.sliding_pill import PillListWidget, hover_colors
 from ..model.frame import Frame, REVEAL_INSTANT, REVEAL_REPLAY, plan_durations
 
 _ROLE_UID = Qt.ItemDataRole.UserRole
@@ -71,14 +63,12 @@ def _minutes(text: str) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-
 _DEFAULTS = {
     True: dict(bg="#262624", border="#3e3e38", field="#1f1f1d", text="#e8e5dc",
                muted="#9a978d", accent="#d97757", checked="#3a302b"),
     False: dict(bg="#fdfcf8", border="#dad9d4", field="#ffffff", text="#3d3929",
                 muted="#8a8678", accent="#c96442", checked="#f5ddd0"),
 }
-
 
 class _FrameDelegate(QStyledItemDelegate):
     """One row per frame: a numbered badge, the title, and a replay marker."""
@@ -149,7 +139,6 @@ class _FrameDelegate(QStyledItemDelegate):
         )
         painter.restore()
 
-
 class _FrameList(PillListWidget):
     """The filmstrip. Rows drag to reorder; the drop reports the new order."""
 
@@ -169,8 +158,7 @@ class _FrameList(PillListWidget):
         if source != -1 and target != -1 and source != target:
             self.reordered.emit(source, target)
 
-
-class PresentationPanel(QWidget):
+class PresentationPanel(OverlayPanel):
     """Frosted filmstrip: reorder frames, name them, set reveal, start the run.
 
     The widget is :attr:`PAD` larger than the glass card it draws — that slack
@@ -178,7 +166,6 @@ class PresentationPanel(QWidget):
     :meth:`card_geometry` for the backdrop, never the raw widget geometry.
     """
 
-    closed = Signal()
     present_requested = Signal()
     rehearse_requested = Signal()
     auto_frame_requested = Signal()  # build the deck the page already holds
@@ -193,15 +180,10 @@ class PresentationPanel(QWidget):
     duration_edited = Signal(str, float)  # uid, minutes (0 = auto)
 
     CARD_W = 300
-    PAD = 12
-    RADIUS = 16.0
-    FADE_MS = 170
-    RISE = 10
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("presentationPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFixedWidth(self.CARD_W + 2 * self.PAD)
 
         self._frames: list[Frame] = []
@@ -211,28 +193,6 @@ class PresentationPanel(QWidget):
 
         self._build_ui()
 
-        self._backdrop: QPixmap | None = None
-        self._backdrop_mean: QColor | None = None
-        self._tint = QColor(38, 38, 36, 205)
-
-        # Only enabled while opening or closing: a live opacity effect would
-        # re-render the whole panel into a pixmap on every pill frame.
-        self._fade_effect = QGraphicsOpacityEffect(self)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_effect.setEnabled(False)
-        self.setGraphicsEffect(self._fade_effect)
-
-        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
-        self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
-        self._transition = QParallelAnimationGroup(self)
-        self._transition.addAnimation(self._fade)
-        self._transition.addAnimation(self._slide)
-        self._transition.finished.connect(self._on_transition_done)
-        self._closing = False
-
-        self._dark = True
         self.set_theme(True, {})
 
     def _build_ui(self) -> None:
@@ -393,62 +353,6 @@ class PresentationPanel(QWidget):
         outer.addLayout(start_row)
 
     # ── public API ───────────────────────────────────────────────────
-    def is_open(self) -> bool:
-        return self.isVisible() and not self._closing
-
-    def card_rect(self) -> QRect:
-        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-
-    def card_geometry(self) -> QRect:
-        return self.card_rect().translated(self.pos())
-
-    def move_card(self, x: int, y: int) -> None:
-        target = QPoint(x - self.PAD, y - self.PAD)
-        if self._slide.state() == QAbstractAnimation.State.Running:
-            # Re-aim the flight instead of snapping: a resize mid-open would
-            # otherwise cancel the drift and teleport the panel.
-            self._slide.setEndValue(target)
-            return
-        self.move(target)
-
-    def contains_global(self, pos: QPoint) -> bool:
-        return self.card_rect().contains(self.mapFromGlobal(pos))
-
-    def open_animated(self) -> None:
-        self._transition.stop()
-        self._closing = False
-        self._fade_effect.setEnabled(True)
-        self._fade_effect.setOpacity(0.0)
-        self.show()
-        self.raise_()
-
-    def play_open(self) -> None:
-        end = self.pos()
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide.setStartValue(end - QPoint(0, self.RISE))
-        self._slide.setEndValue(end)
-        self._slide.setEasingCurve(spring_curve())
-        self._transition.start()
-        # Esc is handled below, and keys only reach the widget holding focus.
-        self.setFocus()
-
-    def close_animated(self) -> None:
-        if not self.isVisible() or self._closing:
-            return
-        self._closing = True
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        start = self.pos()
-        self._fade.setStartValue(self._fade_effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._slide.setStartValue(start)
-        self._slide.setEndValue(start - QPoint(0, self.RISE))
-        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._transition.start()
-
     def set_frames(
         self,
         frames: list[Frame],
@@ -505,11 +409,6 @@ class PresentationPanel(QWidget):
         )
         self._syncing = False
         self._sync_editor()
-
-    def set_backdrop(self, pixmap: QPixmap | None) -> None:
-        self._backdrop = pixmap
-        self._backdrop_mean = mean_color(pixmap)
-        self.update()
 
     def set_theme(self, dark: bool, palette: dict) -> None:
         self._dark = dark
@@ -615,27 +514,6 @@ class PresentationPanel(QWidget):
             QListWidget#frameList::item {{ border: none; background: transparent; }}
         """)
 
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        paint_shadow(painter, card, self.RADIUS, self._dark)
-        paint_glass(
-            painter,
-            card,
-            self.RADIUS,
-            self._backdrop,
-            tinted(self._tint, self._backdrop_mean),
-            self._dark,
-        )
-        painter.end()
-
-    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        if a0 is not None and a0.key() == Qt.Key.Key_Escape:
-            self.close_animated()
-            return
-        super().keyPressEvent(a0)
-
     # ── internals ────────────────────────────────────────────────────
     def _selected(self) -> Frame | None:
         return next(
@@ -726,11 +604,3 @@ class PresentationPanel(QWidget):
     def _on_delete_clicked(self) -> None:
         if self._selected_uid is not None:
             self.delete_requested.emit(self._selected_uid)
-
-    def _on_transition_done(self) -> None:
-        self._fade_effect.setEnabled(False)  # back to painting straight to screen
-        self._fade_effect.setOpacity(1.0)
-        if self._closing:
-            self._closing = False
-            self.hide()
-            self.closed.emit()

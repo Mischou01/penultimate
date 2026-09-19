@@ -17,11 +17,6 @@ the same contract as :class:`~src.ui.history_settings_panel.HistorySettingsPanel
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPoint,
-    QPropertyAnimation,
     QRect,
     QRectF,
     QSignalBlocker,
@@ -42,14 +37,12 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPen,
-    QPixmap,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
     QColorDialog,
     QFrame,
-    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -64,13 +57,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import mcp_presence
+from .overlay_panel import OverlayPanel
 from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
-from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
-from ..core.island import paint_shadow
-from ..core.sliding_pill import SlidingPill, hover_colors, spring_curve
+from ..core.glass_popup import css_radius
+from ..core.sliding_pill import SlidingPill, hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
@@ -214,10 +207,9 @@ CATEGORIES: list[tuple[str, str]] = [
 ]
 
 
-class SettingsWindow(QWidget):
+class SettingsWindow(OverlayPanel):
     """Frosted card holding every preference, one category at a time."""
 
-    closed = Signal()
 
     history_settings_requested = Signal()
     antialiasing_toggled = Signal(bool)
@@ -259,16 +251,11 @@ class SettingsWindow(QWidget):
 
     CARD_W = 640
     RAIL_W = 158
-    PAD = 12  # shadow slack around the card
-    RADIUS = 16.0
     PILL_RADIUS = 8.0
-    FADE_MS = 170
-    RISE = 10
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("settingsWindow")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         # The card is a child of the canvas viewport, and the viewport wears the
         # tool cursor — a pen or eraser bitmap. A widget with no cursor of its
         # own inherits its parent's, so without this the pen glyph is painted
@@ -307,26 +294,6 @@ class SettingsWindow(QWidget):
 
         self._build_ui()
 
-        self._backdrop: QPixmap | None = None
-        self._backdrop_mean: QColor | None = None
-        self._tint = QColor(38, 38, 36, 208)
-
-        self._fade_effect = QGraphicsOpacityEffect(self)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_effect.setEnabled(False)
-        self.setGraphicsEffect(self._fade_effect)
-
-        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
-        self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
-        self._transition = QParallelAnimationGroup(self)
-        self._transition.addAnimation(self._fade)
-        self._transition.addAnimation(self._slide)
-        self._transition.finished.connect(self._on_transition_done)
-        self._closing = False
-
-        self._dark = True
         #: The stylesheet currently on the window, so set_theme can tell when
         #: it would be applying the same one twice.
         self._applied_sheet = ""
@@ -1622,25 +1589,6 @@ class SettingsWindow(QWidget):
         self._update_news.setText("\n".join(f"•  {subject}" for subject in news))
 
     # ── public API (mirrors the other glass panels') ─────────────────
-    def is_open(self) -> bool:
-        return self.isVisible() and not self._closing
-
-    def card_rect(self) -> QRect:
-        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-
-    def card_geometry(self) -> QRect:
-        return self.card_rect().translated(self.pos())
-
-    def set_card_size(self, width: int, height: int) -> None:
-        self.setFixedSize(width + 2 * self.PAD, height + 2 * self.PAD)
-
-    def move_card(self, x: int, y: int) -> None:
-        target = QPoint(x - self.PAD, y - self.PAD)
-        if self._slide.state() == QAbstractAnimation.State.Running:
-            self._slide.setEndValue(target)
-            return
-        self.move(target)
-
     def preferred_card_height(self) -> int:
         """Height that shows the tallest page. The host clamps it to the window.
 
@@ -1651,63 +1599,6 @@ class SettingsWindow(QWidget):
         layout = self.layout()
         hint = layout.sizeHint().height() if layout is not None else 0
         return max(300, hint - 2 * self.PAD)
-
-    def contains_global(self, pos: QPoint) -> bool:
-        return self.card_rect().contains(self.mapFromGlobal(pos))
-
-    def open_animated(self) -> None:
-        self._transition.stop()
-        self._closing = False
-        self._fade_effect.setEnabled(True)
-        self._fade_effect.setOpacity(0.0)
-        self.show()
-        self.raise_()
-
-    def play_open(self) -> None:
-        end = self.pos()
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide.setStartValue(end - QPoint(0, self.RISE))
-        self._slide.setEndValue(end)
-        self._slide.setEasingCurve(spring_curve())
-        self._transition.start()
-        # Esc is handled below, and keys only reach the widget holding focus.
-        self.setFocus()
-
-    def close_animated(self) -> None:
-        if not self.isVisible() or self._closing:
-            return
-        self._closing = True
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        start = self.pos()
-        self._fade.setStartValue(self._fade_effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._slide.setStartValue(start)
-        self._slide.setEndValue(start - QPoint(0, self.RISE))
-        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._transition.start()
-
-    def set_backdrop(self, pixmap: QPixmap | None) -> None:
-        self._backdrop = pixmap
-        self._backdrop_mean = mean_color(pixmap)
-        self.update()
-
-    def _on_transition_done(self) -> None:
-        self._fade_effect.setEnabled(False)  # back to painting straight to screen
-        self._fade_effect.setOpacity(1.0)
-        if self._closing:
-            self._closing = False
-            self.hide()
-            self.closed.emit()
-
-    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        if a0 is not None and a0.key() == Qt.Key.Key_Escape:
-            self.close_animated()
-            return
-        super().keyPressEvent(a0)
 
     # ── theming / painting ───────────────────────────────────────────
     def set_theme(self, dark: bool, palette: dict) -> None:
@@ -1834,18 +1725,3 @@ class SettingsWindow(QWidget):
         self._reserve_checked_widths()
         self._align_leads()
         self.update()
-
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        paint_shadow(painter, card, self.RADIUS, self._dark)
-        paint_glass(
-            painter,
-            card,
-            self.RADIUS,
-            self._backdrop,
-            tinted(self._tint, self._backdrop_mean),
-            self._dark,
-        )
-        painter.end()

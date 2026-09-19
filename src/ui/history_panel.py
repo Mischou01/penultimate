@@ -13,20 +13,12 @@ owning one.
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QParallelAnimationGroup,
-    QPoint,
-    QPropertyAnimation,
-    QRect,
-    QRectF,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -37,11 +29,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.glass_popup import css_color, css_radius, mean_color, paint_glass, tinted
+from .overlay_panel import OverlayPanel
+from ..core.glass_popup import css_color, css_radius
 from ..core.emoji_font import font_stack_css
-from ..core.island import paint_shadow
 from ..core.page_dates import format_when
-from ..core.sliding_pill import hover_colors, spring_curve
+from ..core.sliding_pill import hover_colors
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..io.history import ASSISTANT_LABEL
 
@@ -98,10 +90,9 @@ class _ElidedLabel(QLabel):
         )
 
 
-class HistoryPanel(QWidget):
+class HistoryPanel(OverlayPanel):
     """Frosted list of a page's stored versions, newest first."""
 
-    closed = Signal()
     restore_requested = Signal(str)  # version hash, or a conflict-copy key
     discard_requested = Signal(str)  # conflict-copy key
 
@@ -109,10 +100,6 @@ class HistoryPanel(QWidget):
     # the copy is from and how it got here, and at 430 that sentence had to be
     # cut off mid-word. Rows still elide if a system font runs wider than ours.
     CARD_W = 490
-    PAD = 12  # shadow slack around the card
-    RADIUS = 16.0
-    FADE_MS = 170
-    RISE = 10
     ROW_H = 84  # thumbnail row plus the layout's spacing
     CAPTION_H = 28  # a group caption plus the layout's spacing
     CHROME_H = 98  # title row, the card's padding, the spacing round the intro
@@ -120,33 +107,12 @@ class HistoryPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("historyPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self._row_count = 0
         self._caption_count = 0
         self._showing_empty = False
         self._thumb_labels: dict[str, QLabel] = {}
         self._build_ui()
 
-        self._backdrop: QPixmap | None = None
-        self._backdrop_mean: QColor | None = None
-        self._tint = QColor(38, 38, 36, 208)
-
-        self._fade_effect = QGraphicsOpacityEffect(self)
-        self._fade_effect.setOpacity(1.0)
-        self._fade_effect.setEnabled(False)
-        self.setGraphicsEffect(self._fade_effect)
-
-        self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
-        self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
-        self._transition = QParallelAnimationGroup(self)
-        self._transition.addAnimation(self._fade)
-        self._transition.addAnimation(self._slide)
-        self._transition.finished.connect(self._on_transition_done)
-        self._closing = False
-
-        self._dark = True
         self.set_theme(True, {})
 
     def _build_ui(self) -> None:
@@ -392,91 +358,6 @@ class HistoryPanel(QWidget):
             height += self._body.spacing()
         return height
 
-    # ── public API (mirrors the trash panel's) ───────────────────────
-    def is_open(self) -> bool:
-        return self.isVisible() and not self._closing
-
-    def card_rect(self) -> QRect:
-        return self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-
-    def card_geometry(self) -> QRect:
-        return self.card_rect().translated(self.pos())
-
-    def set_card_size(self, width: int, height: int) -> None:
-        self.setFixedSize(width + 2 * self.PAD, height + 2 * self.PAD)
-
-    def move_card(self, x: int, y: int) -> None:
-        target = QPoint(x - self.PAD, y - self.PAD)
-        if self._slide.state() == QAbstractAnimation.State.Running:
-            self._slide.setEndValue(target)
-            return
-        self.move(target)
-
-    def contains_global(self, pos: QPoint) -> bool:
-        return self.card_rect().contains(self.mapFromGlobal(pos))
-
-    def open_animated(self) -> None:
-        """Put the card on screen, hidden, for :meth:`play_open` to bring in.
-
-        A panel that is already open comes back through here whenever its list
-        is rebuilt, and that one must keep the opacity it has: nothing would
-        play it back in, and it would sit there invisible but still clickable.
-        """
-        was_open = self.is_open()
-        self._transition.stop()
-        self._closing = False
-        self._fade_effect.setEnabled(not was_open)
-        if not was_open:
-            self._fade_effect.setOpacity(0.0)
-        self.show()
-        self.raise_()
-
-    def play_open(self) -> None:
-        end = self.pos()
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide.setStartValue(end - QPoint(0, self.RISE))
-        self._slide.setEndValue(end)
-        self._slide.setEasingCurve(spring_curve())
-        self._transition.start()
-        # Esc is handled below, and keys only reach the widget holding focus.
-        self.setFocus()
-
-    def close_animated(self) -> None:
-        if not self.isVisible() or self._closing:
-            return
-        self._closing = True
-        self._transition.stop()
-        self._fade_effect.setEnabled(True)
-        start = self.pos()
-        self._fade.setStartValue(self._fade_effect.opacity())
-        self._fade.setEndValue(0.0)
-        self._fade.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._slide.setStartValue(start)
-        self._slide.setEndValue(start - QPoint(0, self.RISE))
-        self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
-        self._transition.start()
-
-    def set_backdrop(self, pixmap: QPixmap | None) -> None:
-        self._backdrop = pixmap
-        self._backdrop_mean = mean_color(pixmap)
-        self.update()
-
-    def _on_transition_done(self) -> None:
-        self._fade_effect.setEnabled(False)
-        self._fade_effect.setOpacity(1.0)
-        if self._closing:
-            self._closing = False
-            self.hide()
-            self.closed.emit()
-
-    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        if a0 is not None and a0.key() == Qt.Key.Key_Escape:
-            self.close_animated()
-            return
-        super().keyPressEvent(a0)
-
     # ── theming / painting ───────────────────────────────────────────
     def set_theme(self, dark: bool, palette: dict) -> None:
         self._dark = dark
@@ -563,22 +444,6 @@ class HistoryPanel(QWidget):
             QScrollArea {{ border: none; background: transparent; }}
         """)
         self.update()
-
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        paint_shadow(painter, card, self.RADIUS, self._dark)
-        paint_glass(
-            painter,
-            card,
-            self.RADIUS,
-            self._backdrop,
-            tinted(self._tint, self._backdrop_mean),
-            self._dark,
-        )
-        painter.end()
-
 
 def _size_label(size: int) -> str:
     if size <= 0:

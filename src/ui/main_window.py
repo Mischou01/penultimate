@@ -1705,27 +1705,11 @@ class MainWindow(QMainWindow):
             )
             self._shortcuts_panel.hide()
             self._shortcuts_panel.closed.connect(self._on_shortcuts_closed)
-        panel = self._shortcuts_panel
-        already_open = panel.is_open()
-        panel.set_theme(self._theme_is_dark, self._palette)
-        panel.open_animated()
-        self._position_shortcuts_panel()
-        if not already_open:
-            panel.play_open()
-            # Watch every press in the app so a click anywhere else dismisses us.
-            QApplication.instance().installEventFilter(self)
+        self._shortcuts_panel.set_theme(self._theme_is_dark, self._palette)
+        self._present_overlay(self._shortcuts_panel, self._position_shortcuts_panel)
 
     def _position_shortcuts_panel(self) -> None:
-        panel = self._shortcuts_panel
-        if panel is None or not panel.isVisible():
-            return
-        viewport = self._view.viewport()
-        card_h = min(620, max(240, viewport.height() - 56))
-        panel.set_card_size(panel.CARD_W, card_h)
-        x = max(12, (viewport.width() - panel.CARD_W) // 2)
-        y = max(12, (viewport.height() - card_h) // 2)
-        panel.move_card(x, y)
-        self._refresh_overlay_backdrop(panel)
+        self._center_card(self._shortcuts_panel, 240, height=620)
 
     def _on_shortcuts_closed(self) -> None:
         self._release_overlay_filter()
@@ -1952,29 +1936,14 @@ class MainWindow(QMainWindow):
             self._trash_panel.purge_requested.connect(self._purge_trash_entry)
             self._trash_panel.empty_requested.connect(self._empty_trash)
         panel = self._trash_panel
-        already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
         panel.set_entries(
             self._trash.entries(), retention_days=self._trash_retention_days()
         )
-        panel.open_animated()
-        self._position_trash_panel()
-        if not already_open:
-            panel.play_open()
-            QApplication.instance().installEventFilter(self)
+        self._present_overlay(panel, self._position_trash_panel)
 
     def _position_trash_panel(self) -> None:
-        panel = self._trash_panel
-        if panel is None or not panel.isVisible():
-            return
-        viewport = self._view.viewport()
-        wanted = panel.preferred_card_height()
-        card_h = min(max(wanted, 220), max(220, viewport.height() - 56))
-        panel.set_card_size(panel.CARD_W, card_h)
-        x = max(12, (viewport.width() - panel.CARD_W) // 2)
-        y = max(12, (viewport.height() - card_h) // 2)
-        panel.move_card(x, y)
-        self._refresh_overlay_backdrop(panel)
+        self._center_card(self._trash_panel, 220)
 
     def _on_trash_closed(self) -> None:
         self._release_overlay_filter()
@@ -2270,14 +2239,9 @@ class MainWindow(QMainWindow):
             self._history_panel.closed.connect(self._on_history_closed)
             self._history_panel.restore_requested.connect(self._restore_page_version)
             self._history_panel.discard_requested.connect(self._discard_page_conflict)
-        panel = self._history_panel
-        already_open = panel.is_open()
-        panel.set_theme(self._theme_is_dark, self._palette)
-        panel.open_animated()
-        self._refresh_history_panel()
-        if not already_open:
-            panel.play_open()
-            QApplication.instance().installEventFilter(self)
+        self._history_panel.set_theme(self._theme_is_dark, self._palette)
+        # Refreshing the list is what positions it.
+        self._present_overlay(self._history_panel, self._refresh_history_panel)
 
     def _refresh_history_panel(self) -> None:
         """Rebuild the open panel's list where it stands.
@@ -2308,17 +2272,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._render_next_history_thumb)
 
     def _position_history_panel(self) -> None:
-        panel = self._history_panel
-        if panel is None or not panel.isVisible():
-            return
-        viewport = self._view.viewport()
-        wanted = panel.preferred_card_height()
-        card_h = min(max(wanted, 260), max(260, viewport.height() - 56))
-        panel.set_card_size(panel.CARD_W, card_h)
-        x = max(12, (viewport.width() - panel.CARD_W) // 2)
-        y = max(12, (viewport.height() - card_h) // 2)
-        panel.move_card(x, y)
-        self._refresh_overlay_backdrop(panel)
+        self._center_card(self._history_panel, 260)
 
     def _on_history_closed(self) -> None:
         self._history_thumb_queue = []
@@ -2478,42 +2432,21 @@ class MainWindow(QMainWindow):
         scroll and resize paths used to carry their own copies, which is three
         places to forget an overlay instead of one.
         """
-        if self._search_panel.isVisible():
-            self._position_search_panel()
-        if self._shortcuts_panel is not None and self._shortcuts_panel.isVisible():
-            self._position_shortcuts_panel()
+        # Each of these returns at once for an overlay that is not showing.
+        self._position_search_panel()
+        self._position_shortcuts_panel()
         # The orb is the exception: it hangs off the window, so a scroll leaves
         # it alone — but its home is still measured from the viewport's edges.
         self._position_voice_orb()
         self._position_voice_setup()
-        if self._trash_panel is not None and self._trash_panel.isVisible():
-            self._position_trash_panel()
-        if self._history_panel is not None and self._history_panel.isVisible():
-            self._position_history_panel()
-        if (
-            self._history_settings_panel is not None
-            and self._history_settings_panel.isVisible()
-        ):
-            self._position_history_settings_panel()
-        if self._settings_window is not None and self._settings_window.isVisible():
-            self._position_settings_window()
-        if (
-            self._presentation_panel is not None
-            and self._presentation_panel.isVisible()
-        ):
-            self._position_presentation_panel()
-        if self._pacing_bar is not None and self._pacing_bar.isVisible():
-            self._position_pacing_bar()
-        if (
-            self._presentation_toolbar is not None
-            and self._presentation_toolbar.isVisible()
-        ):
-            self._position_presentation_toolbar()
-        if (
-            self._presentation_minimap is not None
-            and self._presentation_minimap.isVisible()
-        ):
-            self._position_presentation_minimap()
+        self._position_trash_panel()
+        self._position_history_panel()
+        self._position_history_settings_panel()
+        self._position_settings_window()
+        self._position_presentation_panel()
+        self._position_pacing_bar()
+        self._position_presentation_toolbar()
+        self._position_presentation_minimap()
         self._position_prompts()
         if self._rehearsal_readout is not None and self._rehearsal_readout.isVisible():
             self._rehearsal_readout.pin()
@@ -2788,22 +2721,57 @@ class MainWindow(QMainWindow):
     def _open_search(self) -> None:
         self._dismiss_settings()
         self._show_canvas()
-        already_open = self._search_panel.is_open()
         self._search_panel.set_theme(self._theme_is_dark, self._palette)
-        self._search_panel.open_animated()
-        self._position_search_panel()
-        if not already_open:
-            self._search_panel.play_open()
-            # Watch every press in the app so a click anywhere else dismisses us.
-            QApplication.instance().installEventFilter(self)
+        self._present_overlay(self._search_panel, self._position_search_panel)
         self._search_panel.focus_input()
         self._on_search_query(self._search_panel.query())
 
     def _position_search_panel(self) -> None:
+        if not self._search_panel.isVisible():
+            return
         view_w = self._view.viewport().width()
         x = max(12, (view_w - self._search_panel.CARD_W) // 2)
         self._search_panel.move_card(x, 14)
         self._refresh_overlay_backdrop(self._search_panel)
+
+    def _center_card(
+        self, panel, floor: int, height: int | None = None, width: int | None = None
+    ) -> None:
+        """Size *panel*'s card and centre it on the canvas.
+
+        *height* defaults to what the panel asks for, never less than *floor*;
+        where the window allows, the card keeps 28 px clear above and below.
+        """
+        if panel is None or not panel.isVisible():
+            return
+        viewport = self._view.viewport()
+        if height is None:
+            height = max(panel.preferred_card_height(), floor)
+        width = width or panel.CARD_W
+        height = min(height, max(floor, viewport.height() - 56))
+        panel.set_card_size(width, height)
+        panel.move_card(
+            max(12, (viewport.width() - width) // 2),
+            max(12, (viewport.height() - height) // 2),
+        )
+        self._refresh_overlay_backdrop(panel)
+
+    def _present_overlay(
+        self, panel, position: Callable[[], None], *, click_away: bool = True
+    ) -> None:
+        """Open *panel* where *position* puts it; the entrance plays only once.
+
+        A panel that is already open is just refilled and re-pinned. With
+        *click_away*, every press in the app is watched while it is open, so a
+        click anywhere else dismisses it.
+        """
+        already_open = panel.is_open()
+        panel.open_animated()
+        position()
+        if not already_open:
+            panel.play_open()
+            if click_away:
+                QApplication.instance().installEventFilter(self)
 
     def _refresh_overlay_backdrop(self, panel) -> None:
         """Snapshot the canvas behind an overlay panel (find, shortcuts), blur
@@ -3068,7 +3036,6 @@ class MainWindow(QMainWindow):
             self._presentation_panel = panel
 
         panel = self._presentation_panel
-        already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
         self._presentation.set_theme(
             self._theme_is_dark, self._palette["checked_border"]
@@ -3076,12 +3043,16 @@ class MainWindow(QMainWindow):
         self._presentation.begin_authoring()
         # Shown before it is filled: _refresh_presentation_panel skips a panel
         # that is not visible, so filling it first left the filmstrip — and the
-        # frame-the-deck offer with it — empty until the next edit.
-        panel.open_animated()
-        self._refresh_presentation_panel()
-        self._position_presentation_panel()
-        if not already_open:
-            panel.play_open()
+        # frame-the-deck offer with it — empty until the next edit. The canvas
+        # is the working surface here, so a click on it does not dismiss this.
+        self._present_overlay(
+            panel,
+            lambda: (
+                self._refresh_presentation_panel(),
+                self._position_presentation_panel(),
+            ),
+            click_away=False,
+        )
 
     def _position_presentation_panel(self) -> None:
         panel = self._presentation_panel
@@ -5218,18 +5189,12 @@ class MainWindow(QMainWindow):
         self._hide_settings_popup()  # not _dismiss_settings: we are the window
         self._show_canvas()
         window = self._ensure_settings_window()
-        already_open = window.is_open()
         window.set_theme(self._theme_is_dark, self._palette)
         self._sync_settings_window_from_state()
         self._refresh_gh_account()
         if category:
             window.show_category(category)
-        window.open_animated()
-        self._position_settings_window()
-        if not already_open:
-            window.play_open()
-            # Watch every press in the app so a click anywhere else dismisses us.
-            QApplication.instance().installEventFilter(self)
+        self._present_overlay(window, self._position_settings_window)
 
     def _ensure_settings_window(self) -> SettingsWindow:
         window = self._settings_window
@@ -5293,16 +5258,10 @@ class MainWindow(QMainWindow):
 
     def _position_settings_window(self) -> None:
         window = self._settings_window
-        if window is None or not window.isVisible():
+        if window is None:
             return
-        viewport = self._view.viewport()
-        card_w = min(window.CARD_W, max(320, viewport.width() - 24))
-        card_h = min(window.preferred_card_height(), max(260, viewport.height() - 56))
-        window.set_card_size(card_w, card_h)
-        x = max(12, (viewport.width() - card_w) // 2)
-        y = max(12, (viewport.height() - card_h) // 2)
-        window.move_card(x, y)
-        self._refresh_overlay_backdrop(window)
+        width = min(window.CARD_W, max(320, self._view.viewport().width() - 24))
+        self._center_card(window, 260, width=width)
 
     def _on_settings_window_closed(self) -> None:
         self._release_overlay_filter()
@@ -5385,7 +5344,6 @@ class MainWindow(QMainWindow):
             self._history_settings_panel = panel
 
         panel = self._history_settings_panel
-        already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
         panel.set_options(
             autosave_ms=self._autosave_interval_ms,
@@ -5395,25 +5353,11 @@ class MainWindow(QMainWindow):
             external=self._history.external,
             trash_retention_days=self._trash_retention_days(),
         )
-        panel.open_animated()
-        self._position_history_settings_panel()
+        self._present_overlay(panel, self._position_history_settings_panel)
         self._refresh_history_status()
-        if not already_open:
-            panel.play_open()
-            QApplication.instance().installEventFilter(self)
 
     def _position_history_settings_panel(self) -> None:
-        panel = self._history_settings_panel
-        if panel is None or not panel.isVisible():
-            return
-        viewport = self._view.viewport()
-        wanted = panel.preferred_card_height()
-        card_h = min(wanted, max(240, viewport.height() - 56))
-        panel.set_card_size(panel.CARD_W, card_h)
-        x = max(12, (viewport.width() - panel.CARD_W) // 2)
-        y = max(12, (viewport.height() - card_h) // 2)
-        panel.move_card(x, y)
-        self._refresh_overlay_backdrop(panel)
+        self._center_card(self._history_settings_panel, 240)
 
     def _on_history_settings_closed(self) -> None:
         self._release_overlay_filter()
