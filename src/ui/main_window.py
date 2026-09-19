@@ -86,9 +86,9 @@ from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
-from ..core.text_search import search_notebook
 from ..core.history_controller import HistoryController
 from ..core.navigation_controller import Destination, NavigationController
+from ..core.search_controller import SearchController
 from ..core.trash_controller import Restore, TrashController
 from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
 from ..core.workspace_watcher import WorkspaceWatcher
@@ -407,6 +407,10 @@ class MainWindow(QMainWindow):
         self._workspace = WorkspaceController()
         self._trash = TrashController(self._workspace)
         self._navigation = NavigationController(self._workspace)
+        # Live edits are not in the model until the canvas flushes them.
+        self._search = SearchController(
+            self._workspace, before_search=lambda: self._scene.sync_text_items_to_model()
+        )
         # Commands address models by identity, and after a restore none of
         # those models are on the page any more.
         self._history = HistoryController(
@@ -2868,19 +2872,8 @@ class MainWindow(QMainWindow):
     def _on_search_query(self, query: str) -> None:
         if not self._search_panel.isVisible():
             return
-        if not query or self._notebook is None:
-            self._search_panel.set_results([])
-            self._position_search_panel()
-            return
-        # Reflect live edits and pull in any lazily-stored pages before scanning.
-        self._scene.sync_text_items_to_model()
-        for section in self._notebook.sections:
-            for page in section.pages:
-                if not page.is_loaded and self.current_workspace_path:
-                    page.load_content(self.current_workspace_path)
-        self._search_panel.set_results(
-            search_notebook(self._notebook.sections, query, ink=self._ink_lookup())
-        )
+        hits = self._search.search(query, ink=self._ink_lookup() if query else None)
+        self._search_panel.set_results(hits)
         self._position_search_panel()
 
     def _on_search_activated(
@@ -2912,16 +2905,13 @@ class MainWindow(QMainWindow):
     def _focus_search_match(self, text_box_uid: str, query: str) -> None:
         from ..core.text_box_item import TextBoxItem
 
-        needle = query.lower()
         for item in self._scene.items():
             if isinstance(item, TextBoxItem) and item.text_box.uid == text_box_uid:
-                start = item.toPlainText().lower().find(needle)
-                rect = (
-                    item.search_match_rect(start, len(needle)) if start != -1 else None
-                )
+                span = self._search.match_span(item.toPlainText(), query)
+                rect = item.search_match_rect(*span) if span is not None else None
                 if rect is not None:
                     self._view.ensureVisible(item.mapRectToScene(rect), 90, 90)
-                    item.flash_search_match(start, len(needle))
+                    item.flash_search_match(*span)
                 else:
                     self._view.ensureVisible(item, 80, 80)
                 return
