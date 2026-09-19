@@ -28,6 +28,7 @@ Staleness is asked in two steps, and the split is the point:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -110,12 +111,10 @@ def write_entry(workspace_path: Path | str, entry: dict) -> None:
         return
     from .file_io import _atomic_write_json
 
-    try:
+    with contextlib.suppress(OSError):
         _atomic_write_json(
             entry_path(workspace_path, page_uid), entry, separators=(",", ":")
         )
-    except OSError:
-        pass
 
 
 def make_entry(page, lines: Sequence[dict], *, model: str, fingerprint: str) -> dict:
@@ -134,10 +133,8 @@ def make_entry(page, lines: Sequence[dict], *, model: str, fingerprint: str) -> 
 
 def forget(workspace_path: Path | str, page_uid: str) -> None:
     """Drop one page's entry — it was deleted, or its ink was."""
-    try:
+    with contextlib.suppress(OSError):
         entry_path(workspace_path, page_uid).unlink()
-    except OSError:
-        pass
 
 
 def clear(workspace_path: Path | str) -> int:

@@ -223,9 +223,8 @@ class ConnectionsPopup(QWidget):
         new_tag = needle.replace(" ", "-") if self._coin_tags else ""
         if new_tag and not any(
             c.kind == "tag" and c.value.lower() == new_tag for c in rows
-        ):
-            if ("tag", new_tag) not in self._taken:
-                rows.insert(0, Candidate("tag", new_tag, f"#{new_tag}", "new tag"))
+        ) and ("tag", new_tag) not in self._taken:
+            rows.insert(0, Candidate("tag", new_tag, f"#{new_tag}", "new tag"))
 
         self._list.drop_pill()
         self._list.clear()

@@ -23,6 +23,7 @@ back to the caller, who owns the live notebook.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -80,10 +81,8 @@ def _ensure_dirs(root: Path, workspace_path: Path) -> None:
 
 def _mark_sync_ignored(root: Path, workspace_path: Path) -> None:
     """Best-effort: ask the usual sync clients to skip history. Never fatal."""
-    try:
+    with contextlib.suppress(OSError, AttributeError):
         os.setxattr(str(root), "user.com.dropbox.ignored", b"1")
-    except (OSError, AttributeError):
-        pass
     # Syncthing only reads .stignore at the sync root, so this helps when the
     # workspace *is* the root and is inert otherwise. Never create the file and
     # never rewrite one the user owns — only append a line that is missing.
@@ -135,10 +134,8 @@ def _write_object(root: Path, digest: str, raw: bytes) -> None:
         tmp.write_bytes(zlib.compress(raw, 6))
         os.replace(tmp, path)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink()
-        except OSError:
-            pass
         raise
 
 

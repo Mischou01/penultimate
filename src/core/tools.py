@@ -6,6 +6,7 @@ from the CanvasView and manipulates the CanvasScene accordingly.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 from abc import ABC, abstractmethod
@@ -38,6 +39,8 @@ from .stroke_item import StrokeItem, theme_ink
 from .undo import MEDIA, STROKE, TEXT, AddItems, ChangeItems, Entry, Patch, RemoveItems
 
 if TYPE_CHECKING:
+    from PySide6.QtGui import QCursor
+
     from .canvas_scene import CanvasScene
 
 
@@ -3498,10 +3501,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
             QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged,
         ):
             # An exception escaping a Qt override aborts the process.
-            try:
+            with contextlib.suppress(RuntimeError):
                 self._sync_text_outline_claim()
-            except RuntimeError:
-                pass
         return super().itemChange(change, value)
 
     def _extract_scene_rotation(self, item: QGraphicsItem) -> float:

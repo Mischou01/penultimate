@@ -41,7 +41,6 @@ class PageHeaderItem(QGraphicsTextItem):
         # Capped width + center alignment: a long title wraps and grows
         # downward instead of running off the sides of the page.
         self.setTextWidth(self.DEFAULT_MAX_WIDTH)
-        from PySide6.QtGui import QTextOption
         opt = self.document().defaultTextOption()
         opt.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.document().setDefaultTextOption(opt)

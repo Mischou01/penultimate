@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import weakref
 
@@ -271,15 +272,11 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             return ""
         cls._custom_words.add(key)
         for checker in cls._spell_checkers.values():
-            try:
+            with contextlib.suppress(Exception):
                 checker.word_frequency.add(key)
-            except Exception:
-                pass
         for inst in list(cls._instances):
-            try:
+            with contextlib.suppress(RuntimeError):
                 inst.rehighlight()
-            except RuntimeError:
-                pass
         return key
 
     def highlightBlock(self, text: str) -> None:

@@ -12,6 +12,7 @@ instead of re-opening the file per card and per text overlay.
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 from collections import OrderedDict
@@ -93,10 +94,8 @@ def _document(key: str, source_bytes: bytes | None, source_path: str | None):
     _DOCS[key] = doc
     while len(_DOCS) > _MAX_DOCS:
         _, evicted = _DOCS.popitem(last=False)
-        try:
+        with contextlib.suppress(Exception):
             evicted.close()
-        except Exception:
-            pass
     return doc
 
 
@@ -105,10 +104,8 @@ def drop_document(key: str) -> None:
     with _LOCK:
         doc = _DOCS.pop(key, None)
         if doc is not None:
-            try:
+            with contextlib.suppress(Exception):
                 doc.close()
-            except Exception:
-                pass
 
 
 def _render_locked(

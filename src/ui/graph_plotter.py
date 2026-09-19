@@ -10,6 +10,7 @@ the tracer, so a maximum can be read straight off the graph.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
@@ -1653,10 +1654,8 @@ class GraphPlotterWindow(QWidget):
     def _swap_axes(self, is_3d: bool) -> None:
         # Disconnect Axes3D mouse handlers before destroying the axes.
         if hasattr(self._ax, "mouse_clear"):
-            try:
+            with contextlib.suppress(Exception):
                 self._ax.mouse_clear()
-            except Exception:
-                pass
         # The old axes is about to be destroyed; anything hover still points at
         # belongs to it, and a motion event in the replot debounce would reach
         # for artists that are no longer in the figure.
@@ -2155,10 +2154,8 @@ class GraphPlotterWindow(QWidget):
     def _on_mpl_release(self, event) -> None:
         if self._mode == "3d":
             if self._pan3d_active:
-                try:
+                with contextlib.suppress(Exception):
                     self._ax.end_pan()
-                except Exception:
-                    pass
                 self._pan3d_active = False
             self._rot_start = None
             self._rot_view = None
@@ -2790,16 +2787,12 @@ class GraphPlotterWindow(QWidget):
             pass
 
         if self._grid_btn.isChecked():
-            try:
+            with contextlib.suppress(Exception):
                 self._ax.grid(True, alpha=0.15)
-            except Exception:
-                pass
 
         self._draw_3d_axes()
-        try:
+        with contextlib.suppress(Exception):
             self._canvas.draw_idle()
-        except Exception:
-            pass
         self._update_status()
 
     def _draw_3d_axes(self) -> None:
@@ -2827,10 +2820,8 @@ class GraphPlotterWindow(QWidget):
             ax.plot(xs, ys, zs, color=col, linewidth=2.0, alpha=0.95, zorder=10)
             ax.text(lbl[0], lbl[1], lbl[2], name, color=col, fontsize=12,
                     fontweight="bold", ha="center", va="center")
-        try:
+        with contextlib.suppress(Exception):
             ax.scatter([0], [0], [0], color=self._axis_fg, s=22, depthshade=False, zorder=11)
-        except Exception:
-            pass
         # plot/scatter/text shouldn't move the limits, but pin them to be safe.
         ax.set_xlim3d(xl)  # type: ignore[attr-defined]
         ax.set_ylim3d(yl)  # type: ignore[attr-defined]

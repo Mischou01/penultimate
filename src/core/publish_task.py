@@ -14,6 +14,7 @@ honest percentage available — ``git push`` does not tell us how far along it i
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,10 +39,8 @@ def _answer(signals: QObject, name: str, *args) -> None:
     the answer was going to arrive on has been deleted underneath us. Reaching
     for the signal is itself what raises, so the lookup is inside the guard.
     """
-    try:
+    with contextlib.suppress(RuntimeError):
         getattr(signals, name).emit(*args)
-    except RuntimeError:
-        pass
 
 
 @dataclass

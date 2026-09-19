@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -210,10 +211,8 @@ def _atomic_write_json(
         os.replace(temp_path, path)
         return raw
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             Path(temp_path).unlink()
-        except OSError:
-            pass
         raise
 
 
@@ -662,10 +661,8 @@ def load_workspace(workspace_path: Path | str) -> Notebook:
             continue
         target = _sanitize_dir_name(title)
         if target and not (workspace_path / target).exists():
-            try:
+            with contextlib.suppress(OSError):
                 child.rename(workspace_path / target)
-            except OSError:
-                pass
 
     # ── Collect section metadata, grouped by uid (collapsing duplicate dirs) ──
     # Each group is one section; `pages` maps a page uid to the freshest copy

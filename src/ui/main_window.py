@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -252,7 +253,7 @@ def _get_qpdf_document_class():
     return _QPDF_DOCUMENT_CLASS
 
 
-from PySide6.QtGui import QPainter, QPainterPath, QPen, QColor
+from PySide6.QtGui import QPainterPath, QPen
 from PySide6.QtCore import Signal, Qt
 
 
@@ -2979,10 +2980,8 @@ class MainWindow(QMainWindow):
 
         target = self._pick_insert_target_page()
         if target is None:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(path)
-            except OSError:
-                pass
             return
         try:
             self._sidebar.select_page(*target)
@@ -2992,10 +2991,8 @@ class MainWindow(QMainWindow):
             self._insert_media_file("image", path)
             self._show_canvas()
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(path)
-            except OSError:
-                pass
 
     def _pick_insert_target_page(self) -> tuple[str, str] | None:
         """Ask which page to insert into. Graph/plotter windows aren't pages,
@@ -6467,13 +6464,12 @@ class MainWindow(QMainWindow):
             current = self._scene.current_page
             if current is not None and current.uid == page_uid:
                 self._scene.set_page_header_title(new_title, emit_signal=False)
-        if self.current_workspace_path:
-            if page:
-                section = self._notebook.find_section(section_uid)
-                if section is not None:
-                    rename_page(
-                        self.current_workspace_path, section.title, page, section.uid
-                    )
+        if self.current_workspace_path and page:
+            section = self._notebook.find_section(section_uid)
+            if section is not None:
+                rename_page(
+                    self.current_workspace_path, section.title, page, section.uid
+                )
 
     def _on_section_renamed(self, section_uid: str, new_title: str) -> None:
         if self.current_workspace_path:
@@ -7559,16 +7555,15 @@ class MainWindow(QMainWindow):
         """
         workspace_file = selected_dir / "workspace.json"
         if workspace_file.is_file():
-            if confirm_existing:
-                if not glass_confirm(
-                    self,
-                    "Notebook Already Exists",
-                    f'"{selected_dir.name}" already contains a notebook. '
-                    "Open it instead?",
-                    confirm="Open",
-                    destructive=False,
-                ):
-                    return False
+            if confirm_existing and not glass_confirm(
+                self,
+                "Notebook Already Exists",
+                f'"{selected_dir.name}" already contains a notebook. '
+                "Open it instead?",
+                confirm="Open",
+                destructive=False,
+            ):
+                return False
             try:
                 self._notebook = load_workspace(selected_dir)
                 return True
@@ -8759,10 +8754,8 @@ class MainWindow(QMainWindow):
     def changeEvent(self, a0) -> None:
         event_type = None
         if a0 is not None:
-            try:
+            with contextlib.suppress(RecursionError):
                 event_type = a0.type()
-            except RecursionError:
-                pass
         if (
             event_type
             in {QtEvent.Type.PaletteChange, QtEvent.Type.ApplicationPaletteChange}

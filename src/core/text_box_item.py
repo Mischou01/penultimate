@@ -21,7 +21,6 @@ from PySide6.QtCore import (
     QPointF,
     QRect,
     QSettings,
-    QSize,
     QTimer,
     QVariantAnimation,
 )
@@ -38,7 +37,6 @@ from PySide6.QtGui import (
     QTextOption,
     QTextCursor,
     QTextCharFormat,
-    QSyntaxHighlighter,
 )
 from PySide6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
@@ -53,7 +51,6 @@ from .markdown_autoformat import (
 )
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
-    Atom,
     MathNode,
     PALETTE,
     Row,
@@ -72,7 +69,6 @@ from .math_layout import layout_formula
 from .math_object import (
     MathPainter,
     alignment_for,
-    equation_id_of,
     equation_name,
     iter_equations,
 )
@@ -1382,9 +1378,8 @@ class TextBoxItem(QGraphicsTextItem):
         if editor is not None:
             # Finalize any half-typed \command so its literal run isn't left
             # tinted green/red after the editor closes.
-            if editor.command_active:
-                if not editor.commit_command():
-                    editor.cancel_command()
+            if editor.command_active and not editor.commit_command():
+                editor.cancel_command()
             if not editor.root.children:
                 # Nothing was ever written into it — a bare `\` that opened an
                 # equation and went nowhere. Take the empty box with us.
@@ -1886,10 +1881,9 @@ class TextBoxItem(QGraphicsTextItem):
         if event is None:
             return
 
-        if self._math_editor is not None:
-            if self._handle_math_key(event):
-                event.accept()
-                return
+        if self._math_editor is not None and self._handle_math_key(event):
+            event.accept()
+            return
 
         if self._completer_popup and self._completer_popup.isVisible():
             if event.key() == Qt.Key.Key_Up:
@@ -1962,18 +1956,16 @@ class TextBoxItem(QGraphicsTextItem):
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
             and self._active_latex_capture_range() is not None
-        ):
-            if self._commit_active_latex_capture():
-                event.accept()
-                return
+        ) and self._commit_active_latex_capture():
+            event.accept()
+            return
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
             and self._active_latex_capture_range() is None
-        ):
-            if self._handle_return_markdown() or self._handle_list_return():
-                event.accept()
-                return
+        ) and (self._handle_return_markdown() or self._handle_list_return()):
+            event.accept()
+            return
         shortcut_action = self.shortcut_action_for_event(event)
         if shortcut_action is not None and self._apply_list_or_table_action(
             shortcut_action

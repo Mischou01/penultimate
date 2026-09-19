@@ -12,7 +12,7 @@ import math
 import re
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 from PySide6.QtCore import (
@@ -1755,9 +1755,7 @@ class CanvasScene(QGraphicsScene):
             painter.restore()
     def sync_text_items_to_model(self) -> None:
         for item in self.items():
-            if isinstance(item, TextBoxItem):
-                item.sync_to_model()
-            elif isinstance(item, MediaGraphicsItem):
+            if isinstance(item, (TextBoxItem, MediaGraphicsItem)):
                 item.sync_to_model()
 
     def set_spell_check_enabled(self, enabled: bool) -> None:
@@ -1782,10 +1780,8 @@ class CanvasScene(QGraphicsScene):
                 self._apply_spell_config_to_text_item(item)
 
     def _apply_spell_config_to_text_item(self, item: TextBoxItem) -> None:
-        try:
+        with suppress(ValueError):
             item.set_spell_language(self._spell_check_language)
-        except ValueError:
-            pass
 
         if self._spell_check_enabled:
             item.enable_spell_check()
@@ -1850,7 +1846,7 @@ class CanvasScene(QGraphicsScene):
         """Hide any active autocompletion popups on the canvas."""
         for item in self.items():
             if hasattr(item, "_hide_completer"):
-                getattr(item, "_hide_completer")()
+                item._hide_completer()
 
     def get_page_title_suggestions(self, prefix: str) -> list[str]:
         """Fetch page title suggestions from the notebook (via MainWindow)."""

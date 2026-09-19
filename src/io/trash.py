@@ -12,6 +12,7 @@ putting JSON back where it came from, and the caller owns the live notebook.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections.abc import Sequence
@@ -236,10 +237,8 @@ def read_entry(workspace_path: Path | str, uid: str) -> dict | None:
 
 def discard_entry(workspace_path: Path | str, uid: str) -> None:
     """Remove an entry — after a successful restore, or on a deliberate purge."""
-    try:
+    with contextlib.suppress(OSError):
         (trash_dir(workspace_path) / f"{uid}.json").unlink()
-    except OSError:
-        pass
 
 
 def purge_expired(

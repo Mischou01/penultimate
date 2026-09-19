@@ -17,6 +17,7 @@ Kept free of Qt — the server writes these, and the server does not import Qt.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -123,10 +124,8 @@ def retire() -> None:
     global _our_file
     if _our_file is None:
         return
-    try:
+    with contextlib.suppress(OSError):
         _our_file.unlink()
-    except OSError:
-        pass
     _our_file = None
 
 
@@ -143,10 +142,8 @@ def _write_json(path: Path, payload: dict) -> None:
         temp.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(temp, path)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             temp.unlink()
-        except OSError:
-            pass
 
 
 def _record_activity() -> None:
@@ -226,10 +223,8 @@ def sessions(*, prune: bool = True) -> list[dict]:
             pid, ticks if isinstance(ticks, int) else None
         ):
             if prune:
-                try:
+                with contextlib.suppress(OSError):
                     entry.unlink()
-                except OSError:
-                    pass
             continue
         live.append(record)
     live.sort(key=last_call, reverse=True)

@@ -18,6 +18,7 @@ comes back as ordinary Python on the GUI thread.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import socket
@@ -105,10 +106,8 @@ def _wake() -> None:
 def _restore() -> None:
     """Put the interpreter back as it was found."""
     global _read, _write, _notifier, _asked
-    try:
+    with contextlib.suppress(OSError, ValueError):
         signal.set_wakeup_fd(-1)
-    except (OSError, ValueError):
-        pass
     for number, handler in _previous.items():
         if handler is not None:
             signal.signal(number, handler)
