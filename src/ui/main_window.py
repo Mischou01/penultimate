@@ -88,6 +88,7 @@ from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
+from ..core.trash_controller import Restore, TrashController
 from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
 from ..core.workspace_watcher import WorkspaceWatcher
 from .page_html import render_page
@@ -130,13 +131,6 @@ from ..io.history import (
     restore_page as history_restore_page,
     snapshot as take_snapshot,
     usage_bytes as history_usage_bytes,
-)
-from ..io.trash import (
-    discard_entry as discard_trash_entry,
-    empty_trash,
-    list_entries as list_trash_entries,
-    purge_expired,
-    read_entry as read_trash_entry,
 )
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
@@ -424,6 +418,7 @@ class MainWindow(QMainWindow):
         # The open folder and notebook; current_workspace_path and _notebook
         # below read through to it.
         self._workspace = WorkspaceController()
+        self._trash = TrashController(self._workspace)
         self._dirty = False  # Unsaved-changes flag driving the save indicator
         # Set while a write to the workspace is failing, cleared by the next
         # one that works. Read on the way out: it is the difference between
@@ -1907,16 +1902,11 @@ class MainWindow(QMainWindow):
 
     def _purge_expired_trash(self) -> None:
         """Age out old entries, then refresh the sidebar's count."""
-        if self.current_workspace_path:
-            purge_expired(self.current_workspace_path, self._trash_retention_days())
+        self._trash.purge_expired(self._trash_retention_days())
         self._refresh_trash_count()
 
     def _refresh_trash_count(self) -> None:
-        entries = (
-            list_trash_entries(self.current_workspace_path)
-            if self.current_workspace_path
-            else []
-        )
+        entries = self._trash.entries()
         self._sidebar.set_trash_count(len(entries))
         if self._trash_panel is not None and self._trash_panel.isVisible():
             self._trash_panel.set_entries(
@@ -1984,10 +1974,7 @@ class MainWindow(QMainWindow):
         already_open = panel.is_open()
         panel.set_theme(self._theme_is_dark, self._palette)
         panel.set_entries(
-            list_trash_entries(self.current_workspace_path)
-            if self.current_workspace_path
-            else [],
-            retention_days=self._trash_retention_days(),
+            self._trash.entries(), retention_days=self._trash_retention_days()
         )
         panel.open_animated()
         self._position_trash_panel()
@@ -2015,115 +2002,34 @@ class MainWindow(QMainWindow):
     def _restore_trash_entry(self, uid: str) -> None:
         if not self.current_workspace_path:
             return
-        entry = read_trash_entry(self.current_workspace_path, uid)
-        if entry is None:
+        result = self._trash.restore(uid)
+        if result.outcome is Restore.GONE:
             glass_warn(self, "Restore", "That item is no longer in the trash.")
             self._refresh_trash_count()
             return
-
-        restored = (
-            self._restore_trashed_section(entry)
-            if entry.get("kind") == "section"
-            else self._restore_trashed_page(entry)
-        )
-        if restored is None:
+        if not result.ok:
             glass_warn(self, "Restore", "That item could not be restored.")
             return
-
-        discard_trash_entry(self.current_workspace_path, uid)
-        save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
         self._sidebar.refresh()
         self._refresh_trash_count()
-        section_uid, page_uid = restored
-        if page_uid is not None:
-            self._sidebar.select_page(section_uid, page_uid)
-
-    def _restore_trashed_page(self, entry: dict) -> tuple[str, str | None] | None:
-        page_dict = entry.get("page")
-        if not isinstance(page_dict, dict):
-            return None
-        try:
-            page = Page.from_dict(page_dict)
-        except (KeyError, TypeError, ValueError):
-            return None
-
-        section = None
-        origin_uid = entry.get("section_uid")
-        if origin_uid:
-            section = self._notebook.find_section(origin_uid)
-        if section is None:
-            # The section went too. Rather than guess, put the page somewhere
-            # named after where it came from, which the loader already models.
-            title = entry.get("section_title") or "Recovered"
-            section = next(
-                (s for s in self._notebook.sections if s.title == title), None
-            ) or self._notebook.add_section(Section(title=title))
-
-        # A page uid already present means this was restored twice, or never
-        # really left; either way the live copy wins.
-        if not any(p.uid == page.uid for p in section.pages):
-            index = entry.get("page_index")
-            if isinstance(index, int) and 0 <= index <= len(section.pages):
-                section.pages.insert(index, page)
-                section.touch()
-            else:
-                section.add_page(page)
-        self._notebook.touch()
-        save_page(self.current_workspace_path, section.title, page, section.uid)
-        return section.uid, page.uid
-
-    def _restore_trashed_section(self, entry: dict) -> tuple[str, str | None] | None:
-        section_dict = entry.get("section")
-        if not isinstance(section_dict, dict):
-            return None
-        try:
-            section = Section.from_dict({**section_dict, "pages": []})
-        except (KeyError, TypeError, ValueError):
-            return None
-
-        pages_by_uid: dict[str, Page] = {}
-        for page_dict in entry.get("pages", []):
-            try:
-                page = Page.from_dict(page_dict)
-            except (KeyError, TypeError, ValueError):
-                continue
-            pages_by_uid[page.uid] = page
-        section.pages = [
-            pages_by_uid[uid]
-            for uid in section_dict.get("page_order", [])
-            if uid in pages_by_uid
-        ]
-
-        if self._notebook.find_section(section.uid) is not None:
-            return None
-        self._notebook.add_section(section)
-        # A subsection can outlive the section it hung off — deleting a branch
-        # trashes every part of it separately, and only this one was asked back.
-        # It comes back to the top level rather than to a parent that is gone.
-        self._notebook.normalize_section_parents()
-        for page in section.pages:
-            save_page(self.current_workspace_path, section.title, page, section.uid)
-        first = section.pages[0].uid if section.pages else None
-        return section.uid, first
+        if result.location is not None:
+            self._sidebar.select_page(*result.location)
 
     def _purge_trash_entry(self, uid: str) -> None:
         if not self.current_workspace_path:
             return
-        entry = read_trash_entry(self.current_workspace_path, uid)
-        name = (entry or {}).get("title", "this item")
+        name = self._trash.entry_title(uid)
         if not glass_confirm(
             self,
             "Delete Permanently",
             f'Permanently delete "{name}"? This cannot be undone.',
         ):
             return
-        discard_trash_entry(self.current_workspace_path, uid)
+        self._trash.discard(uid)
         self._refresh_trash_count()
 
     def _empty_trash(self) -> None:
-        if not self.current_workspace_path:
-            return
-        count = len(list_trash_entries(self.current_workspace_path))
+        count = self._trash.count()
         if count == 0:
             return
         label = "item" if count == 1 else "items"
@@ -2133,7 +2039,7 @@ class MainWindow(QMainWindow):
             f"Permanently delete {count} {label}? This cannot be undone.",
         ):
             return
-        empty_trash(self.current_workspace_path)
+        self._trash.empty()
         self._refresh_trash_count()
 
     # ── Version history ──────────────────────────────────────────────
