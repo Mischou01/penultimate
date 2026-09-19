@@ -2693,7 +2693,7 @@ class TextBoxItem(QGraphicsTextItem):
         try:
             scene_obj: Any = self.scene()
             if scene_obj is not None:
-                clamp = getattr(scene_obj, "clamp_text_item_to_page_bounds", None)
+                clamp = getattr(scene_obj, "clamp_item_to_page_bounds", None)
                 if callable(clamp):
                     clamp(self)
 

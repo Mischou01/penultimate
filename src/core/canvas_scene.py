@@ -1006,7 +1006,7 @@ class CanvasScene(QGraphicsScene):
         self._register_text_item(item)
         self.register_item(TEXT, item)
         if best_media is None:
-            self.clamp_text_item_to_page_bounds(item)
+            self.clamp_item_to_page_bounds(item, arriving=True)
         item.sync_to_model()
         self.clearSelection()
         item.setSelected(True)
@@ -1027,7 +1027,7 @@ class CanvasScene(QGraphicsScene):
         # Only a brand-new card is placed to fit the paper; rebuilding one (a
         # page load, a redo) must leave it exactly where it was — see
         # _build_item.
-        self.clamp_media_item_to_page_bounds(item)
+        self.clamp_item_to_page_bounds(item, arriving=True)
         item.sync_to_model()
         self.clearSelection()
         item.setSelected(True)
@@ -1145,143 +1145,29 @@ class CanvasScene(QGraphicsScene):
         if clipboard is not None:
             clipboard.setText(text)
 
-    def clamp_text_item_to_page_bounds(self, item: TextBoxItem) -> bool:
+    def clamp_item_to_page_bounds(
+        self, item: TextBoxItem | MediaGraphicsItem, *, arriving: bool = False
+    ) -> bool:
+        """Shift *item* back onto the page; True if it moved.
+
+        Only an *arriving* item (inserted or pasted, nothing under the pointer
+        yet) that is bigger than the page is anchored to its left/top edge.
+        Once placed, an oversized item is left to overflow: moving it while it
+        is typed into or dragged would yank it out from under the user.
+        """
         page = self.current_page
-        if page is not None and page.size_px is None:
-            self.ensure_scene_rect_covers_rect(item.sceneBoundingRect())
-
-        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
-            rect = item.sceneBoundingRect()
-            if rect.isNull():
-                return False
-            dx = max(0.0 - rect.left(), 0.0)
-            dy = max(0.0 - rect.top(), 0.0)
-            if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
-                return False
-            item.setPos(item.pos() + QPointF(dx, dy))
-            return True
-
-        if page is not None and page.layout in {
-            PageLayout.A4_INFINITE,
-            PageLayout.A5_INFINITE,
-        }:
-            template_size = page.layout_template_size_px
-            if template_size is None:
-                return False
-            rect = item.sceneBoundingRect()
-            if rect.isNull():
-                return False
-
-            bounds = QRectF(0.0, rect.top(), float(template_size[0]), rect.height())
-            x_min_shift = bounds.left() - rect.left()
-            x_max_shift = bounds.right() - rect.right()
-            if x_min_shift <= x_max_shift:
-                dx = min(max(0.0, x_min_shift), x_max_shift)
-            else:
-                dx = x_min_shift
-
-            if abs(dx) <= 1e-6:
-                return False
-            item.setPos(item.pos() + QPointF(dx, 0.0))
-            return True
-
-        bounds = self.page_bounds_rect()
-        if bounds is None:
-            return False
         rect = item.sceneBoundingRect()
-        if rect.isNull():
-            return False
-
-        x_min_shift = bounds.left() - rect.left()
-        x_max_shift = bounds.right() - rect.right()
-        if x_min_shift <= x_max_shift:
-            dx = min(max(0.0, x_min_shift), x_max_shift)
-        else:
-            # Impossible fit: anchor deterministically to the left edge.
-            dx = x_min_shift
-
-        y_min_shift = bounds.top() - rect.top()
-        y_max_shift = bounds.bottom() - rect.bottom()
-        if y_min_shift <= y_max_shift:
-            dy = min(max(0.0, y_min_shift), y_max_shift)
-        else:
-            # Impossible fit: anchor deterministically to the top edge.
-            dy = y_min_shift
-
-        if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
-            return False
-
-        item.setPos(item.pos() + QPointF(dx, dy))
-        return True
-
-    def clamp_media_item_to_page_bounds(self, item: MediaGraphicsItem) -> bool:
-        page = self.current_page
         if page is not None and page.size_px is None:
             # Non-fixed layouts grow to fit their content; expand the scene rect
             # so inserted media (e.g. a multi-page PDF) stays scrollable instead
             # of falling outside the reachable area.
-            self.ensure_scene_rect_covers_rect(item.sceneBoundingRect())
-
-        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
-            rect = item.sceneBoundingRect()
-            if rect.isNull():
-                return False
-            dx = max(0.0 - rect.left(), 0.0)
-            dy = max(0.0 - rect.top(), 0.0)
-            if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
-                return False
-            item.setPos(item.pos() + QPointF(dx, dy))
-            return True
-
-        if page is not None and page.layout in {
-            PageLayout.A4_INFINITE,
-            PageLayout.A5_INFINITE,
-        }:
-            template_size = page.layout_template_size_px
-            if template_size is None:
-                return False
-            rect = item.sceneBoundingRect()
-            if rect.isNull():
-                return False
-
-            bounds = QRectF(0.0, rect.top(), float(template_size[0]), rect.height())
-            x_min_shift = bounds.left() - rect.left()
-            x_max_shift = bounds.right() - rect.right()
-            if x_min_shift <= x_max_shift:
-                dx = min(max(0.0, x_min_shift), x_max_shift)
-            else:
-                dx = x_min_shift
-
-            if abs(dx) <= 1e-6:
-                return False
-            item.setPos(item.pos() + QPointF(dx, 0.0))
-            return True
-
-        bounds = self.page_bounds_rect()
-        if bounds is None:
-            return False
-        rect = item.sceneBoundingRect()
+            self.ensure_scene_rect_covers_rect(rect)
         if rect.isNull():
             return False
-
-        x_min_shift = bounds.left() - rect.left()
-        x_max_shift = bounds.right() - rect.right()
-        if x_min_shift <= x_max_shift:
-            dx = min(max(0.0, x_min_shift), x_max_shift)
-        else:
-            dx = x_min_shift
-
-        y_min_shift = bounds.top() - rect.top()
-        y_max_shift = bounds.bottom() - rect.bottom()
-        if y_min_shift <= y_max_shift:
-            dy = min(max(0.0, y_min_shift), y_max_shift)
-        else:
-            dy = y_min_shift
-
-        if abs(dx) <= 1e-6 and abs(dy) <= 1e-6:
+        shift = self.page_bounds_correction(rect, anchor_oversized=arriving)
+        if abs(shift.x()) <= 1e-6 and abs(shift.y()) <= 1e-6:
             return False
-
-        item.setPos(item.pos() + QPointF(dx, dy))
+        item.setPos(item.pos() + shift)
         return True
 
     def clamp_point_to_page_bounds(self, pos: QPointF) -> QPointF:
@@ -2916,7 +2802,7 @@ class CanvasScene(QGraphicsScene):
             if item is None:
                 continue
             if model_kind == TEXT:
-                self.clamp_text_item_to_page_bounds(item)
+                self.clamp_item_to_page_bounds(item, arriving=True)
                 item.sync_to_model()
             item.setSelected(True)
 
@@ -3411,22 +3297,26 @@ class CanvasScene(QGraphicsScene):
         return projected
 
     @staticmethod
-    def _axis_correction(low: float, high: float, min_v: float, max_v: float) -> float:
+    def _axis_correction(
+        low: float, high: float, min_v: float, max_v: float, anchor: bool = False
+    ) -> float:
         """Shift that shoves the span [low, high] inside [min_v, max_v].
 
         A span longer than the range cannot be contained, and picking an edge to
         align it to would yank it sideways out from under the pointer, so it is
-        left alone: overflowing is better than jumping.
+        left alone unless *anchor*: overflowing is better than jumping.
         """
         if high - low > max_v - min_v:
-            return 0.0
+            return min_v - low if anchor else 0.0
         if low < min_v:
             return min_v - low
         if high > max_v:
             return max_v - high
         return 0.0
 
-    def page_bounds_correction(self, rect: QRectF) -> QPointF:
+    def page_bounds_correction(
+        self, rect: QRectF, *, anchor_oversized: bool = False
+    ) -> QPointF:
         """The rigid shift that brings *rect* (scene coords) back onto the page."""
         page = self.current_page
         if page is None:
@@ -3447,9 +3337,10 @@ class CanvasScene(QGraphicsScene):
                 return QPointF()
             min_x, max_x = bounds.left(), bounds.right()
             min_y, max_y = bounds.top(), bounds.bottom()
+        anchor = anchor_oversized
         return QPointF(
-            self._axis_correction(rect.left(), rect.right(), min_x, max_x),
-            self._axis_correction(rect.top(), rect.bottom(), min_y, max_y),
+            self._axis_correction(rect.left(), rect.right(), min_x, max_x, anchor),
+            self._axis_correction(rect.top(), rect.bottom(), min_y, max_y, anchor),
         )
 
     def clamp_selection_items_to_page_bounds(
