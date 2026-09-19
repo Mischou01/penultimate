@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import fields as dataclass_fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from math import ceil
@@ -88,6 +87,7 @@ from ..core.update_check import UpdateChecker
 from ..core.sliding_pill import hover_colors
 from ..core.shortcuts import ShortcutManager
 from ..core.text_search import search_notebook
+from ..core.history_controller import HistoryController
 from ..core.trash_controller import Restore, TrashController
 from ..core.workspace_controller import Opened, WorkspaceController, default_notebook
 from ..core.workspace_watcher import WorkspaceWatcher
@@ -121,16 +121,6 @@ from ..io.file_io import (
     delete_page_file,
     delete_section_dir,
     section_dir_name,
-)
-from ..io.history import (
-    history_dir,
-    list_snapshots,
-    page_versions as history_page_versions,
-    prune as prune_history,
-    read_object as read_history_object,
-    restore_page as history_restore_page,
-    snapshot as take_snapshot,
-    usage_bytes as history_usage_bytes,
 )
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
@@ -203,10 +193,6 @@ _HISTORY_ON_OPEN_DELAY_MS = 1_200
 # long (app closed, or machine asleep) means the next launch starts fresh.
 _SESSION_MAX_IDLE = timedelta(hours=6)
 _SESSION_TICK_MS = 60_000
-
-# History rows are addressed by version hash; a conflict copy is a row in the
-# same list and is addressed by its path behind this prefix.
-_CONFLICT_KEY = "conflict:"
 
 # Daily-note template text box: left edge sits under the centred page heading.
 _DAILY_TEXTBOX_X = -65.0
@@ -419,6 +405,14 @@ class MainWindow(QMainWindow):
         # below read through to it.
         self._workspace = WorkspaceController()
         self._trash = TrashController(self._workspace)
+        # Commands address models by identity, and after a restore none of
+        # those models are on the page any more.
+        self._history = HistoryController(
+            self._workspace,
+            on_content_replaced=lambda uid: [
+                pane.scene.discard_undo_history(uid) for pane in self._panes
+            ],
+        )
         self._dirty = False  # Unsaved-changes flag driving the save indicator
         # Set while a write to the workspace is failing, cleared by the next
         # one that works. Read on the way out: it is the difference between
@@ -480,7 +474,6 @@ class MainWindow(QMainWindow):
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
         self._history_thumb_queue: list[str] = []
         self._thumb_scene: CanvasScene | None = None
-        self._last_snapshot_at = 0.0  # monotonic; the interval floor, not a timer
         self._tour: TourController | None = None
         # Your year in ink — the overlay, its pool-thread scan, the January offer.
         self._recap = None
@@ -1922,16 +1915,7 @@ class MainWindow(QMainWindow):
         way in that leads nowhere is worse than staying quiet, and the file is
         still sitting in the folder for whoever wants it.
         """
-        conflicts = (
-            sync.list_conflicts(self.current_workspace_path)
-            if self.current_workspace_path
-            else []
-        )
-        actionable = [
-            entry
-            for entry in conflicts
-            if self._workspace.locate_page(entry["page_uid"]) is not None
-        ]
+        actionable = self._history.actionable_conflicts()
         self._sidebar.set_conflict_count(len(actionable))
         return actionable
 
@@ -2043,42 +2027,6 @@ class MainWindow(QMainWindow):
         self._refresh_trash_count()
 
     # ── Version history ──────────────────────────────────────────────
-    def _history_external(self) -> bool:
-        return bool(get_pref("history_external"))
-
-    def _history_interval_min(self) -> int:
-        return int(get_pref("history_interval_min"))
-
-    def _snapshot_history(self, label: str, *, force: bool = False) -> str | None:
-        """Capture the workspace as it sits on disk. Never fatal.
-
-        History is derived data — the live pages are untouched either way — so a
-        failure here must not interrupt whatever the user was actually doing.
-        """
-        if not self.current_workspace_path:
-            return None
-        if not force and self._history_interval_min() <= 0:
-            return None
-        self._last_snapshot_at = time.monotonic()
-        try:
-            return take_snapshot(
-                self.current_workspace_path,
-                label=label,
-                external=self._history_external(),
-            )
-        except Exception as exc:
-            print(f"Snapshot failed: {exc}")
-            return None
-
-    def _maybe_snapshot_history(self) -> None:
-        """Snapshot from the autosave tick, at most once per interval."""
-        interval = self._history_interval_min()
-        if interval <= 0:
-            return
-        if time.monotonic() - self._last_snapshot_at < interval * 60:
-            return
-        self._snapshot_history("autosave")
-
     def _snapshot_before(self, label: str) -> None:
         """Capture the state a destructive bulk op is about to overwrite.
 
@@ -2088,20 +2036,7 @@ class MainWindow(QMainWindow):
         if not self.current_workspace_path:
             return
         self._autosave()
-        self._snapshot_history(label)
-
-    def _prune_history(self) -> None:
-        if not self.current_workspace_path or self._history_interval_min() <= 0:
-            return
-        try:
-            prune_history(
-                self.current_workspace_path,
-                retention_days=int(get_pref("history_retention_days")),
-                max_bytes=int(get_pref("history_max_mb")) * 1024 * 1024,
-                external=self._history_external(),
-            )
-        except Exception as exc:
-            print(f"History prune failed: {exc}")
+        self._history.snapshot(label)
 
     def _on_workspace_ready(self) -> None:
         """Housekeeping for a workspace that has just been opened or created."""
@@ -2130,8 +2065,8 @@ class MainWindow(QMainWindow):
         """
         if workspace is None or workspace != self.current_workspace_path:
             return
-        self._snapshot_history("open")
-        self._prune_history()
+        self._history.snapshot("open")
+        self._history.prune()
 
     # ── The folder changing under us ─────────────────────────────────
     # The workspace is a directory of small files precisely so it can be put
@@ -2320,33 +2255,6 @@ class MainWindow(QMainWindow):
             self._drop_orphaned_pane()
 
     # ── Page history panel ───────────────────────────────────────────
-    def _page_versions(self, page_uid: str) -> list[dict]:
-        if not self.current_workspace_path:
-            return []
-        try:
-            return history_page_versions(
-                self.current_workspace_path, page_uid, external=self._history_external()
-            )
-        except Exception as exc:
-            print(f"Reading history failed: {exc}")
-            return []
-
-    def _page_conflicts(self, page_uid: str) -> list[dict]:
-        """Copies of one page that arrived from another device, newest first.
-
-        They belong in the history panel because that is where one version of a
-        page is compared against another, thumbnail and all — which is the
-        whole question a conflict asks.
-        """
-        if not self.current_workspace_path:
-            return []
-        found = []
-        for entry in sync.list_conflicts(self.current_workspace_path):
-            if entry["page_uid"] != page_uid:
-                continue
-            found.append({**entry, "key": _CONFLICT_KEY + entry["path"]})
-        return found
-
     def _open_history_panel(self, section_uid: str, page_uid: str) -> None:
         if not self.current_workspace_path:
             return
@@ -2390,9 +2298,9 @@ class MainWindow(QMainWindow):
             return
         panel.set_versions(
             page.title or "Untitled",
-            self._page_versions(page_uid),
+            self._history.versions(page_uid),
             retention_days=int(get_pref("history_retention_days")),
-            conflicts=self._page_conflicts(page_uid),
+            conflicts=self._history.conflicts(page_uid),
         )
         self._position_history_panel()
 
@@ -2443,22 +2351,10 @@ class MainWindow(QMainWindow):
             return None
         section_uid, page_uid = self._history_page
         try:
-            if digest.startswith(_CONFLICT_KEY):
-                body = sync.read_conflict(digest[len(_CONFLICT_KEY):])
-                if body is None:
+            if digest:
+                page = self._history.version_page(digest)
+                if page is None:
                     return None
-                page = Page.from_dict(body)
-                page.resolve_assets(self.current_workspace_path)
-            elif digest:
-                body = read_history_object(
-                    self.current_workspace_path,
-                    digest,
-                    external=self._history_external(),
-                )
-                if body is None:
-                    return None
-                page = Page.from_dict(body)
-                page.resolve_assets(self.current_workspace_path)
             else:
                 page = self._workspace.find_page(section_uid, page_uid)
                 if page is None:
@@ -2507,27 +2403,19 @@ class MainWindow(QMainWindow):
         if not self.current_workspace_path or self._history_page is None:
             return
         section_uid, page_uid = self._history_page
-        section = self._notebook.find_section(section_uid)
         page = self._workspace.find_page(section_uid, page_uid)
-        if section is None or page is None:
+        if page is None:
             return
 
-        conflict_path: Path | None = None
-        if digest.startswith(_CONFLICT_KEY):
-            conflict_path = Path(digest[len(_CONFLICT_KEY):])
-            body = sync.read_conflict(conflict_path)
+        conflict = self._history.is_conflict(digest)
+        body = self._history.restorable_body(page_uid, digest)
+        if conflict:
             prompt = (
                 f'Replace "{page.title}" with the copy from another device? '
                 "What is here now is saved to history first, so this can be "
                 "undone."
             )
         else:
-            body = history_restore_page(
-                self.current_workspace_path,
-                page_uid,
-                digest,
-                external=self._history_external(),
-            )
             prompt = (
                 f'Replace "{page.title}" with this earlier version? '
                 "The current one is saved to history first, so this can be undone."
@@ -2540,18 +2428,10 @@ class MainWindow(QMainWindow):
             return
 
         self._snapshot_before("pre-restore")
-        try:
-            restored = Page.from_dict(body)
-        except (KeyError, TypeError, ValueError):
+        if not self._history.apply_version(section_uid, page_uid, body, digest):
             glass_warn(self, "Restore", "That version could not be read.")
             return
-
-        self._apply_page_version(page, restored)
-        save_page(self.current_workspace_path, section.title, page, section.uid)
-        save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
-        # The copy has become the page, so it is no longer a second opinion.
-        if conflict_path is not None:
-            sync.discard_conflict(conflict_path)
+        if conflict:
             self._refresh_conflicts()
         if (
             self._scene.current_page is not None
@@ -2570,7 +2450,7 @@ class MainWindow(QMainWindow):
         It is the only remaining record of what that device had, so this asks —
         and it is deliberately the small button, not the obvious one.
         """
-        if not key.startswith(_CONFLICT_KEY) or self._history_page is None:
+        if not self._history.is_conflict(key) or self._history_page is None:
             return
         if not glass_confirm(
             self,
@@ -2580,32 +2460,9 @@ class MainWindow(QMainWindow):
             confirm="Discard",
         ):
             return
-        sync.discard_conflict(key[len(_CONFLICT_KEY):])
+        self._history.discard_conflict(key)
         self._refresh_conflicts()
         self._refresh_history_panel()
-
-    def _apply_page_version(self, page: Page, restored: Page) -> None:
-        """Copy a stored version onto the live page object, identity intact.
-
-        The scene, the sidebar and the open tabs all hold this exact object;
-        swapping in a new one would leave them pointing at the old content. The
-        skipped fields are the page's identity and where it lives, which a
-        restore is not entitled to change.
-        """
-        for spec in dataclass_fields(restored):
-            if spec.name in {"uid", "created_at", "file_path", "is_loaded"}:
-                continue
-            setattr(page, spec.name, getattr(restored, spec.name))
-        page.modified_at = time.time()  # going back is itself an edit
-        # A lazy stub that has just been handed a full body *is* loaded, and
-        # save_page silently skips pages that claim otherwise — so restoring
-        # onto a page the user has not opened this session would write nothing.
-        page.is_loaded = True
-        page.resolve_assets(self.current_workspace_path)
-        # Commands address models by identity, and none of those models are on
-        # the page any more.
-        self._scene.discard_undo_history(page.uid)
-        self._notebook.touch()
 
     def _on_canvas_scrolled(self) -> None:
         # Shutdown deletes the scene while the scrollbars are still emitting,
@@ -4604,7 +4461,7 @@ class MainWindow(QMainWindow):
                 return
 
         try:
-            self._snapshot_history("quit")
+            self._history.snapshot("quit")
             self._discard_previews()
         except Exception:
             pass
@@ -5622,10 +5479,10 @@ class MainWindow(QMainWindow):
         panel.set_theme(self._theme_is_dark, self._palette)
         panel.set_options(
             autosave_ms=self._autosave_interval_ms,
-            interval_min=self._history_interval_min(),
+            interval_min=self._history.interval_min,
             retention_days=int(get_pref("history_retention_days")),
             budget_mb=int(get_pref("history_max_mb")),
-            external=self._history_external(),
+            external=self._history.external,
             trash_retention_days=self._trash_retention_days(),
         )
         panel.open_animated()
@@ -5654,34 +5511,21 @@ class MainWindow(QMainWindow):
 
     def _set_history_pref(self, key: str, value: int) -> None:
         set_pref(key, value)
-        self._prune_history()
+        self._history.prune()
         self._refresh_history_status()
 
     def _on_history_interval_changed(self, minutes: int) -> None:
         set_pref("history_interval_min", minutes)
-        # Turning history back on should not wait out a stale floor from the
-        # last time it ran.
-        self._last_snapshot_at = 0.0
+        self._history.reset_interval_floor()
         self._refresh_history_status()
 
     def _on_history_external_toggled(self, external: bool) -> None:
-        """Move the store, rather than orphaning what is already recorded."""
-        if not self.current_workspace_path or external == self._history_external():
-            return
-        source = history_dir(self.current_workspace_path, external=not external)
-        target = history_dir(self.current_workspace_path, external=external)
-        set_pref("history_external", external)
-        if source.is_dir() and not target.exists():
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source), str(target))
-            except OSError as exc:
-                print(f"Moving history failed: {exc}")
+        self._history.set_external(external)
         self._refresh_history_status()
 
     def _on_snapshot_now(self) -> None:
         self._autosave()
-        taken = self._snapshot_history("manual", force=True)
+        taken = self._history.snapshot("manual", force=True)
         self._refresh_history_status()
         if taken is None:
             glass_info(
@@ -5703,16 +5547,14 @@ class MainWindow(QMainWindow):
         if not self.current_workspace_path:
             panel.set_status("Open a notebook to store versions.")
             return
-        if self._history_interval_min() <= 0:
+        if not self._history.enabled:
             panel.set_status("History is off. No versions are being stored.")
             return
-        try:
-            external = self._history_external()
-            entries = list_snapshots(self.current_workspace_path, external=external)
-            used = history_usage_bytes(self.current_workspace_path, external=external)
-        except Exception:
+        usage = self._history.usage()
+        if usage is None:
             panel.set_status("")
             return
+        entries, used = usage
         if not entries:
             panel.set_status("No versions stored yet.")
             return
@@ -7772,7 +7614,7 @@ class MainWindow(QMainWindow):
             # Snapshot count should track hours of work, not keystrokes: only a
             # dirty tick is a candidate, and the interval floor does the rest.
             if self._dirty:
-                self._maybe_snapshot_history()
+                self._history.snapshot_if_due()
             self._mark_clean()
         except Exception as exc:
             self._on_autosave_failed(exc)
