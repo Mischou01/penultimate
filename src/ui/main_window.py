@@ -63,23 +63,23 @@ from ..model.page import (
 )
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
-from .window.tools import ToolsMixin
-from .window.media import MediaMixin
-from .window.settings import SettingsMixin
-from .window.pages import PageActionsMixin
-from .window.split_view import SplitViewMixin
-from .window.finders import FindersMixin
-from .window.daily import DailyMixin
 from .window.assistant import AssistantAccessMixin
+from .window.daily import DailyMixin
+from .window.export import ExportMixin
+from .window.finders import FindersMixin
+from .window.folder_sync import FolderSyncMixin
+from .window.history import HistoryMixin
 from .window.ink_search import InkSearchMixin
+from .window.media import MediaMixin
+from .window.notebooks import NotebookMixin
+from .window.pages import PageActionsMixin
+from .window.presentation import PresentationMixin
+from .window.settings import SettingsMixin
+from .window.split_view import SplitViewMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
+from .window.tools import ToolsMixin
 from .window.voice import VoiceMixin
 from .window.year_in_ink import YearInInkMixin
-from .window.history import HistoryMixin
-from .window.folder_sync import FolderSyncMixin
-from .window.notebooks import NotebookMixin
-from .window.export import ExportMixin
-from .window.presentation import PresentationMixin
 from ..core.glass_dialog import (
     glass_confirm,
 )
@@ -214,7 +214,32 @@ class SidebarHoverStrip(QWidget):
 
 
 
-class MainWindow(ToolsMixin, MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(
+    NotebookMixin,
+    PageActionsMixin,
+    DailyMixin,
+    FolderSyncMixin,
+    HistoryMixin,
+    ToolsMixin,
+    MediaMixin,
+    SplitViewMixin,
+    FindersMixin,
+    ToolPagesMixin,
+    PresentationMixin,
+    ExportMixin,
+    SettingsMixin,
+    InkSearchMixin,
+    VoiceMixin,
+    AssistantAccessMixin,
+    YearInInkMixin,
+    QMainWindow,
+):
+    """The composition root: builds the window and wires its parts together.
+
+    Each feature's methods live in a mixin under ui/window/. The state they
+    share is all set up in __init__ here, and Qt's event overrides stay here.
+    """
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
