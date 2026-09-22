@@ -20,7 +20,15 @@ from ...core import page_export
 from ...core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_warn
 from ...core.preferences import flush as flush_prefs
 from ...core.preferences import get_pref, set_pref
-from ...io.publish import DEFAULT_BRANCH, Target, has_gh, repo_name_for
+from ...io.publish import (
+    DEFAULT_BRANCH,
+    PublishError,
+    Target,
+    gh_account,
+    has_gh,
+    repo_name_for,
+    unpublish,
+)
 from ...io.site import RenderedSection, build_site
 from ...model.page import Page
 from ..page_html import render_page
@@ -493,3 +501,122 @@ class ExportMixin:
 
         if request.pdf_path:
             glass_info(self, dialog_title, "Saved to", path=request.pdf_path)
+
+    def _push_publish_state(self) -> None:
+        """Tell the Publishing page what is true right now.
+
+        The account is still *measured* rather than remembered — a token can be
+        revoked between one publish and the next — but the measuring happens on
+        a pool thread (see _refresh_gh_account) and lands here through
+        _on_gh_account. This method only reads what came back, because it is
+        reached from every pane switch and every page click.
+        """
+        window = self._settings_window
+        if window is None:
+            return
+        window.set_publish_state(
+            account=self._gh_account,
+            gh_installed=has_gh(),
+            text_mode=str(get_pref("publish_text_mode")),
+            last_url=str(get_pref("publish_last_url")),
+            busy=self._publisher.busy(),
+            private=bool(get_pref("publish_private")),
+            checking=not self._gh_account_known,
+        )
+
+    def _refresh_gh_account(self) -> None:
+        """Re-measure the signed-in account in the background."""
+        self._publisher.check_account()
+
+    def _measure_gh_account(self) -> str | None:
+        """Ask now, and wait for the answer.
+
+        Only for the two moments the user has asked us to touch their GitHub
+        account — publishing and unpublishing — where acting on a stale login
+        would push to the wrong place. Everywhere else reads the cache.
+        """
+        account = gh_account()
+        self._on_gh_account(account or "")
+        return account
+
+    def _on_gh_account(self, login: str) -> None:
+        """Adopt the login the pool thread found, and redraw if it moved."""
+        account = login or None
+        changed = not self._gh_account_known or account != self._gh_account
+        self._gh_account = account
+        self._gh_account_known = True
+        if changed:
+            self._push_publish_state()
+
+    def _check_published_site(self) -> None:
+        """Ask GitHub whether the address we remember is still being served.
+
+        A site can be taken down anywhere — the repository deleted from the
+        web, Pages switched off — and nothing tells us. Without this the page
+        offers a link that answers with a 404, so the address is re-measured
+        whenever the page carrying it opens. Off the GUI thread: it is a
+        network call, and the page is already on screen.
+        """
+        if not str(get_pref("publish_last_url")):
+            return
+        self._publisher.check_site(
+            str(get_pref("publish_repo")),
+            str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+        )
+
+    def _on_site_checked(self, known: bool, url: str) -> None:
+        """Adopt what GitHub actually serves — but only when it could say."""
+        remembered = str(get_pref("publish_last_url"))
+        if not known or not remembered or url == remembered:
+            return
+        set_pref("publish_last_url", url)
+        flush_prefs()
+        self._push_publish_state()
+        if not url and self._settings_window is not None:
+            self._settings_window.set_publish_message(
+                "That site is not being served any more. Publishing puts it back."
+            )
+
+    def _on_publish_text_mode_changed(self, mode: str) -> None:
+        set_pref("publish_text_mode", mode)
+        flush_prefs()
+
+    def _on_publish_private_toggled(self, private: bool) -> None:
+        # Remembered, not applied: the repository is brought to this visibility
+        # by the next publish, which is the only moment the user has agreed to
+        # us touching their GitHub account.
+        set_pref("publish_private", private)
+        flush_prefs()
+
+    def _unpublish_site(self) -> None:
+        """Stop serving the site, leaving the files where they are."""
+        account = self._measure_gh_account()
+        repo = str(get_pref("publish_repo"))
+        if account is None or not repo:
+            return
+        target = Target(
+            owner=account,
+            repo=repo,
+            branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+        )
+        if not glass_confirm(
+            self,
+            "Take it down",
+            "Stop serving this site?",
+            detail=(
+                f"{target.url} will stop answering, and the published copy of "
+                "the pages is removed. Your notebook is untouched — publishing "
+                "again puts the site back."
+            ),
+            confirm="Take it down",
+        ):
+            return
+        try:
+            unpublish(target)
+        except PublishError as exc:
+            glass_warn(self, "Take it down", "Could not take it down:", detail=str(exc))
+            return
+        set_pref("publish_last_url", "")
+        flush_prefs()
+        self._push_publish_state()
+        glass_info(self, "Take it down", "The site is no longer being served.")

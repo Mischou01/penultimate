@@ -7,10 +7,6 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 import hashlib
-import importlib.util
-import shlex
-import shutil
-import subprocess
 import uuid
 
 from PySide6.QtCore import QEvent as QtEvent
@@ -60,7 +56,7 @@ from ..core.glass_popup import (
     set_ui_style,
 )
 from ..core import crash_guard
-from ..core.preferences import flush as flush_prefs, get_pref, set_pref
+from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted
 from ..core.restyle import (
     highlight_boxes,
@@ -89,14 +85,6 @@ from ..core.tools import (
     TextTool,
     ToolType,
 )
-from ..io.publish import (
-    DEFAULT_BRANCH,
-    PublishError,
-    Target,
-    gh_account,
-    has_gh,
-    unpublish,
-)
 from ..io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
@@ -121,6 +109,7 @@ from ..model.text_box import TextBox
 from ..core import page_export
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
+from .window.assistant import AssistantAccessMixin
 from .window.ink_search import InkSearchMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.voice import VoiceMixin
@@ -302,7 +291,7 @@ class SidebarHoverStrip(QWidget):
 
 
 
-class MainWindow(InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
@@ -2337,204 +2326,6 @@ class MainWindow(InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, His
         # would go on offering a plot type that has just been switched off.
         if self._graph_plotter is not None:
             self._graph_plotter.set_experimental_3d(self._plots_3d_enabled)
-
-    # ── Assistant access (MCP) ───────────────────────────────────────
-    def _on_mcp_access_toggled(self, enabled: bool) -> None:
-        # The server process reads the preference on every call, so there is
-        # nothing here to start or stop — the switch *is* the door. It has to
-        # be on disk before this returns, though: another process cannot see a
-        # QSettings write that is still sitting in memory.
-        set_pref("mcp_enabled", bool(enabled))
-        flush_prefs()
-
-    def _on_mcp_read_only_toggled(self, enabled: bool) -> None:
-        set_pref("mcp_read_only", bool(enabled))
-        flush_prefs()
-
-    def _add_mcp_to_claude_code(self) -> None:
-        """Register the server with the Claude Code CLI, at user scope.
-
-        User scope rather than the default per-project one: a notebook is not
-        one project's business, and someone who asks for this once should not
-        have to ask again in the next folder they open.
-        """
-        window = self._settings_window
-        if window is None:
-            return
-        from ..mcp_server import client_command
-
-        try:
-            done = subprocess.run(
-                [
-                    "claude",
-                    "mcp",
-                    "add",
-                    "--scope",
-                    "user",
-                    "penultimate",
-                    "--",
-                    *client_command(),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            window.set_mcp_message(f"Could not run the Claude Code CLI: {exc}")
-            return
-        if done.returncode == 0:
-            window.set_mcp_message(
-                "Added to Claude Code. Start a new session there and ask it "
-                "about your notes."
-            )
-            return
-        # The CLI says why far better than we could guess — already added,
-        # not logged in, no config to write to.
-        detail = (done.stderr or done.stdout or "").strip().splitlines()
-        window.set_mcp_message(detail[-1] if detail else "The CLI refused.")
-
-    def _push_mcp_state(self) -> None:
-        """Tell the settings page what is true right now.
-
-        Everything here is measured rather than remembered: whether the extras
-        are installed, whether the Claude Code CLI exists, and which notebook a
-        client would be handed — all of which can change between two openings
-        of this window.
-        """
-        window = self._settings_window
-        if window is None:
-            return
-        from ..mcp_server import client_command, client_config_json
-
-        argv = client_command()
-        window.set_mcp_state(
-            enabled=bool(get_pref("mcp_enabled")),
-            read_only=bool(get_pref("mcp_read_only")),
-            command=shlex.join(argv),
-            config=client_config_json(argv),
-            workspace=str(self.current_workspace_path or ""),
-            installed=importlib.util.find_spec("mcp") is not None,
-            claude_cli=shutil.which("claude") is not None,
-        )
-
-    def _push_publish_state(self) -> None:
-        """Tell the Publishing page what is true right now.
-
-        The account is still *measured* rather than remembered — a token can be
-        revoked between one publish and the next — but the measuring happens on
-        a pool thread (see _refresh_gh_account) and lands here through
-        _on_gh_account. This method only reads what came back, because it is
-        reached from every pane switch and every page click.
-        """
-        window = self._settings_window
-        if window is None:
-            return
-        window.set_publish_state(
-            account=self._gh_account,
-            gh_installed=has_gh(),
-            text_mode=str(get_pref("publish_text_mode")),
-            last_url=str(get_pref("publish_last_url")),
-            busy=self._publisher.busy(),
-            private=bool(get_pref("publish_private")),
-            checking=not self._gh_account_known,
-        )
-
-    def _refresh_gh_account(self) -> None:
-        """Re-measure the signed-in account in the background."""
-        self._publisher.check_account()
-
-    def _measure_gh_account(self) -> str | None:
-        """Ask now, and wait for the answer.
-
-        Only for the two moments the user has asked us to touch their GitHub
-        account — publishing and unpublishing — where acting on a stale login
-        would push to the wrong place. Everywhere else reads the cache.
-        """
-        account = gh_account()
-        self._on_gh_account(account or "")
-        return account
-
-    def _on_gh_account(self, login: str) -> None:
-        """Adopt the login the pool thread found, and redraw if it moved."""
-        account = login or None
-        changed = not self._gh_account_known or account != self._gh_account
-        self._gh_account = account
-        self._gh_account_known = True
-        if changed:
-            self._push_publish_state()
-
-    def _check_published_site(self) -> None:
-        """Ask GitHub whether the address we remember is still being served.
-
-        A site can be taken down anywhere — the repository deleted from the
-        web, Pages switched off — and nothing tells us. Without this the page
-        offers a link that answers with a 404, so the address is re-measured
-        whenever the page carrying it opens. Off the GUI thread: it is a
-        network call, and the page is already on screen.
-        """
-        if not str(get_pref("publish_last_url")):
-            return
-        self._publisher.check_site(
-            str(get_pref("publish_repo")),
-            str(get_pref("publish_branch")) or DEFAULT_BRANCH,
-        )
-
-    def _on_site_checked(self, known: bool, url: str) -> None:
-        """Adopt what GitHub actually serves — but only when it could say."""
-        remembered = str(get_pref("publish_last_url"))
-        if not known or not remembered or url == remembered:
-            return
-        set_pref("publish_last_url", url)
-        flush_prefs()
-        self._push_publish_state()
-        if not url and self._settings_window is not None:
-            self._settings_window.set_publish_message(
-                "That site is not being served any more. Publishing puts it back."
-            )
-
-    def _on_publish_text_mode_changed(self, mode: str) -> None:
-        set_pref("publish_text_mode", mode)
-        flush_prefs()
-
-    def _on_publish_private_toggled(self, private: bool) -> None:
-        # Remembered, not applied: the repository is brought to this visibility
-        # by the next publish, which is the only moment the user has agreed to
-        # us touching their GitHub account.
-        set_pref("publish_private", private)
-        flush_prefs()
-
-    def _unpublish_site(self) -> None:
-        """Stop serving the site, leaving the files where they are."""
-        account = self._measure_gh_account()
-        repo = str(get_pref("publish_repo"))
-        if account is None or not repo:
-            return
-        target = Target(
-            owner=account,
-            repo=repo,
-            branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
-        )
-        if not glass_confirm(
-            self,
-            "Take it down",
-            "Stop serving this site?",
-            detail=(
-                f"{target.url} will stop answering, and the published copy of "
-                "the pages is removed. Your notebook is untouched — publishing "
-                "again puts the site back."
-            ),
-            confirm="Take it down",
-        ):
-            return
-        try:
-            unpublish(target)
-        except PublishError as exc:
-            glass_warn(self, "Take it down", "Could not take it down:", detail=str(exc))
-            return
-        set_pref("publish_last_url", "")
-        flush_prefs()
-        self._push_publish_state()
-        glass_info(self, "Take it down", "The site is no longer being served.")
 
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
