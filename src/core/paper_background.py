@@ -20,7 +20,8 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 
-from ..model.page import BackgroundStyle, Page, PageLayout
+from ..model.page import BackgroundStyle, Page
+from . import page_bounds
 
 GRID_SPACING = 25.0  # px between grid lines / dots
 
@@ -28,8 +29,6 @@ GRID_SPACING = 25.0  # px between grid lines / dots
 # scaling needs several periods per tile to land on the pixel grid, and at a
 # deep zoom several periods is a big pixmap for little gain.
 _MAX_TILE_PX = 384
-
-_TEMPLATE_STRIP_LAYOUTS = {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}
 
 
 # ── Pattern level-of-detail ──────────────────────────────────────────
@@ -126,13 +125,6 @@ def _draw_pattern_tiled(
     painter.restore()
 
 
-def _page_rect(page: Page) -> QRectF | None:
-    size = page.size_px
-    if size is None:
-        return None
-    return QRectF(0.0, 0.0, float(size[0]), float(size[1]))
-
-
 class PaperBackground:
     """Paints pages in one theme's colours, caching what repaints reuse."""
 
@@ -171,7 +163,10 @@ class PaperBackground:
             return QColor(self._colors["empty"])
         if page.size_px is not None:
             return QColor(self._colors["fixed_workspace"])
-        if page.layout_template_size_px is not None and page.layout in _TEMPLATE_STRIP_LAYOUTS:
+        if (
+            page.layout_template_size_px is not None
+            and page.layout in page_bounds.COLUMN_LAYOUTS
+        ):
             return QColor(self._colors["template_surround"])
         return QColor(self._colors["page_fill"])
 
@@ -192,7 +187,7 @@ class PaperBackground:
             painter.fillRect(rect, paint["empty"])
             return
 
-        page_rect = _page_rect(page)
+        page_rect = page_bounds.page_rect(page)
         clip_applied = False
         if page_rect is not None:
             sheets = page.sheet_rects()
@@ -248,7 +243,7 @@ class PaperBackground:
             clip_applied = True
         else:
             template_size = page.layout_template_size_px
-            if template_size is not None and page.layout in _TEMPLATE_STRIP_LAYOUTS:
+            if template_size is not None and page.layout in page_bounds.COLUMN_LAYOUTS:
                 strip_width = float(template_size[0])
                 strip_rect = QRectF(0.0, rect.top(), strip_width, rect.height())
                 visible = rect.intersected(strip_rect)
@@ -272,7 +267,9 @@ class PaperBackground:
                     painter.fillRect(visible, paint["template_strip"])
 
                 painter.setPen(paint["template_border_pen"])
-                painter.drawLine(QLineF(QPointF(0.0, rect.top()), QPointF(0.0, rect.bottom())))
+                painter.drawLine(
+                    QLineF(QPointF(0.0, rect.top()), QPointF(0.0, rect.bottom()))
+                )
                 painter.drawLine(
                     QLineF(
                         QPointF(strip_width, rect.top()),
@@ -362,7 +359,9 @@ class PaperBackground:
                     p.drawLine(QLineF(e, 0.0, e, size))
                     p.drawLine(QLineF(0.0, e, size, e))
 
-            tile, off, span = self._pattern_tile("grid", sp, _target_scale(painter), cells)
+            tile, off, span = self._pattern_tile(
+                "grid", sp, _target_scale(painter), cells
+            )
             _draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
@@ -405,7 +404,9 @@ class PaperBackground:
                     for x in at:
                         p.drawPoint(QPointF(x, y))
 
-            tile, off, span = self._pattern_tile("dot", sp, _target_scale(painter), cells)
+            tile, off, span = self._pattern_tile(
+                "dot", sp, _target_scale(painter), cells
+            )
             _draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
@@ -443,7 +444,9 @@ class PaperBackground:
                     for x in at:
                         p.drawRect(QRectF(x - half, y - half, 2.0 * half, 2.0 * half))
 
-            tile, off, span = self._pattern_tile("squares", sp, _target_scale(painter), cells)
+            tile, off, span = self._pattern_tile(
+                "squares", sp, _target_scale(painter), cells
+            )
             _draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
@@ -486,7 +489,9 @@ class PaperBackground:
                 for y in at:
                     p.drawLine(QLineF(0.0, y, size, y))
 
-            tile, off, span = self._pattern_tile("lined", sp, _target_scale(painter), cells)
+            tile, off, span = self._pattern_tile(
+                "lined", sp, _target_scale(painter), cells
+            )
             _draw_pattern_tiled(painter, rect, span, tile, off)
             return
 
@@ -505,7 +510,9 @@ class PaperBackground:
 
     # ── Whole-page layouts ───────────────────────────────────────────
 
-    def _draw_cornell(self, painter: QPainter, rect: QRectF, bounds: QRectF | None) -> None:
+    def _draw_cornell(
+        self, painter: QPainter, rect: QRectF, bounds: QRectF | None
+    ) -> None:
         title_y = 120.0
         summary_margin = 150.0
         cue_width = 170.0
@@ -524,7 +531,9 @@ class PaperBackground:
         rule_pen = QPen(QColor(self._colors["rule"]), 1.2)
         painter.setPen(rule_pen)
 
-        painter.drawLine(QLineF(page_left, page_top + title_y, page_right, page_top + title_y))
+        painter.drawLine(
+            QLineF(page_left, page_top + title_y, page_right, page_top + title_y)
+        )
 
         if bounds is not None:
             painter.drawLine(QLineF(page_left, bottom_y, page_right, bottom_y))
@@ -597,7 +606,7 @@ class PaperBackground:
         else:
             target_rect = scene_rect()
             template_size = page.layout_template_size_px
-            if page.layout in _TEMPLATE_STRIP_LAYOUTS and template_size is not None:
+            if page.layout in page_bounds.COLUMN_LAYOUTS and template_size is not None:
                 target_rect = QRectF(
                     0.0,
                     target_rect.top(),

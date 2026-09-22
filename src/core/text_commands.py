@@ -98,7 +98,9 @@ def set_char_point_size(item: TextBoxItem, point_size: float) -> None:
 # ── Lists and checklists ─────────────────────────────────────────────
 
 
-def list_style_for_depth(style: QTextListFormat.Style, depth: int) -> QTextListFormat.Style:
+def list_style_for_depth(
+    style: QTextListFormat.Style, depth: int
+) -> QTextListFormat.Style:
     cycle = _NUMBER_CYCLE if style in _ORDERED_STYLES else _BULLET_CYCLE
     return cycle[max(0, depth - 1) % len(cycle)]
 
@@ -267,7 +269,9 @@ def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> 
     return True
 
 
-def move_to_adjacent_table_cell(cursor: QTextCursor, forward: bool) -> QTextCursor | None:
+def move_to_adjacent_table_cell(
+    cursor: QTextCursor, forward: bool
+) -> QTextCursor | None:
     """Cursor in the next/previous cell, or ``None`` when there isn't one.
 
     Tab past the last cell appends a row, the way every other table editor
@@ -312,7 +316,9 @@ def _first_table_in_document(cursor: QTextCursor) -> QTextTable | None:
     return None
 
 
-def _table_cell_position(table: QTextTable, cursor: QTextCursor) -> tuple[int, int] | None:
+def _table_cell_position(
+    table: QTextTable, cursor: QTextCursor
+) -> tuple[int, int] | None:
     cell = table.cellAt(cursor)
     if cell.isValid():
         return cell.row(), cell.column()
@@ -446,12 +452,16 @@ def insert_list(item: TextBoxItem, style: QTextListFormat.Style) -> bool:
 
 def insert_checklist(item: TextBoxItem, *, checked: bool = False) -> bool:
     prefix = "☑ " if checked else "☐ "
-    return _edit_at_caret(item, lambda cursor: prefix_checklist_blocks_at_cursor(cursor, prefix))
+    return _edit_at_caret(
+        item, lambda cursor: prefix_checklist_blocks_at_cursor(cursor, prefix)
+    )
 
 
 def insert_table(item: TextBoxItem, columns: int = 2) -> bool:
     col_count = 2 if columns <= 2 else 3
-    return _edit_at_caret(item, lambda cursor: insert_table_at_cursor(cursor, col_count, rows=2))
+    return _edit_at_caret(
+        item, lambda cursor: insert_table_at_cursor(cursor, col_count, rows=2)
+    )
 
 
 def shift_indent(item: TextBoxItem, delta: int) -> bool:

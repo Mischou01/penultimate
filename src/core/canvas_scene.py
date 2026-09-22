@@ -53,6 +53,7 @@ from .accent import accent
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
+from . import page_bounds
 from .paper_background import PaperBackground
 from . import text_commands
 from .preferences import get_pref
@@ -362,7 +363,7 @@ class CanvasScene(QGraphicsScene):
     def _template_scene_x_bounds(
         page: Page, side_margin: float = _FIXED_PAGE_PADDING
     ) -> tuple[float, float] | None:
-        if page.layout not in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+        if page.layout not in page_bounds.COLUMN_LAYOUTS:
             return None
         template_size = page.layout_template_size_px
         if template_size is None:
@@ -373,44 +374,16 @@ class CanvasScene(QGraphicsScene):
     def horizontal_edges(self) -> tuple[float | None, float | None]:
         """(left, right) of the paper in scene x, None on a side that is open.
 
-        Every fixed sheet and the A4/A5 templates that repeat downwards have
-        both; Semi-Infinite has a left edge and runs on to the right; Infinite
-        has neither. The view asks so it can stop handing out a screen of empty
-        canvas past an edge.
+        The view asks so it can stop handing out a screen of empty canvas past
+        an edge. See core/page_bounds.py for which layouts have which.
         """
-        page = self.current_page
-        if page is None:
-            return None, None
-        size = page.size_px
-        if size is not None:
-            return 0.0, float(size[0])
-        if self._template_scene_x_bounds(page) is not None:
-            template = page.layout_template_size_px
-            return 0.0, float(template[0])
-        if page.layout == PageLayout.SEMI_INFINITE:
-            return 0.0, None
-        return None, None
+        left, _, right, _ = page_bounds.edges(self.current_page)
+        return left, right
 
     def vertical_edges(self) -> tuple[float | None, float | None]:
-        """(top, bottom) of the paper in scene y, None on a side that is open.
-
-        A fixed sheet has both. Semi-Infinite has a top at the origin and runs
-        down for ever — the same shape as its left edge, and the reason ink,
-        text and media on such a page are all already held to y >= 0.
-
-        The A4/A5 columns are *not* bounded at the top, however much they look
-        it: their scene rect has always reached above the origin, so pages
-        exist with writing up there, and claiming an edge would strand it.
-        """
-        page = self.current_page
-        if page is None:
-            return None, None
-        size = page.size_px
-        if size is not None:
-            return 0.0, float(size[1])
-        if page.layout == PageLayout.SEMI_INFINITE:
-            return 0.0, None
-        return None, None
+        """(top, bottom) of the paper in scene y, None on a side that is open."""
+        _, top, _, bottom = page_bounds.edges(self.current_page)
+        return top, bottom
 
     def has_bounded_width(self) -> bool:
         """True when the page is a column of a known width, not an open plane."""
@@ -462,7 +435,7 @@ class CanvasScene(QGraphicsScene):
         return (anchor if centered else anchor + _HEADER_LEFT_MARGIN), centered
 
     def _header_width_for_page(self, page: Page) -> float:
-        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+        if page.layout in page_bounds.COLUMN_LAYOUTS:
             template = page.layout_template_size_px
             if template is not None:
                 return float(template[0])
@@ -692,13 +665,7 @@ class CanvasScene(QGraphicsScene):
         return changed
 
     def page_bounds_rect(self) -> QRectF | None:
-        page = self.current_page
-        if page is None:
-            return None
-        size = page.size_px
-        if size is None:
-            return None
-        return QRectF(0.0, 0.0, float(size[0]), float(size[1]))
+        return page_bounds.page_rect(self.current_page)
 
     def add_page_button_rect(self) -> QRectF | None:
         bounds = self.page_bounds_rect()
@@ -709,180 +676,13 @@ class CanvasScene(QGraphicsScene):
         y = bounds.bottom() + 20.0
         return QRectF(x, y, button_size, button_size)
 
-    def _sheet_rect_at_y(self, y: float) -> QRectF | None:
-        """The stacked sheet spanning ``y``, or the nearest one in a gap."""
-        page = self.current_page
-        if page is None:
-            return None
-        nearest: QRectF | None = None
-        nearest_dist = float("inf")
-        for x, top, w, h in page.sheet_rects():
-            if top <= y <= top + h:
-                return QRectF(x, top, w, h)
-            dist = min(abs(y - top), abs(y - (top + h)))
-            if dist < nearest_dist:
-                nearest_dist = dist
-                nearest = QRectF(x, top, w, h)
-        return nearest
-
     def is_inside_page_bounds(self, pos: QPointF, margin: float = 0.0) -> bool:
-        page = self.current_page
-        if page is not None:
-            if page.layout == PageLayout.SEMI_INFINITE:
-                return pos.x() >= margin and pos.y() >= margin
-            if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
-                template_size = page.layout_template_size_px
-                if template_size is None:
-                    return True
-                width = float(template_size[0])
-                return margin <= pos.x() <= (width - margin)
-        sheets = page.sheet_rects() if page is not None else []
-        if not sheets:
-            return True
-
-        for x, y, w, h in sheets:
-            sheet = QRectF(x, y, w, h)
-            if margin > 0.0:
-                sheet = sheet.adjusted(margin, margin, -margin, -margin)
-                if sheet.isEmpty():
-                    continue
-            if sheet.contains(pos):
-                return True
-        return False
+        return page_bounds.contains(self.current_page, pos, margin)
 
     def clip_segment_to_page_bounds(
         self, start: QPointF, end: QPointF, margin: float = 0.0
     ) -> tuple[QPointF, QPointF] | None:
-        page = self.current_page
-        if page is not None and page.layout == PageLayout.SEMI_INFINITE:
-            left = margin
-            top = margin
-            x0, y0 = start.x(), start.y()
-            x1, y1 = end.x(), end.y()
-            dx = x1 - x0
-            dy = y1 - y0
-
-            u1 = 0.0
-            u2 = 1.0
-
-            if abs(dx) < 1e-12:
-                if x0 < left:
-                    return None
-            else:
-                tx = (left - x0) / dx
-                if dx > 0.0:
-                    u1 = max(u1, tx)
-                else:
-                    u2 = min(u2, tx)
-
-            if abs(dy) < 1e-12:
-                if y0 < top:
-                    return None
-            else:
-                ty = (top - y0) / dy
-                if dy > 0.0:
-                    u1 = max(u1, ty)
-                else:
-                    u2 = min(u2, ty)
-
-            if u1 > u2:
-                return None
-            clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
-            clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
-            return clipped_start, clipped_end
-
-        if page is not None and page.layout in {
-            PageLayout.A4_INFINITE,
-            PageLayout.A5_INFINITE,
-        }:
-            template_size = page.layout_template_size_px
-            if template_size is None:
-                return start, end
-            left = margin
-            right = float(template_size[0]) - margin
-            if right < left:
-                return None
-            x0, y0 = start.x(), start.y()
-            x1, y1 = end.x(), end.y()
-            dx = x1 - x0
-            dy = y1 - y0
-
-            u1 = 0.0
-            u2 = 1.0
-
-            if abs(dx) < 1e-12:
-                if x0 < left or x0 > right:
-                    return None
-            else:
-                tx_left = (left - x0) / dx
-                tx_right = (right - x0) / dx
-                if dx > 0.0:
-                    u1 = max(u1, tx_left)
-                    u2 = min(u2, tx_right)
-                else:
-                    u1 = max(u1, tx_right)
-                    u2 = min(u2, tx_left)
-
-            if u1 > u2:
-                return None
-            clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
-            clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
-            return clipped_start, clipped_end
-
-        bounds = self.page_bounds_rect()
-        if bounds is None:
-            return start, end
-
-        # A stack can mix formats, so the widest sheet sets the page bounds.
-        # Ink must stay within the sheet it started on horizontally, or it
-        # spills onto the workspace beside a narrower one.
-        sheet = self._sheet_rect_at_y(start.y())
-        if sheet is not None:
-            bounds = QRectF(
-                sheet.left(), bounds.top(), sheet.width(), bounds.height()
-            )
-
-        if margin > 0.0:
-            bounds = bounds.adjusted(margin, margin, -margin, -margin)
-            if bounds.isEmpty():
-                return None
-
-        x0, y0 = start.x(), start.y()
-        x1, y1 = end.x(), end.y()
-        dx = x1 - x0
-        dy = y1 - y0
-
-        p = [-dx, dx, -dy, dy]
-        q = [
-            x0 - bounds.left(),
-            bounds.right() - x0,
-            y0 - bounds.top(),
-            bounds.bottom() - y0,
-        ]
-
-        u1 = 0.0
-        u2 = 1.0
-        for pi, qi in zip(p, q):
-            if abs(pi) < 1e-12:
-                if qi < 0.0:
-                    return None
-                continue
-            t = qi / pi
-            if pi < 0:
-                if t > u2:
-                    return None
-                u1 = max(u1, t)
-            else:
-                if t < u1:
-                    return None
-                u2 = min(u2, t)
-
-        if u1 > u2:
-            return None
-
-        clipped_start = QPointF(x0 + u1 * dx, y0 + u1 * dy)
-        clipped_end = QPointF(x0 + u2 * dx, y0 + u2 * dy)
-        return clipped_start, clipped_end
+        return page_bounds.clip_segment(self.current_page, start, end, margin)
 
     def prepare_media_for_export(self) -> None:
         """Force synchronous, high-res media renders before scene.render().
@@ -1152,24 +952,7 @@ class CanvasScene(QGraphicsScene):
         return True
 
     def clamp_point_to_page_bounds(self, pos: QPointF) -> QPointF:
-        page = self.current_page
-        if page is None:
-            return QPointF(pos)
-        if page.layout == PageLayout.SEMI_INFINITE:
-            return QPointF(max(0.0, pos.x()), max(0.0, pos.y()))
-        if page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
-            template_size = page.layout_template_size_px
-            if template_size is None:
-                return QPointF(pos)
-            max_x = float(template_size[0])
-            return QPointF(max(0.0, min(pos.x(), max_x)), pos.y())
-        bounds = self.page_bounds_rect()
-        if bounds is None:
-            return QPointF(pos)
-        return QPointF(
-            max(bounds.left(), min(pos.x(), bounds.right())),
-            max(bounds.top(), min(pos.y(), bounds.bottom())),
-        )
+        return page_bounds.clamp_point(self.current_page, pos)
 
     def _is_text_item_empty(self, item: TextBoxItem) -> bool:
         return not item.toPlainText().strip()
@@ -1734,7 +1517,9 @@ class CanvasScene(QGraphicsScene):
     ) -> None:
         item = self.active_text_item()
         if item is not None:
-            text_commands.set_char_style(item, bold=bold, italic=italic, underline=underline)
+            text_commands.set_char_style(
+                item, bold=bold, italic=italic, underline=underline
+            )
 
     def apply_text_color(self, color: str) -> None:
         item = self.active_text_item()
@@ -1786,7 +1571,9 @@ class CanvasScene(QGraphicsScene):
         return item is not None and command(item, *args, **kwargs)
 
     def insert_bullet_list(self) -> bool:
-        return self._edit_active_text(text_commands.insert_list, QTextListFormat.Style.ListDisc)
+        return self._edit_active_text(
+            text_commands.insert_list, QTextListFormat.Style.ListDisc
+        )
 
     def insert_numbered_list(self) -> bool:
         return self._edit_active_text(
@@ -2658,51 +2445,12 @@ class CanvasScene(QGraphicsScene):
             return None
         return projected
 
-    @staticmethod
-    def _axis_correction(
-        low: float, high: float, min_v: float, max_v: float, anchor: bool = False
-    ) -> float:
-        """Shift that shoves the span [low, high] inside [min_v, max_v].
-
-        A span longer than the range cannot be contained, and picking an edge to
-        align it to would yank it sideways out from under the pointer, so it is
-        left alone unless *anchor*: overflowing is better than jumping.
-        """
-        if high - low > max_v - min_v:
-            return min_v - low if anchor else 0.0
-        if low < min_v:
-            return min_v - low
-        if high > max_v:
-            return max_v - high
-        return 0.0
-
     def page_bounds_correction(
         self, rect: QRectF, *, anchor_oversized: bool = False
     ) -> QPointF:
         """The rigid shift that brings *rect* (scene coords) back onto the page."""
-        page = self.current_page
-        if page is None:
-            return QPointF()
-        inf = float("inf")
-        if page.layout == PageLayout.SEMI_INFINITE:
-            min_x = min_y = 0.0
-            max_x = max_y = inf
-        elif page.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
-            template_size = page.layout_template_size_px
-            if template_size is None:
-                return QPointF()
-            min_x, max_x = 0.0, float(template_size[0])
-            min_y, max_y = -inf, inf  # the page grows downward without limit
-        else:
-            bounds = self.page_bounds_rect()
-            if bounds is None:
-                return QPointF()
-            min_x, max_x = bounds.left(), bounds.right()
-            min_y, max_y = bounds.top(), bounds.bottom()
-        anchor = anchor_oversized
-        return QPointF(
-            self._axis_correction(rect.left(), rect.right(), min_x, max_x, anchor),
-            self._axis_correction(rect.top(), rect.bottom(), min_y, max_y, anchor),
+        return page_bounds.correction(
+            self.current_page, rect, anchor_oversized=anchor_oversized
         )
 
     def clamp_selection_items_to_page_bounds(

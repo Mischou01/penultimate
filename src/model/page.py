@@ -303,7 +303,7 @@ class Page:
         is smaller — and narrower sheets are centred on the widest one.
 
         Memoised on its only three inputs: the ink path hits this twice per pen
-        sample (via ``page_bounds_rect`` and ``_sheet_rect_at_y``), which is
+        sample (via ``page_bounds.page_rect`` and ``sheet_rect_at_y``), which is
         ~20 us at 20 sheets for a list that only changes when a sheet is added
         or the layout switches.  Callers must not mutate the result.
         """
