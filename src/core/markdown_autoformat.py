@@ -1,10 +1,10 @@
 """Pure detection helpers for Obsidian-style markdown autoformatting.
 
 These functions are intentionally free of any Qt dependency so they can be
-unit-tested in isolation. ``TextBoxItem`` calls them on each keystroke and
-translates the returned descriptors into ``QTextCursor`` edits.
+unit-tested in isolation. ``core/text_markdown.py`` calls them on each
+keystroke and translates the returned descriptors into ``QTextCursor`` edits.
 
-Two kinds of triggers are detected:
+Three kinds of triggers are detected:
 
 * *Inline emphasis* (:func:`detect_inline_emphasis`) fires when the user types
   the closing delimiter of ``**bold**``, ``*italic*`` / ``_italic_``,
@@ -13,6 +13,8 @@ Two kinds of triggers are detected:
 * *Block prefixes* (:func:`detect_block_trigger`) fire when the user presses
   space after a line-leading ``#`` / ``##`` / ``###`` (headings) or ``>``
   (blockquote).
+* *List prefixes* (:func:`detect_auto_list_trigger`) fire on space after a
+  line-leading ``-`` / ``*``, ``1.``, ``[]`` or ``[x]``.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ __all__ = [
     "InlineMatch",
     "detect_inline_emphasis",
     "detect_block_trigger",
+    "detect_auto_list_trigger",
     "is_horizontal_rule",
     "HEADING_SCALE",
 ]
@@ -133,3 +136,29 @@ def is_horizontal_rule(block_text: str) -> bool:
     """True when an entire line is ``---``, ``***`` or ``___`` (a thematic break)."""
     stripped = block_text.strip()
     return stripped in {"---", "***", "___"}
+
+
+def _list_trigger_prefix_length(text: str) -> tuple[str, int] | None:
+    if text in {"-", "*"}:
+        return ("bullet", 1)
+    if text in {"[]", "[ ]"}:
+        return ("checklist", len(text))
+    if text in {"[x]", "[X]"}:
+        return ("checklist_done", len(text))
+    if text.endswith(".") and text[:-1].isdigit() and text[:-1]:
+        return ("numbered", len(text))
+    return None
+
+
+def detect_auto_list_trigger(
+    block_text: str, typed_text: str
+) -> tuple[str, int] | None:
+    """(list action, prefix length) when *typed_text* completes a list prefix.
+
+    *block_text* is the line up to the caret, before *typed_text* goes in.
+    """
+    if typed_text != " ":
+        return None
+    if block_text.endswith(" "):
+        return None
+    return _list_trigger_prefix_length(block_text)

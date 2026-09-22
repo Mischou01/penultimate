@@ -24,13 +24,11 @@ from PySide6.QtCore import (
     QVariantAnimation,
 )
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QKeyEvent,
     QPainter,
     QPen,
     QTextBlock,
-    QTextBlockFormat,
     QTextFormat,
     QTextImageFormat,
     QTextOption,
@@ -42,12 +40,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from .markdown_autoformat import (
-    HEADING_SCALE,
-    detect_block_trigger,
-    detect_inline_emphasis,
-    is_horizontal_rule,
-)
+from . import text_commands, text_markdown
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
     MathNode,
@@ -123,31 +116,6 @@ def canonical_html(html: str) -> str:
 
 
 class TextBoxItem(QGraphicsTextItem):
-    # Marks a block formatted as a markdown blockquote so Enter can exit it.
-    _QUOTE_PROPERTY = QTextFormat.Property.UserProperty + 7
-
-    @staticmethod
-    def _list_trigger_prefix_length(text: str) -> tuple[str, int] | None:
-        if text in {"-", "*"}:
-            return ("bullet", 1)
-        if text in {"[]", "[ ]"}:
-            return ("checklist", len(text))
-        if text in {"[x]", "[X]"}:
-            return ("checklist_done", len(text))
-        if text.endswith(".") and text[:-1].isdigit() and text[:-1]:
-            return ("numbered", len(text))
-        return None
-
-    @classmethod
-    def detect_auto_list_trigger(
-        cls, block_text: str, typed_text: str
-    ) -> tuple[str, int] | None:
-        if typed_text != " ":
-            return None
-        if block_text.endswith(" "):
-            return None
-        return cls._list_trigger_prefix_length(block_text)
-
     @staticmethod
     def shortcut_action_for_event(event: QKeyEvent | None) -> str | None:
         if event is None:
@@ -490,61 +458,7 @@ class TextBoxItem(QGraphicsTextItem):
             self.end_editing()
 
     def _apply_list_or_table_action(self, action: str) -> bool:
-        scene_obj: Any = self.scene()
-        if scene_obj is None:
-            return False
-        if action == "bullet":
-            method = getattr(scene_obj, "insert_bullet_list", None)
-            return bool(method()) if callable(method) else False
-        if action == "numbered":
-            method = getattr(scene_obj, "insert_numbered_list", None)
-            return bool(method()) if callable(method) else False
-        if action in {"checklist", "checklist_done"}:
-            method = getattr(scene_obj, "insert_checklist", None)
-            if not callable(method):
-                return False
-            return bool(method(checked=action == "checklist_done"))
-        if action == "table_2":
-            method = getattr(scene_obj, "insert_text_table", None)
-            return bool(method(columns=2)) if callable(method) else False
-        if action == "table_3":
-            method = getattr(scene_obj, "insert_text_table", None)
-            return bool(method(columns=3)) if callable(method) else False
-        return False
-
-    def _block_text_before_cursor(self, cursor: QTextCursor) -> str:
-        """The current block's text up to the caret.
-
-        The markdown triggers are defined on what has been typed so far, so
-        feeding them the whole block stops `- ` from bulleting a line that
-        already has words on it.
-        """
-        block = cursor.block()
-        return block.text()[: cursor.position() - block.position()]
-
-    def _handle_auto_list_trigger_space(self) -> bool:
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            return False
-        block_text = self._block_text_before_cursor(cursor)
-        trigger = self.detect_auto_list_trigger(block_text, " ")
-        if trigger is None:
-            return False
-        action, prefix_len = trigger
-        cursor.beginEditBlock()
-        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        cursor.movePosition(
-            QTextCursor.MoveOperation.NextCharacter,
-            QTextCursor.MoveMode.KeepAnchor,
-            prefix_len,
-        )
-        cursor.removeSelectedText()
-        self.setTextCursor(cursor)
-        changed = self._apply_list_or_table_action(action)
-        cursor.endEditBlock()
-        if changed:
-            self.sync_to_model()
-        return changed
+        return text_markdown.apply_list_or_table_action(self, action)
 
     @staticmethod
     def _is_indent_event(event: QKeyEvent) -> bool:
@@ -565,314 +479,22 @@ class TextBoxItem(QGraphicsTextItem):
         an extra indent level while the item itself stays put — so every context
         Tab can land in, tables included, is answered here. From inside a
         paragraph what's wanted is a tab stop, not a block indent — see
-        ``_caret_tab_stop``.
+        ``text_markdown.caret_tab_stop``.
         """
         cursor = self.textCursor()
-        scene_obj: Any = self.scene()
-        if scene_obj is None:
-            return False
         if cursor.currentTable() is not None:
-            move_cell = getattr(scene_obj, "move_text_table_cell", None)
-            return bool(move_cell(forward)) if callable(move_cell) else False
-        if self._caret_tab_stop(cursor, forward=forward):
+            return text_commands.move_table_cell(self, forward)
+        if text_markdown.caret_tab_stop(self, cursor, forward=forward):
             self._last_tab_keypress_monotonic = 0.0
             return True
 
         now = time.monotonic()
         quick_repeat = (now - self._last_tab_keypress_monotonic) <= 0.45
         self._last_tab_keypress_monotonic = now if forward else 0.0
-        if forward and quick_repeat and self._tab_table_gesture(scene_obj, cursor):
+        if forward and quick_repeat and text_markdown.tab_table_gesture(self, cursor):
             self._last_tab_keypress_monotonic = 0.0
             return True
-
-        action = "indent_text_blocks" if forward else "outdent_text_blocks"
-        method = getattr(scene_obj, action, None)
-        if not callable(method):
-            return False
-        return bool(method())
-
-    def _caret_tab_stop(self, cursor: QTextCursor, *, forward: bool) -> bool:
-        """Tab from inside a paragraph moves only the text after the caret.
-
-        Indenting the block would shove the whole line along, words already
-        typed before the caret included. List items are exempt: nesting is the
-        whole point of Tab there, and a literal tab in a bullet indents nothing.
-        """
-        block = cursor.block()
-        if cursor.hasSelection() or block.textList() is not None:
-            return False
-        offset = cursor.position() - block.position()
-        if offset <= 0:
-            return False
-        if forward:
-            cursor.insertText("\t")
-            self.setTextCursor(cursor)
-            return True
-        # Shift+Tab takes back a tab stop; with none behind the caret it falls
-        # through to outdenting the block.
-        if block.text()[offset - 1] != "\t":
-            return False
-        cursor.deletePreviousChar()
-        self.setTextCursor(cursor)
-        return True
-
-    def _tab_table_gesture(self, scene_obj: Any, cursor: QTextCursor) -> bool:
-        """Tab-Tab on a blank plain line drops in a 2-column table.
-
-        Confined to blank non-list lines so it can't hijack Tab-Tab meaning
-        "nest two levels"; the indent the first Tab applied is rolled back.
-        """
-        block = cursor.block()
-        if block.text() or block.textList() is not None:
-            return False
-        insert_table = getattr(scene_obj, "insert_text_table", None)
-        if not callable(insert_table):
-            return False
-        outdent = getattr(scene_obj, "outdent_text_blocks", None)
-        if callable(outdent):
-            outdent()
-        return bool(insert_table(columns=2))
-
-    def _handle_list_backspace(self) -> bool:
-        """Backspace at the head of a list item outdents it one level.
-
-        Qt's own handling drops the block out of the list however deep it was
-        nested, and folds the list indent into the block format — leaving a
-        plain line stranded at an indent nothing in the UI can clear.
-        """
-        cursor = self.textCursor()
-        if cursor.hasSelection() or not cursor.atBlockStart():
-            return False
-        if cursor.block().textList() is None:
-            return False
-        scene_obj: Any = self.scene()
-        outdent = getattr(scene_obj, "outdent_text_blocks", None) if scene_obj else None
-        return bool(outdent()) if callable(outdent) else False
-
-    def _handle_list_return(self) -> bool:
-        """Return on an empty list item leaves the list, caret format intact.
-
-        Qt's own exit resets the caret to the document's default character
-        format, so a list written at 20pt bold is followed by a paragraph typed
-        at body size in plain black — the size change is the one you notice.
-        """
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            return False
-        block = cursor.block()
-        text_list = block.textList()
-        if text_list is None or block.text():
-            return False
-        char_fmt = QTextCharFormat(cursor.charFormat())
-        cursor.beginEditBlock()
-        text_list.remove(block)
-        # QTextList.remove() folds the list indent back into the block, leaving
-        # a plain line hanging at an indent nothing in the UI can clear.
-        block_fmt = cursor.blockFormat()
-        block_fmt.setIndent(0)
-        cursor.setBlockFormat(block_fmt)
-        cursor.setBlockCharFormat(char_fmt)
-        cursor.setCharFormat(char_fmt)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
-        return True
-
-    # ── Markdown autoformat ──────────────────────────────────────────
-    def _base_point_size(self, cursor: QTextCursor) -> float:
-        size = cursor.charFormat().fontPointSize()
-        if size <= 0:
-            size = cast(QTextDocument, self.document()).defaultFont().pointSizeF()
-        return size if size > 0 else 12.0
-
-    @staticmethod
-    def _inline_formats(kind: str, body_family: str) -> tuple[QTextCharFormat, QTextCharFormat]:
-        """Return (apply, off) char formats for an inline emphasis *kind*.
-
-        ``off`` is merged at the cursor afterwards so continued typing is plain.
-        """
-        apply_fmt = QTextCharFormat()
-        off_fmt = QTextCharFormat()
-        if kind == "bold":
-            apply_fmt.setFontWeight(700)
-            off_fmt.setFontWeight(400)
-        elif kind == "italic":
-            apply_fmt.setFontItalic(True)
-            off_fmt.setFontItalic(False)
-        elif kind == "strikethrough":
-            apply_fmt.setFontStrikeOut(True)
-            off_fmt.setFontStrikeOut(False)
-        elif kind == "code":
-            apply_fmt.setFontFamilies(["monospace"])
-            apply_fmt.setFontFixedPitch(True)
-            apply_fmt.setBackground(QColor(135, 131, 120, 40))
-            off_fmt.setFontFamilies([body_family])
-            off_fmt.setFontFixedPitch(False)
-            off_fmt.setBackground(QBrush(Qt.BrushStyle.NoBrush))
-        return apply_fmt, off_fmt
-
-    def _apply_inline_markdown(self, typed_text: str) -> bool:
-        if typed_text not in ("*", "_", "`", "~"):
-            return False
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            return False
-        block = cursor.block()
-        base_pos = block.position()
-        text = block.text()[: cursor.position() - base_pos]
-        match = detect_inline_emphasis(text)
-        if match is None:
-            return False
-
-        open_doc = base_pos + match.start
-        inner_start_doc = base_pos + match.inner_start
-        inner_end_doc = base_pos + match.inner_end
-        close_end_doc = inner_end_doc + match.marker_len
-        inner_len = match.inner_end - match.inner_start
-        body_family = cast(QTextDocument, self.document()).defaultFont().family()
-        apply_fmt, off_fmt = self._inline_formats(match.kind, body_family)
-
-        cursor.beginEditBlock()
-        # Delete trailing markers first so the leading offsets stay valid.
-        cursor.setPosition(inner_end_doc)
-        cursor.setPosition(close_end_doc, QTextCursor.MoveMode.KeepAnchor)
-        cursor.removeSelectedText()
-        cursor.setPosition(open_doc)
-        cursor.setPosition(inner_start_doc, QTextCursor.MoveMode.KeepAnchor)
-        cursor.removeSelectedText()
-        cursor.setPosition(open_doc)
-        cursor.setPosition(open_doc + inner_len, QTextCursor.MoveMode.KeepAnchor)
-        cursor.mergeCharFormat(apply_fmt)
-        cursor.setPosition(open_doc + inner_len)
-        cursor.mergeCharFormat(off_fmt)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
-        return True
-
-    def _handle_block_markdown_space(self) -> bool:
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            return False
-        prefix = self._block_text_before_cursor(cursor)
-        kind = detect_block_trigger(prefix)
-        if kind is None:
-            return False
-        if kind == "quote":
-            self._apply_quote_block(len(prefix))
-        else:
-            self._apply_heading_block({"h1": 1, "h2": 2, "h3": 3}[kind], len(prefix))
-        return True
-
-    def _strip_block_prefix(
-        self, cursor: QTextCursor, length: int | None = None
-    ) -> None:
-        """Drop the first *length* characters of the block (all of it by default)."""
-        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        if length is None:
-            cursor.movePosition(
-                QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-            )
-        else:
-            cursor.movePosition(
-                QTextCursor.MoveOperation.NextCharacter,
-                QTextCursor.MoveMode.KeepAnchor,
-                length,
-            )
-        cursor.removeSelectedText()
-
-    @staticmethod
-    def _restyle_block_body(cursor: QTextCursor, fmt: QTextCharFormat) -> None:
-        """Apply *fmt* to text already on the line, not just to what comes next.
-
-        A prefix typed in front of existing words has to restyle them too, or the
-        line ends up a heading whose body is still body-sized.
-        """
-        body = QTextCursor(cursor)
-        body.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        body.movePosition(
-            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-        )
-        if body.hasSelection():
-            body.mergeCharFormat(fmt)
-
-    def _apply_heading_block(self, level: int, prefix_len: int | None = None) -> None:
-        cursor = self.textCursor()
-        base = self._base_point_size(cursor)
-        cursor.beginEditBlock()
-        self._strip_block_prefix(cursor, prefix_len)
-        bfmt = QTextBlockFormat(cursor.blockFormat())
-        bfmt.setHeadingLevel(level)
-        cursor.setBlockFormat(bfmt)
-        cfmt = QTextCharFormat()
-        cfmt.setFontWeight(700)
-        cfmt.setFontPointSize(base * HEADING_SCALE[level])
-        cursor.mergeBlockCharFormat(cfmt)
-        self._restyle_block_body(cursor, cfmt)
-        cursor.mergeCharFormat(cfmt)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
-
-    def _apply_quote_block(self, prefix_len: int | None = None) -> None:
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        self._strip_block_prefix(cursor, prefix_len)
-        bfmt = QTextBlockFormat(cursor.blockFormat())
-        bfmt.setLeftMargin(18.0)
-        bfmt.setProperty(self._QUOTE_PROPERTY, True)
-        cursor.setBlockFormat(bfmt)
-        cfmt = QTextCharFormat()
-        cfmt.setFontItalic(True)
-        cursor.mergeBlockCharFormat(cfmt)
-        self._restyle_block_body(cursor, cfmt)
-        cursor.mergeCharFormat(cfmt)
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
-
-    def _handle_return_markdown(self) -> bool:
-        cursor = self.textCursor()
-        if cursor.hasSelection():
-            return False
-        block = cursor.block()
-        block_text = block.text()
-        at_end = cursor.position() == block.position() + len(block_text)
-        if is_horizontal_rule(block_text) and at_end:
-            self._insert_horizontal_rule()
-            return True
-        bfmt = block.blockFormat()
-        is_heading = bfmt.headingLevel() != 0
-        # The custom quote property is not preserved by toHtml()/setHtml(), but
-        # the left margin is, so fall back to it for reloaded documents. Nothing
-        # else in the app sets a block left margin (indentation uses indent()).
-        is_quote = bool(bfmt.property(self._QUOTE_PROPERTY)) or bfmt.leftMargin() > 0
-        if (is_heading or is_quote) and at_end:
-            self._exit_block_format()
-            return True
-        return False
-
-    def _exit_block_format(self) -> None:
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
-        cursor.setCharFormat(QTextCharFormat())
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
-
-    def _insert_horizontal_rule(self) -> None:
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        self._strip_block_prefix(cursor)
-        cursor.setBlockFormat(QTextBlockFormat())
-        cursor.setBlockCharFormat(QTextCharFormat())
-        cursor.insertHtml("<hr/>")
-        cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
-        cursor.setCharFormat(QTextCharFormat())
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.sync_to_model()
+        return text_commands.shift_indent(self, 1 if forward else -1)
 
     # ── Interactive equations ────────────────────────────────────────
     def _hydrate_equations(self, data: dict | None) -> None:
@@ -1863,7 +1485,10 @@ class TextBoxItem(QGraphicsTextItem):
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
-        ) and (self._handle_return_markdown() or self._handle_list_return()):
+        ) and (
+            text_markdown.handle_return_markdown(self)
+            or text_markdown.handle_list_return(self)
+        ):
             event.accept()
             return
         shortcut_action = self.shortcut_action_for_event(event)
@@ -1877,27 +1502,21 @@ class TextBoxItem(QGraphicsTextItem):
             if event.key() == Qt.Key.Key_B:
                 fmt = self.textCursor().charFormat()
                 bold = fmt.fontWeight() != 700
-                scene_obj = self.scene()
-                if scene_obj and hasattr(scene_obj, "apply_text_style"):
-                    scene_obj.apply_text_style(bold=bold)
+                text_commands.set_char_style(self, bold=bold)
                 self._notify_format_change()
                 event.accept()
                 return
             elif event.key() == Qt.Key.Key_I:
                 fmt = self.textCursor().charFormat()
                 italic = not fmt.fontItalic()
-                scene_obj = self.scene()
-                if scene_obj and hasattr(scene_obj, "apply_text_style"):
-                    scene_obj.apply_text_style(italic=italic)
+                text_commands.set_char_style(self, italic=italic)
                 self._notify_format_change()
                 event.accept()
                 return
             elif event.key() == Qt.Key.Key_U:
                 fmt = self.textCursor().charFormat()
                 underline = not fmt.fontUnderline()
-                scene_obj = self.scene()
-                if scene_obj and hasattr(scene_obj, "apply_text_style"):
-                    scene_obj.apply_text_style(underline=underline)
+                text_commands.set_char_style(self, underline=underline)
                 self._notify_format_change()
                 event.accept()
                 return
@@ -1906,10 +1525,10 @@ class TextBoxItem(QGraphicsTextItem):
             event.key() == Qt.Key.Key_Space
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
         ):
-            if self._handle_auto_list_trigger_space():
+            if text_markdown.handle_auto_list_trigger_space(self):
                 event.accept()
                 return
-            if self._handle_block_markdown_space():
+            if text_markdown.handle_block_markdown_space(self):
                 event.accept()
                 return
         if self._is_indent_event(event):
@@ -1923,7 +1542,7 @@ class TextBoxItem(QGraphicsTextItem):
         if (
             event.key() == Qt.Key.Key_Backspace
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
-            and self._handle_list_backspace()
+            and text_markdown.handle_list_backspace(self)
         ):
             event.accept()
             return
@@ -1940,7 +1559,7 @@ class TextBoxItem(QGraphicsTextItem):
             super().keyPressEvent(event)
         finally:
             self._replaying_history = False
-        self._apply_inline_markdown(event.text())
+        text_markdown.apply_inline_markdown(self, event.text())
         self._check_for_completer()
 
     def _check_for_completer(self) -> None:
