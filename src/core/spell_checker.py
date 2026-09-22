@@ -279,7 +279,7 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
                 inst.rehighlight()
         return key
 
-    def highlightBlock(self, text: str) -> None:
+    def highlightBlock(self, text: str) -> None:  # noqa: C901
         """Highlight misspelled words in the given text block.
 
         Called automatically by Qt when the document content changes.

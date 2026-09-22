@@ -1553,7 +1553,7 @@ class CanvasView(QGraphicsView):
             return None
         return candidate
 
-    def tabletEvent(self, a0: QTabletEvent | None) -> None:
+    def tabletEvent(self, a0: QTabletEvent | None) -> None:  # noqa: C901
         if a0 is None:
             return
         # Is the pen on paper, or on a panel floating over it?  Asked only
@@ -1665,7 +1665,7 @@ class CanvasView(QGraphicsView):
             self.viewport().mapTo(self, event.position().toPoint())
         )
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: C901
         if event is None:
             return
         # A press a floating panel makes no use of propagates *up* to this view,
@@ -2325,7 +2325,7 @@ class CanvasView(QGraphicsView):
             return focus_item.is_editing()
         return False
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: C901
         if event is None:
             return
         if self._focused_item_is_active_text_editor():

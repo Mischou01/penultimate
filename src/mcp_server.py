@@ -811,7 +811,7 @@ anything, or touches handwriting.
 """
 
 
-def build_server(workspace: Workspace, name: str = "penultimate"):
+def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
     """Wire the tools onto a FastMCP server over *workspace*."""
     try:
         from mcp.server.fastmcp import FastMCP

@@ -1272,7 +1272,7 @@ class Sidebar(QWidget):
             return
         self._sync_model_from_tree()
 
-    def _sync_model_from_tree(self) -> None:
+    def _sync_model_from_tree(self) -> None:  # noqa: C901
         notebook = self._notebook
         if notebook is None:
             return

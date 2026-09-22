@@ -402,7 +402,7 @@ class StrokeItem(QGraphicsItem):
 
     # ── Path construction ────────────────────────────────────────────
 
-    def _rebuild(self, *, preview: bool = False) -> None:
+    def _rebuild(self, *, preview: bool = False) -> None:  # noqa: C901
         """Rebuild the QPainterPath from the stroke's point list."""
         self._needs_simplify = False
         self._shape_path = None

@@ -268,7 +268,7 @@ class GlassDialog(QWidget):
         self._open_anim.finished.connect(self._on_open_done)
 
     # ── construction ─────────────────────────────────────────────────
-    def _build(
+    def _build(  # noqa: C901
         self,
         title: str,
         message: str,

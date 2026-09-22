@@ -82,3 +82,11 @@ exclude = ["tests", "tests.*"]
 [tool.setuptools.package-data]
 # assets/ has no __init__.py, so it ships as data of the src package itself.
 src = ["assets/*.png", "assets/*.ttf", "assets/*.LICENSE.txt"]
+
+# Complexity only: a new tangled function shows up as it is written. The ones
+# that predate this carry `# noqa: C901` until someone breaks them up.
+[tool.ruff.lint]
+extend-select = ["C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15

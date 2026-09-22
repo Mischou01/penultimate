@@ -170,7 +170,7 @@ class PaperBackground:
             return QColor(self._colors["template_surround"])
         return QColor(self._colors["page_fill"])
 
-    def paint(
+    def paint(  # noqa: C901
         self,
         painter: QPainter,
         rect: QRectF,

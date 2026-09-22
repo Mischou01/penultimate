@@ -296,7 +296,7 @@ a:hover { text-decoration: underline; }
 # ── building ──────────────────────────────────────────────────────────── #
 
 
-def build_site(
+def build_site(  # noqa: C901
     dest: Path | str,
     *,
     title: str,

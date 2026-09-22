@@ -570,7 +570,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             label = f"PDF {self.media_item.page_index + 1}/{max(1, self.media_item.pdf_page_count)}"
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
 
-    def contextMenuEvent(self, event) -> None:
+    def contextMenuEvent(self, event) -> None:  # noqa: C901
         if event is None:
             return
 

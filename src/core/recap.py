@@ -369,7 +369,7 @@ class _Scan:
         return {year: _finish(acc) for year, acc in sorted(self.years.items())}
 
 
-def _finish(acc: _Year) -> YearStats:
+def _finish(acc: _Year) -> YearStats:  # noqa: C901
     stats = acc.stats
     stats.pages_inked = len(acc.pages_inked)
     stats.by_notebook = [(name, mm) for name, mm in acc.by_notebook.most_common() if mm > 0]

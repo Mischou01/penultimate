@@ -543,7 +543,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 return first % 360.0
         return self.rotation() % 360.0
 
-    def start_interaction(self, scene_pos: QPointF) -> bool:
+    def start_interaction(self, scene_pos: QPointF) -> bool:  # noqa: C901
         pos = self.mapFromScene(scene_pos)
         self._mode = None
         if self._delete_button.contains(pos):
@@ -1085,7 +1085,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
         )
         item.setPos(QPointF(local.dx(), local.dy()))
 
-    def _apply_transform(self, scale_x: float = 1.0, scale_y: float = 1.0) -> None:
+    def _apply_transform(  # noqa: C901
+        self, scale_x: float = 1.0, scale_y: float = 1.0
+    ) -> None:
         total_t = self._build_total_transform(scale_x, scale_y)
         if total_t is None:
             return

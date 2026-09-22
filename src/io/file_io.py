@@ -618,7 +618,7 @@ def save_workspace(workspace_path: Path | str, notebook: Notebook) -> None:
             save_page(workspace_path, section.title, page, section.uid)
 
 
-def load_workspace(workspace_path: Path | str) -> Notebook:
+def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
     """Load a notebook from a directory-backed workspace."""
     workspace_path = Path(workspace_path)
     workspace_file = workspace_path / "workspace.json"

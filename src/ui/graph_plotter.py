@@ -2448,7 +2448,7 @@ class GraphPlotterWindow(QWidget):
 
     # ── Points of interest ────────────────────────────────────────────
 
-    def _collect_poi(self) -> None:
+    def _collect_poi(self) -> None:  # noqa: C901
         """Turning points, roots, y-intercepts and crossings of the plotted
         curves, restricted to what's actually on screen."""
         self._poi = []

@@ -346,7 +346,7 @@ def _recognize_curve(
 # ── Closed strokes ───────────────────────────────────────────────────
 
 
-def _recognize_closed(
+def _recognize_closed(  # noqa: C901
     points: list[Point],
     bbox: tuple[float, float, float, float],
     end_gap: float,

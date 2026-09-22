@@ -949,7 +949,7 @@ class TextBoxItem(QGraphicsTextItem):
     def _on_math_blink(self) -> None:
         self.update()
 
-    def _handle_math_key(self, event: QKeyEvent) -> bool:
+    def _handle_math_key(self, event: QKeyEvent) -> bool:  # noqa: C901
         editor = self._math_editor
         if editor is None:
             return False
@@ -1403,7 +1403,7 @@ class TextBoxItem(QGraphicsTextItem):
             self.begin_editing()
         super().mouseDoubleClickEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: C901
         if event is None:
             return
 
