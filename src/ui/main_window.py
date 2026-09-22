@@ -44,15 +44,6 @@ from ..core.glass_popup import (
 from ..core import crash_guard
 from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted
-from ..core.restyle import (
-    highlight_boxes,
-    restyle_strokes,
-    restyle_text_boxes,
-    text_box_style,
-    text_boxes,
-    toggle_highlight,
-)
-from ..core.stroke_item import StrokeItem, theme_ink
 from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.shortcuts import ShortcutManager
@@ -64,21 +55,15 @@ from ..core.trash_controller import TrashController
 from ..core.workspace_controller import WorkspaceController
 from ..core.workspace_watcher import WorkspaceWatcher
 from ..core.tools import (
-    EraserTool,
-    HighlighterTool,
-    PenTool,
-    SelectTool,
-    TextTool,
     ToolType,
 )
 from ..model.notebook import Notebook
 from ..model.page import (
-    BackgroundStyle,
     Page,
-    RulerStyle,
 )
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
+from .window.tools import ToolsMixin
 from .window.media import MediaMixin
 from .window.settings import SettingsMixin
 from .window.pages import PageActionsMixin
@@ -97,7 +82,6 @@ from .window.export import ExportMixin
 from .window.presentation import PresentationMixin
 from ..core.glass_dialog import (
     glass_confirm,
-    glass_number,
 )
 from ..ui.presentation_minimap import PresentationMinimap
 from ..ui.canvas_panes import CanvasPane, make_pane
@@ -131,10 +115,6 @@ if TYPE_CHECKING:
 # How often the open tabs are re-stamped as the current session (window/daily.py).
 _SESSION_TICK_MS = 60_000
 
-# The toolbar width slider is shared: stroke tools set a nib width, the eraser
-# sets a radius, so the slider is retargeted per tool.
-_STROKE_WIDTH_RANGE = (0.5, 15.0)
-_ERASER_RADIUS_RANGE = (4.0, 40.0)
 
 
 
@@ -234,7 +214,7 @@ class SidebarHoverStrip(QWidget):
 
 
 
-class MainWindow(MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(ToolsMixin, MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
@@ -1625,389 +1605,7 @@ class MainWindow(MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, Fi
             self._connections_popup.hide()
         super().closeEvent(event)
 
-    # ── Restyling the selection, highlighting text ──────────────────
-
-    def _selection_held(self) -> list:
-        """What the select tool is holding, handles and all — else nothing.
-
-        Not the scene's flags alone: items keep those after a tool switch has
-        taken the handles away, and a colour picked for the pen then would
-        repaint strokes nobody can see are selected.
-        """
-        tool = self._view.current_tool()
-        if isinstance(tool, SelectTool) and tool.has_selection():
-            return self._scene.selectedItems()
-        return []
-
-    def _restyle_selection(
-        self,
-        *,
-        color: str | None = None,
-        width: float | None = None,
-        text_color: str | None = None,
-        text_size: float | None = None,
-    ) -> bool:
-        """Apply a toolbar pick to the selection. False when there is none, and
-        the pick is the pen's (or the text tool's) instead."""
-        items = self._selection_held()
-        if not items:
-            return False
-        if color is not None or width is not None:
-            restyle_strokes(self._scene, items, color=color, width=width)
-        if text_color is not None or text_size is not None:
-            restyle_text_boxes(
-                self._scene, items, color=text_color, point_size=text_size
-            )
-            if text_size is not None:
-                self._toolbar.set_selection_text_size(text_size)
-        self._view.current_tool().refresh_handles()
-        return True
-
-    def _sync_toolbar_to_selection(self) -> None:
-        items = self._selection_held()
-        strokes = [item for item in items if isinstance(item, StrokeItem)]
-        boxes = text_boxes(items)
-        if strokes:
-            self._toolbar.set_color_is_auto(False)
-            # As drawn: default ink is white on a dark page.
-            self._toolbar.set_current_color(
-                theme_ink(strokes[0].stroke.color, self._theme.dark)
-            )
-            self._toolbar.set_current_width(strokes[0].stroke.base_width)
-        if boxes:
-            color, size = text_box_style(boxes[0])
-            self._toolbar.set_current_text_color(color)
-            self._toolbar.set_selection_text_size(size)
-        self._toolbar.set_selection_kinds(bool(strokes), bool(boxes))
-
-    def _on_selection_custom_text_size(self) -> None:
-        boxes = text_boxes(self._selection_held())
-        if not boxes:
-            return
-        size = glass_number(
-            self,
-            "Text size",
-            value=round(text_box_style(boxes[0])[1]),
-            minimum=ToolBar.TEXT_SIZE_MIN,
-            maximum=ToolBar.TEXT_SIZE_MAX,
-            compact=True,
-            confirm="Set",
-        )
-        if size is not None:
-            self._restyle_selection(text_size=size)
-
-    def _on_highlight_text(self) -> None:
-        """Ctrl+H: highlight what is selected, or get ready to.
-
-        Typing, it toggles the highlight on the selected words — or, with none
-        selected, on what is typed next, as Bold does. With whole boxes
-        selected it marks them whole. With nothing to mark it picks up the
-        highlighter for typed text.
-        """
-        color = self._highlighter_color
-        item = self._scene.active_text_item()
-        if item is not None and item.is_editing():
-            cursor = item.textCursor()
-            toggle_highlight(cursor, color)
-            item.setTextCursor(cursor)
-            return
-        items = self._selection_held()
-        if text_boxes(items):
-            highlight_boxes(self._scene, items, color)
-            return
-        if self._highlighter_mode != "text":
-            self._on_highlighter_mode_changed("text")
-        self._switch_tool(ToolType.HIGHLIGHTER)
-
-    # ── Slots ────────────────────────────────────────────────────────
-
-    def _on_tool_changed(self, ttype: ToolType) -> None:
-        # An explicit toolbar pick overrides any pending hold-restore.
-        self._stylus_hold_prev_tool = None
-        self._stylus_kept_selection_from = None
-        self._current_tool_type = ttype
-        self._toolbar.sync_active_tool(ttype)
-        self._sync_toolbar_for_tool(ttype)
-        self._apply_tool()
-        self._reposition_dock()
-
-    def _on_stylus_hold_changed(self, channel: str | None) -> None:
-        mapped = self._stylus_hold_tools.get(channel) if channel else None
-        if mapped is not None:
-            if self._stylus_hold_prev_tool is None:
-                # A hold begun while a kept selection is still up inherits its
-                # way home: the pen is where this started, not the select tool
-                # that is only on screen because it caught something.
-                self._stylus_hold_prev_tool = (
-                    self._stylus_kept_selection_from or self._current_tool_type
-                )
-                self._stylus_kept_selection_from = None
-            self._switch_tool(mapped)
-        elif self._stylus_hold_prev_tool is not None:
-            prev, self._stylus_hold_prev_tool = self._stylus_hold_prev_tool, None
-            # A hold that came away holding something is not a hold any more.
-            # Springing back here would drop the handles in the same instant
-            # they appeared — and the hold ends when the *tip lifts*, not when
-            # the button does, so circling something and picking the pen up to
-            # go and move it deselected it every time. Selecting nothing still
-            # springs back, so a stray button press leaves the pen as it was.
-            #
-            # The trip home is deferred, not cancelled: putting the selection
-            # back down finishes it in _on_selection_emptied.
-            tool = self._view.current_tool()
-            if isinstance(tool, SelectTool) and tool.has_selection():
-                self._stylus_kept_selection_from = prev
-                return
-            self._switch_tool(prev)
-
-    def _on_selection_emptied(self) -> None:
-        """A kept selection has been put down — finish the trip home.
-
-        Only once the hold itself is over. A miss *during* a hold empties the
-        selection too, but the button is still down and the user is plainly
-        still selecting, so there is nothing to go home from yet.
-        """
-        prev = self._stylus_kept_selection_from
-        if prev is None or not isinstance(self._view.current_tool(), SelectTool):
-            return
-        self._stylus_kept_selection_from = None
-        self._switch_tool(prev)
-
-    def _switch_tool(self, ttype: ToolType) -> None:
-        """Switch to a tool via keyboard shortcut."""
-        if self._current_tool_type == ttype:
-            return
-        self._current_tool_type = ttype
-        self._toolbar.sync_active_tool(ttype)
-        self._sync_toolbar_for_tool(ttype)
-        self._apply_tool()
-        self._reposition_dock()
-
-    def _sync_history_buttons(self) -> None:
-        self._toolbar.set_history_state(self._scene.can_undo(), self._scene.can_redo())
-
-    def _sync_toolbar_for_tool(self, ttype: ToolType) -> None:
-        """Point the shared width slider and colour swatch at the active tool."""
-        if ttype == ToolType.HIGHLIGHTER:
-            self._toolbar.set_current_color(self._highlighter_color)
-        else:
-            self._toolbar.set_current_color(self._pen_color)
-            self._toolbar.set_color_is_auto(self._pen_color_auto)
-
-        if ttype == ToolType.ERASER:
-            self._toolbar.set_width_range(*_ERASER_RADIUS_RANGE, label="Size")
-            self._toolbar.set_current_width(self._eraser_radius)
-            return
-        self._toolbar.set_width_range(*_STROKE_WIDTH_RANGE)
-        if ttype == ToolType.HIGHLIGHTER:
-            self._toolbar.set_current_width(self._highlighter_width)
-        elif ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
-            self._toolbar.set_current_width(self._pen_width)
-
-    def _on_color_changed(self, color: str) -> None:
-        if self._restyle_selection(color=color):
-            return
-        if self._current_tool_type == ToolType.HIGHLIGHTER:
-            self._highlighter_color = color
-            set_pref("highlighter_color", color)
-        else:
-            self._pen_color = color
-            self._pen_color_auto = False
-            set_pref("pen_color", color)
-            set_pref("pen_color_auto", False)
-        self._apply_tool()
-
-    def _on_pen_color_auto(self) -> None:
-        """Return the pen to theme-adaptive ink (black on light, white on dark)."""
-        self._pen_color_auto = True
-        self._pen_color = self._default_pen_color(self._theme_is_dark)
-        set_pref("pen_color_auto", True)
-        set_pref("pen_color", self._pen_color)
-        self._toolbar.set_current_color(self._pen_color)
-        self._toolbar.set_color_is_auto(True)
-        self._apply_tool()
-
-    def _on_width_changed(self, width: float) -> None:
-        if self._restyle_selection(width=width):
-            return
-        if self._current_tool_type == ToolType.ERASER:
-            self._on_eraser_radius_changed(width)
-            return
-        if self._current_tool_type == ToolType.HIGHLIGHTER:
-            self._highlighter_width = width
-            set_pref("highlighter_width", width)
-        else:
-            self._pen_width = width
-            set_pref("pen_width", width)
-        self._apply_tool()
-
-    def _on_pen_style_changed(self, style: str) -> None:
-        self._pen_style = style
-        set_pref("pen_style", style)
-        self._toolbar.set_pen_style(style, ToolType.PEN)
-        self._apply_tool()
-
-    def _on_select_style_changed(self, style: str) -> None:
-        self._select_style = style
-        set_pref("select_style", style)
-        self._toolbar.set_select_style(style)
-        self._apply_tool()
-
-    def _on_highlighter_mode_changed(self, mode: str) -> None:
-        self._highlighter_mode = mode
-        set_pref("highlighter_mode", mode)
-        self._toolbar.set_highlighter_mode(mode)
-        self._apply_tool()
-
-    def _on_stroke_recognition_mode_changed(self, mode: str) -> None:
-        if mode not in {"off", "shift", "auto"}:
-            return
-        self._stroke_recognition_mode = mode
-        set_pref("stroke_recognition_mode", mode)
-        if self._settings_window is not None:
-            self._settings_window.set_stroke_recognition_mode(mode)
-        if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
-            self._apply_tool()
-
-    def _on_pen_stabilization_changed(self, strength: float) -> None:
-        self._pen_stabilization_strength = max(0.0, min(float(strength), 0.85))
-        set_pref("pen_stabilization", self._pen_stabilization_strength)
-        if self._settings_window is not None:
-            self._settings_window.set_pen_stabilization(self._pen_stabilization_strength)
-        if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
-            self._apply_tool()
-
-    def _on_pressure_smoothing_changed(self, strength: float) -> None:
-        self._pressure_smoothing_strength = max(0.0, min(float(strength), 0.85))
-        set_pref("pressure_smoothing", self._pressure_smoothing_strength)
-        if self._settings_window is not None:
-            self._settings_window.set_pressure_smoothing(
-                self._pressure_smoothing_strength
-            )
-        if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
-            self._apply_tool()
-
-    def _on_ignore_touch_while_pen_active_toggled(self, enabled: bool) -> None:
-        self._ignore_touch_while_pen_active = bool(enabled)
-        set_pref(
-            "ignore_touch_while_pen_active", self._ignore_touch_while_pen_active
-        )
-        if self._settings_window is not None:
-            self._settings_window.set_ignore_touch_while_pen_active(
-                self._ignore_touch_while_pen_active
-            )
-        self._refresh_canvas_settings()
-
-    def _on_ruler_style_changed(self, style: RulerStyle) -> None:
-        page = self._scene.current_page
-        if page is None:
-            return
-
-        previous_style = page.ruler_style
-        if style == previous_style:
-            return
-
-        if previous_style == RulerStyle.OFF and style != RulerStyle.OFF:
-            viewport_center = self._view.viewport().rect().center()
-            scene_center = self._view.mapToScene(viewport_center)
-            scene_center = self._scene.clamp_point_to_page_bounds(scene_center)
-            self._scene.set_ruler_center(scene_center)
-
-        page.ruler_style = style
-        self._notebook.touch()
-        self._toolbar.set_ruler_style(style)
-        self._scene.update()
-
-    def _on_ruler_angle_changed(self, angle_deg: float) -> None:
-        page = self._scene.current_page
-        if page is None:
-            return
-        if abs(page.ruler_angle_deg - angle_deg) <= 1e-6:
-            return
-        page.ruler_angle_deg = float(angle_deg)
-        self._notebook.touch()
-        self._scene.update()
-
-    def _on_ruler_center_changed(self) -> None:
-        if self._scene.current_page is None:
-            return
-        self._notebook.touch()
-
-    def _make_tool(self, tt: ToolType, scene: CanvasScene | None = None):
-        """Build a live tool from the window's settings, bound to *scene*.
-
-        Tools take their colour and width at construction, so every change
-        means a new one — and they take their *canvas* there too. That is why
-        the caller must name it when building the other half's tool: a tool
-        holds the scene it edits, so a pane handed one built for its neighbour
-        goes on drawing into the neighbour until the tool is next rebuilt.
-        """
-        if scene is None:
-            scene = self._scene
-        if tt == ToolType.PEN:
-            return PenTool(
-                scene,
-                self._pen_color,
-                self._pen_width,
-                line_style=self._pen_style,
-                shape_recognition_mode=self._stroke_recognition_mode,
-                stabilization_strength=self._pen_stabilization_strength,
-                pressure_smoothing_strength=self._pressure_smoothing_strength,
-            )
-        if tt == ToolType.HIGHLIGHTER:
-            return HighlighterTool(
-                scene,
-                self._highlighter_color,
-                self._highlighter_width,
-                line_style="solid",
-                shape_recognition_mode=self._stroke_recognition_mode,
-                stabilization_strength=self._pen_stabilization_strength,
-                pressure_smoothing_strength=self._pressure_smoothing_strength,
-                mode=self._highlighter_mode,
-            )
-        if tt == ToolType.ERASER:
-            return EraserTool(scene, radius=self._eraser_radius)
-        if tt == ToolType.SELECT:
-            return SelectTool(scene, select_style=self._select_style)
-        if tt == ToolType.TEXT:
-            return TextTool(scene)
-        if tt == ToolType.LASER:
-            from ..core.laser_pointer import LaserPointerTool
-
-            return LaserPointerTool(scene)
-        return None
-
-    def _apply_tool(self) -> None:
-        if self._presentation.is_authoring():
-            # Frame editing owns the canvas tool. A colour or width change must
-            # not quietly swap it back to the pen underneath; _current_tool_type
-            # still updates, so the pick lands on the way out.
-            return
-        if self._presentation.is_presenting():
-            # Presenting owns the tool too, but its own toolbar drives a
-            # separate pick — honour that rather than the docked toolbar's.
-            self._apply_presentation_tool()
-            return
-        tt = self._current_tool_type
-        self._toolbar.sync_active_tool(tt)
-        for pane in self._panes:
-            pane.view.set_ignore_touch_while_pen_active(
-                self._ignore_touch_while_pen_active
-            )
-            # One tool object per view: a tool holds the state of the drag it
-            # is in the middle of, and two canvases sharing one would each be
-            # halfway through the other's stroke.
-            tool = self._make_tool(tt, pane.scene)
-            if tool is not None:
-                pane.view.set_tool(tool)
-        # A new select tool starts empty-handed, whatever the scene's flags say.
-        self._selection_sync.start()
-
-    def _apply_presentation_tool(self) -> None:
-        tool = self._make_tool(self._presentation_tool_type)
-        if tool is not None:
-            self._view.set_tool(tool)
-
+    # ── Appearance: theme, accent, material, sidebar side ────────────
     def _on_theme_mode_changed(self, mode: str) -> None:
         if mode not in {"light", "dark", "auto"}:
             return
@@ -2055,115 +1653,6 @@ class MainWindow(MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, Fi
             self._body.removeWidget(widget)
             self._body.addWidget(widget, 1 if widget is self._center_stack else 0)
         self._hover_strip.set_on_right(on_right)
-
-    def _on_text_style_changed(self, bold: bool, italic: bool, underline: bool) -> None:
-        self._scene.apply_text_style(bold=bold, italic=italic, underline=underline)
-
-    def _on_text_size_changed(self, size: int) -> None:
-        # Resize the current selection (if any) and make the chosen size the
-        # default for text typed into newly created boxes.
-        self._text_point_size = int(size)
-        set_pref("text_point_size", self._text_point_size)
-        self._refresh_canvas_settings()
-        self._scene.apply_text_size(size)  # the selection, on this canvas only
-
-    def _on_custom_text_size(self) -> None:
-        size = glass_number(
-            self,
-            "Text size",
-            value=int(self._text_point_size),
-            minimum=ToolBar.TEXT_SIZE_MIN,
-            maximum=ToolBar.TEXT_SIZE_MAX,
-            compact=True,
-            confirm="Set",
-        )
-        if size is None:
-            return
-        self._toolbar.set_text_size(size)
-        # Picking a size is a request to type, exactly as the preset rows are.
-        if self._current_tool_type != ToolType.TEXT:
-            self._switch_tool(ToolType.TEXT)
-        self._on_text_size_changed(size)
-
-    def _on_text_color_changed(self, color: str) -> None:
-        if self._restyle_selection(text_color=color):
-            return
-        self._scene.apply_text_color(color)
-
-    def _on_background_style_changed(self, style: BackgroundStyle) -> None:
-        page = self._scene.current_page
-        if page is None:
-            self._sync_background_controls_from_current_page()
-            return
-        if page.background == style and not (
-            style != BackgroundStyle.CUSTOM and page.background_image_path is not None
-        ):
-            self._sync_background_controls_from_current_page()
-            return
-        page.background = style
-        if style != BackgroundStyle.CUSTOM:
-            page.background_image_path = None
-        self._notebook.touch()
-        self._sync_background_controls_from_current_page()
-        self._scene.update()
-
-    def _on_custom_background_requested(self) -> None:
-        page = self._scene.current_page
-        if page is None:
-            self._sync_background_controls_from_current_page()
-            return
-        path = self._pick_media_file(
-            "Choose Background Image", "Images (*.png *.jpg *.jpeg *.bmp *.webp)"
-        )
-        if not path:
-            self._sync_background_controls_from_current_page()
-            return
-        if (
-            page.background == BackgroundStyle.CUSTOM
-            and page.background_image_path == path
-        ):
-            self._sync_background_controls_from_current_page()
-            return
-        page.background = BackgroundStyle.CUSTOM
-        page.background_image_path = path
-        self._notebook.touch()
-        self._sync_background_controls_from_current_page()
-        self._scene.update()
-
-    def _open_settings_popup(self) -> None:
-        popup = self._ensure_settings_popup()
-        popup.open_at(self._toolbar.settings_anchor_pos())
-
-    def _ensure_settings_popup(self) -> SettingsPopup:
-        popup = self._settings_popup
-        if popup is not None:
-            return popup
-
-        from ..ui.settings_popup import SettingsPopup
-
-        popup = SettingsPopup(self)
-        popup.new_notebook_requested.connect(self._new_notebook)
-        popup.open_notebook_requested.connect(self._on_open_notebook)
-        popup.save_notebook_requested.connect(self._save)
-        popup.save_as_notebook_requested.connect(self._save_as)
-        popup.export_pdf_requested.connect(self._export_pdf)
-        popup.print_requested.connect(self._print_notebook)
-        popup.export_copy_requested.connect(self._export_workspace_copy)
-        popup.settings_requested.connect(self._open_settings_window)
-        popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
-        popup.guided_tour_requested.connect(
-            lambda: self._open_settings_window("help")
-        )
-        self._settings_popup = popup
-        popup.set_theme(self._theme)
-        return popup
-
-    def _on_eraser_radius_changed(self, radius: float) -> None:
-        self._eraser_radius = radius
-        set_pref("eraser_radius", radius)
-        if self._current_tool_type == ToolType.ERASER:
-            self._toolbar.set_current_width(radius)
-            self._apply_tool()
 
     # ── Theming ──────────────────────────────────────────────────────
 
@@ -2301,51 +1790,4 @@ class MainWindow(MediaMixin, SettingsMixin, PageActionsMixin, SplitViewMixin, Fi
             return
         if self._voice_orb is not None:
             self._voice_orb.finish_if_listening()
-
-    def _sync_settings_window_from_state(self) -> None:
-        window = self._settings_window
-        if window is None:
-            return
-
-        window.set_theme_mode(self._theme_mode)
-        window.set_ui_style(self._ui_style)
-        window.set_accent(self._accent)
-        window.set_sidebar_side(self._sidebar_side)
-        window.set_render_options(
-            antialiasing=self._antialiasing_enabled,
-            smooth_images=self._smooth_images_enabled,
-        )
-        window.set_render_mode(self._render_mode)
-        window.set_stroke_recognition_mode(self._stroke_recognition_mode)
-        window.set_pen_stabilization(self._pen_stabilization_strength)
-        window.set_pressure_smoothing(self._pressure_smoothing_strength)
-        window.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
-        window.set_daily_pages_enabled(self._daily_pages_enabled)
-        window.set_math_suggestions_enabled(self._math_suggestions_enabled)
-        # The plotter carries the same 3D switch and writes the preference
-        # itself, so the preference — not what we last heard — is what the chip
-        # has to show.
-        self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
-        window.set_experimental(
-            self._voice_enabled, self._plots_3d_enabled, self._handwriting_enabled
-        )
-        self._push_handwriting_state()
-        self._push_mcp_state()
-        self._push_publish_state()
-        window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
-        self._push_update_status()
-
-        page = self._scene.current_page
-        if page is None:
-            return
-        window.set_page_layout(page.layout)
-        self._sync_background_controls_from_current_page()
-
-    def _sync_background_controls_from_current_page(self) -> None:
-        page = self._scene.current_page
-        if page is None:
-            self._toolbar.set_page_layout(None)
-            return
-        self._toolbar.set_background_style(page.background)
-        self._toolbar.set_page_layout(page.layout)
 

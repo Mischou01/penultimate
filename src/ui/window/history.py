@@ -20,6 +20,7 @@ from ...core.preferences import get_pref, set_pref
 from ...core.trash_controller import Restore
 from ...model.page import Page
 
+
 def _format_bytes(size: int) -> str:
     if size < 1024:
         return f"{size} B"

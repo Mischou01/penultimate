@@ -22,7 +22,7 @@ from ...io.file_io import (
     save_workspace_metadata_checkpoint,
     section_dir_name,
 )
-from ...model.page import Page, PageLayout
+from ...model.page import BackgroundStyle, Page, PageLayout
 from ...model.section import Section
 
 
@@ -533,3 +533,51 @@ class PageActionsMixin:
         self._sidebar.update_page_title(section.uid, page.uid, title)
         if self.current_workspace_path:
             rename_page(self.current_workspace_path, section.title, page, section.uid)
+
+    def _on_background_style_changed(self, style: BackgroundStyle) -> None:
+        page = self._scene.current_page
+        if page is None:
+            self._sync_background_controls_from_current_page()
+            return
+        if page.background == style and not (
+            style != BackgroundStyle.CUSTOM and page.background_image_path is not None
+        ):
+            self._sync_background_controls_from_current_page()
+            return
+        page.background = style
+        if style != BackgroundStyle.CUSTOM:
+            page.background_image_path = None
+        self._notebook.touch()
+        self._sync_background_controls_from_current_page()
+        self._scene.update()
+
+    def _on_custom_background_requested(self) -> None:
+        page = self._scene.current_page
+        if page is None:
+            self._sync_background_controls_from_current_page()
+            return
+        path = self._pick_media_file(
+            "Choose Background Image", "Images (*.png *.jpg *.jpeg *.bmp *.webp)"
+        )
+        if not path:
+            self._sync_background_controls_from_current_page()
+            return
+        if (
+            page.background == BackgroundStyle.CUSTOM
+            and page.background_image_path == path
+        ):
+            self._sync_background_controls_from_current_page()
+            return
+        page.background = BackgroundStyle.CUSTOM
+        page.background_image_path = path
+        self._notebook.touch()
+        self._sync_background_controls_from_current_page()
+        self._scene.update()
+
+    def _sync_background_controls_from_current_page(self) -> None:
+        page = self._scene.current_page
+        if page is None:
+            self._toolbar.set_page_layout(None)
+            return
+        self._toolbar.set_background_style(page.background)
+        self._toolbar.set_page_layout(page.layout)

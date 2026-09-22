@@ -10,9 +10,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...core.glass_dialog import glass_warn
-from ...core.preferences import set_pref
+from ...core.preferences import get_pref, set_pref
 
 if TYPE_CHECKING:
+    from ..settings_popup import SettingsPopup
     from ..settings_window import SettingsWindow
 
 
@@ -177,3 +178,70 @@ class SettingsMixin:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
         set_pref("math_suggestions", self._math_suggestions_enabled)
+
+    def _open_settings_popup(self) -> None:
+        popup = self._ensure_settings_popup()
+        popup.open_at(self._toolbar.settings_anchor_pos())
+
+    def _ensure_settings_popup(self) -> SettingsPopup:
+        popup = self._settings_popup
+        if popup is not None:
+            return popup
+
+        from ...ui.settings_popup import SettingsPopup
+
+        popup = SettingsPopup(self)
+        popup.new_notebook_requested.connect(self._new_notebook)
+        popup.open_notebook_requested.connect(self._on_open_notebook)
+        popup.save_notebook_requested.connect(self._save)
+        popup.save_as_notebook_requested.connect(self._save_as)
+        popup.export_pdf_requested.connect(self._export_pdf)
+        popup.print_requested.connect(self._print_notebook)
+        popup.export_copy_requested.connect(self._export_workspace_copy)
+        popup.settings_requested.connect(self._open_settings_window)
+        popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
+        popup.guided_tour_requested.connect(
+            lambda: self._open_settings_window("help")
+        )
+        self._settings_popup = popup
+        popup.set_theme(self._theme)
+        return popup
+
+    def _sync_settings_window_from_state(self) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+
+        window.set_theme_mode(self._theme_mode)
+        window.set_ui_style(self._ui_style)
+        window.set_accent(self._accent)
+        window.set_sidebar_side(self._sidebar_side)
+        window.set_render_options(
+            antialiasing=self._antialiasing_enabled,
+            smooth_images=self._smooth_images_enabled,
+        )
+        window.set_render_mode(self._render_mode)
+        window.set_stroke_recognition_mode(self._stroke_recognition_mode)
+        window.set_pen_stabilization(self._pen_stabilization_strength)
+        window.set_pressure_smoothing(self._pressure_smoothing_strength)
+        window.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
+        window.set_daily_pages_enabled(self._daily_pages_enabled)
+        window.set_math_suggestions_enabled(self._math_suggestions_enabled)
+        # The plotter carries the same 3D switch and writes the preference
+        # itself, so the preference — not what we last heard — is what the chip
+        # has to show.
+        self._plots_3d_enabled = bool(get_pref("experimental_3d_plots"))
+        window.set_experimental(
+            self._voice_enabled, self._plots_3d_enabled, self._handwriting_enabled
+        )
+        self._push_handwriting_state()
+        self._push_mcp_state()
+        self._push_publish_state()
+        window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
+        self._push_update_status()
+
+        page = self._scene.current_page
+        if page is None:
+            return
+        window.set_page_layout(page.layout)
+        self._sync_background_controls_from_current_page()
