@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
     QEvent,
@@ -57,6 +58,9 @@ from ..model.page import (
     PageLayout,
     RulerStyle,
 )
+
+if TYPE_CHECKING:
+    from ..core.canvas_scene import CanvasScene
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
@@ -795,7 +799,7 @@ class ToolBar(QWidget):
         self._spell_check_enabled = False
         self._spell_language = resolve_language(get_pref("spell_language"))
         self._fullscreen_active = False
-        self.scene = None  # Set by the canvas when connecting
+        self.scene: CanvasScene | None = None  # set by the window once it has one
         self._current_ruler_style = RulerStyle.FLAT
         self._island_tint = QColor(250, 249, 245)
         self._island_dark = False
@@ -2157,9 +2161,7 @@ class ToolBar(QWidget):
         if self.scene is None:
             return
 
-        set_enabled = getattr(self.scene, "set_spell_check_enabled", None)
-        if callable(set_enabled):
-            set_enabled(checked)
+        self.scene.set_spell_check_enabled(checked)
 
     def _on_spell_language_changed(self, index: int) -> None:
         """Update spell-check language in the connected scene."""
@@ -2175,9 +2177,7 @@ class ToolBar(QWidget):
         if self.scene is None:
             return
 
-        set_language = getattr(self.scene, "set_spell_check_language", None)
-        if callable(set_language):
-            set_language(lang)
+        self.scene.set_spell_check_language(lang)
 
     def set_width_range(
         self, minimum: float, maximum: float, label: str = "Width"

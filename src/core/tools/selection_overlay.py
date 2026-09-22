@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..canvas_of import canvas_of
 from ..media_item_graphics import MediaGraphicsItem
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem
@@ -301,17 +302,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
         handle_fill = QColor("#ffffff")
         handle_border = QColor(0, 120, 215, 240)
         guide = QColor(0, 120, 215, 200)
-        scene = self.scene()
-        if scene is not None:
-            scene_obj: Any = scene
-            outline = QColor(getattr(scene_obj, "selection_outline_color", outline))
-            handle_fill = QColor(
-                getattr(scene_obj, "selection_handle_fill_color", handle_fill)
-            )
-            handle_border = QColor(
-                getattr(scene_obj, "selection_handle_border_color", handle_border)
-            )
-            guide = QColor(getattr(scene_obj, "selection_guide_color", guide))
+        canvas = canvas_of(self)
+        if canvas is not None:
+            outline = canvas.selection_outline_color
+            handle_fill = canvas.selection_handle_fill_color
+            handle_border = canvas.selection_handle_border_color
+            guide = canvas.selection_guide_color
 
         is_rotating = self._mode == "rotate" and self._interacting
 
@@ -512,7 +508,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             "pos": item.pos(),
         }
         if isinstance(item, StrokeItem):
-            data["rotation"] = float(getattr(item.stroke, "rotation", 0.0))
+            data["rotation"] = float(item.stroke.rotation)
             if points:
                 data["points_scene"] = [
                     item.mapToScene(QPointF(p.x, p.y)) for p in item.stroke.points
@@ -528,12 +524,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
         return data
 
     def _clamp_targets_to_scene_bounds(self) -> None:
-        scene_obj = self.scene()
-        if scene_obj is None:
-            return
-        clamp = getattr(scene_obj, "clamp_selection_items_to_page_bounds", None)
-        if callable(clamp):
-            clamp(list(self._targets))
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.clamp_selection_items_to_page_bounds(list(self._targets))
 
     def _starting_angle(self) -> float:
         """The angle the readout counts on from.
@@ -554,12 +547,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
         pos = self.mapFromScene(scene_pos)
         self._mode = None
         if self._delete_button.contains(pos):
-            scene_obj = self.scene()
-            if scene_obj is not None:
-                scene_any: Any = scene_obj
-                delete_selected = getattr(scene_any, "delete_selected_items", None)
-                if callable(delete_selected):
-                    delete_selected(list(self._targets))
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.delete_selected_items(list(self._targets))
             self._targets = []
             self.hide()
             self._mode = "delete"
@@ -762,14 +752,13 @@ class SelectionOverlayItem(QGraphicsPathItem):
             dx = scene_pos.x() - self._start_scene_pos.x()
             dy = scene_pos.y() - self._start_scene_pos.y()
 
-            scene_obj = self.scene()
-            correction = getattr(scene_obj, "page_bounds_correction", None)
-            if callable(correction):
+            canvas = canvas_of(self)
+            if canvas is not None:
                 scene_group_rect = self._start_overlay_scene_transform.mapRect(
                     self._start_bounds
                 )
                 scene_group_rect.translate(dx, dy)
-                nudge = correction(scene_group_rect)
+                nudge = canvas.page_bounds_correction(scene_group_rect)
                 dx += nudge.x()
                 dy += nudge.y()
 
@@ -936,7 +925,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 item.stroke,
                 {
                     "points": [replace(p) for p in item.stroke.points],
-                    "rotation": float(getattr(item.stroke, "rotation", 0.0)),
+                    "rotation": float(item.stroke.rotation),
                 },
             )
         if isinstance(item, TextBoxItem):
@@ -965,9 +954,14 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     def _push_transform_command(self, mode: str | None) -> None:
         """Bank a finished drag as one history step, if it changed anything."""
-        scene_obj: Any = self.scene()
-        page = getattr(scene_obj, "current_page", None)
-        if page is None or mode is None or mode == "delete" or not self._before:
+        canvas = canvas_of(self)
+        if (
+            canvas is None
+            or canvas.current_page is None
+            or mode is None
+            or mode == "delete"
+            or not self._before
+        ):
             self._before = []
             return
         patches = [
@@ -981,7 +975,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         if not patches:
             return  # a click that grabbed a handle but never moved it
         verb = self._MODE_VERBS.get(mode, "Resize")
-        scene_obj.push_command(
+        canvas.push_command(
             ChangeItems(patches, text=f"{verb} {_count_label(len(patches))}")
         )
 

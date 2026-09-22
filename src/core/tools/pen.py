@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from ...model.stroke import Point, Stroke
+from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import principal_angle, recognize_shape
 from ..stroke_item import StrokeItem, theme_ink
 from ..undo import STROKE, AddItems, Entry
@@ -495,27 +496,24 @@ class PenTool(CanvasTool):
 
     # ── Hold-to-snap charge ring ─────────────────────────────────────
 
-    def _charge_ring(self) -> HoldChargeItem | None:
+    def _charge_ring(self) -> HoldChargeItem:
         """The ring, live in the scene.
 
         Kept out of the scene between holds rather than merely hidden: hidden
         items still count towards ``itemsBoundingRect``, which is what sizes
         exports and the scene rect.
         """
-        add = getattr(self.scene, "addItem", None)
-        if not callable(add):
-            return None
         # The ring animates in the scene, so the stroke goes back to it.
         self._set_ink_overlay(False)
         item = self._charge_item
         try:
             if item is not None and item.scene() is not self.scene:
-                add(item)
+                self.scene.addItem(item)
         except RuntimeError:  # scene cleared the item out from under us
             item = None
         if item is None:
             item = HoldChargeItem()
-            add(item)
+            self.scene.addItem(item)
             self._charge_item = item
         return item
 
@@ -544,8 +542,6 @@ class PenTool(CanvasTool):
             return
         try:
             ring = self._charge_ring()
-            if ring is None:
-                return
             ring.setPos(anchor)
             # Through _ink_color, not self.color: default ink is stored black
             # and flips to white under a dark theme, so the raw pen colour
@@ -573,9 +569,6 @@ class PenTool(CanvasTool):
         """
         try:
             ring = self._charge_ring()
-            if ring is None:
-                self._stop_charge_ring()
-                return
             anchor = self._hold_anchor_pos
             if anchor is not None:
                 ring.setPos(anchor)
@@ -625,17 +618,14 @@ class PenTool(CanvasTool):
         item = self._current_item
         if center is None or item is None:
             return
-        add = getattr(self.scene, "addItem", None)
-        if not callable(add):
-            return
         self._set_ink_overlay(False)  # as the ring: the guide animates in the scene
         try:
             guide = self._axis_guide
             if guide is not None and guide.scene() is not self.scene:
-                add(guide)
+                self.scene.addItem(guide)
             if guide is None:
                 guide = AxisGuideItem()
-                add(guide)
+                self.scene.addItem(guide)
                 self._axis_guide = guide
             # Sized *and* centred off the shape's box.  The rotation pivot is
             # the point centroid, which on hand-drawn ink sits wherever the
@@ -695,9 +685,7 @@ class PenTool(CanvasTool):
         return max(0.5, self._min_move_distance / self._view_scale)
 
     def _ensure_scene_rect_for_point(self, pos: QPointF) -> None:
-        ensure = getattr(self.scene, "ensure_scene_rect_covers_point", None)
-        if callable(ensure):
-            ensure(pos)
+        self.scene.ensure_scene_rect_covers_point(pos)
 
     @staticmethod
     def _points_close(a: QPointF, b: QPointF, eps: float = 0.4) -> bool:
@@ -893,12 +881,11 @@ class PenTool(CanvasTool):
         the scene's: the item is added at the origin and never moved until the
         pen comes up.
         """
-        correction = getattr(self.scene, "page_bounds_correction", None)
-        if not callable(correction) or not points:
+        if not points:
             return QPointF()
         xs = [p.x for p in points]
         ys = [p.y for p in points]
-        return correction(
+        return self.scene.page_bounds_correction(
             QRectF(
                 QPointF(min(xs) - pad, min(ys) - pad),
                 QPointF(max(xs) + pad, max(ys) + pad),
@@ -920,7 +907,7 @@ class PenTool(CanvasTool):
             pos.x() - self._hold_shape_center.x(),
             pos.y() - self._hold_shape_center.y(),
         )
-        if getattr(self, "_hold_initial_pos", None) is not None:
+        if self._hold_initial_pos is not None:
             dist = math.hypot(
                 pos.x() - self._hold_initial_pos.x(),
                 pos.y() - self._hold_initial_pos.y(),
@@ -1153,9 +1140,7 @@ class PenTool(CanvasTool):
         # of flipping only after a reload.
         self._current_item.set_theme_mode(self.scene.theme_is_dark)
         self.scene.addItem(self._current_item)
-        page_bounds_getter = getattr(self.scene, "page_bounds_rect", None)
-        page_bounds = page_bounds_getter() if callable(page_bounds_getter) else None
-        self._current_item.begin_preview(page_bounds)
+        self._current_item.begin_preview(self.scene.page_bounds_rect())
         self._set_ink_overlay(True)
         self._preview_dirty = False
         self._preview_timer.start()
@@ -1281,22 +1266,18 @@ class PenTool(CanvasTool):
 
         page = self.scene.current_page
         if page is not None and not self._current_stroke.is_empty():
-            from ..media_item_graphics import MediaGraphicsItem
-
             stroke_rect = item.sceneBoundingRect()
             best_media = None
             max_area = 0.0
-            scene_items = getattr(self.scene, "items", None)
-            if callable(scene_items):
-                for media_item in scene_items(stroke_rect):
-                    if isinstance(media_item, MediaGraphicsItem):
-                        intersect = media_item.sceneBoundingRect().intersected(
-                            stroke_rect
-                        )
-                        area = intersect.width() * intersect.height()
-                        if area > max_area:
-                            max_area = area
-                            best_media = media_item
+            for media_item in self.scene.items(stroke_rect):
+                if isinstance(media_item, MediaGraphicsItem):
+                    intersect = media_item.sceneBoundingRect().intersected(
+                        stroke_rect
+                    )
+                    area = intersect.width() * intersect.height()
+                    if area > max_area:
+                        max_area = area
+                        best_media = media_item
 
             stroke_area = stroke_rect.width() * stroke_rect.height()
             if best_media is not None and max_area > stroke_area * 0.5:

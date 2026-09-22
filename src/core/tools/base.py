@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QGraphicsItem
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene
 
+from ..canvas_of import as_canvas
 from ..text_box_item import TextBoxItem
 
 if TYPE_CHECKING:
@@ -45,7 +46,7 @@ class CanvasTool(ABC):
         self._cursor_cache_key: tuple | None = None
 
     def _current_view_scale(self) -> float:
-        views = self.scene.views() if hasattr(self.scene, "views") else []
+        views = self.scene.views()
         if not views:
             return 1.0
         t = views[0].transform()
@@ -80,7 +81,7 @@ class CanvasTool(ABC):
         return
 
     def _view(self) -> Any | None:
-        views = self.scene.views() if hasattr(self.scene, "views") else []
+        views = self.scene.views()
         return views[0] if views else None
 
     def _repaint_scene_rect(self, rect: QRectF) -> None:
@@ -154,7 +155,7 @@ def _wrap_180(degrees: float) -> float:
 
 
 def _remove_overlay_item(
-    scene: Any, item: QGraphicsItem | None, pad: float = 0.0
+    scene: QGraphicsScene, item: QGraphicsItem | None, pad: float = 0.0
 ) -> None:
     """Take a transient item out of the scene and scrub the pixels it left.
 
@@ -166,17 +167,15 @@ def _remove_overlay_item(
         return
     try:
         dirty = item.sceneBoundingRect().adjusted(-pad, -pad, pad, pad)
-        remove = getattr(scene, "removeItem", None)
-        if callable(remove):
-            remove(item)
-        repaint = getattr(scene, "repaint_vacated", None)
-        if callable(repaint):
-            repaint(dirty)
+        scene.removeItem(item)
+        canvas = as_canvas(scene)
+        if canvas is not None:
+            canvas.repaint_vacated(dirty)
     except RuntimeError:  # the scene already took the C++ side down
         pass
 
 
-def _bypass_render_buffer(scene: Any, key: str, active: bool) -> None:
+def _bypass_render_buffer(scene: QGraphicsScene | None, key: str, active: bool) -> None:
     """Ask the views to render live for the duration of a drag.
 
     A transform drag mutates the scene every frame, so the render buffer would
@@ -185,11 +184,10 @@ def _bypass_render_buffer(scene: Any, key: str, active: bool) -> None:
     begin_render_bypass.  Best-effort: a scene with plain QGraphicsViews attached
     simply has nothing to bypass.
     """
-    get_views = getattr(scene, "views", None)
-    if not callable(get_views):
+    if scene is None:
         return
     try:
-        views = get_views()
+        views = scene.views()
     except RuntimeError:  # the scene's C++ side is already gone
         return
     name = "begin_render_bypass" if active else "end_render_bypass"
@@ -208,9 +206,9 @@ def _bypass_render_buffer(scene: Any, key: str, active: bool) -> None:
 _TEXT_CLICK_TOLERANCE_PX = 9.0
 
 
-def text_click_tolerance(scene: Any) -> float:
+def text_click_tolerance(scene: QGraphicsScene) -> float:
     """The click slop around a text box, in scene units at the current zoom."""
-    views = scene.views() if hasattr(scene, "views") else []
+    views = scene.views()
     if not views:
         return _TEXT_CLICK_TOLERANCE_PX
     transform = views[0].transform()

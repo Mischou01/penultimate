@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QPainter, QPainterPath, QPen, QTransform
 
+from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem, text_box_at
@@ -249,7 +250,8 @@ class SelectTool(CanvasTool):
         # any editing session a double-click opened ends here. (A press *inside*
         # the editing box never gets this far — the view routes it straight to
         # the caret — so the box is never both selected and typeable.)
-        active_text = getattr(self.scene, "active_text_item", lambda: None)()
+        canvas = as_canvas(self.scene)
+        active_text = canvas.active_text_item() if canvas is not None else None
         if active_text is not None and active_text.is_editing():
             self.scene.finalize_active_text_item(clear_selection=True)
 

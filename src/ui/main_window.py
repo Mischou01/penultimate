@@ -1381,9 +1381,8 @@ class MainWindow(
                 # outside its card, which is not the user pointing elsewhere.
                 return super().eventFilter(obj, event)
             open_panels = self._open_overlays()
-            where = getattr(event, "globalPosition", None)
-            if open_panels and where is not None:
-                pos = where().toPoint()
+            if open_panels:
+                pos = event.globalPosition().toPoint()
                 if not any(panel.contains_global(pos) for panel in open_panels):
                     for panel in open_panels:
                         panel.close_animated()
@@ -1424,7 +1423,7 @@ class MainWindow(
         self._hover_strip.set_sidebar_visible(visible)
         if persist:
             set_pref("sidebar_collapsed", not visible)
-        if getattr(self, "_is_fullscreen", False):
+        if self._is_fullscreen:
             # The canvas just changed width under the floating dock; wait a tick
             # for the layout to settle before re-centring on it.
             QTimer.singleShot(0, self._reposition_dock)
@@ -1502,7 +1501,7 @@ class MainWindow(
         QTimer.singleShot(0, lambda: self.setGeometry(rect))
 
     def _reposition_dock(self) -> None:
-        if not getattr(self, "_is_fullscreen", False):
+        if not self._is_fullscreen:
             return
         self._toolbar.adjustSize()
         hint = self._toolbar.sizeHint()

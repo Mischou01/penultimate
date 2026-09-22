@@ -72,7 +72,6 @@ from PySide6.QtGui import (
     QCursor,
     QEventPoint,
     QImage,
-    QInputDevice,
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
@@ -893,30 +892,7 @@ class CanvasView(QGraphicsView):
         self._is_drawing = False
 
     def _is_mouse_synthesized(self, event: QMouseEvent) -> bool:
-        source_getter = getattr(event, "source", None)
-        if callable(source_getter):
-            source = source_getter()
-            return source != Qt.MouseEventSource.MouseEventNotSynthesized
-
-        device_type_getter = getattr(event, "deviceType", None)
-        if callable(device_type_getter):
-            device_type = device_type_getter()
-            return device_type != QInputDevice.DeviceType.Mouse
-
-        pointing_device_getter = getattr(event, "pointingDevice", None)
-        if callable(pointing_device_getter):
-            pointing_device = pointing_device_getter()
-            if pointing_device is not None:
-                pointer_type_getter = getattr(pointing_device, "pointerType", None)
-                if callable(pointer_type_getter):
-                    pointer_type = pointer_type_getter()
-                    return pointer_type in {
-                        QPointingDevice.PointerType.Finger,
-                        QPointingDevice.PointerType.Pen,
-                        QPointingDevice.PointerType.Eraser,
-                    }
-
-        return False
+        return event.source() != Qt.MouseEventSource.MouseEventNotSynthesized
 
     def _suppress_mouse_for_tablet_activity(self, event: QMouseEvent) -> bool:
         if not self._is_mouse_synthesized(event):
@@ -1757,7 +1733,7 @@ class CanvasView(QGraphicsView):
                 current_page = self._scene.current_page
                 if current_page is not None:
                     menu.addSeparator()
-                    if getattr(current_page, "sheet_count", 1) > 1:
+                    if current_page.sheet_count > 1:
                         remove_sheet_action = menu.addAction("Remove Last Sheet")
                         remove_sheet_action.triggered.connect(
                             lambda checked=False: self._scene.remove_last_sheet_requested.emit()
@@ -1794,17 +1770,16 @@ class CanvasView(QGraphicsView):
                     super().mousePressEvent(event)
                     if event.isAccepted():
                         return
-            if isinstance(item, PageHeaderItem | TextBoxItem | MediaGraphicsItem | PageMetadataItem):
-                # Check if it's a link hit before passing to tool
-                if hasattr(item, "_get_link_or_tag_at_pos") and not getattr(item, "is_editing", lambda: False)():
-                    # item.mapFromScene(pos) is the local pos
-                    local_pos = item.mapFromScene(pos)
-                    hit_pos = item.document().documentLayout().hitTest(local_pos, Qt.HitTestAccuracy.ExactHit)
-                    if item._get_link_or_tag_at_pos(hit_pos) is not None:
-                        # It's a link! Let the item handle it.
-                        super().mousePressEvent(event)
-                        if event.isAccepted():
-                            return
+            # A link or tag in a box that isn't being edited is followed, not
+            # drawn over: the box takes the press before the tool does.
+            if isinstance(item, TextBoxItem) and not item.is_editing():
+                hit_pos = item.document().documentLayout().hitTest(
+                    item.mapFromScene(pos), Qt.HitTestAccuracy.ExactHit
+                )
+                if item._get_link_or_tag_at_pos(hit_pos) is not None:
+                    super().mousePressEvent(event)
+                    if event.isAccepted():
+                        return
 
             if isinstance(item, PageHeaderItem | PageMetadataItem):
                 active = self._scene.active_text_item()
@@ -2000,8 +1975,9 @@ class CanvasView(QGraphicsView):
         """Is a bodily move of a selection in flight, out past our own edge?"""
         if self._selection_handoff is None:
             return False
-        moving = getattr(self._tool, "is_moving_selection", None)
-        if not callable(moving) or not moving():
+        if not (
+            isinstance(self._tool, SelectTool) and self._tool.is_moving_selection()
+        ):
             return False
         viewport = self.viewport()
         return not viewport.rect().contains(viewport.mapFromGlobal(global_pos))
@@ -2026,15 +2002,13 @@ class CanvasView(QGraphicsView):
 
     def abandon_selection_drag(self) -> None:
         """Drop the move in flight without recording it on this page."""
-        abandon = getattr(self._tool, "abandon_drag", None)
-        if callable(abandon):
-            abandon()
+        if isinstance(self._tool, SelectTool):
+            self._tool.abandon_drag()
 
     def refresh_selection_overlay(self) -> None:
         """Re-fit the selection handles to whatever is selected now."""
-        sync = getattr(self._tool, "_sync_overlay", None)
-        if callable(sync):
-            sync()
+        if isinstance(self._tool, SelectTool):
+            self._tool.refresh_handles()
 
     # ── Files dropped from outside ───────────────────────────────────
 
@@ -2283,24 +2257,6 @@ class CanvasView(QGraphicsView):
 
         super().wheelEvent(event)
 
-    def _cursor_anchor_view_pos(self) -> QPointF:
-        return QPointF(self.viewport().mapFromGlobal(QCursor.pos()))
-
-    def _best_available_anchor_view_pos(self, event: QEvent) -> QPointF | None:
-        position_getter = getattr(event, "position", None)
-        if callable(position_getter):
-            position = position_getter()
-            if isinstance(position, QPointF):
-                return position
-
-        global_position_getter = getattr(event, "globalPosition", None)
-        if callable(global_position_getter):
-            global_position = global_position_getter()
-            if isinstance(global_position, QPointF):
-                return QPointF(self.viewport().mapFromGlobal(global_position.toPoint()))
-
-        return self._cursor_anchor_view_pos()
-
     def event(self, event: QEvent | None) -> bool:
         if event is None:
             return False
@@ -2310,14 +2266,11 @@ class CanvasView(QGraphicsView):
         except RecursionError:
             return super().event(event)
 
-        interruption_types = {
+        if evt_type in (
             QEvent.Type.FocusOut,
             QEvent.Type.WindowDeactivate,
-        }
-        tablet_leave_proximity = getattr(QEvent.Type, "TabletLeaveProximity", None)
-        if tablet_leave_proximity is not None:
-            interruption_types.add(tablet_leave_proximity)
-        if evt_type in interruption_types:
+            QEvent.Type.TabletLeaveProximity,
+        ):
             self._clear_tablet_activity_state()
             self._reset_touch_state()
             self._end_ruler_drag()
@@ -2332,12 +2285,9 @@ class CanvasView(QGraphicsView):
                 ):
                     event.accept()
                     return True
-                anchor_view_pos = self._best_available_anchor_view_pos(event)
+                anchor_view_pos = event.position()
                 self._apply_zoom_factor(1.0 + event.value(), anchor_view_pos)
-                if anchor_view_pos is not None:
-                    self._apply_tool_cursor(anchor_view_pos.toPoint())
-                else:
-                    self._apply_tool_cursor()
+                self._apply_tool_cursor(anchor_view_pos.toPoint())
                 event.accept()
                 return True
             # Two-finger panning is delivered as high-resolution wheel events

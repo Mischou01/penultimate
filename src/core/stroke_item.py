@@ -25,6 +25,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, QWidget
 
 from . import paint_stats
+from .canvas_of import as_canvas, canvas_of
 
 if TYPE_CHECKING:
     from ..model.stroke import Stroke
@@ -846,9 +847,9 @@ class StrokeItem(QGraphicsItem):
     # ── Deferred path simplification ─────────────────────────────────
 
     def _request_scene_simplify(self) -> None:
-        schedule = getattr(self.scene(), "schedule_stroke_simplification", None)
-        if schedule is not None:
-            schedule()
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.schedule_stroke_simplification()
 
     def ensure_simplified(self) -> bool:
         """Resolve the chunk-union fill into a plain outline, once per rebuild.
@@ -880,9 +881,9 @@ class StrokeItem(QGraphicsItem):
             and value is not None
             and self._needs_simplify
         ):
-            schedule = getattr(value, "schedule_stroke_simplification", None)
-            if schedule is not None:
-                schedule()
+            canvas = as_canvas(value)
+            if canvas is not None:
+                canvas.schedule_stroke_simplification()
         return super().itemChange(change, value)
 
     # ── QGraphicsItem interface ──────────────────────────────────────
@@ -1078,7 +1079,8 @@ class StrokeItem(QGraphicsItem):
         self.stroke.color = color
         # Through the theme, or black picked for a stroke on a dark page is
         # drawn black until the page is next opened.
-        self.set_theme_mode(bool(getattr(self.scene(), "theme_is_dark", False)))
+        canvas = canvas_of(self)
+        self.set_theme_mode(canvas is not None and canvas.theme_is_dark)
 
     def set_theme_mode(self, dark: bool) -> None:
         self._color = QColor(theme_ink(self.stroke.color, dark))
