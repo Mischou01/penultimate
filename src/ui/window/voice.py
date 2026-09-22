@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint
 
+from ...core.preferences import set_pref
+
 
 class VoiceMixin:
     def _toggle_voice_orb(self) -> None:
@@ -152,3 +154,20 @@ class VoiceMixin:
         the voice does by the same code path, rebinding and all.
         """
         self._shortcuts.trigger(action_id)
+
+    def _on_voice_assistant_toggled(self, enabled: bool) -> None:
+        """Switch the assistant on or off, now rather than at the next launch.
+
+        Switching it off has to take away what is already on screen: an orb
+        left open would still be holding the microphone, and its setup card
+        would still be offering to download a model for a feature that is no
+        longer there.
+        """
+        self._voice_enabled = bool(enabled)
+        set_pref("experimental_voice", self._voice_enabled)
+        self._shortcuts.set_available("voice_orb", self._voice_enabled)
+        if self._voice_enabled:
+            return
+        self._hide_voice_setup()
+        if self._voice_orb is not None and self._voice_orb.is_open():
+            self._voice_orb.close_animated()  # abandons the capture with it

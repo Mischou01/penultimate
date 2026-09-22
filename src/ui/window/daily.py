@@ -252,3 +252,24 @@ class DailyMixin:
         set_pref("daily_pages_enabled", self._daily_pages_enabled)
         if self._settings_window is not None:
             self._settings_window.set_daily_pages_enabled(self._daily_pages_enabled)
+
+    def _cycle_page(self, forward: bool) -> None:
+        if self._scene.is_text_editing_active():
+            return
+        self._sidebar.cycle_open_pages(forward)
+
+    def _close_active_tab(self) -> None:
+        if self._scene.is_text_editing_active():
+            return
+        self._sidebar.close_active_open_page()
+
+    def _open_today_daily_page(self) -> None:
+        if not self._daily_pages_enabled:
+            self._daily_pages_enabled = True
+        section = self._find_or_create_daily_section()
+        today = date.today().isoformat()
+        page = self._ensure_daily_page(section, today)
+        self._sidebar.refresh()
+        # The daily section is hidden from the sidebar, so load the page directly
+        # rather than via the (absent) tree item.
+        self._on_page_selected(section.uid, page.uid)

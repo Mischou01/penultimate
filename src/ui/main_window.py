@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 import uuid
@@ -2047,52 +2047,6 @@ class MainWindow(DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixi
         # y=6 on top of the toolbar's own 10px shadow margin.
         self._toolbar.setGeometry(x, 6, width, hint.height())
         self._toolbar.raise_()
-
-    def _cycle_page(self, forward: bool) -> None:
-        if self._scene.is_text_editing_active():
-            return
-        self._sidebar.cycle_open_pages(forward)
-
-    def _close_active_tab(self) -> None:
-        if self._scene.is_text_editing_active():
-            return
-        self._sidebar.close_active_open_page()
-
-    def _open_today_daily_page(self) -> None:
-        if not self._daily_pages_enabled:
-            self._daily_pages_enabled = True
-        section = self._find_or_create_daily_section()
-        today = date.today().isoformat()
-        page = self._ensure_daily_page(section, today)
-        self._sidebar.refresh()
-        # The daily section is hidden from the sidebar, so load the page directly
-        # rather than via the (absent) tree item.
-        self._on_page_selected(section.uid, page.uid)
-
-    def _on_voice_assistant_toggled(self, enabled: bool) -> None:
-        """Switch the assistant on or off, now rather than at the next launch.
-
-        Switching it off has to take away what is already on screen: an orb
-        left open would still be holding the microphone, and its setup card
-        would still be offering to download a model for a feature that is no
-        longer there.
-        """
-        self._voice_enabled = bool(enabled)
-        set_pref("experimental_voice", self._voice_enabled)
-        self._shortcuts.set_available("voice_orb", self._voice_enabled)
-        if self._voice_enabled:
-            return
-        self._hide_voice_setup()
-        if self._voice_orb is not None and self._voice_orb.is_open():
-            self._voice_orb.close_animated()  # abandons the capture with it
-
-    def _on_plots_3d_toggled(self, enabled: bool) -> None:
-        self._plots_3d_enabled = bool(enabled)
-        set_pref("experimental_3d_plots", self._plots_3d_enabled)
-        # The plotter reads the preference when it opens, but one already open
-        # would go on offering a plot type that has just been switched off.
-        if self._graph_plotter is not None:
-            self._graph_plotter.set_experimental_3d(self._plots_3d_enabled)
 
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.

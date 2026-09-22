@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from ...core.glass_dialog import glass_choose, glass_info
 from ...core.island import paint_island
+from ...core.preferences import set_pref
 
 
 class ToolHeader(QWidget):
@@ -189,3 +190,11 @@ class ToolPagesMixin:
             ],
             default=default_index,
         )
+
+    def _on_plots_3d_toggled(self, enabled: bool) -> None:
+        self._plots_3d_enabled = bool(enabled)
+        set_pref("experimental_3d_plots", self._plots_3d_enabled)
+        # The plotter reads the preference when it opens, but one already open
+        # would go on offering a plot type that has just been switched off.
+        if self._graph_plotter is not None:
+            self._graph_plotter.set_experimental_3d(self._plots_3d_enabled)
