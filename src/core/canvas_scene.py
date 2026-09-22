@@ -41,6 +41,7 @@ from . import paint_stats
 
 from ..model.media_item import MediaItem
 from ..model.page import (
+    COLUMN_LAYOUTS,
     Page,
     PageLayout,
     PageLink,
@@ -367,7 +368,7 @@ class CanvasScene(QGraphicsScene):
     def _template_scene_x_bounds(
         page: Page, side_margin: float = _FIXED_PAGE_PADDING
     ) -> tuple[float, float] | None:
-        if page.layout not in page_bounds.COLUMN_LAYOUTS:
+        if page.layout not in COLUMN_LAYOUTS:
             return None
         template_size = page.layout_template_size_px
         if template_size is None:
@@ -439,7 +440,7 @@ class CanvasScene(QGraphicsScene):
         return (anchor if centered else anchor + _HEADER_LEFT_MARGIN), centered
 
     def _header_width_for_page(self, page: Page) -> float:
-        if page.layout in page_bounds.COLUMN_LAYOUTS:
+        if page.layout in COLUMN_LAYOUTS:
             template = page.layout_template_size_px
             if template is not None:
                 return float(template[0])

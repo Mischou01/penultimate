@@ -27,7 +27,7 @@ from PySide6.QtGui import (
 from PySide6.QtSvg import QSvgGenerator
 
 from ..model.media_item import MediaItem
-from ..model.page import MM_TO_PX, PAGE_SIZES_MM, Page, PageLayout
+from ..model.page import COLUMN_LAYOUTS, MM_TO_PX, PAGE_SIZES_MM, Page, PageLayout
 from . import page_deck
 from .canvas_scene import CanvasScene
 from .preferences import get_pref
@@ -38,11 +38,7 @@ PNG_SCALE = 2.0
 
 # Layouts with no bottom edge. Printing one means cutting the roll into
 # pieces of paper, because nothing else says where a sheet ends.
-BANDED_LAYOUTS = {
-    PageLayout.SEMI_INFINITE,
-    PageLayout.A4_INFINITE,
-    PageLayout.A5_INFINITE,
-}
+BANDED_LAYOUTS = COLUMN_LAYOUTS | {PageLayout.SEMI_INFINITE}
 
 
 def safe_filename(title: str, default: str = "page") -> str:
@@ -126,10 +122,7 @@ def export_rect(scene: CanvasScene, page: Page) -> QRectF:
         )
 
     template_size = page.layout_template_size_px
-    if template_size is not None and page.layout in {
-        PageLayout.A4_INFINITE,
-        PageLayout.A5_INFINITE,
-    }:
+    if template_size is not None and page.layout in COLUMN_LAYOUTS:
         # No padding here: on a page cut into sheets of its own format, the
         # band is the margin, and 48px of it is enough to spill onto a sheet
         # of its own.

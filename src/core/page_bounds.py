@@ -19,10 +19,7 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF
 
-from ..model.page import Page, PageLayout
-
-# Paper that repeats downwards forever at a template sheet's width.
-COLUMN_LAYOUTS = frozenset({PageLayout.A4_INFINITE, PageLayout.A5_INFINITE})
+from ..model.page import COLUMN_LAYOUTS, Page, PageLayout
 
 # (left, top, right, bottom); None on a side the paper runs on past.
 Edges = tuple[float | None, float | None, float | None, float | None]

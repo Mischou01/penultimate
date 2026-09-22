@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 
-from ..model.page import BackgroundStyle, Page
+from ..model.page import COLUMN_LAYOUTS, BackgroundStyle, Page
 from . import page_bounds
 
 GRID_SPACING = 25.0  # px between grid lines / dots
@@ -165,7 +165,7 @@ class PaperBackground:
             return QColor(self._colors["fixed_workspace"])
         if (
             page.layout_template_size_px is not None
-            and page.layout in page_bounds.COLUMN_LAYOUTS
+            and page.layout in COLUMN_LAYOUTS
         ):
             return QColor(self._colors["template_surround"])
         return QColor(self._colors["page_fill"])
@@ -243,7 +243,7 @@ class PaperBackground:
             clip_applied = True
         else:
             template_size = page.layout_template_size_px
-            if template_size is not None and page.layout in page_bounds.COLUMN_LAYOUTS:
+            if template_size is not None and page.layout in COLUMN_LAYOUTS:
                 strip_width = float(template_size[0])
                 strip_rect = QRectF(0.0, rect.top(), strip_width, rect.height())
                 visible = rect.intersected(strip_rect)
@@ -606,7 +606,7 @@ class PaperBackground:
         else:
             target_rect = scene_rect()
             template_size = page.layout_template_size_px
-            if page.layout in page_bounds.COLUMN_LAYOUTS and template_size is not None:
+            if page.layout in COLUMN_LAYOUTS and template_size is not None:
                 target_rect = QRectF(
                     0.0,
                     target_rect.top(),

@@ -29,6 +29,10 @@ class PageLayout(str, Enum):
     LEGAL = "legal"
 
 
+# Paper that repeats downwards forever at a template sheet's width.
+COLUMN_LAYOUTS = frozenset({PageLayout.A4_INFINITE, PageLayout.A5_INFINITE})
+
+
 class BackgroundStyle(str, Enum):
     BLANK = "blank"
     GRID = "grid"
@@ -396,7 +400,7 @@ class Page:
             return 0.0, False
         if self.layout == PageLayout.INFINITE:
             return 0.0, True
-        if self.layout in {PageLayout.A4_INFINITE, PageLayout.A5_INFINITE}:
+        if self.layout in COLUMN_LAYOUTS:
             template = self.layout_template_size_px
             if template is not None:
                 return float(template[0]) * 0.5, True
