@@ -32,7 +32,6 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextListFormat,
     QFontMetricsF,
-    QPolygonF,
 )
 from .qt_compat import hand_clipboard_back, is_deleted
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
@@ -54,7 +53,7 @@ from .accent import accent
 from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
-from . import page_bounds
+from . import page_bounds, ruler
 from .paper_background import PaperBackground
 from . import text_commands
 from .preferences import get_pref
@@ -86,9 +85,6 @@ def _describe(entries: list[Entry], verb: str) -> str:
 
 
 _FIXED_PAGE_PADDING = 220.0
-_RULER_SNAP_DISTANCE = 18.0
-_RULER_HALF_LENGTH = 480.0
-_RULER_GRAB_RADIUS = 9.0
 _NON_FIXED_INITIAL_HALF_SPAN = 5000.0
 _NON_FIXED_SCENE_MARGIN = 220.0
 # Someone else's writing landing in the open page — an assistant over MCP,
@@ -244,10 +240,7 @@ class CanvasScene(QGraphicsScene):
         # Set by prepare_media_for_export(): this scene is rendered once into a
         # pixmap and never repainted, so media renders here must be synchronous.
         self._is_offscreen_render_target = False
-        self._ruler_handle_hovered = False
-        self._ruler_handle_active = False
-        self._ruler_rotation_handle_hovered = False
-        self._ruler_rotation_handle_active = False
+        self._ruler_handles = ruler.Handles()
         self._page_header_item: PageHeaderItem | None = None
         self._page_metadata_item: PageMetadataItem | None = None
         # Point size applied to newly created text boxes (chosen in the toolbar).
@@ -309,10 +302,7 @@ class CanvasScene(QGraphicsScene):
             self.clear_text_arrivals()
         self.clear()
         self.current_page = page
-        self._ruler_handle_hovered = False
-        self._ruler_handle_active = False
-        self._ruler_rotation_handle_hovered = False
-        self._ruler_rotation_handle_active = False
+        self._ruler_handles = ruler.Handles()
         self._use_undo_stack_for(page)
 
         sz = page.size_px
@@ -719,10 +709,7 @@ class CanvasScene(QGraphicsScene):
         self.sync_text_items_to_model()
         self.clear()
         self.current_page = None
-        self._ruler_handle_hovered = False
-        self._ruler_handle_active = False
-        self._ruler_rotation_handle_hovered = False
-        self._ruler_rotation_handle_active = False
+        self._ruler_handles = ruler.Handles()
         self._page_header_item = None
         self._page_metadata_item = None
         self._items_by_uid = {}
@@ -2185,23 +2172,14 @@ class CanvasScene(QGraphicsScene):
             painter.drawLine(QLineF(c.x() - 6, c.y(), c.x() + 6, c.y()))
             painter.drawLine(QLineF(c.x(), c.y() - 6, c.x(), c.y() + 6))
 
-        if not ruler_on:
-            painter.restore()
-            return
-
-        edge = self.ruler_edge_line()
-        if edge is None:
-            painter.restore()
-            return
-
-        if page.ruler_style == RulerStyle.FLAT:
-            self._draw_ruler_flat(painter, edge)
-        elif page.ruler_style == RulerStyle.PROTRACTOR:
-            self._draw_ruler_protractor(painter, edge, page.ruler_angle_deg)
-        elif page.ruler_style == RulerStyle.TRIANGLE:
-            self._draw_ruler_triangle(painter, edge)
-        self._draw_ruler_center_handle(painter)
-        self._draw_ruler_rotation_handle(painter)
+        if ruler_on:
+            ruler.draw(
+                painter,
+                page,
+                self._ruler_handles,
+                QColor(self._theme_colors["text_default"]),
+                self._scene_per_pixel(painter),
+            )
         painter.restore()
 
     @staticmethod
@@ -2211,163 +2189,33 @@ class CanvasScene(QGraphicsScene):
         zoom = math.hypot(transform.m11(), transform.m12())
         return 1.0 / zoom if zoom > 1e-6 else 1.0
 
-    def _ruler_readout_color(self, alpha: int) -> QColor:
-        """Ink for the ruler's angle readout, in the page's own text colour."""
-        color = QColor(self._theme_colors["text_default"])
-        color.setAlpha(alpha)
-        return color
-
-    def _draw_ruler_center_handle(self, painter: QPainter) -> None:
-        center = self.ruler_center_point()
-        if center is None:
-            return
-
-        if self._ruler_handle_active:
-            fill = QColor(37, 99, 235, 220)
-            border = QColor(255, 255, 255, 230)
-        elif self._ruler_handle_hovered:
-            fill = QColor(59, 130, 246, 185)
-            border = QColor(255, 255, 255, 220)
-        else:
-            fill = QColor(30, 64, 175, 145)
-            border = QColor(255, 255, 255, 200)
-
-        # Drawn in screen pixels: the grab tolerance is a pixel radius too
-        # (see CanvasView._RULER_GRAB_PX_*), so the dot only matches the target
-        # it advertises if it holds its size across the zoom range.
-        scale = self._scene_per_pixel(painter)
-        painter.save()
-        painter.translate(center)
-        painter.scale(scale, scale)
-
-        outer_rect = QRectF(
-            -_RULER_GRAB_RADIUS,
-            -_RULER_GRAB_RADIUS,
-            _RULER_GRAB_RADIUS * 2.0,
-            _RULER_GRAB_RADIUS * 2.0,
-        )
-        inner_rect = QRectF(-2.4, -2.4, 4.8, 4.8)
-
-        painter.setPen(QPen(border, 1.3))
-        painter.setBrush(fill)
-        painter.drawEllipse(outer_rect)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 220))
-        painter.drawEllipse(inner_rect)
-        painter.restore()
-
-    def _draw_ruler_rotation_handle(self, painter: QPainter) -> None:
-        pos = self.ruler_rotation_handle_point()
-        if pos is None:
-            return
-
-        page = self.current_page
-        if page is None:
-            return
-
-        if self._ruler_rotation_handle_active:
-            fill = QColor(16, 185, 129, 220)
-            border = QColor(255, 255, 255, 230)
-        elif self._ruler_rotation_handle_hovered:
-            fill = QColor(52, 211, 153, 185)
-            border = QColor(255, 255, 255, 220)
-        else:
-            fill = QColor(5, 150, 105, 145)
-            border = QColor(255, 255, 255, 200)
-
-        scale = self._scene_per_pixel(painter)
-        painter.save()
-        painter.translate(pos)
-        painter.scale(scale, scale)
-
-        outer_rect = QRectF(
-            -_RULER_GRAB_RADIUS,
-            -_RULER_GRAB_RADIUS,
-            _RULER_GRAB_RADIUS * 2.0,
-            _RULER_GRAB_RADIUS * 2.0,
-        )
-        inner_rect = QRectF(-2.4, -2.4, 4.8, 4.8)
-
-        painter.setPen(QPen(border, 1.3))
-        painter.setBrush(fill)
-        painter.drawEllipse(outer_rect)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 220))
-        painter.drawEllipse(inner_rect)
-
-        # Draw the current angle dynamically next to the handle
-        if self._ruler_rotation_handle_active or self._ruler_rotation_handle_hovered:
-            painter.setPen(QPen(self._ruler_readout_color(220), 1.0))
-            painter.drawText(QPointF(12.0, -12.0), f"{page.ruler_angle_deg:.1f}°")
-        painter.restore()
+    # ── The ruler (its geometry and drawing: core/ruler.py) ──────────
 
     def ruler_edge_line(self) -> QLineF | None:
-        page = self.current_page
-        if page is None or page.ruler_style == RulerStyle.OFF:
-            return None
-        angle_rad = math.radians(page.ruler_angle_deg)
-        dx = math.cos(angle_rad)
-        dy = math.sin(angle_rad)
-        center = QPointF(page.ruler_center_x, page.ruler_center_y)
-        p1 = QPointF(
-            center.x() - dx * _RULER_HALF_LENGTH, center.y() - dy * _RULER_HALF_LENGTH
-        )
-        p2 = QPointF(
-            center.x() + dx * _RULER_HALF_LENGTH, center.y() + dy * _RULER_HALF_LENGTH
-        )
-        return QLineF(p1, p2)
+        return ruler.edge_line(self.current_page)
 
     def ruler_center_point(self) -> QPointF | None:
-        page = self.current_page
-        if page is None:
-            return None
-        return QPointF(page.ruler_center_x, page.ruler_center_y)
+        return ruler.center_point(self.current_page)
 
     def ruler_rotation_handle_point(self) -> QPointF | None:
-        page = self.current_page
-        if page is None or page.ruler_style == RulerStyle.OFF:
-            return None
-        center = self.ruler_center_point()
-        if center is None:
-            return None
-        angle_rad = math.radians(page.ruler_angle_deg)
-        # Position handle at center + offset along ruler length
-        offset = _RULER_HALF_LENGTH * 0.7
-        dx = math.cos(angle_rad)
-        dy = math.sin(angle_rad)
-        return QPointF(center.x() + dx * offset, center.y() + dy * offset)
+        return ruler.rotation_handle_point(self.current_page)
 
     def is_near_ruler_center(self, point: QPointF, tolerance: float) -> bool:
-        page = self.current_page
-        if page is None or page.ruler_style == RulerStyle.OFF:
-            return False
-        center = self.ruler_center_point()
-        if center is None:
-            return False
-        return math.hypot(point.x() - center.x(), point.y() - center.y()) <= max(
-            tolerance, 0.0
-        )
+        return ruler.is_near_center(self.current_page, point, tolerance)
 
     def is_near_ruler_rotation_handle(self, point: QPointF, tolerance: float) -> bool:
-        page = self.current_page
-        if page is None or page.ruler_style == RulerStyle.OFF:
-            return False
-        handle_pos = self.ruler_rotation_handle_point()
-        if handle_pos is None:
-            return False
-        return math.hypot(
-            point.x() - handle_pos.x(), point.y() - handle_pos.y()
-        ) <= max(tolerance, 0.0)
+        return ruler.is_near_rotation_handle(self.current_page, point, tolerance)
 
     def set_ruler_handle_state(
         self, *, hovered: bool | None = None, active: bool | None = None
     ) -> None:
+        handles = self._ruler_handles
         changed = False
-        if hovered is not None and hovered != self._ruler_handle_hovered:
-            self._ruler_handle_hovered = hovered
+        if hovered is not None and hovered != handles.center_hovered:
+            handles.center_hovered = hovered
             changed = True
-        if active is not None and active != self._ruler_handle_active:
-            self._ruler_handle_active = active
+        if active is not None and active != handles.center_active:
+            handles.center_active = active
             changed = True
         if changed:
             self.update()
@@ -2375,12 +2223,13 @@ class CanvasScene(QGraphicsScene):
     def set_ruler_rotation_handle_state(
         self, *, hovered: bool | None = None, active: bool | None = None
     ) -> None:
+        handles = self._ruler_handles
         changed = False
-        if hovered is not None and hovered != self._ruler_rotation_handle_hovered:
-            self._ruler_rotation_handle_hovered = hovered
+        if hovered is not None and hovered != handles.rotation_hovered:
+            handles.rotation_hovered = hovered
             changed = True
-        if active is not None and active != self._ruler_rotation_handle_active:
-            self._ruler_rotation_handle_active = active
+        if active is not None and active != handles.rotation_active:
+            handles.rotation_active = active
             changed = True
         if changed:
             self.update()
@@ -2415,31 +2264,12 @@ class CanvasScene(QGraphicsScene):
         return True
 
     def project_point_to_ruler_edge(self, point: QPointF) -> QPointF | None:
-        edge = self.ruler_edge_line()
-        if edge is None:
-            return None
-        x1 = edge.x1()
-        y1 = edge.y1()
-        x2 = edge.x2()
-        y2 = edge.y2()
-        dx = x2 - x1
-        dy = y2 - y1
-        denom = dx * dx + dy * dy
-        if denom <= 1e-6:
-            return None
-        t = ((point.x() - x1) * dx + (point.y() - y1) * dy) / denom
-        t = max(0.0, min(1.0, t))
-        return QPointF(x1 + t * dx, y1 + t * dy)
+        return ruler.project_to_edge(self.current_page, point)
 
     def snap_point_to_ruler_edge(
-        self, point: QPointF, threshold: float = _RULER_SNAP_DISTANCE
+        self, point: QPointF, threshold: float = ruler.SNAP_DISTANCE
     ) -> QPointF | None:
-        projected = self.project_point_to_ruler_edge(point)
-        if projected is None:
-            return None
-        if math.hypot(projected.x() - point.x(), projected.y() - point.y()) > threshold:
-            return None
-        return projected
+        return ruler.snap_to_edge(self.current_page, point, threshold)
 
     def page_bounds_correction(
         self, rect: QRectF, *, anchor_oversized: bool = False
@@ -2488,48 +2318,3 @@ class CanvasScene(QGraphicsScene):
                 item.sync_to_model()
         return moved
 
-    @staticmethod
-    def _draw_ruler_flat(painter: QPainter, edge: QLineF) -> None:
-        painter.setPen(QPen(QColor(37, 99, 235, 170), 1.6, Qt.PenStyle.SolidLine))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLine(edge)
-        painter.setPen(QPen(QColor(30, 64, 175, 120), 1.0, Qt.PenStyle.DashLine))
-        normal = edge.normalVector()
-        normal.setLength(24.0)
-        painter.drawLine(QLineF(edge.p1(), normal.p2()))
-
-    def _draw_ruler_protractor(
-        self, painter: QPainter, edge: QLineF, angle_deg: float
-    ) -> None:
-        center = edge.pointAt(0.5)
-        radius = 52.0
-        arc_rect = QRectF(
-            center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0
-        )
-        painter.setPen(QPen(QColor(16, 185, 129, 160), 1.4, Qt.PenStyle.SolidLine))
-        painter.setBrush(QColor(16, 185, 129, 28))
-        painter.drawChord(arc_rect, 0, 180 * 16)
-        painter.setPen(QPen(QColor(5, 150, 105, 190), 1.5, Qt.PenStyle.SolidLine))
-        painter.drawLine(edge)
-        painter.setPen(QPen(self._ruler_readout_color(180), 1.0))
-        painter.drawText(center + QPointF(10.0, -10.0), f"{angle_deg:.0f}°")
-
-    @staticmethod
-    def _draw_ruler_triangle(painter: QPainter, edge: QLineF) -> None:
-        p1 = edge.p1()
-        p2 = edge.p2()
-        dx = p2.x() - p1.x()
-        dy = p2.y() - p1.y()
-        length = math.hypot(dx, dy)
-        if length <= 1e-6:
-            return
-        nx = dy / length
-        ny = -dx / length
-        mid = edge.pointAt(0.5)
-        height = 80.0
-        p3 = QPointF(mid.x() + nx * height, mid.y() + ny * height)
-        painter.setPen(QPen(QColor(99, 102, 241, 170), 1.4, Qt.PenStyle.SolidLine))
-        painter.setBrush(QColor(99, 102, 241, 32))
-        painter.drawPolygon(QPolygonF([p1, p2, p3]))
-        painter.setPen(QPen(QColor(67, 56, 202, 180), 1.7, Qt.PenStyle.SolidLine))
-        painter.drawLine(edge)
