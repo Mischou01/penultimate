@@ -229,7 +229,7 @@ class UndoStack(QObject):
             if not isinstance(command, RemoveItems):
                 kept.append(command)
                 continue
-            mine = [e for e in command.entries if getattr(e.obj, "uid", None) in only]
+            mine = [e for e in command.entries if e.obj.uid in only]
             if not mine:
                 kept.append(command)
                 continue

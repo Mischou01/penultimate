@@ -296,9 +296,8 @@ class Notebook:
 
     def touch(self) -> None:
         self.modified_at = time.time()
-        callback = getattr(self, "_dirty_callback", None)
-        if callback is not None:
-            callback()
+        if self._dirty_callback is not None:
+            self._dirty_callback()
 
     def load_page_content(
         self, section_uid: str, page_uid: str, workspace_path: str | object

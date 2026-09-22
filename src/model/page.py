@@ -253,7 +253,7 @@ class Page:
 
         wp = Path(str(workspace_path))
         for media in self.media_items:
-            asset_path = getattr(media, "asset_path", None)
+            asset_path = media.asset_path
             if not asset_path:
                 continue
             full_asset_path = wp / asset_path

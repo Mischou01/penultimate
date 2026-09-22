@@ -165,7 +165,7 @@ class InkIndexer(QObject):
         workspace = self._workspace_path
         if workspace is None:
             return
-        opened = not getattr(page, "is_loaded", True)
+        opened = not page.is_loaded
         if opened:
             page.load_content(workspace)
             self._opened.add(page.uid)
@@ -287,11 +287,11 @@ def _stroke_groups(page) -> list[tuple[tuple[float, float], list]]:
     """
     positions = {
         media.uid: (float(media.x), float(media.y))
-        for media in getattr(page, "media_items", []) or []
+        for media in page.media_items
     }
     groups: dict[str | None, list] = {}
-    for stroke in getattr(page, "strokes", []) or []:
-        parent = getattr(stroke, "parent_uid", None)
+    for stroke in page.strokes:
+        parent = stroke.parent_uid
         if parent is not None and parent not in positions:
             parent = None  # the card is gone; treat it as page ink
         groups.setdefault(parent, []).append(stroke)

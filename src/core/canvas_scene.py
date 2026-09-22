@@ -251,6 +251,10 @@ class CanvasScene(QGraphicsScene):
         self._page_metadata_item: PageMetadataItem | None = None
         # Point size applied to newly created text boxes (chosen in the toolbar).
         self._default_text_point_size: float | None = None
+        # Injected by the window, which alone knows the notebook: uid -> title
+        # for the connection chips, and page titles for [[link]] completion.
+        self._connection_resolver: Callable[[str, str], str | None] | None = None
+        self._title_suggestion_provider: Callable[[str], list[str]] | None = None
 
         # One history per page, kept across page switches and keyed by uid.
         # Commands address model objects, not items, so a stack outliving the
@@ -491,7 +495,7 @@ class CanvasScene(QGraphicsScene):
         self._connection_resolver = resolver
 
     def resolve_connection_title(self, kind: str, uid: str) -> str:
-        resolver = getattr(self, "_connection_resolver", None)
+        resolver = self._connection_resolver
         return (resolver(kind, uid) or "") if resolver is not None else ""
 
     def request_connection_picker(self, scene_pos: QPointF) -> None:
@@ -1494,19 +1498,18 @@ class CanvasScene(QGraphicsScene):
     def hide_completers(self) -> None:
         """Hide any active autocompletion popups on the canvas."""
         for item in self.items():
-            if hasattr(item, "_hide_completer"):
+            if isinstance(item, TextBoxItem):
                 item._hide_completer()
 
     def get_page_title_suggestions(self, prefix: str) -> list[str]:
-        """Fetch page title suggestions from the notebook (via MainWindow)."""
-        # We'll use a signal or direct call if we have a reference.
-        # Actually, let's add a signal for this too or just assume the scene can reach up.
-        # It's better if MainWindow injects a provider.
-        if hasattr(self, "_title_suggestion_provider"):
-            return self._title_suggestion_provider(prefix)
-        return []
+        """Page titles for [[link]] completion, from the provider the window injects."""
+        if self._title_suggestion_provider is None:
+            return []
+        return self._title_suggestion_provider(prefix)
 
-    def set_title_suggestion_provider(self, provider: callable) -> None:
+    def set_title_suggestion_provider(
+        self, provider: Callable[[str], list[str]] | None
+    ) -> None:
         self._title_suggestion_provider = provider
 
     def apply_text_style(

@@ -12,6 +12,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
+from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
 from ..model.page import Page
 from ..model.section import Section
@@ -132,17 +133,14 @@ def _unique_dir_name(
         candidate = f"{base}-{counter}"
 
 
-def _infer_asset_extension(media: object) -> str:
-    for candidate in (
-        getattr(media, "asset_path", None),
-        getattr(media, "source_path", None),
-    ):
+def _infer_asset_extension(media: MediaItem) -> str:
+    for candidate in (media.asset_path, media.source_path):
         if not candidate:
             continue
         suffix = Path(candidate).suffix.lower()
         if suffix:
             return suffix
-    if getattr(media, "kind", "image") == "pdf":
+    if media.kind == "pdf":
         return ".pdf"
     return ".bin"
 
@@ -150,16 +148,16 @@ def _infer_asset_extension(media: object) -> str:
 def _iter_media_items(notebook: Notebook):
     for section in notebook.sections:
         for page in section.pages:
-            for media in getattr(page, "media_items", []):
+            for media in page.media_items:
                 yield media
 
 
 def _save_page_assets(assets_dir: Path, page: Page) -> None:
     """Save media assets for a given page to the assets directory."""
-    for media in getattr(page, "media_items", []):
-        data = getattr(media, "asset_bytes", None)
+    for media in page.media_items:
+        data = media.asset_bytes
         if data is None:
-            source = getattr(media, "source_path", None)
+            source = media.source_path
             if source:
                 source_path = Path(source)
                 if source_path.is_file():
@@ -176,7 +174,7 @@ def _save_page_assets(assets_dir: Path, page: Page) -> None:
         # Rests on the invariant that nothing swaps asset_bytes for different
         # content while keeping asset_sha256 — the only writers either build a
         # fresh MediaItem (no digest yet) or copy the bytes the digest names.
-        known = getattr(media, "asset_sha256", None)
+        known = media.asset_sha256
         asset_filename = f"{known}{asset_ext}" if known else None
         if asset_filename is None or not (assets_dir / asset_filename).exists():
             asset_sha256 = hashlib.sha256(data).hexdigest()
@@ -251,7 +249,7 @@ def save_page(
     Returns the path another device's copy of this page was moved to, when one
     had arrived under it since we last read the file — see src/io/sync.py.
     """
-    if not getattr(page, "is_loaded", True):
+    if not page.is_loaded:
         return None
 
     workspace_path = Path(workspace_path)
@@ -308,7 +306,7 @@ def rename_page(
     section_uid: str | None = None,
 ) -> None:
     """Update page title in its .page file. Re-saves the whole page if loaded."""
-    if getattr(page, "is_loaded", True):
+    if page.is_loaded:
         save_page(workspace_path, section_title, page, section_uid)
     else:
         workspace_path = Path(workspace_path)
@@ -820,9 +818,9 @@ def save_notebook(notebook: Notebook, path: Path | str) -> None:
     source_path_cache: dict[str, bytes | None] = {}
 
     for media in _iter_media_items(notebook):
-        data = getattr(media, "asset_bytes", None)
+        data = media.asset_bytes
         if data is None:
-            source = getattr(media, "source_path", None)
+            source = media.source_path
             if source:
                 if source in source_path_cache:
                     data = source_path_cache[source]
@@ -868,7 +866,7 @@ def load_notebook(path: Path | str) -> Notebook:
         asset_cache: dict[str, bytes] = {}
 
         for media in _iter_media_items(notebook):
-            asset_path = getattr(media, "asset_path", None)
+            asset_path = media.asset_path
             media.asset_bytes = None
             if asset_path:
                 normalized = asset_path.replace("\\", "/").lstrip("/")
@@ -881,11 +879,9 @@ def load_notebook(path: Path | str) -> Notebook:
                         media.asset_bytes = asset_bytes
                     except KeyError:
                         media.asset_bytes = None
-            if media.asset_bytes is not None and not getattr(
-                media, "asset_sha256", None
-            ):
+            if media.asset_bytes is not None and not media.asset_sha256:
                 media.asset_sha256 = hashlib.sha256(media.asset_bytes).hexdigest()
-            source_path = getattr(media, "source_path", None)
+            source_path = media.source_path
             if source_path:
                 source_candidate = Path(source_path)
                 if not source_candidate.is_absolute():

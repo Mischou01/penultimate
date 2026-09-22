@@ -29,7 +29,7 @@ _MARKUP = re.compile(r"<[^>]+>")
 
 def _visible_sections(notebook) -> list:
     # Daily notes live in a hidden section; it is storage, not material.
-    return [s for s in notebook.sections if not getattr(s, "hidden", False)]
+    return [s for s in notebook.sections if not s.hidden]
 
 
 def count_pages(notebook) -> int:
@@ -44,7 +44,7 @@ def _loaded_pages(notebook):
     """
     for section in _visible_sections(notebook):
         for page in section.pages:
-            if getattr(page, "is_loaded", True):
+            if page.is_loaded:
                 yield page
 
 
@@ -52,9 +52,9 @@ def count_connections(notebook) -> int:
     """Wikilinks and tags — roughly the graph view's non-hierarchy edges."""
     total = 0
     for page in _loaded_pages(notebook):
-        total += len(getattr(page, "tags", []) or [])
-        total += len(getattr(page, "links", []) or [])
-        for box in getattr(page, "text_boxes", []):
+        total += len(page.tags)
+        total += len(page.links)
+        for box in page.text_boxes:
             content = _MARKUP.sub("", box.html or "")
             total += len(_LINK.findall(content))
             total += len(_TAG.findall(content))
@@ -65,7 +65,7 @@ def longest_text_run(notebook) -> int:
     """Characters in the wordiest text box on any loaded page."""
     longest = 0
     for page in _loaded_pages(notebook):
-        for box in getattr(page, "text_boxes", []):
+        for box in page.text_boxes:
             text = _MARKUP.sub("", box.html or "").strip()
             longest = max(longest, len(text))
     return longest

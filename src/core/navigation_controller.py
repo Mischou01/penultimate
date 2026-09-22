@@ -150,7 +150,7 @@ class NavigationController:
         candidates: list[Candidate] = []
         tags: set[str] = set()
         for section in self._notebook.sections:
-            if getattr(section, "hidden", False):
+            if section.hidden:
                 continue
             count = len(section.pages)
             candidates.append(

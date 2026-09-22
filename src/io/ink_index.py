@@ -124,7 +124,7 @@ def make_entry(page, lines: Sequence[dict], *, model: str, fingerprint: str) -> 
         "version": INDEX_VERSION,
         "page_uid": page.uid,
         "model": model,
-        "disk_digest": getattr(page, "disk_digest", None),
+        "disk_digest": page.disk_digest,
         "fingerprint": fingerprint,
         "indexed_at": time.time(),
         "lines": list(lines),
@@ -189,10 +189,10 @@ def maybe_stale(workspace_path: Path | str, page, *, model: str) -> bool:
     needs the ink, and that is :func:`stroke_fingerprint`'s job once the page is
     actually loaded.
     """
-    entry = read_entry(workspace_path, getattr(page, "uid", ""))
+    entry = read_entry(workspace_path, page.uid)
     if entry is None or entry.get("model") != model:
         return True
-    return entry.get("disk_digest") != getattr(page, "disk_digest", None)
+    return entry.get("disk_digest") != page.disk_digest
 
 
 def is_current(entry: dict | None, *, model: str, fingerprint: str) -> bool:
