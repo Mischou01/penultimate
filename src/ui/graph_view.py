@@ -1227,7 +1227,7 @@ class GraphWindow(QWidget):
 
         # Storage-only sections (daily notes) are hidden from the sidebar, so
         # they stay out of the map too.
-        sections = [s for s in notebook.sections if not getattr(s, "hidden", False)]
+        sections = [s for s in notebook.sections if not s.hidden]
         rng = random.Random(0x9E37)  # deterministic: refresh keeps the same shape
 
         section_nodes: Dict[str, GraphNode] = {}

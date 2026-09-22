@@ -1121,7 +1121,7 @@ class Sidebar(QWidget):
             items: dict[str, QTreeWidgetItem] = {}
             visible: list[Section] = []
             for section in self._notebook.sections:
-                if getattr(section, "hidden", False):
+                if section.hidden:
                     continue  # storage-only section (e.g. daily notes)
                 visible.append(section)
                 section_item = QTreeWidgetItem([section.title])
@@ -1443,7 +1443,7 @@ class Sidebar(QWidget):
 
         def walk(parent_uid: str | None, depth: int) -> None:
             for section in self._notebook.child_sections(parent_uid):
-                if getattr(section, "hidden", False):
+                if section.hidden:
                     continue
                 out.append((section, depth))
                 walk(section.uid, depth + 1)

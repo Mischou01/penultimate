@@ -64,7 +64,7 @@ class SplitViewMixin:
         return [
             Candidate("page", f"{section.uid}|{page.uid}", page.title, section.title)
             for section in self._notebook.sections
-            if not getattr(section, "hidden", False)
+            if not section.hidden
             for page in section.pages
             if page.uid not in on_screen
         ]
