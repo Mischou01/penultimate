@@ -38,11 +38,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QDialog,
     QDialogButtonBox,
-    QPushButton,
     QSplitter,
     QStackedWidget,
     QTextEdit,
@@ -62,7 +60,6 @@ from ..core.glass_popup import (
     set_ui_style,
 )
 from ..core import crash_guard
-from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.qt_compat import is_deleted
 from ..core.restyle import (
@@ -124,6 +121,7 @@ from ..model.text_box import TextBox
 from ..core import page_export
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
+from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.voice import VoiceMixin
 from .window.year_in_ink import YearInInkMixin
 from .window.history import HistoryMixin
@@ -297,71 +295,13 @@ class SidebarHoverStrip(QWidget):
         painter.drawPath(path)
 
 
-class ToolHeader(QWidget):
-    """The 'back to notes' strip above an embedded tool (graph, plotter).
-
-    Drawn as one floating island hugging its own contents, the way the toolbar
-    and the sidebar are: a full-width bar with a hairline under it reads as
-    another program's chrome dropped into the window, and the tools already
-    open into the same window background the island floats on.
-    """
-
-    PAD = 8  # room around the island for the shadow it sheds
-    RADIUS = 15.0
-
-    def __init__(self, title: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("embeddedToolHeader")
-        self._island_tint = QColor(250, 249, 245)
-        self._island_dark = False
-
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(2, 0, 2, 0)
-        outer.setSpacing(0)
-
-        chrome = QWidget(self)
-        chrome.setObjectName("embeddedToolChrome")
-        self._chrome = chrome
-        row = QHBoxLayout(chrome)
-        row.setContentsMargins(self.PAD + 4, self.PAD + 4, self.PAD + 12, self.PAD + 4)
-        row.setSpacing(10)
-
-        self.back = QPushButton("←  Notes", chrome)
-        self.back.setObjectName("embeddedToolBack")
-        self.back.setCursor(Qt.CursorShape.PointingHandCursor)
-        row.addWidget(self.back)
-
-        separator = QFrame(chrome)
-        separator.setObjectName("embeddedToolSep")
-        separator.setFixedSize(1, 16)
-        row.addWidget(separator)
-
-        label = QLabel(title, chrome)
-        label.setObjectName("embeddedToolTitle")
-        row.addWidget(label)
-
-        outer.addWidget(chrome)
-        outer.addStretch(1)
-
-    def set_island_theme(self, tint: QColor, dark: bool) -> None:
-        self._island_tint = QColor(tint)
-        self._island_dark = dark
-        self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        rect = QRectF(self._chrome.geometry()).adjusted(
-            self.PAD + 0.5, self.PAD + 0.5, -self.PAD - 0.5, -self.PAD - 0.5
-        )
-        paint_island(p, rect, self._island_tint, self._island_dark, self.RADIUS)
-        p.end()
 
 
 
 
 
 
-class MainWindow(VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
@@ -1501,6 +1441,7 @@ class MainWindow(VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, Note
             self._set_sidebar_visible(True, persist=False)
         self._ensure_tour().start(chapter)
 
+    # ── Keys, and the shortcuts panel ────────────────────────────────
     def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         if a0 is not None and self._recap is not None and self._recap.handle_key(a0.key()):
             a0.accept()
@@ -1532,6 +1473,7 @@ class MainWindow(VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, Note
         self._release_overlay_filter()
         self._return_focus_to_canvas()
 
+    # ── Overlays, and what fills the centre ──────────────────────────
     def _on_canvas_scrolled(self) -> None:
         # Shutdown deletes the scene while the scrollbars are still emitting,
         # and an exception raised in a slot ends the process rather than
@@ -1573,21 +1515,6 @@ class MainWindow(VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, Note
         if text_item is not None:
             text_item.reanchor_math_suggestions()
 
-    def _make_tool_page(self, widget: QWidget, title: str) -> QWidget:
-        """Wrap an embedded tool in a page with a floating 'back to notes' island."""
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-
-        header = ToolHeader(title)
-        header.back.clicked.connect(self._show_canvas)
-        header.set_island_theme(QColor(self._theme.toolbar), self._theme.dark)
-        self._tool_headers.append(header)
-        lay.addWidget(header)
-        lay.addWidget(widget, 1)
-        return page
-
     def _show_canvas(self) -> None:
         page = self._scene.current_page
         self._center_stack.setCurrentWidget(
@@ -1611,96 +1538,6 @@ class MainWindow(VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, Note
     def _hide_settings_popup(self) -> None:
         if self._settings_popup is not None:
             self._settings_popup.hide()
-
-    def _open_graph_view(self) -> None:
-        self._dismiss_settings()
-        if self._graph_window is None:
-            from ..ui.graph_view import GraphWindow
-
-            self._graph_window = GraphWindow()
-            self._graph_window.request_navigation.connect(
-                self._on_graph_navigation_requested
-            )
-            self._graph_view_page = self._make_tool_page(
-                self._graph_window, "Notebook Graph"
-            )
-            self._center_stack.addWidget(self._graph_view_page)
-
-        self._graph_window.set_theme(self._theme)
-        self._graph_window.build_graph(self._notebook)
-        self._center_stack.setCurrentWidget(self._graph_view_page)
-
-    def _on_graph_navigation_requested(self, section_uid: str, page_uid: str) -> None:
-        self._sidebar.select_page(section_uid, page_uid)
-        self._show_canvas()
-
-    def _open_graph_plotter(self) -> None:
-        self._dismiss_settings()
-        if self._graph_plotter is None:
-            from ..ui.graph_plotter import GraphPlotterWindow
-
-            self._graph_plotter = GraphPlotterWindow()
-            self._graph_plotter.setMinimumSize(0, 0)  # don't constrain the main window
-            self._graph_plotter.insert_image_requested.connect(
-                self._on_plot_insert_requested
-            )
-            self._plotter_page = self._make_tool_page(
-                self._graph_plotter, "Graph Plotter"
-            )
-            self._center_stack.addWidget(self._plotter_page)
-
-        self._graph_plotter.set_theme(self._theme)
-        self._center_stack.setCurrentWidget(self._plotter_page)
-
-    def _on_plot_insert_requested(self, path: str) -> None:
-        import os
-
-        target = self._pick_insert_target_page()
-        if target is None:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-            return
-        try:
-            self._sidebar.select_page(*target)
-            if self._scene.current_page is None:
-                glass_info(self, "Insert Plot", "Could not open the selected page.")
-                return
-            self._insert_media_file("image", path)
-            self._show_canvas()
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-
-    def _pick_insert_target_page(self) -> tuple[str, str] | None:
-        """Ask which page to insert into. Graph/plotter windows aren't pages,
-        so they never appear as targets."""
-        entries = self._navigation.page_choices()  # label, section_uid, page_uid
-        if not entries:
-            glass_info(
-                self, "Insert Plot", "Create a page first to insert the plot into."
-            )
-            return None
-
-        current = self._scene.current_page
-        default_index = 0
-        if current is not None:
-            location = self._workspace.locate_page(current.uid)
-            if location is not None:
-                for index, entry in enumerate(entries):
-                    if (entry[1], entry[2]) == location:
-                        default_index = index
-                        break
-
-        return glass_choose(
-            self,
-            "Insert Plot",
-            "Insert into page:",
-            [
-                (label, (section_uid, page_uid))
-                for label, section_uid, page_uid in entries
-            ],
-            default=default_index,
-        )
 
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
         """Handle navigation requests from the canvas (links/tags/urls)."""
