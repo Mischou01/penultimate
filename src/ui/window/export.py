@@ -620,3 +620,31 @@ class ExportMixin:
         flush_prefs()
         self._push_publish_state()
         glass_info(self, "Take it down", "The site is no longer being served.")
+
+    def _on_export_page_requested(self, section_uid: str, page_uid: str) -> None:
+        page = self._notebook.find_page(section_uid, page_uid)
+        if page is None:
+            return
+        filename = page_export.safe_filename(page.title, "notebook")
+        self._export_pages_to_pdf([page], filename, "Export Page")
+
+    def _section_tree_pages(self, section_uid: str) -> list[Page]:
+        """Every page under a section, its subsections included, in reading order."""
+        return [
+            page
+            for branch in self._notebook.section_subtree(section_uid)
+            for page in branch.pages
+        ]
+
+    def _on_export_section_requested(self, section_uid: str) -> None:
+        section = self._notebook.find_section(section_uid)
+        if section is None:
+            return
+        pages = self._section_tree_pages(section_uid)
+        if not pages:
+            glass_info(
+                self, "Export Section", "This section has no pages to export."
+            )
+            return
+        filename = page_export.safe_filename(section.title, "notebook")
+        self._export_pages_to_pdf(pages, filename, "Export Section")
