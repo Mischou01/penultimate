@@ -296,9 +296,10 @@ class CanvasView(QGraphicsView):
         self._smooth_scroller = attach_smooth_scrolling(
             self, px_per_notch=90.0, smoothing=0.22
         )
-        # Asked, on every wheel that is not over a panel, whether some open card
-        # is holding the wheel anyway. The host installs it; see set_wheel_guard.
-        self._wheel_guard: Callable[[], bool] | None = None
+        # Asked, on every wheel, pinch and touch that is not over a panel,
+        # whether some open card is holding the canvas still anyway. The host
+        # installs it; see set_navigation_guard.
+        self._navigation_guard: Callable[[], bool] | None = None
         # A selection dragged off this canvas — see set_selection_handoff.
         self._selection_handoff: Callable[[CanvasView, QPoint], bool] | None = None
         self._selection_hover: Callable[[CanvasView, QPoint | None], None] | None = None
@@ -1054,6 +1055,12 @@ class CanvasView(QGraphicsView):
             return True
 
         if event_type == QEvent.Type.TouchBegin:
+            if self._navigation_held():
+                # Unclaimed, so Qt turns the finger into a mouse press: a tap
+                # on the card works its buttons and a tap beside it dismisses
+                # it, as a click would, instead of panning under the glass.
+                event.ignore()
+                return False
             # A finger that lands on a ruler handle drags the ruler; without
             # this the single-finger pan swallows the gesture and
             # the handles are reachable by mouse only.
@@ -2204,13 +2211,17 @@ class CanvasView(QGraphicsView):
         p.end()
         return True
 
-    def set_wheel_guard(self, guard: Callable[[], bool] | None) -> None:
+    def set_navigation_guard(self, guard: Callable[[], bool] | None) -> None:
         """Install the host's answer to "is a card open right now?".
 
-        Called on every wheel that is not already over a panel; see
-        :meth:`_wheel_is_spoken_for`.
+        While it says yes the canvas is a still backdrop: the wheel, a touchpad
+        pinch and fingers all leave it where it is. See
+        :meth:`_wheel_is_spoken_for` for why.
         """
-        self._wheel_guard = guard
+        self._navigation_guard = guard
+
+    def _navigation_held(self) -> bool:
+        return self._navigation_guard is not None and self._navigation_guard()
 
     def _wheel_is_spoken_for(self, event: QWheelEvent) -> bool:
         """True when this wheel belongs to something other than the page.
@@ -2233,7 +2244,7 @@ class CanvasView(QGraphicsView):
         # merely painted over the canvas does not block anything.
         if self.viewport().childAt(event.position().toPoint()) is not None:
             return True
-        return self._wheel_guard is not None and self._wheel_guard()
+        return self._navigation_held()
 
     def eventFilter(self, a0, a1):  # noqa: N802 (Qt override)
         if (
@@ -2317,6 +2328,7 @@ class CanvasView(QGraphicsView):
                 if (
                     self._should_suppress_touch_for_tablet_activity()
                     or self._touch_active
+                    or self._navigation_held()
                 ):
                     event.accept()
                     return True

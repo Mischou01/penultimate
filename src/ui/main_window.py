@@ -852,9 +852,9 @@ class MainWindow(QMainWindow):
         # drags them along (resizes too, via AnchorViewCenter) — pin them back.
         for bar in (view.horizontalScrollBar(), view.verticalScrollBar()):
             bar.valueChanged.connect(lambda _v, p=pane: self._on_pane_scrolled(p))
-        # An open card holds the wheel wherever the pointer is, not just over
-        # itself — the same cards an outside click dismisses.
-        view.set_wheel_guard(lambda: bool(self._open_overlays()))
+        # An open card holds the canvas still wherever the pointer is, not just
+        # over itself — the same cards an outside click dismisses.
+        view.set_navigation_guard(lambda: bool(self._open_overlays()))
         view.flight_finished.connect(self._on_flight_finished)
         view.zoom_changed.connect(lambda z, p=pane: self._on_pane_zoomed(p, z))
         view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
@@ -946,6 +946,18 @@ class MainWindow(QMainWindow):
         if pane is self._pane:
             self._toolbar.set_zoom_text(zoom)
             self._on_canvas_scrolled()
+
+    def _zoom_from_keys(self, factor: float | None) -> None:
+        """Zoom by *factor*, or back to 100% for None — unless a card is open.
+
+        The canvas behind a card is a still backdrop (see set_navigation_guard),
+        and re-rendering the page under the settings window's glass is what
+        made zooming there lag.
+        """
+        if self._open_overlays():
+            return
+        view = self._view
+        view.zoom_to(1.0 if factor is None else view.zoom_level * factor)
 
     # ── Split view ───────────────────────────────────────────────────
     def _is_split(self) -> bool:
@@ -1438,9 +1450,9 @@ class MainWindow(QMainWindow):
         reg("save_as", self._save_as)
         reg("export_pdf", self._export_pdf)
         reg("print", self._print_notebook)
-        reg("zoom_in", lambda: self._view.zoom_to(self._view.zoom_level * 1.2))
-        reg("zoom_out", lambda: self._view.zoom_to(self._view.zoom_level / 1.2))
-        reg("zoom_reset", lambda: self._view.zoom_to(1.0))
+        reg("zoom_in", lambda: self._zoom_from_keys(1.2))
+        reg("zoom_out", lambda: self._zoom_from_keys(1 / 1.2))
+        reg("zoom_reset", lambda: self._zoom_from_keys(None))
         reg("graph_view", self._open_graph_view)
         reg("graph_plotter", self._open_graph_plotter)
         reg("find", self._open_search)
