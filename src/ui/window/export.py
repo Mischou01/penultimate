@@ -1,0 +1,494 @@
+"""MainWindow's way out for pages: PDF, the static site, and printing.
+
+The rendering lives in core/page_export.py. This is the dialogs around it,
+which pages go, and the progress while they do.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import cast
+import shutil
+import tempfile
+
+from PySide6.QtCore import QRectF, QSize
+from PySide6.QtGui import QPixmap
+from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtWidgets import QFileDialog
+
+from ...core.preferences import flush as flush_prefs, get_pref, set_pref
+from ..page_html import render_page
+from ...io.publish import DEFAULT_BRANCH, Target, has_gh, repo_name_for
+from ...io.site import RenderedSection, build_site
+from ...model.page import Page
+from ...core import page_export
+from ...core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_warn
+
+
+class ExportMixin:
+    def _export_pdf(self) -> None:
+        self._scene.sync_text_items_to_model()
+
+        pages = [page for section in self._notebook.sections for page in section.pages]
+        if not pages:
+            glass_info(self, "Export", "There are no pages to export.")
+            return
+
+        default_name = page_export.safe_filename(self._notebook.title, "notebook")
+        self._export_pages_to_pdf(pages, default_name, "Export")
+
+    # The save dialog's filter list *is* the format picker — choosing "PNG"
+    # and choosing a name are one step instead of two.
+    _EXPORT_FILTERS = (
+        "PDF document (*.pdf);;"
+        "PNG image (*.png);;"
+        "SVG vector image (*.svg);;"
+        "Web page (*.html)"
+    )
+    _FILTER_SUFFIX = {"PDF": ".pdf", "PNG": ".png", "SVG": ".svg", "Web": ".html"}
+
+    def _export_pages_to_pdf(
+        self, pages: list[Page], default_name: str, dialog_title: str
+    ) -> None:
+        if not pages:
+            glass_info(self, dialog_title, "There are no pages to export.")
+            return
+
+        default_path = Path(self._notebook_dialog_dir(ensure_notebooks_dir=False))
+        path, chosen = QFileDialog.getSaveFileName(
+            self,
+            dialog_title,
+            str(default_path / f"{default_name}.pdf"),
+            self._EXPORT_FILTERS,
+        )
+        if not path:
+            return
+
+        output_path = Path(path)
+        # An explicit extension wins; otherwise the picked filter names it.
+        suffix = output_path.suffix.lower()
+        if suffix not in {".pdf", ".png", ".svg", ".html"}:
+            suffix = self._FILTER_SUFFIX.get(chosen.split(" ")[0], ".pdf")
+            output_path = output_path.with_suffix(suffix)
+
+        options = dict(
+            title=self._notebook.title,
+            workspace=self.current_workspace_path,
+            dark=self._theme_is_dark,
+        )
+        try:
+            if suffix == ".pdf":
+                written = [page_export.write_pages_pdf(output_path, pages, **options)]
+            elif suffix == ".html":
+                written = [self._write_pages_site(output_path, pages)]
+            else:
+                written = page_export.write_pages_images(
+                    output_path, pages, suffix, **options
+                )
+        except Exception as exc:
+            glass_warn(self, dialog_title, f"Failed to export:\n{exc}")
+            return
+
+        if len(written) == 1:
+            glass_info(self, dialog_title, "Exported to", path=str(written[0]))
+        else:
+            glass_info(
+                self,
+                dialog_title,
+                f"Exported {len(written)} pages to",
+                path=str(written[0].parent),
+            )
+
+    def _write_pages_site(
+        self, output_path: Path, pages: list[Page], *, text_mode: str | None = None
+    ) -> Path:
+        """Every page as a small static website, returning its index.
+
+        A website is a folder, not a file, so the name picked in the save dialog
+        names the *folder* and the link to open is the ``index.html`` inside it.
+
+        Pages are grouped back into their sections rather than published as a
+        flat list: the section is how the notebook is organised, so it is what
+        the contents page should show.
+        """
+        if text_mode is None:
+            text_mode = str(get_pref("publish_text_mode"))
+
+        wanted = {page.uid for page in pages}
+        workspace = self.current_workspace_path
+        export_scene = page_export.build_export_scene(dark=self._theme_is_dark)
+        sections: list[RenderedSection] = []
+        try:
+            for section in self._notebook.sections:
+                rendered = [
+                    render_page(
+                        export_scene,
+                        page,
+                        page_export.load_into(export_scene, page, workspace),
+                        text_mode=text_mode,
+                        workspace=workspace,
+                    )
+                    for page in section.pages
+                    if page.uid in wanted
+                ]
+                if rendered:
+                    sections.append(
+                        RenderedSection(section.uid, section.title, rendered)
+                    )
+        finally:
+            export_scene.clear_active_page()
+
+        root = output_path.with_suffix("")
+        build_site(
+            root,
+            title=self._notebook.title,
+            sections=sections,
+            text_mode=text_mode,
+        )
+        return root / "index.html"
+
+    # ── publishing to the web ─────────────────────────────────────────
+
+    def _publish_scope_pages(self, dialog_title: str) -> list[Page] | None:
+        """Ask what to publish, the way printing asks what to print.
+
+        The whole notebook is never the default and never the only option: a
+        notebook holds whatever its owner put in it, and this is the one action
+        in the app that makes something public.
+        """
+        self._scene.sync_text_items_to_model()
+
+        page = self._scene.current_page
+        location = self._workspace.locate_page(page.uid) if page is not None else None
+        section = self._workspace.find_section(location[0]) if location is not None else None
+        visible = [s for s in self._notebook.sections if not s.hidden]
+        all_pages = [p for s in visible for p in s.pages]
+        if not all_pages:
+            glass_info(self, dialog_title, "There are no pages to publish.")
+            return None
+
+        choices: list[tuple[str, str]] = []
+        if page is not None:
+            choices.append(("This page", "page"))
+        if section is not None and len(section.pages) > 1:
+            choices.append((f"This section ({len(section.pages)})", "section"))
+        choices.append((f"Whole notebook ({len(all_pages)})", "notebook"))
+
+        scope = glass_choose(
+            self,
+            dialog_title,
+            "What would you like to publish?",
+            choices,
+            detail="Anyone with the link can read it.",
+            cancel_value=None,
+        )
+        if scope is None:
+            return None
+        if scope == "page" and page is not None:
+            return [page]
+        if scope == "section" and section is not None:
+            return list(section.pages)
+
+        # The whole notebook is the one scope that can publish something the
+        # user has forgotten is in there, so it is asked about twice.
+        named = ", ".join(s.title for s in visible[:4])
+        if len(visible) > 4:
+            named += f" and {len(visible) - 4} more"
+        if not glass_confirm(
+            self,
+            dialog_title,
+            f"All {len(all_pages)} pages?",
+            detail=named,
+            confirm="Publish everything",
+            destructive=False,
+        ):
+            return None
+        return all_pages
+
+    def _discard_previews(self) -> None:
+        """Throw away the preview sites built this session."""
+        for directory in self._preview_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+        self._preview_dirs.clear()
+
+    def _preview_site(self) -> None:
+        """Build the site into a scratch folder and open it in a browser.
+
+        Where you find out whether the words sit where they should, and exactly
+        what would become public, before any of it does.
+        """
+        pages = self._publish_scope_pages("Preview")
+        if pages is None:
+            return
+
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        target = Path(tempfile.mkdtemp(prefix="penultimate-preview-"))
+        try:
+            index = self._write_pages_site(target / "preview.html", pages)
+        except Exception as exc:
+            glass_warn(self, "Preview", f"Could not build the preview:\n{exc}")
+            return
+
+        self._preview_dirs.append(target)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
+        glass_info(
+            self,
+            "Preview",
+            f"Built {len(pages)} page{'s' if len(pages) != 1 else ''}. "
+            "Nothing has been published.",
+            path=str(index),
+        )
+
+    def _publish_to_web(self) -> None:
+        """Build the chosen pages and push them to GitHub Pages."""
+        if not has_gh():
+            glass_warn(
+                self,
+                "Publish",
+                "Publishing needs the GitHub CLI, which is not installed.",
+                detail="Install it from cli.github.com, then run `gh auth login`.",
+            )
+            return
+
+        account = self._measure_gh_account()
+        if account is None:
+            glass_warn(
+                self,
+                "Publish",
+                "The GitHub CLI is installed but not signed in.",
+                detail="Run `gh auth login` in a terminal, then try again.",
+            )
+            return
+
+        if self._publisher.busy():
+            glass_info(self, "Publish", "A publish is already running.")
+            return
+
+        pages = self._publish_scope_pages("Publish")
+        if pages is None:
+            return
+
+        repo = str(get_pref("publish_repo")) or repo_name_for(self._notebook.title)
+        private = bool(get_pref("publish_private"))
+        target = Target(
+            owner=account,
+            repo=repo,
+            branch=str(get_pref("publish_branch")) or DEFAULT_BRANCH,
+            private=private,
+        )
+
+        # The last thing said before it becomes public, and the one place the
+        # address is shown before it exists.
+        if not glass_confirm(
+            self,
+            "Publish",
+            f"Publish {len(pages)} page{'s' if len(pages) != 1 else ''} to the web?",
+            detail=(
+                f"Anyone with the link can read them: {target.url}\n"
+                f"The files go to a {'private' if private else 'public'} "
+                f"repository, {target.slug}."
+            ),
+            confirm="Publish",
+            destructive=False,
+        ):
+            return
+
+        staging = Path(tempfile.mkdtemp(prefix="penultimate-publish-"))
+        self._preview_dirs.append(staging)
+        try:
+            self._write_pages_site(staging / "site.html", pages)
+        except Exception as exc:
+            glass_warn(self, "Publish", f"Could not build the site:\n{exc}")
+            return
+
+        set_pref("publish_repo", target.repo)
+        flush_prefs()
+        self._publisher.start(staging / "site", target)
+
+    def _on_publish_step(self, message: str) -> None:
+        if self._settings_window is not None:
+            self._settings_window.set_publish_message(message)
+
+    def _on_publish_finished(self, result: object) -> None:
+        if self._settings_window is not None:
+            self._settings_window.set_publish_message("")
+        if not result.ok:
+            glass_warn(self, "Publish", "Could not publish:", detail=result.error)
+            return
+
+        # A declined site has an address that does not answer, so it is not
+        # remembered as one: the page would offer a dead link, and "Take it
+        # down" — which is enabled by having published something — would offer
+        # to stop serving a site nobody is serving.
+        set_pref("publish_last_url", "" if result.pages_declined else result.url or "")
+        flush_prefs()
+        self._sync_settings_window_from_state()
+
+        if result.pages_declined:
+            glass_info(
+                self,
+                "Publish",
+                "The site is uploaded, but GitHub would not turn the web page on.",
+                detail=(
+                    "Serving a site from a private repository needs GitHub "
+                    "Pro. Switch the repository back to public, or upgrade the "
+                    f"plan. The files are in {result.target.slug}."
+                    if result.target.private
+                    else "The files are in "
+                    f"{result.target.slug}, ready for Pages to be turned on."
+                ),
+            )
+            return
+
+        glass_info(
+            self,
+            "Publish",
+            "Published. It can take a minute for the address to answer.",
+            detail=result.url or result.target.url,
+        )
+
+    # ── printing ──────────────────────────────────────────────────────
+
+    def _print_notebook(self) -> None:
+        """Ask what to print before building a preview of it.
+
+        The preview holds every page it renders in memory at once, so sending
+        the whole notebook is a deliberate choice rather than what a shortcut
+        does by default — and the counts are on the buttons to make it one.
+        """
+        self._scene.sync_text_items_to_model()
+
+        page = self._scene.current_page
+        location = self._workspace.locate_page(page.uid) if page is not None else None
+        section = self._workspace.find_section(location[0]) if location is not None else None
+        all_pages = [p for s in self._notebook.sections for p in s.pages]
+
+        choices: list[tuple[str, str]] = []
+        if page is not None:
+            choices.append(("This page", "page"))
+        if section is not None and len(section.pages) > 1:
+            choices.append((f"This section ({len(section.pages)})", "section"))
+        choices.append((f"Whole notebook ({len(all_pages)})", "notebook"))
+
+        # Nothing to ask when every option would print the same sheet.
+        if len(choices) == 1 or len(all_pages) <= 1:
+            scope = choices[0][1]
+        else:
+            scope = glass_choose(
+                self,
+                "Print",
+                "What would you like to print?",
+                choices,
+                cancel_value=None,
+            )
+        if scope is None:
+            return
+
+        if scope == "page" and page is not None:
+            self._print_pages([page], "Print Page")
+        elif scope == "section" and section is not None:
+            self._print_pages(list(section.pages), "Print Section")
+        else:
+            self._print_pages(all_pages, "Print")
+
+    def _on_print_page_requested(self, section_uid: str, page_uid: str) -> None:
+        page = self._workspace.find_page(section_uid, page_uid)
+        if page is None:
+            return
+        self._scene.sync_text_items_to_model()
+        self._print_pages([page], "Print Page")
+
+    def _on_print_section_requested(self, section_uid: str) -> None:
+        section = self._workspace.find_section(section_uid)
+        if section is None:
+            return
+        self._scene.sync_text_items_to_model()
+        self._print_pages(self._section_tree_pages(section_uid), "Print Section")
+
+    def _print_pages(self, pages: list[Page], dialog_title: str) -> None:
+        if not pages:
+            glass_info(self, dialog_title, "There are no pages to print.")
+            return
+
+        from ...ui.print_dialog import PrintDialog, PrintOptions
+
+        doc_name = page_export.safe_filename(self._notebook.title, "notebook")
+        # One scene for the whole session: every preview reloads the page into
+        # it, and building a CanvasScene per repaint is the expensive half.
+        preview_scene = page_export.build_export_scene(dark=self._theme_is_dark)
+        # Which page that scene is currently holding, and how big it came out.
+        # The dialog asks for a sheet count and then for a render of the same
+        # page; without this each of those is a fresh load of its content.
+        held: dict[str, object] = {"key": None, "rect": QRectF()}
+
+        def export_rect_for(page: Page, include_header: bool) -> QRectF:
+            key = (id(page), include_header)
+            if held["key"] != key:
+                preview_scene._suppress_page_header = not include_header
+                held["rect"] = page_export.load_into(
+                    preview_scene, page, self.current_workspace_path
+                )
+                held["key"] = key
+            return cast(QRectF, held["rect"])
+
+        def sheets_of(page: Page, options: PrintOptions) -> tuple[list[QRectF], bool]:
+            rect = export_rect_for(page, options.include_header)
+            sheets = page_export.print_sheet_rects(page, rect)
+            if options.split:
+                return sheets, options.fit
+            return [rect], page_export.one_sheet_fit(options.fit, len(sheets))
+
+        def sheet_count(index: int, options: PrintOptions) -> int:
+            page = pages[index]
+            # A fixed page knows its stack without its content being read.
+            rects = page.sheet_rects()
+            if rects:
+                return len(rects)
+            return len(sheets_of(page, options)[0])
+
+        def render(
+            index: int, sheet: int, printer: QPrinter, size: QSize,
+            options: PrintOptions,
+        ) -> QPixmap | None:
+            rects, fit = sheets_of(pages[index], options)
+            source = rects[min(max(0, sheet), len(rects) - 1)]
+            return page_export.render_print_preview(
+                preview_scene, source, printer, size, fit=fit, dpr=self.devicePixelRatioF()
+            )
+
+        try:
+            request = PrintDialog(
+                self,
+                title=dialog_title,
+                page_count=len(pages),
+                render=render,
+                sheet_count=sheet_count,
+                can_split=any(page_export.page_splits(page) for page in pages),
+                doc_name=doc_name,
+                start_dir=self._notebook_dialog_dir(ensure_notebooks_dir=False),
+            ).exec()
+        finally:
+            preview_scene.clear_active_page()
+        if request is None:
+            return
+
+        request.printer.setDocName(doc_name)
+        try:
+            page_export.paint_pages_to_device(
+                request.printer,
+                [pages[index] for index in request.pages],
+                workspace=self.current_workspace_path,
+                dark=self._theme_is_dark,
+                fit_to_device=True,
+                include_header=request.options.include_header,
+                fit=request.options.fit,
+                split=request.options.split,
+            )
+        except Exception as exc:
+            glass_warn(self, dialog_title, f"Failed to print:\n{exc}")
+            return
+
+        if request.pdf_path:
+            glass_info(self, dialog_title, "Saved to", path=request.pdf_path)
