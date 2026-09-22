@@ -121,18 +121,21 @@ def toolbar(t: Theme) -> str:
             border: none;
         }}
         #topToolbar QToolButton#colorSwatchBtn,
-        #topToolbar QToolButton#textColorBtn {{
+        #topToolbar QToolButton#textColorBtn,
+        #topToolbar QToolButton#selectionSizeBtn {{
             border: 1px solid {t.control_border};
             border-radius: {r(15)}px;
             padding: 0px 18px 0px 0px;
         }}
         #topToolbar QToolButton#colorSwatchBtn::menu-button,
-        #topToolbar QToolButton#textColorBtn::menu-button {{
+        #topToolbar QToolButton#textColorBtn::menu-button,
+        #topToolbar QToolButton#selectionSizeBtn::menu-button {{
             width: 0px;
             margin: 0px;
         }}
         #topToolbar QToolButton#colorSwatchBtn:hover,
-        #topToolbar QToolButton#textColorBtn:hover {{
+        #topToolbar QToolButton#textColorBtn:hover,
+        #topToolbar QToolButton#selectionSizeBtn:hover {{
             border-color: {t.accent};
         }}
         #topToolbar QLabel {{ color: {t.text}; }}

@@ -1076,12 +1076,9 @@ class StrokeItem(QGraphicsItem):
 
     def set_color(self, color: str) -> None:
         self.stroke.color = color
-        self._color = QColor(color)
-        if self.stroke.tool == "highlighter":
-            self._color.setAlpha(90)
-        self._brush = QBrush(self._color)
-        self._styled_pen = None  # holds the old colour
-        self.update()
+        # Through the theme, or black picked for a stroke on a dark page is
+        # drawn black until the page is next opened.
+        self.set_theme_mode(bool(getattr(self.scene(), "theme_is_dark", False)))
 
     def set_theme_mode(self, dark: bool) -> None:
         self._color = QColor(theme_ink(self.stroke.color, dark))

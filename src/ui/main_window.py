@@ -73,6 +73,15 @@ from ..core import crash_guard, recent_notebooks
 from ..core.island import paint_island
 from ..core.preferences import flush as flush_prefs, get_pref, set_pref
 from ..core.qt_compat import is_deleted
+from ..core.restyle import (
+    highlight_boxes,
+    restyle_strokes,
+    restyle_text_boxes,
+    text_box_style,
+    text_boxes,
+    toggle_highlight,
+)
+from ..core.stroke_item import StrokeItem, theme_ink
 from ..core.text_box_item import canonical_html
 from ..core.undo import TEXT
 from ..core.publish_task import Publisher
@@ -577,6 +586,15 @@ class MainWindow(QMainWindow):
         self._toolbar.width_changed.connect(self._on_width_changed)
         self._toolbar.pen_style_changed.connect(self._on_pen_style_changed)
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
+        self._toolbar.highlighter_mode_changed.connect(
+            self._on_highlighter_mode_changed
+        )
+        self._toolbar.selection_text_size_changed.connect(
+            lambda size: self._restyle_selection(text_size=size)
+        )
+        self._toolbar.selection_text_size_custom_requested.connect(
+            self._on_selection_custom_text_size
+        )
         self._toolbar.ruler_style_changed.connect(self._on_ruler_style_changed)
         # Through the property, not bound to one scene: undo belongs to
         # whichever pane you are writing in.
@@ -609,6 +627,14 @@ class MainWindow(QMainWindow):
         self._stylus_hold_prev_tool: ToolType | None = None
         # Where to go home to once a selection a hold caught is put back down.
         self._stylus_kept_selection_from: ToolType | None = None
+        # The toolbar follows what the select tool is holding. A tick late: a
+        # lasso selects its items one at a time, and the handles go up after.
+        # Made before any pane is wired, so each scene connects to the timer
+        # itself and the connection dies with it.
+        self._selection_sync = QTimer(self)
+        self._selection_sync.setSingleShot(True)
+        self._selection_sync.setInterval(0)
+        self._selection_sync.timeout.connect(self._sync_toolbar_to_selection)
         self._wire_pane(self._panes[0])
         self._sidebar.page_selected.connect(self._on_page_selected)
         self._sidebar.no_page_selected.connect(self._on_no_page_selected)
@@ -671,6 +697,7 @@ class MainWindow(QMainWindow):
             "ignore_touch_while_pen_active"
         )
         self._select_style = get_pref("select_style")
+        self._highlighter_mode = get_pref("highlighter_mode")
         self._eraser_radius = get_pref("eraser_radius")
         self._current_tool_type = ToolType.PEN
 
@@ -749,6 +776,7 @@ class MainWindow(QMainWindow):
 
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
+        self._toolbar.set_highlighter_mode(self._highlighter_mode)
         self._toolbar.set_text_size(self._text_point_size)
         self._toolbar.set_current_color(self._pen_color)
         self._toolbar.set_color_is_auto(self._pen_color_auto)
@@ -872,6 +900,7 @@ class MainWindow(QMainWindow):
         scene.undo_availability_changed.connect(self._sync_history_buttons)
         scene.tool_change_requested.connect(self._switch_tool)
         scene.selection_emptied.connect(self._on_selection_emptied)
+        scene.selectionChanged.connect(self._selection_sync.start)
         scene.ruler_center_changed.connect(self._on_ruler_center_changed)
         scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         scene.pdf_text_requested.connect(self._open_pdf_text_selector)
@@ -1450,6 +1479,7 @@ class MainWindow(QMainWindow):
         reg("save_as", self._save_as)
         reg("export_pdf", self._export_pdf)
         reg("print", self._print_notebook)
+        reg("highlight_text", self._on_highlight_text)
         reg("zoom_in", lambda: self._zoom_from_keys(1.2))
         reg("zoom_out", lambda: self._zoom_from_keys(1 / 1.2))
         reg("zoom_reset", lambda: self._zoom_from_keys(None))
@@ -4362,6 +4392,100 @@ class MainWindow(QMainWindow):
             self._connections_popup.hide()
         super().closeEvent(event)
 
+    # ── Restyling the selection, highlighting text ──────────────────
+
+    def _selection_held(self) -> list:
+        """What the select tool is holding, handles and all — else nothing.
+
+        Not the scene's flags alone: items keep those after a tool switch has
+        taken the handles away, and a colour picked for the pen then would
+        repaint strokes nobody can see are selected.
+        """
+        tool = self._view.current_tool()
+        if isinstance(tool, SelectTool) and tool.has_selection():
+            return self._scene.selectedItems()
+        return []
+
+    def _restyle_selection(
+        self,
+        *,
+        color: str | None = None,
+        width: float | None = None,
+        text_color: str | None = None,
+        text_size: float | None = None,
+    ) -> bool:
+        """Apply a toolbar pick to the selection. False when there is none, and
+        the pick is the pen's (or the text tool's) instead."""
+        items = self._selection_held()
+        if not items:
+            return False
+        if color is not None or width is not None:
+            restyle_strokes(self._scene, items, color=color, width=width)
+        if text_color is not None or text_size is not None:
+            restyle_text_boxes(
+                self._scene, items, color=text_color, point_size=text_size
+            )
+            if text_size is not None:
+                self._toolbar.set_selection_text_size(text_size)
+        self._view.current_tool().refresh_handles()
+        return True
+
+    def _sync_toolbar_to_selection(self) -> None:
+        items = self._selection_held()
+        strokes = [item for item in items if isinstance(item, StrokeItem)]
+        boxes = text_boxes(items)
+        if strokes:
+            self._toolbar.set_color_is_auto(False)
+            # As drawn: default ink is white on a dark page.
+            self._toolbar.set_current_color(
+                theme_ink(strokes[0].stroke.color, self._theme.dark)
+            )
+            self._toolbar.set_current_width(strokes[0].stroke.base_width)
+        if boxes:
+            color, size = text_box_style(boxes[0])
+            self._toolbar.set_current_text_color(color)
+            self._toolbar.set_selection_text_size(size)
+        self._toolbar.set_selection_kinds(bool(strokes), bool(boxes))
+
+    def _on_selection_custom_text_size(self) -> None:
+        boxes = text_boxes(self._selection_held())
+        if not boxes:
+            return
+        size = glass_number(
+            self,
+            "Text size",
+            value=round(text_box_style(boxes[0])[1]),
+            minimum=ToolBar.TEXT_SIZE_MIN,
+            maximum=ToolBar.TEXT_SIZE_MAX,
+            compact=True,
+            confirm="Set",
+        )
+        if size is not None:
+            self._restyle_selection(text_size=size)
+
+    def _on_highlight_text(self) -> None:
+        """Ctrl+H: highlight what is selected, or get ready to.
+
+        Typing, it toggles the highlight on the selected words — or, with none
+        selected, on what is typed next, as Bold does. With whole boxes
+        selected it marks them whole. With nothing to mark it picks up the
+        highlighter for typed text.
+        """
+        color = self._highlighter_color
+        item = self._scene.active_text_item()
+        if item is not None and item.is_editing():
+            cursor = item.textCursor()
+            toggle_highlight(cursor, color)
+            item.setTextCursor(cursor)
+            return
+        items = self._selection_held()
+        if text_boxes(items):
+            highlight_boxes(self._scene, items, color)
+            return
+        if self._highlighter_mode != "text":
+            self._on_highlighter_mode_changed("text")
+        self._switch_tool(ToolType.HIGHLIGHTER)
+
     # ── Slots ────────────────────────────────────────────────────────
 
     def _on_tool_changed(self, ttype: ToolType) -> None:
@@ -4448,6 +4572,8 @@ class MainWindow(QMainWindow):
             self._toolbar.set_current_width(self._pen_width)
 
     def _on_color_changed(self, color: str) -> None:
+        if self._restyle_selection(color=color):
+            return
         if self._current_tool_type == ToolType.HIGHLIGHTER:
             self._highlighter_color = color
             set_pref("highlighter_color", color)
@@ -4456,27 +4582,6 @@ class MainWindow(QMainWindow):
             self._pen_color_auto = False
             set_pref("pen_color", color)
             set_pref("pen_color_auto", False)
-
-        from ..core.stroke_item import StrokeItem
-        from ..core.undo import STROKE, ChangeItems, Patch
-
-        patches = []
-        for item in self._scene.selectedItems():
-            if isinstance(item, StrokeItem) and item.stroke.color != color:
-                patches.append(
-                    Patch(
-                        STROKE,
-                        item.stroke,
-                        {"color": item.stroke.color},
-                        {"color": color},
-                    )
-                )
-                item.set_color(color)
-
-        if patches:
-            count = "stroke" if len(patches) == 1 else f"{len(patches)} strokes"
-            self._scene.push_command(ChangeItems(patches, text=f"Recolour {count}"))
-
         self._apply_tool()
 
     def _on_pen_color_auto(self) -> None:
@@ -4490,6 +4595,8 @@ class MainWindow(QMainWindow):
         self._apply_tool()
 
     def _on_width_changed(self, width: float) -> None:
+        if self._restyle_selection(width=width):
+            return
         if self._current_tool_type == ToolType.ERASER:
             self._on_eraser_radius_changed(width)
             return
@@ -4511,6 +4618,12 @@ class MainWindow(QMainWindow):
         self._select_style = style
         set_pref("select_style", style)
         self._toolbar.set_select_style(style)
+        self._apply_tool()
+
+    def _on_highlighter_mode_changed(self, mode: str) -> None:
+        self._highlighter_mode = mode
+        set_pref("highlighter_mode", mode)
+        self._toolbar.set_highlighter_mode(mode)
         self._apply_tool()
 
     def _on_stroke_recognition_mode_changed(self, mode: str) -> None:
@@ -4617,6 +4730,7 @@ class MainWindow(QMainWindow):
                 shape_recognition_mode=self._stroke_recognition_mode,
                 stabilization_strength=self._pen_stabilization_strength,
                 pressure_smoothing_strength=self._pressure_smoothing_strength,
+                mode=self._highlighter_mode,
             )
         if tt == ToolType.ERASER:
             return EraserTool(scene, radius=self._eraser_radius)
@@ -4653,6 +4767,8 @@ class MainWindow(QMainWindow):
             tool = self._make_tool(tt, pane.scene)
             if tool is not None:
                 pane.view.set_tool(tool)
+        # A new select tool starts empty-handed, whatever the scene's flags say.
+        self._selection_sync.start()
 
     def _apply_presentation_tool(self) -> None:
         tool = self._make_tool(self._presentation_tool_type)
@@ -4737,6 +4853,8 @@ class MainWindow(QMainWindow):
         self._on_text_size_changed(size)
 
     def _on_text_color_changed(self, color: str) -> None:
+        if self._restyle_selection(text_color=color):
+            return
         self._scene.apply_text_color(color)
 
     def _on_background_style_changed(self, style: BackgroundStyle) -> None:

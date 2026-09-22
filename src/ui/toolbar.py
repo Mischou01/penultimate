@@ -723,6 +723,7 @@ class ToolBar(QWidget):
     width_changed = Signal(float)
     pen_style_changed = Signal(str)
     select_style_changed = Signal(str)
+    highlighter_mode_changed = Signal(str)
     undo_requested = Signal()
     redo_requested = Signal()
 
@@ -732,6 +733,10 @@ class ToolBar(QWidget):
     # The window owns the prompt (it has the glass dialog host) and answers by
     # calling set_text_size + emitting the size back through text_size_changed.
     text_size_custom_requested = Signal()
+    # The size of the text boxes the select tool is holding — not the size
+    # new text is typed at, which is text_size_changed.
+    selection_text_size_changed = Signal(int)
+    selection_text_size_custom_requested = Signal()
 
     page_layout_changed = Signal(PageLayout)
     ruler_style_changed = Signal(RulerStyle)
@@ -774,6 +779,11 @@ class ToolBar(QWidget):
         # mistake rather than a mark-up, so that tool is solid, full stop.
         self._line_styles: dict[ToolType, str] = {ToolType.PEN: "solid"}
         self._select_style = "lasso"
+        self._highlighter_mode = "freehand"
+        self._highlighter_mode_actions: dict[str, QAction] = {}
+        # What the select tool is holding: (strokes, text boxes). The bar shows
+        # the controls that restyle them.
+        self._selection_kinds = (False, False)
         self._tool_buttons: dict[ToolType, QToolButton] = {}
         self._menu_tool_buttons: list[_MenuChevronToolButton] = []
         self._line_style_actions: dict[ToolType, dict[str, QAction]] = {}
@@ -833,7 +843,12 @@ class ToolBar(QWidget):
 
         for ttype in self._tool_order:
             tooltip, shortcut = tool_defs[ttype]
-            has_menu = ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}
+            has_menu = ttype in {
+                ToolType.PEN,
+                ToolType.HIGHLIGHTER,
+                ToolType.SELECT,
+                ToolType.TEXT,
+            }
             button_cls = _MenuChevronToolButton if has_menu else QToolButton
             btn = button_cls()
             btn.setIcon(tool_icon(ttype, dark=self._icons_dark))
@@ -860,6 +875,8 @@ class ToolBar(QWidget):
 
             if ttype == ToolType.PEN:
                 self._attach_line_style_menu(btn, ttype)
+            elif ttype == ToolType.HIGHLIGHTER:
+                self._attach_highlighter_mode_menu(btn)
             elif ttype == ToolType.SELECT:
                 self._attach_select_style_menu(btn)
             elif ttype == ToolType.TEXT:
@@ -953,6 +970,31 @@ class ToolBar(QWidget):
         self._build_text_color_menu()
         text_group.addWidget(self._text_color_btn)
         self._update_text_color_swatch()
+
+        # Only while the select tool holds text boxes: typing picks its size
+        # from the text tool's own menu.
+        self._selection_size_btn = _MenuChevronToolButton()
+        self._selection_size_btn.setObjectName("selectionSizeBtn")
+        self._selection_size_btn.setFixedSize(72, 34)
+        self._selection_size_btn.setToolTip("Text size")
+        self._selection_size_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._selection_size_btn.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        self._selection_size_btn.setProperty("hasDropMenu", "true")
+        self._selection_size_btn.setProperty("swatchButton", True)
+        self._menu_tool_buttons.append(self._selection_size_btn)
+        size_menu = GlassMenu(self._selection_size_btn)
+        for size in self.TEXT_SIZE_PRESETS:
+            size_menu.addAction(
+                str(size), lambda s=size: self.selection_text_size_changed.emit(s)
+            )
+        size_menu.addSeparator()
+        size_menu.addAction(
+            "Custom size…", self.selection_text_size_custom_requested.emit
+        )
+        self._selection_size_btn.setMenu(size_menu)
+        text_group.addWidget(self._selection_size_btn)
 
         # Spell-check controls (separator + toggle + language dropdown)
         spell_group = self._create_group(layout)
@@ -1290,7 +1332,7 @@ class ToolBar(QWidget):
         auto = getattr(self, "_color_auto_action", None)
         if auto is None:  # may fire mid-build
             return
-        visible = self._active_tool != ToolType.HIGHLIGHTER
+        visible = self._active_tool not in {ToolType.HIGHLIGHTER, ToolType.SELECT}
         auto.setVisible(visible)
         self._color_auto_separator.setVisible(visible)
 
@@ -1325,18 +1367,27 @@ class ToolBar(QWidget):
         spell toggle, the width readout) size to the system font, so a number
         that looked right here would clip on a machine with a wider UI font.
         """
-        real_tool = self._active_tool
-        self._active_tool = ToolType.TEXT  # widest mode: B/I/U plus spell-check
+        real = (self._active_tool, self._selection_kinds)
         self._collapsing = True  # keep the collapse pass out of the measurement
         try:
-            self._apply_mode_visibility()
-            for _key, widgets in self._collapse_steps():
-                for widget in widgets:
-                    widget.setVisible(False)
-            self._refresh_layout_minimums()
-            return self.layout().minimumSize().width()
+            widest = 0
+            # The two widest modes: typing (B/I/U plus spell-check), and the
+            # select tool holding both ink and text.
+            widest_modes = (
+                (ToolType.TEXT, (False, False)),
+                (ToolType.SELECT, (True, True)),
+            )
+            for mode in widest_modes:
+                self._active_tool, self._selection_kinds = mode
+                self._apply_mode_visibility()
+                for _key, widgets in self._collapse_steps():
+                    for widget in widgets:
+                        widget.setVisible(False)
+                self._refresh_layout_minimums()
+                widest = max(widest, self.layout().minimumSize().width())
+            return widest
         finally:
-            self._active_tool = real_tool
+            self._active_tool, self._selection_kinds = real
             self._collapsing = False
             self._apply_responsive_collapse()
 
@@ -1537,22 +1588,37 @@ class ToolBar(QWidget):
 
     def _apply_mode_visibility(self) -> None:
         text_mode = self._active_tool == ToolType.TEXT
-        # Select and laser draw nothing, so a stroke width means nothing to them.
-        width_mode = self._active_tool not in {
+        held_ink, held_text = (
+            self._selection_kinds
+            if self._active_tool == ToolType.SELECT
+            else (False, False)
+        )
+        # Select and laser draw nothing, so a stroke width means nothing to
+        # them — unless the select tool is holding ink, which it restyles.
+        width_mode = held_ink or self._active_tool not in {
             ToolType.TEXT,
             ToolType.SELECT,
             ToolType.LASER,
         }
+        # Nor does a highlight laid on typed words: it is as tall as the line.
+        if (
+            self._active_tool == ToolType.HIGHLIGHTER
+            and self._highlighter_mode == "text"
+        ):
+            width_mode = False
         # Only the tools that lay down ink carry a colour. The eraser takes it
-        # away, select and laser never touch it, and text has its own swatch.
-        color_mode = self._active_tool in {ToolType.PEN, ToolType.HIGHLIGHTER}
+        # away, laser never touches it, and text has its own swatch.
+        color_mode = held_ink or self._active_tool in {
+            ToolType.PEN,
+            ToolType.HIGHLIGHTER,
+        }
 
         # Hide entire stroke, text and spell group containers based on mode
         # This prevents empty placeholder boxes from appearing
         if hasattr(self, "_stroke_group_widget"):
             self._stroke_group_widget.setVisible(width_mode)
         if hasattr(self, "_text_group_widget"):
-            self._text_group_widget.setVisible(text_mode)
+            self._text_group_widget.setVisible(text_mode or held_text)
         if hasattr(self, "_spell_group_widget"):
             self._spell_group_widget.setVisible(text_mode)
 
@@ -1565,7 +1631,8 @@ class ToolBar(QWidget):
         self._bold_btn.setVisible(text_mode)
         self._italic_btn.setVisible(text_mode)
         self._underline_btn.setVisible(text_mode)
-        self._text_color_btn.setVisible(text_mode)
+        self._text_color_btn.setVisible(text_mode or held_text)
+        self._selection_size_btn.setVisible(held_text)
 
         # Show spell-check controls only in text mode
         self._spell_check_btn.setVisible(text_mode)
@@ -1779,6 +1846,71 @@ class ToolBar(QWidget):
             self._menu_tool_buttons.append(button)
         button.setToolTip("Select tool")
         self._sync_select_menu_checked()
+
+    def _attach_highlighter_mode_menu(self, button: QToolButton) -> None:
+        menu = GlassMenu(button)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        for label, mode in [("Freehand", "freehand"), ("Text", "text")]:
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda checked, m=mode: self._set_highlighter_mode_from_menu(m)
+            )
+            group.addAction(action)
+            menu.addAction(action)
+            self._highlighter_mode_actions[mode] = action
+
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        button.setMenu(menu)
+        button.setProperty("hasDropMenu", "true")
+        if (
+            isinstance(button, _MenuChevronToolButton)
+            and button not in self._menu_tool_buttons
+        ):
+            self._menu_tool_buttons.append(button)
+        self._sync_highlighter_menu_checked()
+
+    def _sync_highlighter_menu_checked(self) -> None:
+        for mode, action in self._highlighter_mode_actions.items():
+            blocker = QSignalBlocker(action)
+            action.setChecked(mode == self._highlighter_mode)
+            del blocker
+        button = self._tool_buttons.get(ToolType.HIGHLIGHTER)
+        if button is not None:
+            kind = " for typed text" if self._highlighter_mode == "text" else ""
+            button.setToolTip(f"Highlighter tool{kind} (Ctrl+Shift+2)")
+        self._update_text_control_visibility()
+
+    def _set_highlighter_mode_from_menu(self, mode: str) -> None:
+        if mode not in self._highlighter_mode_actions:
+            return
+        changed = mode != self._highlighter_mode
+        if changed:
+            self._highlighter_mode = mode
+            self._sync_highlighter_menu_checked()
+        if self._active_tool != ToolType.HIGHLIGHTER:
+            self.sync_active_tool(ToolType.HIGHLIGHTER)
+            self.tool_changed.emit(ToolType.HIGHLIGHTER)
+        if changed:
+            self.highlighter_mode_changed.emit(mode)
+
+    def set_highlighter_mode(self, mode: str) -> None:
+        if mode not in self._highlighter_mode_actions or mode == self._highlighter_mode:
+            return
+        self._highlighter_mode = mode
+        self._sync_highlighter_menu_checked()
+
+    def set_selection_kinds(self, strokes: bool, text: bool) -> None:
+        """Say what the select tool is holding, so the bar can offer to restyle it."""
+        if (strokes, text) == self._selection_kinds:
+            return
+        self._selection_kinds = (strokes, text)
+        self._update_text_control_visibility()
+        self._update_auto_color_visibility()
+
+    def set_selection_text_size(self, size: float) -> None:
+        self._selection_size_btn.setText(f"{size:g}")
 
     def _attach_text_size_menu(self, button: QToolButton) -> None:
         menu = GlassMenu(button)

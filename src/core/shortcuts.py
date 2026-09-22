@@ -34,6 +34,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("bullet_list", "Bullet list", "Editing", "Ctrl+Shift+8"),
     ShortcutDef("numbered_list", "Numbered list", "Editing", "Ctrl+Shift+7"),
     ShortcutDef("checklist", "Checklist", "Editing", "Ctrl+Shift+9"),
+    ShortcutDef("highlight_text", "Highlight text", "Editing", "Ctrl+H"),
     ShortcutDef("new", "New notebook", "File", "Ctrl+N"),
     # Shift/Alt rather than a bare Ctrl+letter: shortcuts are dispatched before
     # the focused widget sees the key, so a plain combo would be taken away from

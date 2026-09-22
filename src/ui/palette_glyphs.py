@@ -378,6 +378,17 @@ def _highlighter(path: QPainterPath) -> None:
     path.lineTo(12.0, 14.2)
 
 
+def _highlight_text(path: QPainterPath) -> None:
+    """A line of text with a band laid over its middle words."""
+    path.moveTo(2.4, 8.0)
+    path.lineTo(4.6, 8.0)
+    path.addRoundedRect(QRectF(6.0, 5.4, 5.2, 5.2), 1.0, 1.0)
+    path.moveTo(12.6, 8.0)
+    path.lineTo(13.6, 8.0)
+    path.moveTo(2.4, 13.0)
+    path.lineTo(10.6, 13.0)
+
+
 def _eraser(path: QPainterPath) -> None:
     """A block on its side, with the seam across it."""
     path.moveTo(2.4, 9.6)
@@ -626,6 +637,7 @@ GLYPHS: dict[str, Glyph] = {
     "bullet_list": _bullet_list,
     "numbered_list": _numbered_list,
     "checklist": _checklist,
+    "highlight_text": _highlight_text,
     "copy_ink_as_text": _ink_as_text,
     # file
     "new": _new_notebook,
