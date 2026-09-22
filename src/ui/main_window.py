@@ -92,6 +92,7 @@ from ..model.page import (
 )
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
+from .window.settings import SettingsMixin
 from .window.pages import PageActionsMixin
 from .window.split_view import SplitViewMixin
 from .window.finders import FindersMixin
@@ -147,13 +148,6 @@ _SESSION_TICK_MS = 60_000
 
 _QPDF_DOCUMENT_CLASS_UNSET = object()
 
-
-def _format_bytes(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    if size < 1024 * 1024:
-        return f"{size / 1024:.0f} KB"
-    return f"{size / (1024 * 1024):.1f} MB"
 
 # The toolbar width slider is shared: stroke tools set a nib width, the eraser
 # sets a radius, so the slider is retargeted per tool.
@@ -273,7 +267,7 @@ class SidebarHoverStrip(QWidget):
 
 
 
-class MainWindow(PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(SettingsMixin, PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, AssistantAccessMixin, InkSearchMixin, ToolPagesMixin, VoiceMixin, YearInInkMixin, HistoryMixin, FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
@@ -941,6 +935,7 @@ class MainWindow(PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, Ass
             panel.setParent(viewport)
             panel.hide()
 
+    # ── Unsaved changes ──────────────────────────────────────────────
     def _mark_dirty_for(self, pane: CanvasPane, *, edited: bool = True) -> None:
         """An edit landed in one pane. Only that pane's page has to be written."""
         pane.dirty = True
@@ -982,6 +977,7 @@ class MainWindow(PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, Ass
             pane.edited = False
         self._toolbar.set_unsaved(False)
 
+    # ── The shortcut registry ────────────────────────────────────────
     def _register_shortcuts(self) -> None:
         reg = self._shortcuts.register
         reg("undo", self._scene.undo)
@@ -1555,11 +1551,7 @@ class MainWindow(PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, Ass
         self._toolbar.setGeometry(x, 6, width, hint.height())
         self._toolbar.raise_()
 
-    def _on_math_suggestions_toggled(self, enabled: bool) -> None:
-        # Read live from QSettings by each text box when an equation edit starts.
-        self._math_suggestions_enabled = bool(enabled)
-        set_pref("math_suggestions", self._math_suggestions_enabled)
-
+    # ── Window geometry, and closing ─────────────────────────────────
     def _restore_window_geometry(self) -> None:
         """Open maximized, over the windowed rect the last session was left at.
 
@@ -2575,263 +2567,6 @@ class MainWindow(PageActionsMixin, SplitViewMixin, FindersMixin, DailyMixin, Ass
         self._settings_popup = popup
         popup.set_theme(self._theme)
         return popup
-
-    # ── Settings window ──────────────────────────────────────────────
-    def _open_settings_window(self, category: str = "") -> None:
-        self._hide_settings_popup()  # not _dismiss_settings: we are the window
-        self._show_canvas()
-        window = self._ensure_settings_window()
-        window.set_theme(self._theme)
-        self._sync_settings_window_from_state()
-        self._refresh_gh_account()
-        if category:
-            window.show_category(category)
-        self._present_overlay(window, self._position_settings_window)
-
-    def _ensure_settings_window(self) -> SettingsWindow:
-        window = self._settings_window
-        if window is not None:
-            return window
-
-        from ..ui.settings_window import SettingsWindow
-
-        window = SettingsWindow(self._view.viewport())
-        window.hide()
-        window.closed.connect(self._on_settings_window_closed)
-        window.history_settings_requested.connect(self._open_history_settings_panel)
-        window.antialiasing_toggled.connect(self._on_antialiasing_toggled)
-        window.smooth_images_toggled.connect(self._on_smooth_images_toggled)
-        window.render_mode_changed.connect(self._on_render_mode_changed)
-        window.page_layout_changed.connect(self._on_page_layout_changed)
-        window.stroke_recognition_mode_changed.connect(
-            self._on_stroke_recognition_mode_changed
-        )
-        window.pen_stabilization_changed.connect(self._on_pen_stabilization_changed)
-        window.pressure_smoothing_changed.connect(self._on_pressure_smoothing_changed)
-        window.ignore_touch_while_pen_active_toggled.connect(
-            self._on_ignore_touch_while_pen_active_toggled
-        )
-        window.theme_mode_changed.connect(self._on_theme_mode_changed)
-        window.ui_style_changed.connect(self._on_ui_style_changed)
-        window.accent_changed.connect(self._on_accent_changed)
-        window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
-        window.graph_plotter_requested.connect(self._open_graph_plotter)
-        window.graph_view_requested.connect(self._open_graph_view)
-        window.presentation_panel_requested.connect(self._open_presentation_panel)
-        window.year_in_ink_requested.connect(self._open_year_in_ink)
-        window.shortcuts_requested.connect(self._open_shortcuts_dialog)
-        window.tour_requested.connect(self.start_tour_chapter)
-        window.daily_pages_toggled.connect(self._on_daily_pages_toggled)
-        window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
-        window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
-        window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
-        window.handwriting_search_toggled.connect(
-            self._on_handwriting_search_toggled
-        )
-        window.handwriting_reindex_requested.connect(
-            self._on_handwriting_reindex_requested
-        )
-        window.mcp_access_toggled.connect(self._on_mcp_access_toggled)
-        window.mcp_read_only_toggled.connect(self._on_mcp_read_only_toggled)
-        window.mcp_add_to_claude_requested.connect(self._add_mcp_to_claude_code)
-        window.publish_requested.connect(self._publish_to_web)
-        window.publish_preview_requested.connect(self._preview_site)
-        window.unpublish_requested.connect(self._unpublish_site)
-        window.publish_status_requested.connect(self._check_published_site)
-        window.publish_text_mode_changed.connect(self._on_publish_text_mode_changed)
-        window.publish_private_toggled.connect(self._on_publish_private_toggled)
-        window.update_check_requested.connect(self._on_update_check_requested)
-        window.update_apply_requested.connect(self._on_update_apply_requested)
-        window.update_check_on_launch_toggled.connect(
-            self._on_update_check_on_launch_toggled
-        )
-        self._settings_window = window
-        return window
-
-    def _position_settings_window(self) -> None:
-        window = self._settings_window
-        if window is None:
-            return
-        width = min(window.CARD_W, max(320, self._view.viewport().width() - 24))
-        self._center_card(window, 260, width=width)
-
-    def _on_settings_window_closed(self) -> None:
-        self._release_overlay_filter()
-        self._return_focus_to_canvas()
-
-    # ── Updates ──────────────────────────────────────────────────────
-    def _push_update_status(self) -> None:
-        window = self._settings_window
-        if window is None:
-            return
-        window.set_update_status(
-            self._update_checker.status,
-            busy=self._update_checker.busy,
-            pending_version=self._update_checker.pending_version(),
-        )
-
-    def _on_update_status(self, status) -> None:
-        self._toolbar.set_update_available(status.available)
-        self._push_update_status()
-
-    def _on_update_busy_changed(self, _busy: bool) -> None:
-        self._push_update_status()
-
-    def _on_update_check_requested(self) -> None:
-        self._update_checker.check(force=True)
-
-    def _on_update_check_on_launch_toggled(self, enabled: bool) -> None:
-        set_pref("update_check_on_launch", enabled)
-
-    def _on_update_apply_requested(self) -> None:
-        """Hand the update to a process that outlives us, then quit.
-
-        The app never rewrites its own source while running — see
-        :mod:`src.updater`. closeEvent is what saves the notebook, the session
-        and a history anchor, and the runner waits for this process to exit
-        before it touches a file, so quitting *is* the save step.
-        """
-        from ..updater import request_update_on_quit
-
-        if not request_update_on_quit():
-            glass_warn(
-                self,
-                "Could not start the update",
-                "Penultimate could not launch the updater.",
-                detail="Run `penultimate update` in a terminal instead.",
-            )
-            return
-        self._update_checker.forget_pending()
-        self.close()
-
-    def _set_autosave_interval(self, interval_ms: int) -> None:
-        self._autosave_interval_ms = interval_ms
-        set_pref("autosave_interval_ms", interval_ms)
-        if interval_ms <= 0:
-            self._autosave_timer.stop()
-            return
-        self._autosave_timer.start(interval_ms)
-
-    # ── History settings ─────────────────────────────────────────────
-    def _open_history_settings_panel(self) -> None:
-        self._dismiss_settings()
-        self._show_canvas()
-        if self._history_settings_panel is None:
-            from ..ui.history_settings_panel import HistorySettingsPanel
-
-            panel = HistorySettingsPanel(self._view.viewport())
-            panel.hide()
-            panel.closed.connect(self._on_history_settings_closed)
-            panel.autosave_changed.connect(self._set_autosave_interval)
-            panel.interval_changed.connect(self._on_history_interval_changed)
-            panel.retention_changed.connect(
-                lambda days: self._set_history_pref("history_retention_days", days)
-            )
-            panel.budget_changed.connect(
-                lambda mb: self._set_history_pref("history_max_mb", mb)
-            )
-            panel.external_toggled.connect(self._on_history_external_toggled)
-            panel.snapshot_now_requested.connect(self._on_snapshot_now)
-            panel.trash_retention_changed.connect(self._on_trash_retention_changed)
-            self._history_settings_panel = panel
-
-        panel = self._history_settings_panel
-        panel.set_theme(self._theme)
-        panel.set_options(
-            autosave_ms=self._autosave_interval_ms,
-            interval_min=self._history.interval_min,
-            retention_days=int(get_pref("history_retention_days")),
-            budget_mb=int(get_pref("history_max_mb")),
-            external=self._history.external,
-            trash_retention_days=self._trash_retention_days(),
-        )
-        self._present_overlay(panel, self._position_history_settings_panel)
-        self._refresh_history_status()
-
-    def _position_history_settings_panel(self) -> None:
-        self._center_card(self._history_settings_panel, 240)
-
-    def _on_history_settings_closed(self) -> None:
-        self._release_overlay_filter()
-        self._return_focus_to_canvas()
-
-    def _set_history_pref(self, key: str, value: int) -> None:
-        set_pref(key, value)
-        self._history.prune()
-        self._refresh_history_status()
-
-    def _on_history_interval_changed(self, minutes: int) -> None:
-        set_pref("history_interval_min", minutes)
-        self._history.reset_interval_floor()
-        self._refresh_history_status()
-
-    def _on_history_external_toggled(self, external: bool) -> None:
-        self._history.set_external(external)
-        self._refresh_history_status()
-
-    def _on_snapshot_now(self) -> None:
-        self._autosave()
-        taken = self._history.snapshot("manual", force=True)
-        self._refresh_history_status()
-        if taken is None:
-            glass_info(
-                self,
-                "Version History",
-                "Nothing has changed since the last version was stored.",
-            )
-
-    def _on_trash_retention_changed(self, days: int) -> None:
-        set_pref("trash_retention_days", days)
-        self._purge_expired_trash()
-        self._refresh_history_status()
-
-    def _refresh_history_status(self) -> None:
-        """The "what is this costing me" line: the honest answer, measured."""
-        panel = self._history_settings_panel
-        if panel is None:
-            return
-        if not self.current_workspace_path:
-            panel.set_status("Open a notebook to store versions.")
-            return
-        if not self._history.enabled:
-            panel.set_status("History is off. No versions are being stored.")
-            return
-        usage = self._history.usage()
-        if usage is None:
-            panel.set_status("")
-            return
-        entries, used = usage
-        if not entries:
-            panel.set_status("No versions stored yet.")
-            return
-        from ..ui.trash_panel import format_age
-
-        kept = "1 snapshot" if len(entries) == 1 else f"{len(entries)} snapshots"
-        panel.set_status(
-            f"Last saved {format_age(entries[0]['created_at'])} · "
-            f"{kept} kept · using {_format_bytes(used)}"
-        )
-
-    def _on_antialiasing_toggled(self, enabled: bool) -> None:
-        self._antialiasing_enabled = enabled
-        set_pref("antialiasing", enabled)
-        self._refresh_canvas_settings()
-
-    def _on_smooth_images_toggled(self, enabled: bool) -> None:
-        self._smooth_images_enabled = enabled
-        set_pref("smooth_images", enabled)
-        self._refresh_canvas_settings()
-
-    def _apply_render_mode(self) -> None:
-        self._refresh_canvas_settings()
-
-    def _on_render_mode_changed(self, mode: str) -> None:
-        self._render_mode = mode
-        set_pref("render_mode", mode)
-        # Kept in step so a downgrade to an older build still starts up sane:
-        # there, "compatibility" has to land on the one setting that was safe.
-        set_pref("full_redraw", mode == "compatibility")
-        self._apply_render_mode()
 
     def _on_eraser_radius_changed(self, radius: float) -> None:
         self._eraser_radius = radius

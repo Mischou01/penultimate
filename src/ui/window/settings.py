@@ -1,0 +1,179 @@
+"""MainWindow's side of the settings window.
+
+Building the window and keeping it in step with the app, the switches in it
+that act at once (render quality, math suggestions, autosave), and the update
+check that lives on its rail.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ...core.glass_dialog import glass_warn
+from ...core.preferences import set_pref
+
+if TYPE_CHECKING:
+    from ..settings_window import SettingsWindow
+
+
+class SettingsMixin:
+    def _open_settings_window(self, category: str = "") -> None:
+        self._hide_settings_popup()  # not _dismiss_settings: we are the window
+        self._show_canvas()
+        window = self._ensure_settings_window()
+        window.set_theme(self._theme)
+        self._sync_settings_window_from_state()
+        self._refresh_gh_account()
+        if category:
+            window.show_category(category)
+        self._present_overlay(window, self._position_settings_window)
+
+    def _ensure_settings_window(self) -> SettingsWindow:
+        window = self._settings_window
+        if window is not None:
+            return window
+
+        from ...ui.settings_window import SettingsWindow
+
+        window = SettingsWindow(self._view.viewport())
+        window.hide()
+        window.closed.connect(self._on_settings_window_closed)
+        window.history_settings_requested.connect(self._open_history_settings_panel)
+        window.antialiasing_toggled.connect(self._on_antialiasing_toggled)
+        window.smooth_images_toggled.connect(self._on_smooth_images_toggled)
+        window.render_mode_changed.connect(self._on_render_mode_changed)
+        window.page_layout_changed.connect(self._on_page_layout_changed)
+        window.stroke_recognition_mode_changed.connect(
+            self._on_stroke_recognition_mode_changed
+        )
+        window.pen_stabilization_changed.connect(self._on_pen_stabilization_changed)
+        window.pressure_smoothing_changed.connect(self._on_pressure_smoothing_changed)
+        window.ignore_touch_while_pen_active_toggled.connect(
+            self._on_ignore_touch_while_pen_active_toggled
+        )
+        window.theme_mode_changed.connect(self._on_theme_mode_changed)
+        window.ui_style_changed.connect(self._on_ui_style_changed)
+        window.accent_changed.connect(self._on_accent_changed)
+        window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
+        window.graph_plotter_requested.connect(self._open_graph_plotter)
+        window.graph_view_requested.connect(self._open_graph_view)
+        window.presentation_panel_requested.connect(self._open_presentation_panel)
+        window.year_in_ink_requested.connect(self._open_year_in_ink)
+        window.shortcuts_requested.connect(self._open_shortcuts_dialog)
+        window.tour_requested.connect(self.start_tour_chapter)
+        window.daily_pages_toggled.connect(self._on_daily_pages_toggled)
+        window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
+        window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
+        window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
+        window.handwriting_search_toggled.connect(
+            self._on_handwriting_search_toggled
+        )
+        window.handwriting_reindex_requested.connect(
+            self._on_handwriting_reindex_requested
+        )
+        window.mcp_access_toggled.connect(self._on_mcp_access_toggled)
+        window.mcp_read_only_toggled.connect(self._on_mcp_read_only_toggled)
+        window.mcp_add_to_claude_requested.connect(self._add_mcp_to_claude_code)
+        window.publish_requested.connect(self._publish_to_web)
+        window.publish_preview_requested.connect(self._preview_site)
+        window.unpublish_requested.connect(self._unpublish_site)
+        window.publish_status_requested.connect(self._check_published_site)
+        window.publish_text_mode_changed.connect(self._on_publish_text_mode_changed)
+        window.publish_private_toggled.connect(self._on_publish_private_toggled)
+        window.update_check_requested.connect(self._on_update_check_requested)
+        window.update_apply_requested.connect(self._on_update_apply_requested)
+        window.update_check_on_launch_toggled.connect(
+            self._on_update_check_on_launch_toggled
+        )
+        self._settings_window = window
+        return window
+
+    def _position_settings_window(self) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+        width = min(window.CARD_W, max(320, self._view.viewport().width() - 24))
+        self._center_card(window, 260, width=width)
+
+    def _on_settings_window_closed(self) -> None:
+        self._release_overlay_filter()
+        self._return_focus_to_canvas()
+
+    # ── Updates ──────────────────────────────────────────────────────
+    def _push_update_status(self) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+        window.set_update_status(
+            self._update_checker.status,
+            busy=self._update_checker.busy,
+            pending_version=self._update_checker.pending_version(),
+        )
+
+    def _on_update_status(self, status) -> None:
+        self._toolbar.set_update_available(status.available)
+        self._push_update_status()
+
+    def _on_update_busy_changed(self, _busy: bool) -> None:
+        self._push_update_status()
+
+    def _on_update_check_requested(self) -> None:
+        self._update_checker.check(force=True)
+
+    def _on_update_check_on_launch_toggled(self, enabled: bool) -> None:
+        set_pref("update_check_on_launch", enabled)
+
+    def _on_update_apply_requested(self) -> None:
+        """Hand the update to a process that outlives us, then quit.
+
+        The app never rewrites its own source while running — see
+        :mod:`src.updater`. closeEvent is what saves the notebook, the session
+        and a history anchor, and the runner waits for this process to exit
+        before it touches a file, so quitting *is* the save step.
+        """
+        from ...updater import request_update_on_quit
+
+        if not request_update_on_quit():
+            glass_warn(
+                self,
+                "Could not start the update",
+                "Penultimate could not launch the updater.",
+                detail="Run `penultimate update` in a terminal instead.",
+            )
+            return
+        self._update_checker.forget_pending()
+        self.close()
+
+    def _set_autosave_interval(self, interval_ms: int) -> None:
+        self._autosave_interval_ms = interval_ms
+        set_pref("autosave_interval_ms", interval_ms)
+        if interval_ms <= 0:
+            self._autosave_timer.stop()
+            return
+        self._autosave_timer.start(interval_ms)
+
+    def _on_antialiasing_toggled(self, enabled: bool) -> None:
+        self._antialiasing_enabled = enabled
+        set_pref("antialiasing", enabled)
+        self._refresh_canvas_settings()
+
+    def _on_smooth_images_toggled(self, enabled: bool) -> None:
+        self._smooth_images_enabled = enabled
+        set_pref("smooth_images", enabled)
+        self._refresh_canvas_settings()
+
+    def _apply_render_mode(self) -> None:
+        self._refresh_canvas_settings()
+
+    def _on_render_mode_changed(self, mode: str) -> None:
+        self._render_mode = mode
+        set_pref("render_mode", mode)
+        # Kept in step so a downgrade to an older build still starts up sane:
+        # there, "compatibility" has to land on the one setting that was safe.
+        set_pref("full_redraw", mode == "compatibility")
+        self._apply_render_mode()
+
+    def _on_math_suggestions_toggled(self, enabled: bool) -> None:
+        # Read live from QSettings by each text box when an equation edit starts.
+        self._math_suggestions_enabled = bool(enabled)
+        set_pref("math_suggestions", self._math_suggestions_enabled)

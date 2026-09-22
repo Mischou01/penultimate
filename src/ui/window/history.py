@@ -15,10 +15,18 @@ from PySide6.QtGui import QPainter, QPixmap
 
 from ...core import page_export
 from ...core.canvas_scene import CanvasScene
-from ...core.glass_dialog import glass_confirm, glass_warn
-from ...core.preferences import get_pref
+from ...core.glass_dialog import glass_confirm, glass_info, glass_warn
+from ...core.preferences import get_pref, set_pref
 from ...core.trash_controller import Restore
 from ...model.page import Page
+
+def _format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.0f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
 
 #: How long after a workspace opens its history snapshot is taken. Long enough
 #: that the window is up and drawn first — the snapshot compresses the whole
@@ -402,3 +410,103 @@ class HistoryMixin:
         location = self._workspace.locate_page(page.uid) if page is not None else None
         if location is not None:
             self._open_history_panel(*location)
+
+    # ── History settings panel ───────────────────────────────────────
+    def _open_history_settings_panel(self) -> None:
+        self._dismiss_settings()
+        self._show_canvas()
+        if self._history_settings_panel is None:
+            from ...ui.history_settings_panel import HistorySettingsPanel
+
+            panel = HistorySettingsPanel(self._view.viewport())
+            panel.hide()
+            panel.closed.connect(self._on_history_settings_closed)
+            panel.autosave_changed.connect(self._set_autosave_interval)
+            panel.interval_changed.connect(self._on_history_interval_changed)
+            panel.retention_changed.connect(
+                lambda days: self._set_history_pref("history_retention_days", days)
+            )
+            panel.budget_changed.connect(
+                lambda mb: self._set_history_pref("history_max_mb", mb)
+            )
+            panel.external_toggled.connect(self._on_history_external_toggled)
+            panel.snapshot_now_requested.connect(self._on_snapshot_now)
+            panel.trash_retention_changed.connect(self._on_trash_retention_changed)
+            self._history_settings_panel = panel
+
+        panel = self._history_settings_panel
+        panel.set_theme(self._theme)
+        panel.set_options(
+            autosave_ms=self._autosave_interval_ms,
+            interval_min=self._history.interval_min,
+            retention_days=int(get_pref("history_retention_days")),
+            budget_mb=int(get_pref("history_max_mb")),
+            external=self._history.external,
+            trash_retention_days=self._trash_retention_days(),
+        )
+        self._present_overlay(panel, self._position_history_settings_panel)
+        self._refresh_history_status()
+
+    def _position_history_settings_panel(self) -> None:
+        self._center_card(self._history_settings_panel, 240)
+
+    def _on_history_settings_closed(self) -> None:
+        self._release_overlay_filter()
+        self._return_focus_to_canvas()
+
+    def _set_history_pref(self, key: str, value: int) -> None:
+        set_pref(key, value)
+        self._history.prune()
+        self._refresh_history_status()
+
+    def _on_history_interval_changed(self, minutes: int) -> None:
+        set_pref("history_interval_min", minutes)
+        self._history.reset_interval_floor()
+        self._refresh_history_status()
+
+    def _on_history_external_toggled(self, external: bool) -> None:
+        self._history.set_external(external)
+        self._refresh_history_status()
+
+    def _on_snapshot_now(self) -> None:
+        self._autosave()
+        taken = self._history.snapshot("manual", force=True)
+        self._refresh_history_status()
+        if taken is None:
+            glass_info(
+                self,
+                "Version History",
+                "Nothing has changed since the last version was stored.",
+            )
+
+    def _on_trash_retention_changed(self, days: int) -> None:
+        set_pref("trash_retention_days", days)
+        self._purge_expired_trash()
+        self._refresh_history_status()
+
+    def _refresh_history_status(self) -> None:
+        """The "what is this costing me" line: the honest answer, measured."""
+        panel = self._history_settings_panel
+        if panel is None:
+            return
+        if not self.current_workspace_path:
+            panel.set_status("Open a notebook to store versions.")
+            return
+        if not self._history.enabled:
+            panel.set_status("History is off. No versions are being stored.")
+            return
+        usage = self._history.usage()
+        if usage is None:
+            panel.set_status("")
+            return
+        entries, used = usage
+        if not entries:
+            panel.set_status("No versions stored yet.")
+            return
+        from ...ui.trash_panel import format_age
+
+        kept = "1 snapshot" if len(entries) == 1 else f"{len(entries)} snapshots"
+        panel.set_status(
+            f"Last saved {format_age(entries[0]['created_at'])} · "
+            f"{kept} kept · using {_format_bytes(used)}"
+        )
