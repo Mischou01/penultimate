@@ -10,6 +10,7 @@ import math
 import re
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from typing import Any
 
@@ -25,17 +26,11 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QPainter,
     QPen,
-    QTextCharFormat,
     QTextCursor,
-    QTextFrameFormat,
-    QTextLength,
     QTextListFormat,
-    QTextTable,
-    QTextTableFormat,
     QFontMetricsF,
     QPolygonF,
 )
@@ -59,6 +54,7 @@ from .media_item_graphics import MediaGraphicsItem
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
 from .paper_background import PaperBackground
+from . import text_commands
 from .preferences import get_pref
 from .spell_checker import resolve_language
 from .stroke_item import StrokeItem, view_device_scale
@@ -1737,31 +1733,18 @@ class CanvasScene(QGraphicsScene):
         underline: bool | None = None,
     ) -> None:
         item = self.active_text_item()
-        if item is None:
-            return
-        cursor = item.textCursor()
-        fmt = QTextCharFormat()
-        if bold is not None:
-            fmt.setFontWeight(700 if bold else 400)
-        if italic is not None:
-            fmt.setFontItalic(italic)
-        if underline is not None:
-            fmt.setFontUnderline(underline)
-        cursor.mergeCharFormat(fmt)
-        item.setTextCursor(cursor)
-        item.text_box.modified_at = time.time()
+        if item is not None:
+            text_commands.set_char_style(item, bold=bold, italic=italic, underline=underline)
 
     def apply_text_color(self, color: str) -> None:
         item = self.active_text_item()
-        if item is None:
-            return
-        item.mark_text_color_custom()
-        cursor = item.textCursor()
-        fmt = QTextCharFormat()
-        fmt.setForeground(QColor(color))
-        cursor.mergeCharFormat(fmt)
-        item.setTextCursor(cursor)
-        item.text_box.modified_at = time.time()
+        if item is not None:
+            text_commands.set_char_color(item, color)
+
+    def apply_text_size(self, point_size: int) -> None:
+        item = self.active_text_item()
+        if item is not None:
+            text_commands.set_char_point_size(item, point_size)
 
     @property
     def theme_is_dark(self) -> bool:
@@ -1785,16 +1768,10 @@ class CanvasScene(QGraphicsScene):
                 item.set_theme_mode(dark)
         self.update()
 
-    def apply_text_size(self, point_size: int) -> None:
-        item = self.active_text_item()
-        if item is None:
-            return
-        cursor = item.textCursor()
-        fmt = QTextCharFormat()
-        fmt.setFontPointSize(float(point_size))
-        cursor.mergeCharFormat(fmt)
-        item.setTextCursor(cursor)
-        item.text_box.modified_at = time.time()
+    # ── Text-box editing commands ────────────────────────────────────
+    # The work is in core/text_commands.py. The window's menus and the box's
+    # own key handling reach it through here, which finds the box being
+    # edited and opens it for editing if it wasn't.
 
     def _active_text_item_for_editing(self) -> TextBoxItem | None:
         item = self.active_text_item()
@@ -1804,498 +1781,60 @@ class CanvasScene(QGraphicsScene):
             item.begin_editing()
         return item
 
-    @staticmethod
-    def create_list_at_cursor(
-        cursor: QTextCursor, style: QTextListFormat.Style
-    ) -> bool:
-        if cursor.isNull():
-            return False
-        # A line already indented with Tab must hand its indent over to the list
-        # rather than stack under it, or the bullet lands a level further out
-        # than the text it replaces.
-        block_fmt = cursor.blockFormat()
-        carried = 0 if cursor.hasSelection() else block_fmt.indent()
-        depth = max(1, carried + 1)
-        fmt = QTextListFormat()
-        fmt.setStyle(CanvasScene.list_style_for_depth(style, depth))
-        fmt.setIndent(depth)
-        cursor.beginEditBlock()
-        if carried:
-            block_fmt.setIndent(0)
-            cursor.setBlockFormat(block_fmt)
-        cursor.createList(fmt)
-        cursor.endEditBlock()
-        return True
-
-    @staticmethod
-    def move_to_adjacent_table_cell(cursor: QTextCursor, forward: bool):
-        """Cursor in the next/previous cell, or ``None`` when there isn't one.
-
-        Tab past the last cell appends a row, the way every other table editor
-        behaves. Qt itself does nothing here, so Tab would drop a literal tab
-        into the cell instead of moving.
-        """
-        table = cursor.currentTable()
-        if table is None or table.columns() <= 0:
-            return None
-        cell = table.cellAt(cursor)
-        if not cell.isValid():
-            return None
-        index = cell.row() * table.columns() + cell.column()
-        index += 1 if forward else -1
-        if index < 0:
-            return None
-        if index >= table.rows() * table.columns():
-            if not forward:
-                return None
-            table.appendRows(1)
-        row, column = divmod(index, table.columns())
-        target = table.cellAt(row, column)
-        if not target.isValid():
-            return None
-        return target.firstCursorPosition()
-
-    @staticmethod
-    def prefix_checklist_blocks_at_cursor(
-        cursor: QTextCursor, prefix: str = "☐ "
-    ) -> bool:
-        if cursor.isNull() or not prefix:
-            return False
-        doc = cursor.document()
-        if doc is None:
-            return False
-
-        start = cursor.selectionStart()
-        end = cursor.selectionEnd()
-        if not cursor.hasSelection():
-            block_cursor = QTextCursor(cursor)
-            block_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-            block_cursor.insertText(prefix)
-            return True
-
-        first = doc.findBlock(start)
-        last = doc.findBlock(end)
-        if not first.isValid() or not last.isValid():
-            return False
-
-        positions: list[int] = []
-        block = first
-        while block.isValid():
-            positions.append(block.position())
-            if block == last:
-                break
-            block = block.next()
-
-        cursor.beginEditBlock()
-        for position in reversed(positions):
-            block_cursor = QTextCursor(doc)
-            block_cursor.setPosition(position)
-            block_cursor.insertText(prefix)
-        cursor.endEditBlock()
-        return bool(positions)
-
-    @staticmethod
-    def _spanned_block_positions(cursor: QTextCursor) -> list[int]:
-        """Document positions of every block the *cursor* touches."""
-        doc = cursor.document()
-        if doc is None:
-            return []
-        first = doc.findBlock(cursor.selectionStart())
-        last = doc.findBlock(cursor.selectionEnd())
-        if not first.isValid() or not last.isValid():
-            return []
-        positions: list[int] = []
-        block = first
-        while block.isValid():
-            positions.append(block.position())
-            if block == last:
-                break
-            block = block.next()
-        return positions
-
-    @staticmethod
-    def apply_block_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
-        if cursor.isNull() or delta == 0:
-            return False
-        doc = cursor.document()
-        if doc is None:
-            return False
-        positions = CanvasScene._spanned_block_positions(cursor)
-        if not positions:
-            return False
-
-        cursor.beginEditBlock()
-        for position in positions:
-            block_cursor = QTextCursor(doc)
-            block_cursor.setPosition(position)
-            block_fmt = block_cursor.blockFormat()
-            indent = max(0, block_fmt.indent() + delta)
-            block_fmt.setIndent(indent)
-            block_cursor.setBlockFormat(block_fmt)
-        cursor.endEditBlock()
-        return True
-
-    # Nesting depth cycles the marker the way Word/Obsidian do, so a nested
-    # list reads as nested even where the indent alone is ambiguous.
-    _BULLET_CYCLE: tuple[QTextListFormat.Style, ...] = (
-        QTextListFormat.Style.ListDisc,
-        QTextListFormat.Style.ListCircle,
-        QTextListFormat.Style.ListSquare,
-    )
-    _NUMBER_CYCLE: tuple[QTextListFormat.Style, ...] = (
-        QTextListFormat.Style.ListDecimal,
-        QTextListFormat.Style.ListLowerAlpha,
-        QTextListFormat.Style.ListLowerRoman,
-    )
-    _ORDERED_STYLES = frozenset(
-        {
-            QTextListFormat.Style.ListDecimal,
-            QTextListFormat.Style.ListLowerAlpha,
-            QTextListFormat.Style.ListUpperAlpha,
-            QTextListFormat.Style.ListLowerRoman,
-            QTextListFormat.Style.ListUpperRoman,
-        }
-    )
-
-    @classmethod
-    def list_style_for_depth(
-        cls, style: QTextListFormat.Style, depth: int
-    ) -> QTextListFormat.Style:
-        cycle = cls._NUMBER_CYCLE if style in cls._ORDERED_STYLES else cls._BULLET_CYCLE
-        return cycle[max(0, depth - 1) % len(cycle)]
-
-    @staticmethod
-    def _adjacent_list(block, indent: int, style: QTextListFormat.Style):
-        """A list at *indent*/*style* run-adjacent to *block*, or ``None``.
-
-        Only contiguous list blocks are crossed, so nesting rejoins the list it
-        came out of instead of a same-shaped list further down the document.
-        """
-        for direction in ("previous", "next"):
-            probe = getattr(block, direction)()
-            while probe.isValid():
-                candidate = probe.textList()
-                if candidate is None:
-                    break
-                fmt = candidate.format()
-                if fmt.indent() == indent and fmt.style() == style:
-                    return candidate
-                probe = getattr(probe, direction)()
-        return None
-
-    @classmethod
-    def _shift_list_block(cls, block_cursor: QTextCursor, delta: int) -> None:
-        current = block_cursor.currentList()
-        if current is None:
-            return
-        block = block_cursor.block()
-        target = current.format().indent() + delta
-        if target < 1:
-            # QTextList.remove() folds the list indent back into the block, which
-            # leaves a plain line hanging at a phantom indent. Flush it left.
-            current.remove(block)
-            block_fmt = block_cursor.blockFormat()
-            block_fmt.setIndent(0)
-            block_cursor.setBlockFormat(block_fmt)
-            return
-        style = cls.list_style_for_depth(current.format().style(), target)
-        sibling = cls._adjacent_list(block, target, style)
-        if sibling is not None:
-            sibling.add(block)
-            return
-        list_fmt = QTextListFormat()
-        list_fmt.setStyle(style)
-        list_fmt.setIndent(target)
-        block_cursor.createList(list_fmt)
-
-    @staticmethod
-    def apply_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
-        """Tab-style indentation: nest list items, indent everything else.
-
-        A list item's depth lives in its *list* format, not the block's, so
-        indenting one as a plain block only shifts the label and leaves the item
-        un-nested — hence the split.
-        """
-        if cursor.isNull() or delta == 0:
-            return False
-        doc = cursor.document()
-        if doc is None:
-            return False
-        positions = CanvasScene._spanned_block_positions(cursor)
-        if not positions:
-            return False
-
-        cursor.beginEditBlock()
-        for position in positions:
-            block_cursor = QTextCursor(doc)
-            block_cursor.setPosition(position)
-            if block_cursor.currentList() is not None:
-                CanvasScene._shift_list_block(block_cursor, delta)
-            else:
-                block_fmt = block_cursor.blockFormat()
-                block_fmt.setIndent(max(0, block_fmt.indent() + delta))
-                block_cursor.setBlockFormat(block_fmt)
-        cursor.endEditBlock()
-        return True
-
-    @staticmethod
-    def insert_table_at_cursor(
-        cursor: QTextCursor, columns: int, rows: int = 2
-    ) -> bool:
-        if cursor.isNull() or columns < 2:
-            return False
-        table_fmt = QTextTableFormat()
-        table_fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
-        table_fmt.setBorderBrush(QBrush(QColor("#4b5563")))
-        table_fmt.setBorder(1.3)
-        table_fmt.setBorderCollapse(True)
-        table_fmt.setCellPadding(6.0)
-        table_fmt.setCellSpacing(0.0)
-        table_fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100.0))
-        cursor.beginEditBlock()
-        cursor.insertTable(max(1, rows), columns, table_fmt)
-        cursor.endEditBlock()
-        return True
-
-    def _active_table_cursor_context(self):
+    def _edit_active_text(self, command: Callable[..., bool], *args, **kwargs) -> bool:
         item = self._active_text_item_for_editing()
-        if item is None:
-            return None
-        cursor = item.textCursor()
-        if cursor.isNull():
-            return None
-        table = cursor.currentTable()
-        if table is None:
-            table = self._first_table_in_document(cursor)
-            if table is None:
-                return None
-            anchored_cursor = self._anchor_cursor_to_table_cell(item, table, 0, 0)
-            if anchored_cursor is None:
-                return None
-            cursor = anchored_cursor
-            table = cursor.currentTable()
-            if table is None:
-                return None
-        return item, cursor, table
-
-    @staticmethod
-    def _first_table_in_document(cursor: QTextCursor):
-        doc = cursor.document()
-        if doc is None:
-            return None
-        root = doc.rootFrame()
-        if root is None:
-            return None
-        stack = [root]
-        while stack:
-            frame = stack.pop()
-            for child in frame.childFrames():
-                if isinstance(child, QTextTable):
-                    return child
-                stack.append(child)
-        return None
-
-    @staticmethod
-    def _resolve_table_cell_position(
-        table, cursor: QTextCursor
-    ) -> tuple[int, int] | None:
-        cell = table.cellAt(cursor)
-        if cell.isValid():
-            return cell.row(), cell.column()
-        if table.rows() <= 0 or table.columns() <= 0:
-            return None
-        fallback = table.cellAt(0, 0)
-        if not fallback.isValid():
-            return None
-        return fallback.row(), fallback.column()
-
-    @staticmethod
-    def _anchor_cursor_to_table_cell(item: TextBoxItem, table, row: int, col: int):
-        if table.rows() <= 0 or table.columns() <= 0:
-            return None
-        safe_row = min(max(row, 0), table.rows() - 1)
-        safe_col = min(max(col, 0), table.columns() - 1)
-        cell = table.cellAt(safe_row, safe_col)
-        if not cell.isValid():
-            return None
-        anchored_cursor = cell.firstCursorPosition()
-        if anchored_cursor.isNull():
-            return None
-        item.setTextCursor(anchored_cursor)
-        return item.textCursor()
+        return item is not None and command(item, *args, **kwargs)
 
     def insert_bullet_list(self) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
-            return False
-        cursor = item.textCursor()
-        changed = self.create_list_at_cursor(cursor, QTextListFormat.Style.ListDisc)
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
+        return self._edit_active_text(text_commands.insert_list, QTextListFormat.Style.ListDisc)
 
     def insert_numbered_list(self) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
-            return False
-        cursor = item.textCursor()
-        changed = self.create_list_at_cursor(cursor, QTextListFormat.Style.ListDecimal)
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
+        return self._edit_active_text(
+            text_commands.insert_list, QTextListFormat.Style.ListDecimal
+        )
 
     def insert_checklist(self, *, checked: bool = False) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
-            return False
-        cursor = item.textCursor()
-        changed = self.prefix_checklist_blocks_at_cursor(
-            cursor, "☑ " if checked else "☐ "
-        )
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
+        return self._edit_active_text(text_commands.insert_checklist, checked=checked)
 
     def insert_text_table(self, columns: int = 2) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
-            return False
-        col_count = 2 if columns <= 2 else 3
-        cursor = item.textCursor()
-        changed = self.insert_table_at_cursor(cursor, col_count, rows=2)
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
-
-    def add_table_row_after_cursor(self, item=None) -> bool:
-        if item is not None:
-            cursor = item.textCursor()
-            table = cursor.currentTable()
-            context = (item, cursor, table) if table is not None else None
-        else:
-            context = self._active_table_cursor_context()
-        if context is None:
-            return False
-        item, cursor, table = context
-        cell_pos = self._resolve_table_cell_position(table, cursor)
-        if cell_pos is None:
-            return False
-        row, col = cell_pos
-        table.insertRows(row + 1, 1)
-        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row + 1, col)
-        if anchored_cursor is not None:
-            item.setTextCursor(anchored_cursor)
-            item.setFocus(Qt.FocusReason.MouseFocusReason)
-        item.sync_to_model()
-        self._position_page_header_item()
-        return True
-
-    def remove_table_row_at_cursor(self, item=None) -> bool:
-        if item is not None:
-            cursor = item.textCursor()
-            table = cursor.currentTable()
-            context = (item, cursor, table) if table is not None else None
-        else:
-            context = self._active_table_cursor_context()
-        if context is None:
-            return False
-        item, cursor, table = context
-        if table.rows() <= 1:
-            return False
-        cell_pos = self._resolve_table_cell_position(table, cursor)
-        if cell_pos is None:
-            return False
-        row, col = cell_pos
-        table.removeRows(row, 1)
-        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, col)
-        if anchored_cursor is not None:
-            item.setTextCursor(anchored_cursor)
-            item.setFocus(Qt.FocusReason.MouseFocusReason)
-        item.sync_to_model()
-        self._position_page_header_item()
-        return True
-
-    def add_table_column_after_cursor(self, item=None) -> bool:
-        if item is not None:
-            cursor = item.textCursor()
-            table = cursor.currentTable()
-            context = (item, cursor, table) if table is not None else None
-        else:
-            context = self._active_table_cursor_context()
-        if context is None:
-            return False
-        item, cursor, table = context
-        cell_pos = self._resolve_table_cell_position(table, cursor)
-        if cell_pos is None:
-            return False
-        row, column = cell_pos
-        table.insertColumns(column + 1, 1)
-        anchored_cursor = self._anchor_cursor_to_table_cell(
-            item, table, row, column + 1
-        )
-        if anchored_cursor is not None:
-            item.setTextCursor(anchored_cursor)
-            item.setFocus(Qt.FocusReason.MouseFocusReason)
-        item.sync_to_model()
-        self._position_page_header_item()
-        return True
-
-    def remove_table_column_at_cursor(self, item=None) -> bool:
-        if item is not None:
-            cursor = item.textCursor()
-            table = cursor.currentTable()
-            context = (item, cursor, table) if table is not None else None
-        else:
-            context = self._active_table_cursor_context()
-        if context is None:
-            return False
-        item, cursor, table = context
-        if table.columns() <= 1:
-            return False
-        cell_pos = self._resolve_table_cell_position(table, cursor)
-        if cell_pos is None:
-            return False
-        row, column = cell_pos
-        table.removeColumns(column, 1)
-        anchored_cursor = self._anchor_cursor_to_table_cell(item, table, row, column)
-        if anchored_cursor is not None:
-            item.setTextCursor(anchored_cursor)
-            item.setFocus(Qt.FocusReason.MouseFocusReason)
-        item.sync_to_model()
-        self._position_page_header_item()
-        return True
-
-    def _shift_text_indent(self, delta: int) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
-            return False
-        cursor = item.textCursor()
-        changed = self.apply_indent_at_cursor(cursor, delta)
-        if changed:
-            item.setTextCursor(cursor)
-            item.text_box.modified_at = time.time()
-        return changed
+        return self._edit_active_text(text_commands.insert_table, columns)
 
     def indent_text_blocks(self) -> bool:
-        return self._shift_text_indent(1)
+        return self._edit_active_text(text_commands.shift_indent, 1)
 
     def outdent_text_blocks(self) -> bool:
-        return self._shift_text_indent(-1)
+        return self._edit_active_text(text_commands.shift_indent, -1)
 
     def move_text_table_cell(self, forward: bool = True) -> bool:
-        item = self._active_text_item_for_editing()
-        if item is None:
+        return self._edit_active_text(text_commands.move_table_cell, forward)
+
+    def _edit_table(
+        self,
+        item: TextBoxItem | None,
+        change: Callable[[TextBoxItem, text_commands.TableAtCaret], bool],
+    ) -> bool:
+        """Change the table at *item*'s caret, or the one in the box being edited."""
+        if item is not None:
+            found = text_commands.table_at_caret(item)
+        else:
+            item = self._active_text_item_for_editing()
+            found = None if item is None else text_commands.table_to_edit(item)
+        if found is None or not change(item, found):
             return False
-        moved = self.move_to_adjacent_table_cell(item.textCursor(), forward)
-        if moved is None:
-            return False
-        item.setTextCursor(moved)
-        item.text_box.modified_at = time.time()
+        self._position_page_header_item()
         return True
+
+    def add_table_row_after_cursor(self, item: TextBoxItem | None = None) -> bool:
+        return self._edit_table(item, text_commands.add_table_row)
+
+    def remove_table_row_at_cursor(self, item: TextBoxItem | None = None) -> bool:
+        return self._edit_table(item, text_commands.remove_table_row)
+
+    def add_table_column_after_cursor(self, item: TextBoxItem | None = None) -> bool:
+        return self._edit_table(item, text_commands.add_table_column)
+
+    def remove_table_column_at_cursor(self, item: TextBoxItem | None = None) -> bool:
+        return self._edit_table(item, text_commands.remove_table_column)
 
     # ── Undo / Redo ──────────────────────────────────────────────────
     #
