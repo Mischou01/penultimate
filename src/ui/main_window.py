@@ -5,10 +5,9 @@ from __future__ import annotations
 import contextlib
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Callable
 import hashlib
 import importlib.util
-import json
 import shlex
 import shutil
 import subprocess
@@ -75,8 +74,6 @@ from ..core.restyle import (
     toggle_highlight,
 )
 from ..core.stroke_item import StrokeItem, theme_ink
-from ..core.text_box_item import canonical_html
-from ..core.undo import TEXT
 from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.shortcuts import ShortcutManager
@@ -95,7 +92,6 @@ from ..core.tools import (
     TextTool,
     ToolType,
 )
-from ..io import sync
 from ..io.publish import (
     DEFAULT_BRANCH,
     PublishError,
@@ -128,6 +124,7 @@ from ..model.text_box import TextBox
 from ..core import page_export
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
+from .window.folder_sync import FolderSyncMixin
 from .window.notebooks import NotebookMixin
 from .window.export import ExportMixin
 from .window.presentation import PresentationMixin
@@ -362,22 +359,11 @@ class ToolHeader(QWidget):
         p.end()
 
 
-def _same_text(one: str, other: str) -> bool:
-    """Whether two spellings of a box's html mean the same text."""
-    return one == other or canonical_html(one) == canonical_html(other)
 
 
-def _page_without_text(page: Page) -> dict:
-    """*page* as it would be written, minus its text boxes.
-
-    Everything an assistant cannot touch. Comparing this across two versions
-    of a page answers "is text the only thing that differs", which is the
-    whole question behind adopting one into the other.
-    """
-    return {k: v for k, v in page.to_dict().items() if k != "text_boxes"}
 
 
-class MainWindow(NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
+class MainWindow(FolderSyncMixin, NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("penultimate")
@@ -2011,192 +1997,6 @@ class MainWindow(NotebookMixin, ExportMixin, PresentationMixin, QMainWindow):
             return
         self._history.snapshot("open")
         self._history.prune()
-
-    # ── The folder changing under us ─────────────────────────────────
-    # The workspace is a directory of small files precisely so it can be put
-    # in Syncthing, Dropbox or Nextcloud without a sync service of our own.
-    # What that costs is this section: another device's writes arrive as file
-    # changes, and the app has to take them rather than carry on from a copy
-    # of the folder that is no longer true.
-
-    def _has_unsaved_edits(self, page: Page) -> bool:
-        """Whether this page holds anything the last save did not write.
-
-        Deliberately the same rule autosave uses, dirty flag and save-state
-        token both: metadata is assigned with no signal behind it.
-        """
-        pane = self._pane_for_page(page)
-        if pane is None:
-            return False  # nobody is holding it, so nobody has edited it
-        token = (self.current_workspace_path, page.save_state_token())
-        return pane.dirty or token != pane.saved_page_token
-
-    def _on_pages_changed_externally(self, paths: list) -> None:
-        """Pages we hold were rewritten by another device. Take what is safe."""
-        if not self.current_workspace_path:
-            return
-        refreshed = False
-        for raw in paths:
-            page = self._workspace.page_for_file(Path(raw))
-            if page is None:
-                continue
-            pane = self._pane_for_page(page)
-            if pane is not None:
-                # A page somebody is looking at cannot be swapped out from
-                # under them — in either half of a split.
-                before = pane.scene.text_snapshot()
-                if self._has_unsaved_edits(page):
-                    # Unless all it did was add text, which collides with
-                    # nothing of theirs and can simply be taken.
-                    if not self._adopt_external_text(pane, page, Path(raw)):
-                        continue
-                else:
-                    self._reload_open_page(pane, page)
-                # Words appearing with nobody typing are worth pointing at.
-                pane.scene.mark_text_arrivals(before)
-            else:
-                self._workspace.restub_page(page, Path(raw))
-            refreshed = True
-        if refreshed:
-            self._sidebar.refresh()
-
-    def _on_assets_arrived(self) -> None:
-        """A PDF or picture landed after the page that shows it. Draw it now."""
-        if not self.current_workspace_path or self._notebook is None:
-            return
-        for section in self._notebook.sections:
-            for page in section.pages:
-                arrived = page.resolve_missing_assets(self.current_workspace_path)
-                pane = self._pane_for_page(page) if arrived else None
-                if pane is not None:
-                    pane.scene.show_arrived_media(arrived)
-
-    def _adopt_external_text(self, pane: CanvasPane, page: Page, path: Path) -> bool:
-        """Take an external edit that only *added* text into the open page.
-
-        The write guard would otherwise park it as a conflict copy at our next
-        save — precisely when someone is working alongside an assistant, which
-        is the one time the two edits are certain not to collide. An assistant
-        only ever appends, so there is nothing to reconcile: what it wrote is
-        text nobody here was touching.
-
-        Only additions are taken. Anything else on the page differing — a
-        stroke drawn on the other device, a box removed, a title changed — is
-        a real conflict and stays the guard's business, so someone who was
-        drawing rather than typing still gets the copy parked for them.
-
-        Returns whether the page now holds what the file does.
-        """
-        # What the user has typed may still be sitting in the items; the
-        # comparison below is against the models.
-        pane.scene.sync_text_items_to_model()
-        try:
-            disk = Page.from_dict(json.loads(path.read_bytes()))
-        except (OSError, ValueError, TypeError):
-            return False
-
-        additions = self._mergeable_text(pane, page, disk)
-        if additions is None:
-            return False
-
-        for held, incoming in additions:
-            if held is None:
-                pane.scene.adopt_text_box(incoming)
-            else:
-                held.html = incoming.html
-                held.equations = incoming.equations
-                pane.scene.refresh_text_box(held)
-        # Their edit is the newer one; our next write must not carry an older stamp over it.
-        page.modified_at = max(page.modified_at, disk.modified_at)
-
-        # The guard compares these against the file; without them our next
-        # save would still park the version we just took as a conflict. The
-        # baseline follows the file too, not us — the boxes we kept are still
-        # ahead of what is written there.
-        page.disk_stamp = sync.file_stamp(path)
-        page.disk_digest = sync.file_digest(path)
-        page.note_disk_text(disk.text_boxes)
-        return True
-
-    def _mergeable_text(
-        self, pane: CanvasPane, page: Page, disk: Page
-    ) -> list[tuple[Any, Any]] | None:
-        """The file's text we can take, or None if taking any of it would lose
-        something.
-
-        Three-way, against what the file held when we last agreed with it
-        (``Page.disk_text``). Per box: if the file's html is the one we started
-        from, the writer left that box alone and ours — typed since, unsaved —
-        is the newer of the two. If ours is the one we started from, we are the
-        ones who left it alone, and the file's version is simply taken. If
-        neither is, both sides wrote in the same box and no rule here can say
-        whose words come first.
-
-        Compared through :func:`canonical_html`, never raw: a box's html is
-        rewritten by Qt the moment an item is built from it, so the same text
-        is spelled one way in the file and another in memory.
-
-        A baseline is required. Without one there is no way to tell an edit of
-        ours from an edit of theirs, and guessing would defeat the guard this
-        stands in front of.
-        """
-        if _page_without_text(page) != _page_without_text(disk):
-            return None
-        base = page.disk_text()
-        if not base and page.text_boxes:
-            return None
-
-        held = {box.uid: box for box in page.text_boxes}
-        mergeable: list[tuple[Any, Any]] = []
-        for incoming in disk.text_boxes:
-            mine = held.pop(incoming.uid, None)
-            if mine is None:
-                mergeable.append((None, incoming))
-                continue
-            if mine.html == incoming.html:
-                continue
-            origin = base.get(mine.uid)
-            if origin is None:
-                return None
-            if _same_text(incoming.html, origin):
-                continue  # untouched there; ours is the newer
-            if not _same_text(mine.html, origin):
-                return None  # both of us wrote in this box
-            item = pane.scene.item_for(TEXT, mine)
-            if item is not None and item.is_editing():
-                return None  # replacing the document would eat the caret
-            mergeable.append((mine, incoming))
-        if held:
-            # A box we hold that the file does not: either one the user has
-            # just made, or one deleted on another device. Nothing here can
-            # tell those apart, and guessing wrong loses somebody's work.
-            return None
-        return mergeable
-
-    def _reload_open_page(self, pane: CanvasPane, page: Page) -> None:
-        """Re-read an open page off disk and put it back on its canvas."""
-        if not self._workspace.refresh_page(page):
-            return
-        pane.scene.load_page(page)
-        pane.saved_page_token = (
-            self.current_workspace_path,
-            page.save_state_token(),
-        )
-        pane.dirty = pane.edited = False
-        if pane is self._pane:
-            self._mark_clean()
-            self._sync_background_controls_from_current_page()
-            self._toolbar.set_ruler_style(page.ruler_style)
-
-    def _on_workspace_structure_changed(self) -> None:
-        """Pages or sections came or went in the folder; see
-        :meth:`WorkspaceController.reconcile_structure`. A page on either
-        canvas is not a page that has gone."""
-        if self._workspace.reconcile_structure(
-            lambda page: self._pane_for_page(page) is not None
-        ):
-            self._sidebar.refresh()
-            self._drop_orphaned_pane()
 
     # ── Page history panel ───────────────────────────────────────────
     def _open_history_panel(self, section_uid: str, page_uid: str) -> None:
