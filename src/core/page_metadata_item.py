@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject
 
 from .accent import accent as accent_color
+from .canvas_of import canvas_of
 
 _HEIGHT = 22.0
 _RADIUS = 11.0
@@ -93,9 +94,8 @@ class PageMetadataItem(QGraphicsObject):
         self.update()
 
     def _resolve(self, kind: str, uid: str) -> str:
-        scene = self.scene()
-        resolve = getattr(scene, "resolve_connection_title", None)
-        return resolve(kind, uid) if resolve is not None else ""
+        canvas = canvas_of(self)
+        return canvas.resolve_connection_title(kind, uid) if canvas is not None else ""
 
     def _layout_chips(self) -> None:
         metrics = QFontMetricsF(self._font)
@@ -158,7 +158,8 @@ class PageMetadataItem(QGraphicsObject):
         painter.setFont(self._font)
         colors = self._palette()
 
-        exporting = bool(getattr(self.scene(), "_suppress_ui_affordances", False))
+        canvas = canvas_of(self)
+        exporting = canvas is not None and canvas._suppress_ui_affordances
         for index, chip in enumerate(self._chips):
             hovered = index == self._hover_index
             if chip.kind == "add":
@@ -345,16 +346,15 @@ class PageMetadataItem(QGraphicsObject):
         if index < 0:
             return False
         chip = self._chips[index]
-        scene: Any = self.scene()
-
+        canvas = canvas_of(self)
+        if canvas is None:
+            return True
         if chip.kind == "add":
-            if scene is not None and hasattr(scene, "request_connection_picker"):
-                anchor = self.mapToScene(QPointF(chip.rect.left(), chip.rect.bottom()))
-                scene.request_connection_picker(anchor)
+            anchor = self.mapToScene(QPointF(chip.rect.left(), chip.rect.bottom()))
+            canvas.request_connection_picker(anchor)
         elif self._hover_close:
-            if scene is not None and hasattr(scene, "remove_page_connection"):
-                scene.remove_page_connection(chip.kind, chip.key)
-        elif scene is not None and hasattr(scene, "request_navigation"):
+            canvas.remove_page_connection(chip.kind, chip.key)
+        else:
             nav = "tag" if chip.kind == "tag" else f"{chip.kind}_uid"
-            scene.request_navigation(nav, chip.key)
+            canvas.request_navigation(nav, chip.key)
         return True

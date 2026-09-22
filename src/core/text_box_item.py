@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
 from . import text_commands, text_markdown
+from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
     MathNode,
@@ -396,11 +397,9 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.endEditBlock()
 
     def begin_editing(self) -> None:
-        scene_obj: Any = self.scene()
-        if scene_obj is not None:
-            note = getattr(scene_obj, "note_text_edit_start", None)
-            if callable(note):
-                note(self)
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.note_text_edit_start(self)
         self.prepareGeometryChange()
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
@@ -444,15 +443,10 @@ class TextBoxItem(QGraphicsTextItem):
         if self._math_editor is not None:
             self._end_math_edit()
 
-        scene_obj: Any = self.scene()
-        finalize = None
-        if scene_obj is not None:
-            candidate = getattr(scene_obj, "finalize_text_item", None)
-            if callable(candidate):
-                finalize = candidate
+        canvas = canvas_of(self)
         super().focusOutEvent(event)
-        if finalize is not None:
-            finalize(self, clear_selection=False)
+        if canvas is not None:
+            canvas.finalize_text_item(self, clear_selection=False)
         else:
             self.sync_to_model()
             self.end_editing()
@@ -1440,21 +1434,10 @@ class TextBoxItem(QGraphicsTextItem):
                 return
 
         if event.key() == Qt.Key.Key_Escape:
-            handled = False
-            scene_obj: Any = self.scene()
-            if scene_obj is not None:
-                finalize = getattr(scene_obj, "finalize_text_item", None)
-                if callable(finalize):
-                    finalize(self, clear_selection=True)
-                    handled = True
-                else:
-                    finalize_active = getattr(
-                        scene_obj, "finalize_active_text_item", None
-                    )
-                    if callable(finalize_active):
-                        finalize_active(clear_selection=True)
-                        handled = True
-            if not handled:
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.finalize_text_item(self, clear_selection=True)
+            else:
                 self.clearFocus()
                 self.end_editing()
                 self.sync_to_model()
@@ -1580,14 +1563,10 @@ class TextBoxItem(QGraphicsTextItem):
             self._hide_completer()
 
     def _show_completer(self, search_term: str) -> None:
-        scene_obj: Any = self.scene()
-        if not scene_obj:
+        canvas = canvas_of(self)
+        if canvas is None:
             return
-         
-        titles = []
-        if hasattr(scene_obj, "get_page_title_suggestions"):
-            titles = scene_obj.get_page_title_suggestions(search_term)
-         
+        titles = canvas.get_page_title_suggestions(search_term)
         if not titles:
             self._hide_completer()
             return
@@ -1751,10 +1730,9 @@ class TextBoxItem(QGraphicsTextItem):
         # An editing session pushes its own undo step when it ends; a tick made
         # outside one would otherwise be unundoable.
         if not editing:
-            scene_obj: Any = self.scene()
-            push = getattr(scene_obj, "push_text_html_change", None)
-            if callable(push):
-                push(self, html_before, text="Toggle checkbox")
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.push_text_html_change(self, html_before, text="Toggle checkbox")
 
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
@@ -1798,39 +1776,35 @@ class TextBoxItem(QGraphicsTextItem):
                 self.update(rect)
                 
                 # Show menu
-                scene_obj: Any = self.scene()
-                if scene_obj is not None:
+                canvas = canvas_of(self)
+                if canvas is not None:
                     menu = self._make_menu()
                     add_row_action = menu.addAction("+ Row below")
                     add_row_action.triggered.connect(
-                        lambda checked=False: getattr(
-                            scene_obj, "add_table_row_after_cursor", lambda item=None: False
-                        )(item=self)
+                        lambda checked=False: canvas.add_table_row_after_cursor(
+                            item=self
+                        )
                     )
 
                     remove_row_action = menu.addAction("- Row")
                     remove_row_action.triggered.connect(
-                        lambda checked=False: getattr(
-                            scene_obj, "remove_table_row_at_cursor", lambda item=None: False
-                        )(item=self)
+                        lambda checked=False: canvas.remove_table_row_at_cursor(
+                            item=self
+                        )
                     )
 
                     add_col_action = menu.addAction("+ Col right")
                     add_col_action.triggered.connect(
-                        lambda checked=False: getattr(
-                            scene_obj,
-                            "add_table_column_after_cursor",
-                            lambda item=None: False,
-                        )(item=self)
+                        lambda checked=False: canvas.add_table_column_after_cursor(
+                            item=self
+                        )
                     )
 
                     remove_col_action = menu.addAction("- Col")
                     remove_col_action.triggered.connect(
-                        lambda checked=False: getattr(
-                            scene_obj,
-                            "remove_table_column_at_cursor",
-                            lambda item=None: False,
-                        )(item=self)
+                        lambda checked=False: canvas.remove_table_column_at_cursor(
+                            item=self
+                        )
                     )
                     
                     menu.aboutToHide.connect(self._on_table_menu_hidden)
@@ -1853,9 +1827,9 @@ class TextBoxItem(QGraphicsTextItem):
                 target = self._get_link_or_tag_at_pos(hit_pos)
                 if target is not None:
                     nav_type, name = target
-                    scene_obj: Any = self.scene()
-                    if scene_obj is not None and hasattr(scene_obj, "request_navigation"):
-                        scene_obj.request_navigation(nav_type, name)
+                    canvas = canvas_of(self)
+                    if canvas is not None:
+                        canvas.request_navigation(nav_type, name)
                     event.accept()
                     return
 
@@ -1913,14 +1887,10 @@ class TextBoxItem(QGraphicsTextItem):
             color = fmt.foreground().color().name()
         else:
             color = self.defaultTextColor().name()
-        scene_obj: Any = self.scene()
-        if scene_obj is not None:
-            notify = getattr(scene_obj, "notify_text_format", None)
-            if callable(notify):
-                notify(bold, italic, underline)
-            notify_color = getattr(scene_obj, "notify_text_color", None)
-            if callable(notify_color):
-                notify_color(color)
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.notify_text_format(bold, italic, underline)
+            canvas.notify_text_color(color)
 
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
@@ -1990,16 +1960,12 @@ class TextBoxItem(QGraphicsTextItem):
         # axis, which this simple subtraction can't express; leave it to the cap.
         if abs(self.rotation()) > 0.01 or self.parentItem() is not None:
             return cap
-        scene_obj: Any = self.scene()
-        bounds_fn = getattr(scene_obj, "page_bounds_rect", None) if scene_obj else None
-        if callable(bounds_fn):
-            bounds = bounds_fn()
-            if bounds is not None:
-                # Less the pad, or growing to the edge would leave the page
-                # clamp with a nudge to make.
-                cap = min(
-                    cap, bounds.right() - self.scenePos().x() - self._INDICATOR_PAD
-                )
+        canvas = canvas_of(self)
+        bounds = canvas.page_bounds_rect() if canvas is not None else None
+        if bounds is not None:
+            # Less the pad, or growing to the edge would leave the page
+            # clamp with a nudge to make.
+            cap = min(cap, bounds.right() - self.scenePos().x() - self._INDICATOR_PAD)
         return max(self._AUTO_MIN_WIDTH, cap)
 
     def _auto_fit_width(self) -> None:
@@ -2310,11 +2276,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._sync_timer.stop()
         self._sync_in_progress = True
         try:
-            scene_obj: Any = self.scene()
-            if scene_obj is not None:
-                clamp = getattr(scene_obj, "clamp_item_to_page_bounds", None)
-                if callable(clamp):
-                    clamp(self)
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.clamp_item_to_page_bounds(self)
 
             self.text_box.x = self.pos().x()
             self.text_box.y = self.pos().y()

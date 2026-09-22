@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
+
+from .canvas_of import canvas_of
 
 
 class PageHeaderItem(QGraphicsTextItem):
@@ -79,7 +80,8 @@ class PageHeaderItem(QGraphicsTextItem):
     def hoverEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
         # Written on the way in rather than at load: "Edited" moves while the
         # page is open, and "Today" goes stale overnight.
-        page = getattr(self.scene(), "current_page", None)
+        canvas = canvas_of(self)
+        page = canvas.current_page if canvas is not None else None
         if page is not None and not self._editing:
             from .page_dates import dates_tooltip
 
@@ -91,10 +93,9 @@ class PageHeaderItem(QGraphicsTextItem):
     def _on_contents_changed(self) -> None:
         # Keep the chip row below the title tracking its height as it wraps
         # onto more lines mid-edit.
-        scene_obj: Any = self.scene()
-        reflow = getattr(scene_obj, "reflow_page_header", None)
-        if callable(reflow):
-            reflow()
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.reflow_page_header()
 
     def apply_theme_text_color(self, color: str) -> None:
         qcolor = QColor(color)
@@ -117,12 +118,9 @@ class PageHeaderItem(QGraphicsTextItem):
         return self._editing
 
     def _scene_update_title(self, title: str) -> None:
-        scene_obj: Any = self.scene()
-        if scene_obj is None:
-            return
-        updater = getattr(scene_obj, "set_page_header_title", None)
-        if callable(updater):
-            updater(title, emit_signal=True)
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.set_page_header_title(title, emit_signal=True)
 
     def _finish_editing(self) -> None:
         cursor = self.textCursor()
