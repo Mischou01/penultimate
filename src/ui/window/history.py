@@ -396,3 +396,9 @@ class HistoryMixin:
         self._history.discard_conflict(key)
         self._refresh_conflicts()
         self._refresh_history_panel()
+
+    def _open_current_page_history(self) -> None:
+        page = self._scene.current_page
+        location = self._workspace.locate_page(page.uid) if page is not None else None
+        if location is not None:
+            self._open_history_panel(*location)
