@@ -1557,9 +1557,10 @@ class CanvasScene(QGraphicsScene):
         self.update()
 
     # ── Text-box editing commands ────────────────────────────────────
-    # The work is in core/text_commands.py. The window's menus and the box's
-    # own key handling reach it through here, which finds the box being
-    # edited and opens it for editing if it wasn't.
+    # The work is in core/text_commands.py. The window's menus and a table's
+    # own dropdown reach it through here, which finds the box being edited
+    # and opens it for editing if it wasn't. Typing in the box calls
+    # text_commands directly (see core/text_markdown.py).
 
     def _active_text_item_for_editing(self) -> TextBoxItem | None:
         item = self.active_text_item()
@@ -1588,15 +1589,6 @@ class CanvasScene(QGraphicsScene):
 
     def insert_text_table(self, columns: int = 2) -> bool:
         return self._edit_active_text(text_commands.insert_table, columns)
-
-    def indent_text_blocks(self) -> bool:
-        return self._edit_active_text(text_commands.shift_indent, 1)
-
-    def outdent_text_blocks(self) -> bool:
-        return self._edit_active_text(text_commands.shift_indent, -1)
-
-    def move_text_table_cell(self, forward: bool = True) -> bool:
-        return self._edit_active_text(text_commands.move_table_cell, forward)
 
     def _edit_table(
         self,
