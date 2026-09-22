@@ -30,8 +30,8 @@ _CURSOR_DEBUG = bool(os.environ.get("CURSOR_DEBUG"))
 _SMOOTH_ZOOM_PREVIEW = os.environ.get("PENULTIMATE_ZOOM_PREVIEW_SMOOTH") == "1"
 
 # How far past a page's edge the view may scroll — both sides of a fixed-width
-# page, the left of a Semi-Infinite one — as a fraction of the window. A whole window of it — what every page used to get —
-# is most of the sideways travel on an A4 spent over nothing.
+# page — as a fraction of the window. A whole window of it — what every page
+# used to get — is most of the sideways travel on an A4 spent over nothing.
 #
 # Not a taste value: it is the least slack that still lets an anchored zoom
 # land, measured against test_zoom_anchoring's fitting-page case (a wheel step
@@ -1153,18 +1153,18 @@ class CanvasView(QGraphicsView):
 
         A side of the page that has an edge gets far less than that. Sideways,
         A4, A5, Letter, Legal and the A4/A5 columns that repeat downwards
-        forever have two, Semi-Infinite has a left one, and a screen of slack
-        past an edge meant most of the sideways travel there was over nothing
-        at all. Those get only what the scrolling itself needs — see
-        _edge_slack — measured from the paper, not from the scene rect: that
-        already carries a margin of its own, and the two stacked left half a
-        window of blank past the edge on a narrow pane.
+        forever have two, and a screen of slack past an edge meant most of the
+        sideways travel there was over nothing at all. Those get only what the
+        scrolling itself needs — see _edge_slack — measured from the paper, not
+        from the scene rect: that already carries a margin of its own, and the
+        two stacked left half a window of blank past the edge on a narrow pane.
 
         The same holds the other way up, which is what an edge *means*: a sheet
-        has a top and a bottom, and Semi-Infinite has a top at the origin to go
-        with its left edge. Held here rather than only in the model, the page
-        that refuses ink above y=0 no longer scrolls a whole blank window up
-        there anyway. Infinite, open on all four sides, is left as it was.
+        has a top and a bottom. Semi-Infinite has a left and a top at the
+        origin and nothing opposite them, so it gets no slack there at all —
+        its corner, and the title in it, stay in the window's corner at every
+        zoom (see _axis_reach). Infinite, open on all four sides, is left as it
+        was.
         """
         viewport = self.viewport()
         if viewport is None or self._zoom_factor <= 0:
@@ -1199,24 +1199,20 @@ class CanvasView(QGraphicsView):
     ) -> tuple[float, float]:
         """How far the view may travel on one axis, in scene units.
 
-        A side the paper has an edge on is held to a margin past that edge; a
-        side that runs on forever keeps its whole window of slack. Edges on
-        both sides means the paper's own span decides, so a sheet smaller than
-        the window still has somewhere to scroll (see :meth:`_edge_slack`).
+        Edges on both sides means the paper's own span decides, so a sheet
+        smaller than the window still has somewhere to scroll (see
+        :meth:`_edge_slack`). A single edge — Semi-Infinite's left and top — is
+        a hard stop, the way OneNote pins a page's corner to the window's: the
+        open side's window of slack already keeps the range non-empty, so
+        nothing needs a margin past the edge, and a zoom that would pull the
+        paper away from it is held there instead.
         """
         if edge_low is not None and edge_high is not None:
             slack = cls._edge_slack(edge_high - edge_low, view_span)
             return edge_low - slack, edge_high + slack
-        margin = view_span * _BOUNDED_SLACK_FRACTION
-        low = (
-            scene_low - view_span
-            if edge_low is None
-            else min(edge_low, scene_low) - margin
-        )
+        low = scene_low - view_span if edge_low is None else min(edge_low, scene_low)
         high = (
-            scene_high + view_span
-            if edge_high is None
-            else max(edge_high, scene_high) + margin
+            scene_high + view_span if edge_high is None else max(edge_high, scene_high)
         )
         return low, high
 
@@ -1437,6 +1433,17 @@ class CanvasView(QGraphicsView):
         self._pan_by_view_delta(
             anchor_view_pos - self._view_pos(anchor_scene_pos), immediate=True
         )
+
+    def scroll_to_start(self) -> None:
+        """Scroll as far up and left as the page lets the view go.
+
+        On Semi-Infinite that is the page's own corner, title and all, in the
+        window's corner — where OneNote opens a page. Without it a page opened
+        wherever the last one had been scrolled to.
+        """
+        self._smooth_scroller.cancel()
+        for bar in (self.horizontalScrollBar(), self.verticalScrollBar()):
+            bar.setValue(bar.minimum())
 
     def center_on_page(self) -> None:
         bounds = self._scene.page_bounds_rect()

@@ -1082,6 +1082,8 @@ class MainWindow(QMainWindow):
         page = pane.scene.current_page
         if page is None or page.size_px is None:
             pane.view.zoom_to(1.0)
+            if page is not None and page.layout == PageLayout.SEMI_INFINITE:
+                pane.view.scroll_to_start()
         elif self._is_split():
             pane.view.fit_to_page()
         else:
@@ -5466,6 +5468,8 @@ class MainWindow(QMainWindow):
         self._scene.load_page(page)
         if page.size_px is not None:
             self._view.fit_to_page()
+        elif layout == PageLayout.SEMI_INFINITE:
+            self._view.scroll_to_start()
         self._sync_background_controls_from_current_page()
         self._sync_settings_window_from_state()
 
