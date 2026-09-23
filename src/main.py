@@ -16,6 +16,12 @@ import os
 import sys
 from pathlib import Path
 
+# numpy's OpenBLAS starts a thread per core the moment it loads, and each one
+# busy-waits a tenth of a second before sleeping: ~2 s of CPU across 16 cores
+# at every launch, for a pool nothing here uses (our numpy work is element-wise,
+# and ONNX brings its own threads). Must be set before numpy is first imported.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap, QPixmapCache
 from PySide6.QtWidgets import QApplication
