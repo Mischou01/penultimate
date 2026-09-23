@@ -100,7 +100,7 @@ class ToolsMixin:
         self._reposition_dock()
 
     def _sync_history_buttons(self) -> None:
-        self._toolbar.set_history_state(self._scene.can_undo(), self._scene.can_redo())
+        self._toolbar.set_history(*self._scene.history_labels())
 
     def _sync_toolbar_for_tool(self, ttype: ToolType) -> None:
         """Point the shared width slider and colour swatch at the active tool."""

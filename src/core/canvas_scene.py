@@ -1854,12 +1854,16 @@ class CanvasScene(QGraphicsScene):
     def can_redo(self) -> bool:
         return self._undo is not None and self._undo.can_redo()
 
-    def undo(self) -> None:
-        if self._undo is not None and self._undo.undo(self):
+    def history_labels(self) -> tuple[list[str], list[str]]:
+        """Undo steps then redo steps, each nearest first."""
+        return self._undo.labels() if self._undo is not None else ([], [])
+
+    def undo(self, steps: int = 1) -> None:
+        if self._undo is not None and self._undo.undo(self, steps):
             self._after_history_step()
 
-    def redo(self) -> None:
-        if self._undo is not None and self._undo.redo(self):
+    def redo(self, steps: int = 1) -> None:
+        if self._undo is not None and self._undo.redo(self, steps):
             self._after_history_step()
 
     def _after_history_step(self) -> None:

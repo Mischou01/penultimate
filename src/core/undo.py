@@ -181,25 +181,37 @@ class UndoStack(QObject):
         self.availability_changed.emit()
         self.changed.emit()
 
-    def undo(self, canvas: Canvas) -> bool:
-        if not self._done:
-            return False
-        command = self._done.pop()
-        command.undo(canvas, self.page)
-        self._undone.append(command)
-        self.availability_changed.emit()
-        self.changed.emit()
-        return True
+    def labels(self) -> tuple[list[str], list[str]]:
+        """What undo and redo would replay, nearest step first."""
+        return (
+            [command.text for command in reversed(self._done)],
+            [command.text for command in reversed(self._undone)],
+        )
 
-    def redo(self, canvas: Canvas) -> bool:
-        if not self._undone:
-            return False
-        command = self._undone.pop()
-        command.redo(canvas, self.page)
-        self._done.append(command)
-        self.availability_changed.emit()
-        self.changed.emit()
-        return True
+    def undo(self, canvas: Canvas, steps: int = 1) -> bool:
+        return self._step(canvas, steps, self._done, self._undone, "undo")
+
+    def redo(self, canvas: Canvas, steps: int = 1) -> bool:
+        return self._step(canvas, steps, self._undone, self._done, "redo")
+
+    def _step(
+        self,
+        canvas: Canvas,
+        steps: int,
+        source: list[Command],
+        target: list[Command],
+        method: str,
+    ) -> bool:
+        taken = 0
+        while source and taken < steps:
+            command = source.pop()
+            getattr(command, method)(canvas, self.page)
+            target.append(command)
+            taken += 1
+        if taken:
+            self.availability_changed.emit()
+            self.changed.emit()
+        return bool(taken)
 
     def clear(self) -> None:
         self._done.clear()

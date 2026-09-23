@@ -443,6 +443,9 @@ class _SettingsButton(QToolButton):
         painter.end()
 
 
+# Steps listed under ↶ / ↷; the stack keeps up to 200 per page.
+_HISTORY_MENU_ROWS = 15
+
 # ── Rearranging the tool row ─────────────────────────────────────────
 #
 # Which tools the bar offers is the app's business; the order they sit in is
@@ -730,6 +733,9 @@ class ToolBar(QWidget):
     highlighter_mode_changed = Signal(str)
     undo_requested = Signal()
     redo_requested = Signal()
+    # Several steps at once, picked from the history under ↶ / ↷.
+    undo_steps_requested = Signal(int)
+    redo_steps_requested = Signal(int)
 
     text_style_changed = Signal(bool, bool, bool)
     text_color_changed = Signal(str)
@@ -1088,6 +1094,9 @@ class ToolBar(QWidget):
         self._redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._redo_btn.clicked.connect(self.redo_requested.emit)
         page_group.addWidget(self._redo_btn)
+        self._history_labels: dict[str, list[str]] = {"undo": [], "redo": []}
+        self._attach_history_menu(self._undo_btn, "undo", self.undo_steps_requested)
+        self._attach_history_menu(self._redo_btn, "redo", self.redo_steps_requested)
 
         self._ruler_style_btn = _MenuChevronToolButton()
         self._ruler_style_btn.setIcon(tool_icon(ToolType.RULER, dark=self._icons_dark))
@@ -1310,10 +1319,50 @@ class ToolBar(QWidget):
     def set_slider_theme(self, track: QColor, fill: QColor, dark: bool) -> None:
         self._width_slider.set_theme(track, fill, dark)
 
-    def set_history_state(self, can_undo: bool, can_redo: bool) -> None:
-        """Grey out whichever arrow has nothing left to do."""
-        self._undo_btn.setEnabled(can_undo)
-        self._redo_btn.setEnabled(can_redo)
+    def set_history(self, undo_labels: list[str], redo_labels: list[str]) -> None:
+        """Name the step each arrow would take; grey out an arrow with none."""
+        self._history_labels = {"undo": undo_labels, "redo": redo_labels}
+        for button, which, keys in (
+            (self._undo_btn, "undo", "Ctrl+Z"),
+            (self._redo_btn, "redo", "Ctrl+Shift+Z"),
+        ):
+            button.setEnabled(bool(self._history_labels[which]))
+            button.setToolTip(f"{self._history_step_text(which)} ({keys})")
+
+    def _history_step_text(self, which: str) -> str:
+        """"Undo erase 3 items" — the arrow's verb and the step it would take."""
+        labels = self._history_labels[which]
+        if not labels:
+            return which.capitalize()
+        return f"{which.capitalize()} {labels[0][:1].lower()}{labels[0][1:]}"
+
+    def _attach_history_menu(
+        self, button: QToolButton, which: str, steps_requested: Signal
+    ) -> None:
+        """Hold or right-click an arrow to see its steps and jump several."""
+        menu = GlassMenu(button)
+        menu.aboutToShow.connect(
+            lambda: self._fill_history_menu(menu, which, steps_requested)
+        )
+        button.setObjectName(f"{which}Btn")
+        button.setMenu(menu)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
+        button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        button.customContextMenuRequested.connect(lambda _pos: button.showMenu())
+
+    def _fill_history_menu(
+        self, menu: GlassMenu, which: str, steps_requested: Signal
+    ) -> None:
+        menu.clear()
+        labels = self._history_labels[which]
+        for steps, label in enumerate(labels[:_HISTORY_MENU_ROWS], start=1):
+            action = QAction(label, menu)
+            action.triggered.connect(lambda _c=False, n=steps: steps_requested.emit(n))
+            menu.addAction(action)
+        if len(labels) > _HISTORY_MENU_ROWS:
+            more = QAction(f"{len(labels) - _HISTORY_MENU_ROWS} more…", menu)
+            more.setEnabled(False)
+            menu.addAction(more)
 
     def sync_active_tool(self, tool: ToolType) -> None:
         self._active_tool = tool
@@ -1551,11 +1600,11 @@ class ToolBar(QWidget):
                 )
                 language.addAction(entry)
         if "history" in self._collapsed:
-            undo = QAction("Undo", menu)
+            undo = QAction(self._history_step_text("undo"), menu)
             undo.setEnabled(self._undo_btn.isEnabled())
             undo.triggered.connect(self.undo_requested.emit)
             menu.addAction(undo)
-            redo = QAction("Redo", menu)
+            redo = QAction(self._history_step_text("redo"), menu)
             redo.setEnabled(self._redo_btn.isEnabled())
             redo.triggered.connect(self.redo_requested.emit)
             menu.addAction(redo)

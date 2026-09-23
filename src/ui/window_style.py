@@ -87,7 +87,9 @@ def toolbar(t: Theme) -> str:
         /* The ⋯ glyph already reads as "more"; a menu arrow beside it is
            noise, and the drop-menu padding would shove it off-centre. */
         #topToolbar QToolButton#overflowBtn::menu-indicator,
-        #topToolbar QToolButton#overflowBtn::menu-arrow {{
+        #topToolbar QToolButton#overflowBtn::menu-arrow,
+        #topToolbar QToolButton#undoBtn::menu-indicator,
+        #topToolbar QToolButton#redoBtn::menu-indicator {{
             image: none;
             width: 0px;
             height: 0px;

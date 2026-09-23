@@ -443,6 +443,8 @@ class MainWindow(
         # whichever pane you are writing in.
         self._toolbar.undo_requested.connect(lambda: self._scene.undo())
         self._toolbar.redo_requested.connect(lambda: self._scene.redo())
+        self._toolbar.undo_steps_requested.connect(lambda n: self._scene.undo(n))
+        self._toolbar.redo_steps_requested.connect(lambda n: self._scene.redo(n))
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
         self._toolbar.text_size_changed.connect(self._on_text_size_changed)
