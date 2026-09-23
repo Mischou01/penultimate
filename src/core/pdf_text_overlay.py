@@ -1,12 +1,14 @@
-"""Overlay for interactive native-feeling text selection over PDF media items."""
+"""The selectable text layer over a PDF page, driven by the select tool."""
 
 from __future__ import annotations
 
 import typing
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QApplication, QGraphicsObject, QMenu
+from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtWidgets import QApplication, QGraphicsObject
+
+from .accent import accent
 
 if typing.TYPE_CHECKING:
     from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
@@ -33,14 +35,10 @@ class PdfTextOverlayItem(QGraphicsObject):
 
         self._selection_start = -1
         self._selection_end = -1
-        self._is_selecting = False
 
-        # Enable mouse hover and events
-        self.setAcceptHoverEvents(True)
-        # We need to accept mouse events to intercept selection
-        self.setAcceptedMouseButtons(
-            Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
-        )
+        # Paint-only: the select tool's "PDF Text" mode drives it, so every other
+        # tool reaches the page underneath.
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
     def boundingRect(self) -> QRectF:
         """Cover the exact bounding rect of the parent media item."""
@@ -83,13 +81,34 @@ class PdfTextOverlayItem(QGraphicsObject):
 
         return best_idx
 
-    def _get_char_rect(self, index: int, scale_x: float, scale_y: float) -> QRectF:
-        left, bottom, right, top = self._char_boxes[index]
-        x = left * scale_x
-        y = (self.pdf_height - top) * scale_y
-        w = (right - left) * scale_x
-        h = (top - bottom) * scale_y
-        return QRectF(x, y, w, h)
+    def _line_boxes(self, start: int, end: int) -> list[list[float]]:
+        """One (left, bottom, right, top) box per line the selection crosses.
+
+        Lines are runs of glyphs sharing a baseline band; a glyph whose centre
+        falls outside the current band, or that jumps back leftwards, starts
+        the next one. Zero-size boxes (pdfium's generated line breaks) are
+        skipped so they can't stretch a line.
+        """
+        lines: list[list[float]] = []
+        for left, bottom, right, top in self._char_boxes[start : end + 1]:
+            x0, x1 = min(left, right), max(left, right)
+            y0, y1 = min(bottom, top), max(bottom, top)
+            if x1 - x0 <= 0 or y1 - y0 <= 0:
+                continue
+            line = lines[-1] if lines else None
+            mid = (y0 + y1) / 2
+            if (
+                line is not None
+                and line[1] <= mid <= line[3]
+                and x0 >= line[2] - (line[3] - line[1])
+            ):
+                line[0] = min(line[0], x0)
+                line[1] = min(line[1], y0)
+                line[2] = max(line[2], x1)
+                line[3] = max(line[3], y1)
+            else:
+                lines.append([x0, y0, x1, y1])
+        return lines
 
     def paint(
         self,
@@ -99,72 +118,53 @@ class PdfTextOverlayItem(QGraphicsObject):
     ) -> None:
         if painter is None:
             return
-
         if self._selection_start == -1 or self._selection_end == -1:
             return
-
         start = min(self._selection_start, self._selection_end)
         end = max(self._selection_start, self._selection_end)
-
-        if start > end or start < 0 or end >= self.char_count:
+        if start < 0 or end >= self.char_count:
             return
 
         scale_x, scale_y = self._get_scale_factors()
-
+        # United so neighbouring lines that touch don't double the tint.
+        band = QPainterPath()
+        for left, bottom, right, top in self._line_boxes(start, end):
+            band.addRect(
+                QRectF(
+                    left * scale_x,
+                    (self.pdf_height - top) * scale_y,
+                    (right - left) * scale_x,
+                    (top - bottom) * scale_y,
+                )
+            )
+        colour = QColor(accent("border"))
+        colour.setAlpha(90)
         painter.setPen(Qt.PenStyle.NoPen)
-        # Semi-transparent blue for selection
-        painter.setBrush(QColor(0, 120, 215, 100))
+        painter.setBrush(colour)
+        painter.drawPath(band.simplified())
 
-        for i in range(start, end + 1):
-            rect = self._get_char_rect(i, scale_x, scale_y)
-            painter.drawRect(rect)
+    def select_from(self, index: int) -> None:
+        self._selection_start = self._selection_end = index
+        self.update()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            idx = self._char_index_at_pos(event.pos())
-            if idx != -1:
-                self._selection_start = idx
-                self._selection_end = idx
-                self._is_selecting = True
-                self.update()
-                event.accept()
-                return
-        elif event.button() == Qt.MouseButton.RightButton:
-            # Check if clicked inside selection
-            if self._selection_start != -1 and self._selection_end != -1:
-                idx = self._char_index_at_pos(event.pos())
-                start = min(self._selection_start, self._selection_end)
-                end = max(self._selection_start, self._selection_end)
-                if start <= idx <= end:
-                    self._show_context_menu(event.screenPos())
-                    event.accept()
-                    return
-        super().mousePressEvent(event)
+    def extend_selection_to(self, scene_pos: QPointF) -> None:
+        idx = self._char_index_at_pos(self.mapFromScene(scene_pos))
+        if idx != -1 and idx != self._selection_end:
+            self._selection_end = idx
+            self.update()
 
-    def mouseMoveEvent(self, event):
-        if self._is_selecting:
-            idx = self._char_index_at_pos(event.pos())
-            if idx != -1:
-                self._selection_end = idx
-                self.update()
-            event.accept()
+    def select_word_at(self, index: int) -> None:
+        text = self._full_text
+        last = min(len(text), self.char_count) - 1
+        if not 0 <= index <= last:
             return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._is_selecting:
-            self._is_selecting = False
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def _show_context_menu(self, screen_pos):
-        menu = QMenu()
-        copy_action = menu.addAction("Copy")
-
-        action = menu.exec(screen_pos)
-        if action == copy_action:
-            self.copy_selection()
+        start = end = index
+        while start > 0 and text[start - 1].isalnum():
+            start -= 1
+        while end < last and text[end + 1].isalnum():
+            end += 1
+        self._selection_start, self._selection_end = start, end
+        self.update()
 
     def get_selected_text(self) -> str:
         if self._selection_start == -1 or self._selection_end == -1:
@@ -175,9 +175,7 @@ class PdfTextOverlayItem(QGraphicsObject):
         if start < 0 or end >= self.char_count or start > end:
             return ""
 
-        if hasattr(self, "_full_text"):
-            return self._full_text[start : end + 1]
-        return ""
+        return self._full_text[start : end + 1]
 
     def copy_selection(self):
         text = self.get_selected_text()
@@ -187,5 +185,14 @@ class PdfTextOverlayItem(QGraphicsObject):
     def clear_selection(self):
         self._selection_start = -1
         self._selection_end = -1
-        self._is_selecting = False
         self.update()
+
+
+def pdf_text_at(scene, scene_pos: QPointF) -> tuple[PdfTextOverlayItem, int] | None:
+    """The PDF character under a point, looking past ink drawn over it."""
+    for item in scene.items(scene_pos):
+        if isinstance(item, PdfTextOverlayItem):
+            idx = item._char_index_at_pos(item.mapFromScene(scene_pos))
+            if idx != -1:
+                return item, idx
+    return None

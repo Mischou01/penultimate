@@ -1,4 +1,8 @@
-"""The select tool: click, lasso, rectangle or ellipse to pick items up."""
+"""The select tool: click, lasso, rectangle or ellipse to pick items up.
+
+Its "text" style also selects the text inside PDF pages — the one place that
+text is selectable, so every other tool can write over a PDF unhindered.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QPen, QTransform
 
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
+from ..pdf_text_overlay import PdfTextOverlayItem, pdf_text_at
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem, text_box_at
 from .base import (
@@ -35,11 +40,17 @@ class SelectTool(CanvasTool):
 
     def __init__(self, scene: CanvasScene, select_style: str = "lasso"):
         super().__init__(scene)
+        self.selects_pdf_text = select_style == "text"
+        # Off the PDF's text, the text style picks items up with a rectangle.
+        if self.selects_pdf_text:
+            select_style = "rectangle"
         self._select_style = (
             select_style
             if select_style in {"lasso", "rectangle", "ellipse"}
             else "lasso"
         )
+        self._pdf_text: PdfTextOverlayItem | None = None
+        self._pdf_text_dragging = False
         self._lasso_points: list[QPointF] = []
         self._lasso_active = False
         self._lasso_painted = QRectF()  # footprint of the last repaint we asked for
@@ -185,7 +196,40 @@ class SelectTool(CanvasTool):
             except RuntimeError:
                 self._overlay = None
 
+    # ── PDF text ─────────────────────────────────────────────────────
+
+    def over_pdf_text(self, pos: QPointF) -> bool:
+        return self.selects_pdf_text and pdf_text_at(self.scene, pos) is not None
+
+    def selected_pdf_text(self) -> str:
+        if self._pdf_text is None or self._pdf_text.scene() is not self.scene:
+            return ""
+        return self._pdf_text.get_selected_text()
+
+    def _clear_pdf_text(self) -> None:
+        if self._pdf_text is not None:
+            self._pdf_text.clear_selection()
+            self._pdf_text = None
+        self._pdf_text_dragging = False
+
+    def _press_pdf_text(self, pos: QPointF, word: bool = False) -> bool:
+        hit = pdf_text_at(self.scene, pos) if self.selects_pdf_text else None
+        if hit is None:
+            return False
+        overlay, index = hit
+        if overlay is not self._pdf_text:
+            self._clear_pdf_text()
+        self._clear_selection_visuals()
+        self._pdf_text = overlay
+        if word:
+            overlay.select_word_at(index)
+        else:
+            overlay.select_from(index)
+            self._pdf_text_dragging = True
+        return True
+
     def deactivate(self) -> None:
+        self._clear_pdf_text()
         self._remove_lasso_visual()
         overlay = self._overlay_alive()
         if overlay is not None:
@@ -254,6 +298,10 @@ class SelectTool(CanvasTool):
         active_text = canvas.active_text_item() if canvas is not None else None
         if active_text is not None and active_text.is_editing():
             self.scene.finalize_active_text_item(clear_selection=True)
+
+        if self._press_pdf_text(pos):
+            return
+        self._clear_pdf_text()
 
         overlay = self._overlay_alive()
         if (
@@ -337,6 +385,8 @@ class SelectTool(CanvasTool):
         self._transforming = False
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
+        if self._press_pdf_text(pos, word=True):
+            return
         tolerance = self._scene_click_tolerance()
         hit = self._best_click_item(pos, tolerance)
         if not isinstance(hit, TextBoxItem):
@@ -368,6 +418,9 @@ class SelectTool(CanvasTool):
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        if self._pdf_text_dragging and self._pdf_text is not None:
+            self._pdf_text.extend_selection_to(pos)
+            return
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
             overlay.update_interaction(pos, modifiers)
@@ -381,6 +434,9 @@ class SelectTool(CanvasTool):
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        if self._pdf_text_dragging:
+            self._pdf_text_dragging = False
+            return
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
             overlay.end_interaction()

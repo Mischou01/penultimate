@@ -154,7 +154,7 @@ def _render_locked(
             textpage = page.get_textpage()
             try:
                 n = textpage.count_chars()
-                boxes = [textpage.get_charbox(i) for i in range(n)]
+                boxes = [textpage.get_charbox(i, loose=True) for i in range(n)]
                 text = textpage.get_text_range(0, n) if n > 0 else ""
             finally:
                 textpage.close()

@@ -1879,6 +1879,7 @@ class ToolBar(QWidget):
             ("Lasso", "lasso"),
             ("Rect", "rectangle"),
             ("Ellipse", "ellipse"),
+            ("PDF Text", "text"),
         ]:
             action = QAction(label, menu)
             action.setCheckable(True)

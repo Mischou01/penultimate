@@ -742,6 +742,8 @@ class CanvasView(QGraphicsView):
             return
 
         cursor = self._tool.get_cursor()
+        if isinstance(self._tool, SelectTool) and self._tool.over_pdf_text(scene_pos):
+            cursor = Qt.CursorShape.IBeamCursor
         if _CURSOR_DEBUG:
             _cdebug(
                 f"apply_tool_cursor: {type(self._tool).__name__} "
@@ -1822,12 +1824,6 @@ class CanvasView(QGraphicsView):
                 event.accept()
                 return
 
-            if type(item).__name__ == "PdfTextOverlayItem":
-                idx = item._char_index_at_pos(item.mapFromScene(pos))
-                if idx != -1:
-                    super().mousePressEvent(event)
-                    return
-
             pos = self._scene_pos(event.position())
             if self._hovering_ruler_handle:
                 self._scene.set_ruler_handle_state(hovered=False, active=False)
@@ -2355,7 +2351,15 @@ class CanvasView(QGraphicsView):
             return
 
         if event.matches(QKeySequence.StandardKey.Copy):
-            self._scene.copy_selected_items()
+            pdf_text = (
+                self._tool.selected_pdf_text()
+                if isinstance(self._tool, SelectTool)
+                else ""
+            )
+            if pdf_text:
+                self._scene.copy_text_to_clipboard(pdf_text)
+            else:
+                self._scene.copy_selected_items()
             event.accept()
             return
 

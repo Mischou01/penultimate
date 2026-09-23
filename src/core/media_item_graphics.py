@@ -582,6 +582,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             menu.addSeparator()
             jump_action = menu.addAction("Go to PDF Page...")
             menu.addSeparator()
+            overlay = self._text_overlay
+            selected_text = overlay.get_selected_text() if overlay else ""
+            copy_selected_action = (
+                menu.addAction("Copy Selected Text") if selected_text else None
+            )
             copy_action = menu.addAction("Copy Page Text")
             selector_action = menu.addAction("Open Text Selector")
             menu.addSeparator()
@@ -613,6 +618,9 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                         update = getattr(scene_obj, "notify_media_changed", None)
                         if callable(update):
                             update()
+                return
+            if chosen == copy_selected_action and scene_obj is not None:
+                scene_obj.copy_text_to_clipboard(selected_text)
                 return
             if chosen == copy_action:
                 text = self.select_all_pdf_text()
