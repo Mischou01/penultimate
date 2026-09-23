@@ -153,6 +153,8 @@ class SplitViewMixin:
             pane.view.zoom_to(1.0)
             if page is not None and page.layout == PageLayout.SEMI_INFINITE:
                 pane.view.scroll_to_start()
+            elif page is not None:
+                pane.view.scroll_to_title()
         elif self._is_split():
             pane.view.fit_to_page()
         else:

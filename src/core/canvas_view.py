@@ -258,6 +258,7 @@ class CanvasView(QGraphicsView):
         # on the page itself.
         self.setAcceptDrops(True)
         # Internal state
+        self._title_frame: tuple[int, int] | None = None
         self._is_drawing = False
         self._is_panning = False
         self._stylus_hold_channel: str | None = None
@@ -1216,8 +1217,19 @@ class CanvasView(QGraphicsView):
         return max(margin, (view_span - page_span) / 2.0 + margin)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        # The window keeps settling after a page is framed (launch, a notebook
+        # switch) and the resize anchor is the centre, which would carry the
+        # title down the window. Until the view is moved, it stays framed.
+        framed = self._title_frame is not None and self._title_frame == (
+            self.horizontalScrollBar().value(),
+            self.verticalScrollBar().value(),
+        )
         super().resizeEvent(event)
         self._sync_scrollable_extent()
+        if framed:
+            self.scroll_to_title()
+        else:
+            self._title_frame = None
 
     def zoom_to(self, factor: float) -> None:
         factor = max(0.1, min(factor, self._max_zoom))
@@ -1429,6 +1441,25 @@ class CanvasView(QGraphicsView):
         self._smooth_scroller.cancel()
         for bar in (self.horizontalScrollBar(), self.verticalScrollBar()):
             bar.setValue(bar.minimum())
+
+    def scroll_to_title(self) -> None:
+        """Put the page's title near the top of the window, on its own axis.
+
+        For the layouts open upwards: centred on the origin, the title landed
+        halfway down the window, and without any framing a page opened wherever
+        the last one had been scrolled to.
+        """
+        page = self._scene.current_page
+        if page is None:
+            return
+        self._smooth_scroller.cancel()
+        x, _centered = page.content_anchor_x()
+        half_height = self.viewport().height() * 0.5 / self._zoom_factor
+        self.centerOn(QPointF(x, half_height))
+        self._title_frame = (
+            self.horizontalScrollBar().value(),
+            self.verticalScrollBar().value(),
+        )
 
     def center_on_page(self) -> None:
         bounds = self._scene.page_bounds_rect()
