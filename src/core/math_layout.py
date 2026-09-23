@@ -32,6 +32,7 @@ from PySide6.QtGui import (
 )
 
 from .math_model import (
+    FUNCTIONS,
     Accent,
     Atom,
     BigOp,
@@ -54,7 +55,18 @@ DISPLAY, TEXT, SCRIPT, SCRIPTSCRIPT = 0, 1, 2, 3
 _SHRINK = {DISPLAY: 1.0, TEXT: 1.0, SCRIPT: 0.72, SCRIPTSCRIPT: 0.55}
 
 # Atom glyphs that get a little air around them.
-_BINARY = set("+-=<>×÷±∓·∗⋆≈≠≤≥≡∼∝→←↔⇒⇐⇔↦∪∩⊕⊗")
+_BINARY = set("+-−=<>×÷±∓·∗⋆≈≠≤≥≡∼∝→←↔⇒⇐⇔↦∪∩⊕⊗")
+
+# A typed hyphen is a minus sign in maths, and set as one: the hyphen is half
+# as wide and sits too low for ``a - b``.
+_SHOWN_AS = {"-": "\u2212"}
+
+# How tall a big operator's ink stands, in em: TeX's inline sizes, with the
+# integrals, which lean and reach further, taller than the rest.
+_OP_INK = 1.2
+_INTEGRAL_INK = 1.5
+_INTEGRALS = frozenset("∫∬∭∮")
+_INK_PROBE_PX = 100
 
 # Characters that form a single number (so "12" / "2.5" stay tight, not "1 2").
 _NUMERIC = set("0123456789.")
@@ -66,6 +78,20 @@ def _is_numeric_atom(node: MathNode | None) -> bool:
         and node.text != ""
         and all(c in _NUMERIC for c in node.text)
     )
+
+
+_ink_cache: dict[tuple[str, str], QRectF] = {}
+
+
+def _ink(base: QFont, glyph: str) -> QRectF:
+    """*glyph*'s ink in *base*'s face, set at ``_INK_PROBE_PX``."""
+    probe = QFont(base)
+    probe.setPixelSize(_INK_PROBE_PX)
+    key = (probe.key(), glyph)
+    ink = _ink_cache.get(key)
+    if ink is None:
+        ink = _ink_cache[key] = QFontMetricsF(probe).tightBoundingRect(glyph)
+    return ink
 
 
 def _smaller(style: int) -> int:
@@ -193,10 +219,35 @@ def _layout_node(node: MathNode, base: QFont, base_em: float, style: int) -> LBo
     return LBox(0.0, 0.0, 0.0, node=node)
 
 
+def _is_variable(node: MathNode | None) -> bool:
+    """A lone Latin letter, set in italic as TeX sets a variable — which is
+    what tells ``f(x)`` apart from the words around it."""
+    return (
+        isinstance(node, Atom)
+        and node.latex is None
+        and node.pending is None
+        and len(node.text) == 1
+        and node.text.isascii()
+        and node.text.isalpha()
+    )
+
+
+def _is_function(node: MathNode | None) -> bool:
+    """``\\sin``, ``\\log``, ``\\lim``…: set upright, apart from what follows."""
+    return isinstance(node, Atom) and node.latex in FUNCTIONS
+
+
 def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
     m = _styled(base, base_em, style)
-    text = node.text
+    text = _SHOWN_AS.get(node.text, node.text)
     font = m.font
+    fm = m.fm
+    width = fm.horizontalAdvance(text)
+    if _is_variable(node):
+        font = QFont(font)
+        font.setItalic(True)
+        fm = QFontMetricsF(font)
+        width = fm.horizontalAdvance(text)
     pending = node.pending
 
     def draw(painter: QPainter, x: float, y: float) -> None:
@@ -211,9 +262,7 @@ def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
             return
         painter.drawText(QPointF(x, y), text)
 
-    return LBox(
-        m.fm.horizontalAdvance(text), m.fm.ascent(), m.fm.descent(), draw, node=node
-    )
+    return LBox(width, fm.ascent(), fm.descent(), draw, node=node)
 
 
 def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
@@ -255,6 +304,13 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
             is_binary = isinstance(child, Atom) and child.text in _BINARY
             if is_binary or prev_binary:
                 gap = m.em * 0.16
+            elif _is_function(child) or (
+                _is_function(prev_child)
+                and not (isinstance(child, Atom) and child.text in "([")
+            ):
+                # TeX's thin space around an operator name: ``2\\sin x``,
+                # but ``\\sin(x)`` keeps its bracket close.
+                gap = m.em * 0.17
             elif _is_numeric_atom(prev_child) and not _is_numeric_atom(child):
                 # Implicit multiplication: a hair of air after a coefficient
                 # (2x, 2π, 2·frac) without splitting multi-digit numbers.
@@ -381,11 +437,23 @@ def _layout_root(node: Root, base: QFont, base_em: float, style: int) -> LBox:
 
 def _layout_script(node: Script, base: QFont, base_em: float, style: int) -> LBox:
     base_box = _layout_node(node.base, base, base_em, style)
-    sup_style = _smaller(style)
-    sup = _layout_node(node.sup, base, base_em, sup_style) if node.sup is not None else None
-    sub = _layout_node(node.sub, base, base_em, sup_style) if node.sub is not None else None
+    script_style = _smaller(style)
+    sup = _layout_node(node.sup, base, base_em, script_style) if node.sup is not None else None
+    sub = _layout_node(node.sub, base, base_em, script_style) if node.sub is not None else None
+    return _attach_scripts(
+        base_box, sup, sub, _styled(base, base_em, style), node=node
+    )
 
-    m = _styled(base, base_em, style)
+
+def _attach_scripts(
+    base_box: LBox,
+    sup: LBox | None,
+    sub: LBox | None,
+    m: _Metrics,
+    *,
+    node: MathNode,
+) -> LBox:
+    """*base_box* with *sup* and *sub* set to its right, TeX-style."""
     kern = m.em * 0.05
     sup_shift = base_box.ascent * 0.5 + m.em * 0.1
     sub_shift = base_box.descent * 0.3 + m.em * 0.15
@@ -415,56 +483,51 @@ def _layout_script(node: Script, base: QFont, base_em: float, style: int) -> LBo
 
 
 def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
-    big = QFont(base)
-    big_size = max(8.0, base_em * (1.5 if style <= TEXT else 1.1))
-    big.setPixelSize(round(big_size))
-    big_fm = QFontMetricsF(big)
+    """A big operator centred on the maths axis, limits tucked into its
+    corners — TeX's inline ``\\sum_a^b``.
+
+    Sized and placed by its *ink*, not its font box: fonts pad a glyph's box
+    unevenly (more above than below), so centring the box left the operator
+    sitting high on the baseline like a capital letter, its lower limit
+    hanging well under the text.
+    """
     m = _styled(base, base_em, style)
-
     glyph = node.glyph()
-    op_w = big_fm.horizontalAdvance(glyph)
-    op_ascent = big_fm.ascent()
-    op_descent = big_fm.descent()
-    op_mid = (op_ascent - op_descent) / 2.0
-    shift = m.axis - op_mid
-    op_ascent_eff = op_ascent + shift
-    op_descent_eff = op_descent - shift
+    ink_height = m.em * (_INTEGRAL_INK if glyph in _INTEGRALS else _OP_INK)
+    big = QFont(base)
+    big.setPixelSize(max(8, round(_INK_PROBE_PX * ink_height / _ink(base, glyph).height())))
+    ink = QFontMetricsF(big).tightBoundingRect(glyph)
 
-    limit_style = SCRIPTSCRIPT if style >= SCRIPT else _smaller(_smaller(style))
-    upper = _layout_node(node.upper, base, base_em, limit_style) if node.upper is not None else None
-    lower = _layout_node(node.lower, base, base_em, limit_style) if node.lower is not None else None
-
-    gap = m.em * 0.12
-    width = op_w
-    if upper is not None:
-        width = max(width, upper.width)
-    if lower is not None:
-        width = max(width, lower.width)
-
-    ascent = op_ascent_eff
-    descent = op_descent_eff
-    upper_baseline = 0.0
-    lower_baseline = 0.0
-    if upper is not None:
-        upper_baseline = -(op_ascent_eff + gap + upper.descent)
-        ascent = -(upper_baseline - upper.ascent)
-    if lower is not None:
-        lower_baseline = op_descent_eff + gap + lower.ascent
-        descent = lower_baseline + lower.descent
-
-    op_dx = (width - op_w) / 2.0
+    ascent = m.axis + ink.height() / 2.0
+    descent = ink.height() / 2.0 - m.axis
+    drop = -ascent - ink.top()
 
     def draw_op(painter: QPainter, x: float, y: float) -> None:
         painter.setFont(big)
-        painter.drawText(QPointF(x + op_dx, y + shift), glyph)
+        painter.drawText(QPointF(x - ink.left(), y + drop), glyph)
 
-    placements: list[tuple[LBox, float, float]] = []
+    op = LBox(ink.width(), ascent, descent, draw_op)
+    limit_style = _smaller(style)
+    upper = _layout_node(node.upper, base, base_em, limit_style) if node.upper is not None else None
+    lower = _layout_node(node.lower, base, base_em, limit_style) if node.lower is not None else None
+    # Each limit's middle on the operator's corner.
+    half_cap = _styled(base, base_em, limit_style).fm.capHeight() / 2.0
+    kern = m.em * 0.06
+    width = op.width
+    placements: list[tuple[LBox, float, float]] = [(op, 0.0, 0.0)]
     if upper is not None:
-        placements.append((upper, (width - upper.width) / 2.0, upper_baseline))
+        shift = ascent - half_cap
+        placements.append((upper, op.width + kern, -shift))
+        ascent = max(ascent, shift + upper.ascent)
+        width = max(width, op.width + kern + upper.width)
     if lower is not None:
-        placements.append((lower, (width - lower.width) / 2.0, lower_baseline))
-
-    return LBox(width, ascent, descent, draw_op, placements, node=node)
+        shift = descent + half_cap
+        # An integral leans right, so its lower limit tucks in under the lean.
+        dx = op.width + (-m.em * 0.12 if glyph in _INTEGRALS else kern)
+        placements.append((lower, dx, shift))
+        descent = max(descent, shift + lower.descent)
+        width = max(width, dx + lower.width)
+    return LBox(width + m.em * 0.08, ascent, descent, None, placements, node=node)
 
 
 def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBox:

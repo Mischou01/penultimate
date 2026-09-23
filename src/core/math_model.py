@@ -24,6 +24,7 @@ palette.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -91,6 +92,11 @@ OPERATORS: dict[str, str] = {
     r"\bullet": "∙",
     r"\oplus": "⊕",
     r"\otimes": "⊗",
+    r"\setminus": "∖",
+    r"\wedge": "∧",
+    r"\vee": "∨",
+    r"\neg": "¬",
+    r"\dagger": "†",
 }
 
 RELATIONS: dict[str, str] = {
@@ -107,6 +113,15 @@ RELATIONS: dict[str, str] = {
     r"\subseteq": "⊆",
     r"\cup": "∪",
     r"\cap": "∩",
+    r"\supset": "⊃",
+    r"\supseteq": "⊇",
+    r"\ni": "∋",
+    r"\ll": "≪",
+    r"\gg": "≫",
+    r"\cong": "≅",
+    r"\perp": "⊥",
+    r"\parallel": "∥",
+    r"\mid": "∣",
 }
 
 ARROWS: dict[str, str] = {
@@ -118,6 +133,11 @@ ARROWS: dict[str, str] = {
     r"\Leftrightarrow": "⇔",
     r"\to": "→",
     r"\mapsto": "↦",
+    r"\longrightarrow": "⟶",
+    r"\implies": "⟹",
+    r"\iff": "⟺",
+    r"\uparrow": "↑",
+    r"\downarrow": "↓",
 }
 
 MISC: dict[str, str] = {
@@ -134,6 +154,39 @@ MISC: dict[str, str] = {
     r"\Re": "ℜ",
     r"\Im": "ℑ",
     r"\aleph": "ℵ",
+    r"\cdots": "⋯",
+    r"\ldots": "…",
+    r"\vdots": "⋮",
+    r"\ddots": "⋱",
+    r"\prime": "′",
+    r"\langle": "⟨",
+    r"\rangle": "⟩",
+    r"\lfloor": "⌊",
+    r"\rfloor": "⌋",
+    r"\lceil": "⌈",
+    r"\rceil": "⌉",
+}
+
+# Operator names, drawn upright as words with a thin space after them.
+FUNCTIONS: dict[str, str] = {
+    "\\" + name: name
+    for name in (
+        "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh "
+        "log ln exp lim max min sup inf det gcd arg deg dim ker Pr"
+    ).split()
+}
+
+# Shorter spellings LaTeX accepts for symbols above. They type and parse, but
+# a formula written back out uses the full name.
+ALIASES: dict[str, str] = {
+    r"\le": "≤",
+    r"\ge": "≥",
+    r"\ne": "≠",
+    r"\gets": "←",
+    r"\land": "∧",
+    r"\lor": "∨",
+    r"\lnot": "¬",
+    r"\dots": "…",
 }
 
 # Blackboard-bold number sets. Typed with the short \R-style command, rendered
@@ -153,6 +206,8 @@ BIG_OPS: dict[str, str] = {
     r"\sum": "∑",
     r"\prod": "∏",
     r"\int": "∫",
+    r"\iint": "∬",
+    r"\iiint": "∭",
     r"\oint": "∮",
     r"\bigcup": "⋃",
     r"\bigcap": "⋂",
@@ -169,6 +224,8 @@ SYMBOL_GLYPHS: dict[str, str] = {
 }
 # Reverse map glyph -> latex, for serialising atoms back to latex.
 GLYPH_TO_LATEX: dict[str, str] = {glyph: cmd for cmd, glyph in SYMBOL_GLYPHS.items()}
+SYMBOL_GLYPHS.update(FUNCTIONS)
+SYMBOL_GLYPHS.update(ALIASES)
 
 # Categorised data the insertion dropdown builds itself from. Each item is the
 # latex command; the UI resolves the glyph for the button face.
@@ -179,6 +236,7 @@ PALETTE: dict[str, list[str]] = {
     "Arrows": list(ARROWS),
     "Misc": list(MISC),
     "Sets": list(SETS),
+    "Functions": list(FUNCTIONS),
 }
 
 
@@ -256,7 +314,16 @@ class Row(MathNode):
         return len(self.children) == 0
 
     def to_latex(self) -> str:
-        return "".join(child.to_latex() for child in self.children)
+        out = ""
+        previous = ""
+        for child in self.children:
+            piece = child.to_latex()
+            # ``\\sin`` then ``x`` must not fuse into the command ``\\sinx``.
+            if piece[:1].isalpha() and _ENDS_IN_COMMAND.search(previous):
+                out += " "
+            out += piece
+            previous = piece
+        return out
 
     def to_dict(self) -> dict:
         return {
@@ -267,6 +334,9 @@ class Row(MathNode):
     @staticmethod
     def from_dict(data: dict) -> "Row":
         return Row([MathNode.from_dict(c) for c in data.get("children", [])])
+
+
+_ENDS_IN_COMMAND = re.compile(r"\\[A-Za-z]+$")
 
 
 def _grouped_latex(row: Row) -> str:
@@ -508,6 +578,8 @@ def symbol_atom(latex_cmd: str) -> Atom:
     glyph = SYMBOL_GLYPHS.get(latex_cmd, latex_cmd)
     if latex_cmd not in SYMBOL_GLYPHS:
         return Atom(text=glyph, latex=None)
+    if latex_cmd in ALIASES:
+        return Atom(text=glyph, latex=GLYPH_TO_LATEX[glyph])
     # Number sets render from the short \R-style key but serialise as \mathbb{R}.
     return Atom(text=glyph, latex=SET_LATEX.get(latex_cmd, latex_cmd))
 
