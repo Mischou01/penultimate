@@ -18,7 +18,7 @@ from ...core.restyle import (
     text_boxes,
     toggle_highlight,
 )
-from ...core.stroke_item import StrokeItem, theme_ink
+from ...core.stroke_item import StrokeItem, picked_ink, theme_ink
 from ...core.tools import (
     EraserTool,
     HighlighterTool,
@@ -263,7 +263,11 @@ class ToolsMixin:
         if tt == ToolType.PEN:
             return PenTool(
                 scene,
-                self._pen_color,
+                (
+                    self._pen_color
+                    if self._pen_color_auto
+                    else picked_ink(self._pen_color)
+                ),
                 self._pen_width,
                 line_style=self._pen_style,
                 shape_recognition_mode=self._stroke_recognition_mode,
@@ -392,6 +396,8 @@ class ToolsMixin:
         if not items:
             return False
         if color is not None or width is not None:
+            if color is not None:
+                color = picked_ink(color)
             restyle_strokes(self._scene, items, color=color, width=width)
         if text_color is not None or text_size is not None:
             restyle_text_boxes(

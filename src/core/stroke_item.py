@@ -53,6 +53,18 @@ def theme_ink(color: str, dark: bool) -> str:
     return color
 
 
+def picked_ink(color: str) -> str:
+    """How a deliberately picked *color* is stored, so it stays that colour.
+
+    Pure black and white are reserved for theme ink, so a white chosen on a
+    light page would be drawn black. A step off the pure value reads the same
+    and is left alone by theme_ink.
+    """
+    return {"#000000": "#010101", "#ffffff": "#fefefe"}.get(
+        QColor(color).name().lower(), color
+    )
+
+
 # This is the hottest arithmetic in the app — every rebuilt stroke runs it once
 # per input point, and it dominated page-open time (81%) when it was written
 # against QPointF: ~14 QPointF allocations and ~70 binding crossings per point,
