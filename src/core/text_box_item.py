@@ -25,6 +25,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QFont,
     QKeyEvent,
     QPainter,
     QPen,
@@ -58,10 +59,11 @@ from .math_model import (
     symbol_atom,
 )
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
-from .math_layout import layout_formula
+from .math_layout import LBox, layout_formula
 from .math_object import (
     MathPainter,
     alignment_for,
+    typing_format,
     equation_name,
     iter_equations,
 )
@@ -103,6 +105,9 @@ def canonical_html(html: str) -> str:
     """
     doc = QTextDocument()
     doc.setHtml(html)
+    # Loading a box repairs its list markers (see TextBoxItem.setHtml); the
+    # file's copy has to be read the same way, or the repair reads as an edit.
+    text_commands.match_list_markers(doc)
     # An equation's alignment follows from how deep its formula is, which the
     # html cannot see, and is re-chosen whenever a box loads — not part of the
     # text, and older files wrote every one as ``middle``.
@@ -199,6 +204,9 @@ class TextBoxItem(QGraphicsTextItem):
         # exist *before* setHtml, so the <img src="eqn:id"> markers in the saved
         # html are given their room and drawn on the very first paint.
         self._equations: dict[str, Row] = {}
+        # Each formula laid out once per font, rather than on every paint and
+        # keystroke; see equation_box.
+        self._equation_boxes: dict[tuple[str, str], LBox] = {}
         self._math_editor: MathEditController | None = None
         self._math_edit_pos: int | None = None
         # True between press and release of a drag-select inside an equation.
@@ -233,7 +241,7 @@ class TextBoxItem(QGraphicsTextItem):
         # sideways off the page rather than wrapping onto the next line.
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
-        doc.contentsChanged.connect(self._reserve_equation_space)
+        doc.contentsChange.connect(self._on_contents_change)
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
         self._auto_fit_width()
@@ -331,10 +339,16 @@ class TextBoxItem(QGraphicsTextItem):
         font = doc.defaultFont()
         font.setPointSizeF(float(point_size))
         doc.setDefaultFont(font)
+        # A formula without a size of its own is set in the default font, so
+        # the room it was given was measured in the old one.
+        self._reserve_equation_space(force=True)
 
     def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
         super().setHtml(text)
         self._keep_written_sizes()
+        # Notes written before bullets followed their words keep a marker in
+        # whatever size the line was made at.
+        text_commands.match_list_markers(cast(QTextDocument, self.document()))
         # New document, so no resources: without this every equation would lay
         # out against a missing image and draw as a broken-image icon.
         self._reserve_equation_space(force=True)
@@ -493,6 +507,7 @@ class TextBoxItem(QGraphicsTextItem):
     # ── Interactive equations ────────────────────────────────────────
     def _hydrate_equations(self, data: dict | None) -> None:
         self._equations = {}
+        self._equation_boxes = {}
         for eqid, payload in (data or {}).items():
             try:
                 node = MathNode.from_dict(payload)
@@ -503,6 +518,31 @@ class TextBoxItem(QGraphicsTextItem):
     # MathHost protocol used by the inline object renderer.
     def resolve_equation(self, eqid: str) -> Row | None:
         return self._equations.get(eqid)
+
+    def equation_box(self, eqid: str, font: QFont) -> LBox | None:
+        """*eqid*'s formula laid out in *font*, cached.
+
+        Laying a formula out is the dear part of drawing one, and a finished
+        formula only changes by being opened in the editor — which is why the
+        one under edit is laid out afresh each time and dropped from the cache
+        when the editor lets it go.
+        """
+        model = self._equations.get(eqid)
+        if model is None:
+            return None
+        editor = self._math_editor
+        if editor is not None and editor.equation_id == eqid:
+            return layout_formula(model, font)
+        key = (eqid, font.key())
+        box = self._equation_boxes.get(key)
+        if box is None:
+            box = self._equation_boxes[key] = layout_formula(model, font)
+        return box
+
+    def _forget_equation_layout(self, eqid: str) -> None:
+        self._equation_boxes = {
+            key: box for key, box in self._equation_boxes.items() if key[0] != eqid
+        }
 
     def record_equation_geometry(self, eqid, box, ox, baseline_y) -> None:
         self._equation_geometry[eqid] = (box, ox, baseline_y)
@@ -567,6 +607,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._math_editor = None
         self._math_edit_pos = None
         self._equations.pop(eqid, None)
+        self._forget_equation_layout(eqid)
         if pos is not None:
             doc = cast(QTextDocument, self.document())
             cursor = self.textCursor()
@@ -581,6 +622,26 @@ class TextBoxItem(QGraphicsTextItem):
             self.setTextCursor(cursor)
         self.update()
         self.sync_to_model()
+
+    def _on_contents_change(self, position: int, _removed: int, added: int) -> None:
+        """Re-measure the equations when an edit reached one.
+
+        An equation's size follows only from its formula and its own format,
+        so typing beside one leaves it as it was. Only an edit whose range
+        holds a marker — pasting one, restyling across one, undoing its
+        deletion — can change what it needs.
+        """
+        if not self._equations or added <= 0:
+            return
+        doc = cast(QTextDocument, self.document())
+        cursor = QTextCursor(doc)
+        cursor.setPosition(min(position, doc.characterCount() - 1))
+        cursor.setPosition(
+            min(position + added, doc.characterCount() - 1),
+            QTextCursor.MoveMode.KeepAnchor,
+        )
+        if "\ufffc" in cursor.selectedText():
+            self._reserve_equation_space()
 
     def _iter_equation_positions(self):
         doc = cast(QTextDocument, self.document())
@@ -913,6 +974,7 @@ class TextBoxItem(QGraphicsTextItem):
                 return
             editor.detach()
             self._math_editor = None
+            self._forget_equation_layout(editor.equation_id)
         if self._math_edit_pos is not None:
             self._math_edit_pos = None
             self.update()
@@ -1467,10 +1529,12 @@ class TextBoxItem(QGraphicsTextItem):
             return
         if (
             event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
-            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+            == Qt.KeyboardModifier.NoModifier
         ) and (
             text_markdown.handle_return_markdown(self)
             or text_markdown.handle_list_return(self)
+            or text_markdown.break_paragraph(self)
         ):
             event.accept()
             return
@@ -1535,6 +1599,14 @@ class TextBoxItem(QGraphicsTextItem):
             self._start_inline_equation()
             event.accept()
             return
+        text = event.text()
+        if text and text.isprintable() and not self.textCursor().hasSelection():
+            cursor = self.textCursor()
+            fmt = cursor.charFormat()
+            text_fmt = typing_format(fmt)
+            if text_fmt is not fmt:
+                cursor.setCharFormat(text_fmt)
+                self.setTextCursor(cursor)
         self._replaying_history = event.matches(
             QKeySequence.StandardKey.Undo
         ) or event.matches(QKeySequence.StandardKey.Redo)
@@ -2224,10 +2296,12 @@ class TextBoxItem(QGraphicsTextItem):
         """
         if not self._equations:
             return
+        exposed = None
         painter.save()
         if option is not None and not option.exposedRect.isNull():
-            painter.setClipRect(option.exposedRect, Qt.ClipOperation.IntersectClip)
-        self._math_painter.draw(painter, cast(QTextDocument, self.document()))
+            exposed = option.exposedRect
+            painter.setClipRect(exposed, Qt.ClipOperation.IntersectClip)
+        self._math_painter.draw(painter, cast(QTextDocument, self.document()), exposed)
         painter.restore()
 
     def _draw_document_without_caret(self, painter: QPainter, option) -> None:
@@ -2266,6 +2340,9 @@ class TextBoxItem(QGraphicsTextItem):
         survive — callers leave a box alone while it is being edited. The sync
         back afterwards is what re-measures the box around its new text.
         """
+        # The formulas travel beside the html, and a document holding markers
+        # for models this item never had draws them as nothing.
+        self._hydrate_equations(self.text_box.equations)
         self.setHtml(self.text_box.html)
         self.sync_to_model()
 

@@ -36,7 +36,7 @@ from __future__ import annotations
 import math
 from typing import Iterator, Protocol
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QRectF, Qt, QUrl
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -49,14 +49,15 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 
-from .math_layout import LBox, layout_formula, paint_box
-from .math_model import Row
+from .math_layout import LBox, paint_box
 
 EQN_SCHEME = "eqn:"
 # Horizontal breathing room so a formula never touches the text beside it.
 PAD = 1.0
 
 _IMAGE_RESOURCE = QTextDocument.ResourceType.ImageResource
+# What an inline object — each equation marker — is in the block's text.
+_OBJECT_CHAR = "\ufffc"
 
 
 _BASELINE = QTextCharFormat.VerticalAlignment.AlignBaseline
@@ -144,16 +145,51 @@ def equation_id_of(fmt: QTextFormat) -> str | None:
     return None
 
 
+def typing_format(fmt: QTextCharFormat) -> QTextCharFormat:
+    """*fmt* as it should reach text typed beside an equation.
+
+    Qt hands text typed next to an inline object that object's own format, so
+    whatever followed a formula came out tagged as an image with its marker's
+    vertical alignment — which then rode on, line after line, as the format
+    of everything typed afterwards.
+    """
+    if equation_id_of(fmt) is None:
+        return fmt
+    text = QTextCharFormat(fmt)
+    for prop in (
+        QTextFormat.Property.ObjectType,
+        QTextFormat.Property.ImageName,
+        QTextFormat.Property.ImageWidth,
+        QTextFormat.Property.ImageHeight,
+        QTextFormat.Property.TextVerticalAlignment,
+    ):
+        text.clearProperty(prop)
+    return text
+
+
 def equation_font(fmt: QTextFormat) -> QFont:
     return fmt.toCharFormat().font()
 
 
 def iter_equations(
-    doc: QTextDocument,
+    doc: QTextDocument, within: QRectF | None = None
 ) -> Iterator[tuple[str, int, QTextCharFormat]]:
-    """Every equation in *doc*, as ``(id, position, char format)``."""
+    """Every equation in *doc*, as ``(id, position, char format)``; only those
+    in blocks laid out across *within*, when given.
+
+    Blocks without an object character are passed over on their text alone:
+    walking every fragment of a long box made each keystroke and each repaint
+    cost in proportion to everything else written in it.
+    """
+    layout = doc.documentLayout() if within is not None else None
     block = doc.begin()
     while block.isValid():
+        if _OBJECT_CHAR not in block.text() or (
+            layout is not None
+            and not layout.blockBoundingRect(block).intersects(within)
+        ):
+            block = block.next()
+            continue
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
@@ -170,7 +206,9 @@ def iter_equations(
 class MathHost(Protocol):
     """What the equation renderer needs from the hosting text box."""
 
-    def resolve_equation(self, eqid: str) -> Row | None: ...
+    def equation_box(self, eqid: str, font: QFont) -> LBox | None:
+        """The formula *eqid* laid out in *font*, or None if it has no model."""
+        ...
 
     def active_math_editor(self) -> "MathDecorator | None": ...
 
@@ -248,16 +286,15 @@ class MathPainter:
         moved: list[int] = []
         misaligned: list[tuple[int, QTextCharFormat.VerticalAlignment]] = []
         for eqid, pos, fmt in iter_equations(doc):
-            model = self._host.resolve_equation(eqid)
-            if model is None:
+            font = equation_font(fmt)
+            box = self._host.equation_box(eqid, font)
+            if box is None:
                 # A marker whose model did not survive — html composed by hand,
                 # or a save that lost its equations. It draws as nothing, but it
                 # still needs *an* image: Qt's answer to a missing one is to
                 # paint its broken-image icon in the middle of the sentence.
                 size = (1, 1)
             else:
-                font = equation_font(fmt)
-                box = layout_formula(model, font)
                 aligned = fmt.verticalAlignment()
                 wanted = alignment_for(box, font)
                 if aligned != wanted:
@@ -276,19 +313,21 @@ class MathPainter:
             moved.append(pos)
         return moved, misaligned
 
-    def draw(self, painter: QPainter, doc: QTextDocument) -> None:
-        """Paint every equation over the already-laid-out document."""
+    def draw(
+        self, painter: QPainter, doc: QTextDocument, within: QRectF | None = None
+    ) -> None:
+        """Paint the equations over the already-laid-out document — those in
+        blocks across *within*, when given."""
         editor = self._host.active_math_editor()
         ink = self._host.math_ink_color()
-        for eqid, pos, fmt in iter_equations(doc):
-            model = self._host.resolve_equation(eqid)
-            if model is None:
+        for eqid, pos, fmt in iter_equations(doc, within):
+            box = self._host.equation_box(eqid, equation_font(fmt))
+            if box is None:
                 continue
             where = placement(doc, pos)
             if where is None:
                 continue
             ox, baseline_y = where
-            box = layout_formula(model, equation_font(fmt))
 
             # Remember where this equation drew (item coords) so a double-click
             # can be mapped onto the slot under the pointer.

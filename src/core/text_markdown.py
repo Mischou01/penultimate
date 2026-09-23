@@ -24,6 +24,7 @@ from PySide6.QtGui import (
 )
 
 from . import text_commands
+from .math_object import typing_format
 from .markdown_autoformat import (
     HEADING_SCALE,
     detect_auto_list_trigger,
@@ -178,6 +179,26 @@ def handle_list_return(item: TextBoxItem) -> bool:
     cursor.endEditBlock()
     item.setTextCursor(cursor)
     item.sync_to_model()
+    return True
+
+
+def break_paragraph(item: TextBoxItem) -> bool:
+    """Return anywhere else starts a new line, always.
+
+    Qt's own Return takes an empty line whose block format is anything but
+    the default as a request to clear that format, and inserts nothing. Every
+    line read back from a saved note carries margins in its format, so on a
+    reopened note the first Return on an empty line did nothing at all.
+    """
+    cursor = item.textCursor()
+    block_fmt = cursor.blockFormat()
+    # What Qt's own separator drops too: the rule belongs to its own line,
+    # and a new checklist item starts unticked.
+    block_fmt.clearProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth)
+    if block_fmt.marker() == QTextBlockFormat.MarkerType.Checked:
+        block_fmt.setMarker(QTextBlockFormat.MarkerType.Unchecked)
+    cursor.insertBlock(block_fmt, typing_format(cursor.charFormat()))
+    item.setTextCursor(cursor)
     return True
 
 

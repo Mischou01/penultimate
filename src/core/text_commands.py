@@ -20,6 +20,8 @@ from PySide6.QtGui import (
     QTextBlock,
     QTextCharFormat,
     QTextCursor,
+    QTextDocument,
+    QTextFormat,
     QTextFrameFormat,
     QTextLength,
     QTextList,
@@ -54,12 +56,82 @@ _ORDERED_STYLES = frozenset(
 )
 
 
+# What a list marker is drawn in: the font and the ink, nothing else.
+_MARKER_PROPERTIES = (
+    QTextFormat.Property.FontFamily,
+    QTextFormat.Property.FontFamilies,
+    QTextFormat.Property.FontPointSize,
+    QTextFormat.Property.FontSizeAdjustment,
+    QTextFormat.Property.FontWeight,
+    QTextFormat.Property.FontItalic,
+    QTextFormat.Property.ForegroundBrush,
+)
+
+
 # ── Character style ──────────────────────────────────────────────────
+
+
+def match_marker_to_text(
+    block: QTextBlock, caret: QTextCharFormat | None = None
+) -> None:
+    """Give *block*'s own char format the font and ink of its first character
+    — or, on an empty line, of *caret*, what will be typed there.
+
+    Qt draws a line's bullet or number in the *block's* char format, which
+    nothing else keeps in step with the words: resize a line and its bullet
+    stayed the size it was, sitting low and too big (or too small) beside
+    them.
+    """
+    fragments = block.begin()
+    if not fragments.atEnd():
+        run = fragments.fragment().charFormat()
+        if run.isImageFormat():
+            return
+    elif caret is not None:
+        run = caret
+    else:
+        return
+    current = block.charFormat()
+    wanted = QTextCharFormat(current)
+    for prop in _MARKER_PROPERTIES:
+        if run.hasProperty(prop):
+            wanted.setProperty(prop, run.property(prop))
+        else:
+            wanted.clearProperty(prop)
+    if wanted != current:
+        QTextCursor(block).setBlockCharFormat(wanted)
+
+
+def match_list_markers(doc: QTextDocument) -> None:
+    """:func:`match_marker_to_text` for every list line in *doc*."""
+    block = doc.begin()
+    while block.isValid():
+        if block.textList() is not None:
+            match_marker_to_text(block)
+        block = block.next()
+
+
+def merge_char_format(cursor: QTextCursor, fmt: QTextCharFormat) -> None:
+    """Merge *fmt* into the selection, or into what the caret types next, and
+    carry it on to the markers of the lines it starts."""
+    doc = cursor.document()
+    start, end = cursor.selectionStart(), cursor.selectionEnd()
+    cursor.beginEditBlock()
+    cursor.mergeCharFormat(fmt)
+    if start == end:
+        match_marker_to_text(cursor.block(), cursor.charFormat())
+    else:
+        block = doc.findBlock(start)
+        while block.isValid() and block.position() < end:
+            if block.position() >= start:
+                match_marker_to_text(block)
+            block = block.next()
+    cursor.endEditBlock()
 
 
 def _merge_char_format(item: TextBoxItem, fmt: QTextCharFormat) -> None:
     cursor = item.textCursor()
-    cursor.mergeCharFormat(fmt)
+    merge_char_format(cursor, fmt)
     item.setTextCursor(cursor)
     item.text_box.modified_at = time.time()
 
@@ -122,6 +194,9 @@ def create_list_at_cursor(cursor: QTextCursor, style: QTextListFormat.Style) -> 
         block_fmt.setIndent(0)
         cursor.setBlockFormat(block_fmt)
     cursor.createList(fmt)
+    caret = None if cursor.hasSelection() else cursor.charFormat()
+    for position in _spanned_block_positions(cursor):
+        match_marker_to_text(cursor.document().findBlock(position), caret)
     cursor.endEditBlock()
     return True
 

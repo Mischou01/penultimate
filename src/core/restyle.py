@@ -14,6 +14,7 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QTextCharFormat, QTextCursor, QTextDocument
 
+from . import text_commands
 from .stroke_item import StrokeItem
 from .text_box_item import TextBoxItem
 from .undo import STROKE, TEXT, ChangeItems, Patch
@@ -132,7 +133,7 @@ def restyle_text_boxes(
     def edit(item: TextBoxItem) -> None:
         if color is not None:
             item.mark_text_color_custom()
-        _whole(item).mergeCharFormat(fmt)
+        text_commands.merge_char_format(_whole(item), fmt)
 
     what = "Recolour" if color is not None else "Resize"
     return _edit_boxes(scene, boxes, edit, f"{what} {_count(len(boxes), 'text box')}")
