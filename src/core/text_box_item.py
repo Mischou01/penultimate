@@ -189,7 +189,6 @@ class TextBoxItem(QGraphicsTextItem):
         self._sync_timer.timeout.connect(self.sync_to_model)
         self._last_tab_keypress_monotonic = 0.0
         self._spell_highlighter: MultiLanguageSpellChecker | None = None
-        self._auto_text_color = "color:" not in text_box.html.lower()
         self._dark = False
         # True while one of our QMenus is open: suppresses the focus-out
         # finalize so an empty box isn't removed before the chosen action runs.
@@ -286,9 +285,7 @@ class TextBoxItem(QGraphicsTextItem):
                 return ("tag", match.group(1))
         return None
 
-    def apply_theme_text_color(
-        self, color: str, *, update_existing_if_auto: bool = True
-    ) -> None:
+    def apply_theme_text_color(self, color: str) -> None:
         qcolor = QColor(color)
         if not qcolor.isValid():
             return
@@ -328,9 +325,6 @@ class TextBoxItem(QGraphicsTextItem):
                     color: #fffaf6;
                 }}
             """)
-
-    def mark_text_color_custom(self) -> None:
-        self._auto_text_color = False
 
     def set_base_point_size(self, point_size: float) -> None:
         """Set the document's default font size so text typed into an empty box
@@ -1958,7 +1952,7 @@ class TextBoxItem(QGraphicsTextItem):
         if fmt.hasProperty(QTextFormat.Property.ForegroundBrush):
             color = fmt.foreground().color().name()
         else:
-            color = self.defaultTextColor().name()
+            color = text_commands.THEME_INK
         canvas = canvas_of(self)
         if canvas is not None:
             canvas.notify_text_format(bold, italic, underline)

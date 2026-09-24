@@ -124,16 +124,13 @@ def restyle_text_boxes(
 ) -> bool:
     """Set the colour and/or size of every character in the boxes among *items*."""
     fmt = QTextCharFormat()
-    if color is not None:
-        fmt.setForeground(QColor(color))
+    clear = text_commands.ink_format(fmt, color) if color is not None else ()
     if point_size is not None:
         fmt.setFontPointSize(float(point_size))
     boxes = text_boxes(items)
 
     def edit(item: TextBoxItem) -> None:
-        if color is not None:
-            item.mark_text_color_custom()
-        text_commands.merge_char_format(_whole(item), fmt)
+        text_commands.merge_char_format(_whole(item), fmt, clear=clear)
 
     what = "Recolour" if color is not None else "Resize"
     return _edit_boxes(scene, boxes, edit, f"{what} {_count(len(boxes), 'text box')}")
@@ -149,7 +146,7 @@ def text_box_style(item: TextBoxItem) -> tuple[str, float]:
     if fmt.hasProperty(QTextCharFormat.Property.ForegroundBrush):
         color = fmt.foreground().color().name()
     else:
-        color = item.defaultTextColor().name()
+        color = text_commands.THEME_INK
     size = fmt.fontPointSize() or doc.defaultFont().pointSizeF()
     return color, size
 

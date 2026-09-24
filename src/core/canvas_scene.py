@@ -1081,7 +1081,7 @@ class CanvasScene(QGraphicsScene):
         item.end_editing()
         item.clearFocus()
         # No caret anymore — snap the toolbar swatch back to the default ink.
-        self.notify_text_color(self._theme_colors["text_default"])
+        self.notify_text_color(text_commands.THEME_INK)
 
         if self._is_text_item_empty(item):
             self._remove_text_item(item)
@@ -1525,6 +1525,11 @@ class CanvasScene(QGraphicsScene):
     @property
     def theme_is_dark(self) -> bool:
         return self._theme_is_dark
+
+    @property
+    def text_ink(self) -> str:
+        """What text with no colour of its own is drawn in."""
+        return self._theme_colors["text_default"]
 
     def set_theme_mode(self, *, dark: bool) -> None:
         if self._theme_is_dark == dark:

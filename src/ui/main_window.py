@@ -1702,6 +1702,7 @@ class MainWindow(
             # Both halves, not "the canvas": a pane left on the old theme is
             # what a theme switch looked like with the split open.
             self._refresh_canvas_settings()
+            self._toolbar.set_theme_text_ink(self._scene.text_ink)
             self._empty_state.set_theme(t)
             self._search_panel.set_theme(t)
             for surface in (

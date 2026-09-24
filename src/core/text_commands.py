@@ -70,6 +70,10 @@ _MARKER_PROPERTIES = (
 
 # ── Character style ──────────────────────────────────────────────────
 
+# Text with no colour of its own is drawn in the theme's ink and follows it
+# from light to dark; a colour asked for as this means "no colour of its own".
+THEME_INK = "auto"
+
 
 def match_marker_to_text(
     block: QTextBlock, caret: QTextCharFormat | None = None
@@ -111,13 +115,64 @@ def match_list_markers(doc: QTextDocument) -> None:
         block = block.next()
 
 
-def merge_char_format(cursor: QTextCursor, fmt: QTextCharFormat) -> None:
-    """Merge *fmt* into the selection, or into what the caret types next, and
-    carry it on to the markers of the lines it starts."""
+def ink_format(fmt: QTextCharFormat, color: str) -> tuple[QTextFormat.Property, ...]:
+    """Put *color* on *fmt*; for THEME_INK, name the property to clear instead."""
+    if color == THEME_INK:
+        return (QTextFormat.Property.ForegroundBrush,)
+    fmt.setForeground(QColor(color))
+    return ()
+
+
+def _clear_char_properties(
+    cursor: QTextCursor, props: tuple[QTextFormat.Property, ...]
+) -> None:
+    """Drop *props* from the selection, or from what the caret types next —
+    which a merge cannot do, since an unset property merges as "unchanged"."""
+    if not cursor.hasSelection():
+        fmt = cursor.charFormat()
+        for prop in props:
+            fmt.clearProperty(prop)
+        cursor.setCharFormat(fmt)
+        return
+    doc = cursor.document()
+    start, end = cursor.selectionStart(), cursor.selectionEnd()
+    # Collected first: restyling a piece splits the fragments being walked.
+    pieces = []
+    block = doc.findBlock(start)
+    while block.isValid() and block.position() < end:
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            a = max(frag.position(), start)
+            b = min(frag.position() + frag.length(), end)
+            if a < b:
+                pieces.append((a, b, frag.charFormat()))
+            it += 1
+        block = block.next()
+    for a, b, fmt in pieces:
+        for prop in props:
+            fmt.clearProperty(prop)
+        piece = QTextCursor(doc)
+        piece.setPosition(a)
+        piece.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+        piece.setCharFormat(fmt)
+
+
+def merge_char_format(
+    cursor: QTextCursor,
+    fmt: QTextCharFormat,
+    *,
+    clear: tuple[QTextFormat.Property, ...] = (),
+) -> None:
+    """Merge *fmt* into the selection, or into what the caret types next, less
+    the *clear* properties, and carry it on to the markers of the lines it
+    starts."""
     doc = cursor.document()
     start, end = cursor.selectionStart(), cursor.selectionEnd()
     cursor.beginEditBlock()
     cursor.mergeCharFormat(fmt)
+    if clear:
+        _clear_char_properties(cursor, clear)
     if start == end:
         match_marker_to_text(cursor.block(), cursor.charFormat())
     else:
@@ -129,9 +184,13 @@ def merge_char_format(cursor: QTextCursor, fmt: QTextCharFormat) -> None:
     cursor.endEditBlock()
 
 
-def _merge_char_format(item: TextBoxItem, fmt: QTextCharFormat) -> None:
+def _merge_char_format(
+    item: TextBoxItem,
+    fmt: QTextCharFormat,
+    clear: tuple[QTextFormat.Property, ...] = (),
+) -> None:
     cursor = item.textCursor()
-    merge_char_format(cursor, fmt)
+    merge_char_format(cursor, fmt, clear=clear)
     item.setTextCursor(cursor)
     item.text_box.modified_at = time.time()
 
@@ -155,10 +214,8 @@ def set_char_style(
 
 
 def set_char_color(item: TextBoxItem, color: str) -> None:
-    item.mark_text_color_custom()
     fmt = QTextCharFormat()
-    fmt.setForeground(QColor(color))
-    _merge_char_format(item, fmt)
+    _merge_char_format(item, fmt, ink_format(fmt, color))
 
 
 def set_char_point_size(item: TextBoxItem, point_size: float) -> None:

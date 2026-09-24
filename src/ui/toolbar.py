@@ -51,6 +51,7 @@ from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted, named_enum
 from ..core.sliding_pill import SlidingPill
 from ..core.spell_checker import available_languages, resolve_language
+from ..core.text_commands import THEME_INK
 from ..core.tools import ToolType
 from ..model.page import (
     PAGE_LAYOUT_CHOICES,
@@ -780,7 +781,8 @@ class ToolBar(QWidget):
         super().__init__(parent)
         self._current_color = "#000000"
         self._color_is_auto = True
-        self._current_text_color = "#000000"
+        self._current_text_color = THEME_INK
+        self._theme_text_ink = "#000000"
         self._current_width = 2.5
         self._active_tool = ToolType.PEN
         self._icons_dark = False
@@ -1788,6 +1790,12 @@ class ToolBar(QWidget):
     def _build_text_color_menu(self) -> None:
         menu = GlassMenu(self._text_color_btn)
         self._text_color_actions: dict[str, QAction] = {}
+        auto = QAction("Automatic", menu)
+        auto.setCheckable(True)
+        auto.triggered.connect(lambda: self._set_text_color(THEME_INK))
+        menu.addAction(auto)
+        menu.addSeparator()
+        self._text_color_actions[THEME_INK] = auto
         for name, color in self.COLOR_CHOICES:
             action = QAction(_color_icon(color, 18), name, menu)
             action.setCheckable(True)
@@ -1804,15 +1812,29 @@ class ToolBar(QWidget):
         self._sync_text_color_menu_checked()
 
     def _sync_text_color_menu_checked(self) -> None:
-        current = QColor(self._current_text_color).name()
+        current = self._current_text_color
         for color, action in self._text_color_actions.items():
             blocker = QSignalBlocker(action)
-            action.setChecked(QColor(color).name() == current)
+            action.setChecked(
+                color == current
+                or THEME_INK not in (color, current)
+                and QColor(color).name() == QColor(current).name()
+            )
             del blocker
 
+    def _shown_text_color(self) -> str:
+        if self._current_text_color == THEME_INK:
+            return self._theme_text_ink
+        return self._current_text_color
+
     def _update_text_color_swatch(self) -> None:
-        self._text_color_btn.setIcon(_color_icon(self._current_text_color, 22))
+        self._text_color_btn.setIcon(_color_icon(self._shown_text_color(), 22))
         self._sync_text_color_menu_checked()
+
+    def set_theme_text_ink(self, color: str) -> None:
+        """What the swatch shows while the text follows the theme."""
+        self._theme_text_ink = color
+        self._update_text_color_swatch()
 
     def _set_text_color(self, color: str) -> None:
         self._current_text_color = color
@@ -1820,7 +1842,7 @@ class ToolBar(QWidget):
         self.text_color_changed.emit(color)
 
     def _pick_custom_text_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._current_text_color), self)
+        color = QColorDialog.getColor(QColor(self._shown_text_color()), self)
         if color.isValid():
             self._set_text_color(color.name())
 
