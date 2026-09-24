@@ -9,7 +9,39 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-09-24
+
+Tested on Fedora 44 only.
+
 ### Added
+- **Present on a second screen and keep the pen.** With a second screen plugged
+  in, the room gets the slide fullscreen and without any chrome, following each
+  flight and zoom and showing ink and the laser as they are drawn. The laptop
+  keeps the canvas to write on, with a strip beside the slide: the clock, where
+  you are in the deck, the next slide and your speaker notes, typed in the
+  presentation panel. A mirrored screen does not count as a second one, and
+  plugging a screen in or out mid-talk moves the room's view with it.
+- **Undo and redo say what they will do, and can jump several steps.** The
+  arrows' tooltips name the next step, such as "Undo erase 3 items". Holding or
+  right-clicking either arrow lists the steps behind it, and picking one goes
+  straight back, or forward, to it.
+- **Restyle what you have selected from the toolbar.** With ink selected, the
+  colour and width controls recolour and resize it; with text boxes selected, the
+  text colour and a size menu do the same for them.
+- **The highlighter marks typed text.** Switch the highlighter's menu to **Text**
+  and drag across the words to mark. `Ctrl+H` highlights the selected words, or
+  the text boxes you have selected.
+- **Text colour has an Automatic choice.** Text with no colour of its own is drawn
+  dark on a light page and light on a dark one, but picking any colour, black
+  included, used to fix it for good. **Automatic**, first in the text colour menu,
+  returns the selected text, or what you type next, to the theme's ink. Notes
+  saved with an explicit black stay black; select them and pick Automatic.
+- **Equations know more LaTeX.** `\iint`, `\iiint`, `\oint`, `\bigcup`,
+  `\bigcap`, the set, logic and ordering relations (`\supseteq`, `\wedge`,
+  `\ll`, `\perp`, `\mid`…), `\implies`, `\iff`, the dots, angle brackets,
+  floor and ceiling, and short spellings like `\le` and `\ne` all type and
+  parse. `\sin`, `\log`, `\lim` and the other function names are set upright
+  with a thin space after them, and have their own palette tab.
 - **Your year in ink.** A look back at a year of writing, a card at a time: how
   far your pen travelled, a calendar of the days you wrote and a strip of the
   hours you wrote at, the busiest page of each month, your colours and how hard
@@ -52,6 +84,25 @@ the git history and are summaries rather than complete lists.
   dates, and the assistant connection reports the same edit time.
 
 ### Changed
+- **PDF text is selected with the select tool's "PDF Text" mode only.** Every tool
+  used to grab the words in a PDF, so the text tool could not place a box on them
+  and a lasso could not start there. Now only **PDF Text** in the select dropdown
+  selects PDF text (drag, or double-click for a word); off the text it works like
+  Rect, and every other tool writes straight over the page. The highlight is one
+  even band per line instead of a box around each letter, `Ctrl+C` copies it, and
+  the PDF's right-click menu gains **Copy Selected Text**.
+- **Pages open where the writing starts.** An Infinite or A4-Infinite page opens
+  with its title near the top of the window, rather than centred on its origin or
+  wherever the last page had been scrolled to. A Semi-Infinite page opens at its
+  top-left corner and stops there: its corner stays in the window's corner at
+  every zoom.
+- **Equations set closer to how TeX does.** Single letters are italic, a typed
+  hyphen is drawn as a minus sign, and big operators sit on the maths axis at
+  inline size, with their limits beside them instead of stacked above and below.
+- **A picked black or white pen stays that colour.** Pure black and white are
+  theme ink, drawn light on a dark page and dark on a light one, so a white chosen
+  on purpose on a light page came out black. A colour picked from the palette now
+  keeps the colour it was picked as.
 - **A finger pans and pinches under every tool.** Select, Text and the laser used
   to treat a finger as a mouse, so a hand resting on the screen lassoed, dropped
   text boxes or pointed. Those belong to the pen, mouse and touchpad now, and a
@@ -67,6 +118,26 @@ the git history and are summaries rather than complete lists.
   next notebook on the recent list, and only asks when none of them can be found.
 
 ### Fixed
+- **Highlights, spelling marks and recolours no longer vanish.** Highlighting words
+  in a text box, or turning on the spell checker, could leave the box drawn without
+  the change, and recoloured text or ink showed its old colour while the eraser was
+  held.
+- **Return always starts a new line.** On a reopened note, Return on an empty line
+  did nothing. A list's bullet or number now takes the size, font and colour of its
+  line's text, so resizing a line no longer leaves an oversized marker sitting low
+  beside it; notes saved before this are repaired when they load. Text typed right
+  after an equation no longer inherits the equation's formatting.
+- **A text box wider than its page stays where you put it.** It jumped to the left
+  edge on the next keystroke. New boxes, pastes and inserted pictures are still
+  placed on the paper; after that, one bigger than the page is left to overflow.
+- **An open panel holds the canvas still.** With the settings window or another
+  panel open, the wheel, a touchpad pinch, fingers and the zoom keys no longer move
+  the page behind it, which is also what made zooming there lag. A tap beside the
+  panel dismisses it instead of panning.
+- **Restoring an earlier version no longer leaves a phantom sync conflict.** The
+  next save took the restored page for another device's copy and parked a
+  conflict beside it.
+- **A search with a leading space highlights its match on the page again.**
 - **Menus open again, and a deleted notebook reaches the trash.** Two more calls
   that PySide6 answers differently from PyQt6: every menu's reveal animation
   raised the moment it drew, and deleting a notebook raised after the folder had
@@ -80,7 +151,7 @@ the git history and are summaries rather than complete lists.
   top of the space already around the paper. It is now the same small slice of the
   window at every zoom — on a pane 800 px wide, 242 px past the edge where it used
   to be up to 682. Those sheets stop the same distance past their top and bottom,
-  Semi-Infinite pages stop past their top and left edge and run on to the right,
+  Semi-Infinite pages stop at their top and left edge and run on to the right,
   and the A4/A5 columns stay open at the top where their pages can hold writing.
   Zooming with the pointer over blank canvas past an edge stops at the edge.
 - **An inserted PDF stays put when the page format changes.** Switching a page to
@@ -114,6 +185,12 @@ the git history and are summaries rather than complete lists.
   underline and click area go with it.
 
 ### Performance
+- **Launching costs about half the processor it did.** numpy's maths library
+  started a worker per core at launch, each spinning for a tenth of a second
+  before it slept: about 2 s of CPU every time the app opened, for a pool nothing
+  uses.
+- **Typing in a long text box with equations is faster.** Each formula is laid out
+  once rather than on every keystroke and repaint.
 - **A zoom burst costs a third of the processor it did.** While you zoom, the
   canvas shows a rescaled copy of the last real frame until the zooming stops.
   Rescaling it smoothly spread the work over five cores of this machine to save
