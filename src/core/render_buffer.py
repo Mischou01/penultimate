@@ -30,6 +30,7 @@ from fractions import Fraction
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPixmap, QTransform
+from PySide6.QtWidgets import QGraphicsItem
 
 # Per side, as a fraction of the viewport. Each step down is tried in turn when
 # the one above would not fit the memory budget; below the last the buffer stays
@@ -56,6 +57,23 @@ def _budget_bytes() -> int:
 def _whole(px: float) -> int:
     """Nearest whole pixel, rounding halves the same way every time."""
     return math.floor(px + 0.5)
+
+
+def repaint_cached(item: QGraphicsItem) -> None:
+    """Repaint an item whose look changed in place, in every cached copy of it.
+
+    A DeviceCoordinateCache keeps a pixmap per painter — this buffer's
+    ``scene.render`` and the view's live frames each get their own — but one
+    record of what is dirty, and whichever paints next consumes it.  The other
+    copy keeps the old pixels until the cache is rebuilt: a highlight that
+    vanished, or recoloured text drawn in its old ink while the eraser rendered
+    live.  Dropping the cache makes each painter redraw its copy whole.
+    """
+    mode = item.cacheMode()
+    if mode != QGraphicsItem.CacheMode.NoCache:
+        item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        item.setCacheMode(mode)
+    item.update()
 
 
 def _lattice_step(dpr: float) -> int | None:

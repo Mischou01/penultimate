@@ -69,6 +69,7 @@ from .math_object import (
 )
 from .glass_menu import GlassMenu, add_glass_submenu
 from .qt_compat import hand_clipboard_back
+from .render_buffer import repaint_cached
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 from . import paint_stats
 
@@ -241,6 +242,9 @@ class TextBoxItem(QGraphicsTextItem):
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
         doc.contentsChange.connect(self._on_contents_change)
+        # Formats that never touch the text (a highlight, spelling underlines)
+        # reach the item only through the layout's repaint request.
+        doc.documentLayout().update.connect(self._on_layout_update)
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
         self._auto_fit_width()
@@ -290,6 +294,11 @@ class TextBoxItem(QGraphicsTextItem):
         if not qcolor.isValid():
             return
         self.setDefaultTextColor(qcolor)
+        repaint_cached(self)
+
+    def _on_layout_update(self, _rect=None) -> None:
+        if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
+            repaint_cached(self)
 
     def set_theme_mode(self, dark: bool) -> None:
         """Update highlighter and completer colors for the current theme."""

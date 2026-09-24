@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem, Q
 
 from . import paint_stats
 from .canvas_of import as_canvas, canvas_of
+from .render_buffer import repaint_cached
 
 if TYPE_CHECKING:
     from ..model.stroke import Stroke
@@ -852,7 +853,7 @@ class StrokeItem(QGraphicsItem):
         self.prepareGeometryChange()
         self._rebuild(preview=preview)
         self.refresh_cache_mode()
-        self.update()
+        repaint_cached(self)
         if self._needs_simplify:
             self._request_scene_simplify()
 
@@ -1100,4 +1101,4 @@ class StrokeItem(QGraphicsItem):
             self._color.setAlpha(90)
         self._brush = QBrush(self._color)
         self._styled_pen = None  # holds the old colour
-        self.update()
+        repaint_cached(self)
