@@ -92,6 +92,7 @@ from ..ui.presentation_panel import PresentationPanel
 from ..ui.presentation_rehearsal import RehearsalPanel, RehearsalReadout
 from ..ui.presentation_save_panel import PresentationSavePanel
 from ..ui.presentation_toolbar import PresentationToolbar
+from ..ui.presenter_view import AudienceView, PresenterStrip
 from ..ui.search_panel import NotebookSearchPanel
 from ..ui.sidebar import Sidebar
 from ..ui.toolbar import ToolBar
@@ -416,6 +417,8 @@ class MainWindow(
         self._pacing_bar: PacingBar | None = None
         self._rehearsal_readout: RehearsalReadout | None = None
         self._rehearsal_panel: RehearsalPanel | None = None
+        self._audience_view: AudienceView | None = None
+        self._presenter_strip: PresenterStrip | None = None
         self._pending_annotations: dict | None = None
         self._presentation.index_changed.connect(self._on_presentation_index)
         self._presentation.minimap_toggled.connect(self._toggle_minimap)
@@ -1137,8 +1140,12 @@ class MainWindow(
         self._position_presentation_toolbar()
         self._position_presentation_minimap()
         self._position_prompts()
+        self._position_presenter_strip()
         if self._rehearsal_readout is not None and self._rehearsal_readout.isVisible():
             self._rehearsal_readout.pin()
+            if self._presenter_strip is not None and self._presenter_strip.isVisible():
+                readout = self._rehearsal_readout
+                readout.move(readout.x() - self._presenter_strip.inset(), readout.y())
         # Not a viewport child but anchored to one: the equation \command
         # popup is a top-level glass window pinned to a scene position.
         text_item = self._scene.active_text_item()

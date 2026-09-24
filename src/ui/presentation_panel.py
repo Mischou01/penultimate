@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidgetItem,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QStyle,
@@ -173,6 +174,7 @@ class PresentationPanel(OverlayPanel):
     duplicate_requested = Signal(str)  # uid — same size, new frame
     reorder_requested = Signal(int, int)
     title_edited = Signal(str, str)  # uid, title
+    notes_edited = Signal(str, str)  # uid, notes
     reveal_toggled = Signal(str, str)  # uid, reveal
     total_minutes_edited = Signal(float)
     duration_edited = Signal(str, float)  # uid, minutes (0 = auto)
@@ -277,6 +279,16 @@ class PresentationPanel(OverlayPanel):
         self._title_field.setFixedHeight(32)
         self._title_field.textEdited.connect(self._on_title_edited)
         editor_layout.addWidget(self._title_field)
+
+        # Shown to the presenter alone, beside the slide, when a second screen
+        # carries the talk.
+        self._notes_field = QPlainTextEdit(self._editor)
+        self._notes_field.setObjectName("presNotes")
+        self._notes_field.setPlaceholderText("Speaker notes…")
+        self._notes_field.setFixedHeight(84)
+        self._notes_field.setTabChangesFocus(True)
+        self._notes_field.textChanged.connect(self._on_notes_edited)
+        editor_layout.addWidget(self._notes_field)
 
         # Per-frame budget. Left blank, the frame just takes an even share of
         # whatever the explicitly-timed frames leave over.
@@ -451,6 +463,17 @@ class PresentationPanel(OverlayPanel):
                 selection-color: #fffaf6;
             }}
             QLineEdit#presField:focus {{ border: 1px solid {t.accent}; }}
+            QPlainTextEdit#presNotes {{
+                background: {t.field};
+                border: 1px solid {t.border};
+                border-radius: {r(9)}px;
+                padding: 4px 6px;
+                color: {t.text};
+                font-size: 13px;
+                selection-background-color: {t.accent};
+                selection-color: #fffaf6;
+            }}
+            QPlainTextEdit#presNotes:focus {{ border: 1px solid {t.accent}; }}
             QToolButton#presReplay, QToolButton#presDelete,
             QToolButton#presDuplicate {{
                 background: transparent;
@@ -505,6 +528,11 @@ class PresentationPanel(OverlayPanel):
         self._syncing = True
         if self._title_field.text() != frame.title:
             self._title_field.setText(frame.title)
+        if (
+            not self._notes_field.hasFocus()
+            and self._notes_field.toPlainText() != frame.notes
+        ):
+            self._notes_field.setPlainText(frame.notes)
         self._replay_btn.setChecked(frame.reveal == REVEAL_REPLAY)
         self._sync_duration_field(frame)
         self._syncing = False
@@ -555,6 +583,11 @@ class PresentationPanel(OverlayPanel):
         if self._syncing or self._selected_uid is None:
             return
         self.title_edited.emit(self._selected_uid, text)
+
+    def _on_notes_edited(self) -> None:
+        if self._syncing or self._selected_uid is None:
+            return
+        self.notes_edited.emit(self._selected_uid, self._notes_field.toPlainText())
 
     def _on_total_edited(self, text: str) -> None:
         if self._syncing:

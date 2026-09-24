@@ -413,6 +413,13 @@ class PresentationController(QObject):
             item.update()
         self.frames_changed.emit()
 
+    def set_frame_notes(self, uid: str, notes: str) -> None:
+        frame = self._frame_by_uid(uid)
+        if frame is None or frame.notes == notes:
+            return
+        frame.notes = notes
+        self.frames_changed.emit()
+
     def set_frame_duration(self, uid: str, minutes: float) -> None:
         frame = self._frame_by_uid(uid)
         if frame is None or frame.duration == minutes:

@@ -199,72 +199,16 @@ class PresentationMinimap(OverlayPanel):
 
     def _render_thumbs(self) -> None:
         missing = [f for f in self._frames if f.uid not in self._thumbs]
-        if not missing:
-            return
-        dpr = self.devicePixelRatioF()
-        self._wake_media(self._thumb_w * dpr)
-        # Hide everything the presentation put on top of the page. Content
-        # lives below FRAME_Z; frame outlines, spotlight and laser sit above.
-        hidden = [
-            item
-            for item in self._scene.items()
-            if item.zValue() >= FRAME_Z and item.isVisible()
-        ]
-        for item in hidden:
-            item.setVisible(False)
-        suppressed = self._scene._suppress_interactive_foreground
-        offscreen = self._scene._is_offscreen_render_target
-        self._scene._suppress_interactive_foreground = True
-        # This is the *live* scene rendered at thumbnail scale. Without the
-        # offscreen flag a PDF card would size its raster to the thumbnail and
-        # queue a downgrade, going blurry on the canvas until the next paint
-        # queued it back up — two full page rasterisations for nothing.
-        self._scene._is_offscreen_render_target = True
-        try:
-            for frame in missing:
-                self._thumbs[frame.uid] = self._render_one(frame, dpr)
-        finally:
-            self._scene._suppress_interactive_foreground = suppressed
-            self._scene._is_offscreen_render_target = offscreen
-            for item in hidden:
-                item.setVisible(True)
-
-    def _wake_media(self, target_px_width: float) -> None:
-        """Give a card the talk hasn't reached yet something to be a picture of.
-
-        Thumbnails are rendered with the offscreen flag up, which deliberately
-        queues nothing — so a PDF page that has never been on screen would hand
-        back its "Loading PDF…" placeholder, and the cache would keep that for
-        the rest of the run. Rasterising one at thumbnail size costs about 2 ms
-        and is exactly what the card does for itself on its first paint.
-        """
-        page = self._scene.current_page
-        if page is None:
-            return
-        for media in page.media_items:
-            item = self._scene.item_for(MEDIA, media)
-            wake = getattr(item, "ensure_preview_render", None)
-            if wake is not None:
-                wake(target_px_width)
-
-    def _render_one(self, frame: Frame, dpr: float) -> QPixmap:
-        pix = QPixmap(round(self._thumb_w * dpr), round(self._thumb_h * dpr))
-        pix.setDevicePixelRatio(dpr)
-        pix.fill(Qt.GlobalColor.transparent)
-        source = QRectF(frame.x, frame.y, frame.width, frame.height)
-        if source.width() <= 0 or source.height() <= 0:
-            return pix
-        painter = QPainter(pix)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        self._scene.render(
-            painter,
-            QRectF(0, 0, self._thumb_w, self._thumb_h),
-            source,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-        )
-        painter.end()
-        return pix
+        if missing:
+            self._thumbs.update(
+                render_frames(
+                    self._scene,
+                    missing,
+                    self._thumb_w,
+                    self._thumb_h,
+                    self.devicePixelRatioF(),
+                )
+            )
 
     # ── geometry ─────────────────────────────────────────────────────
     def _cell_rect(self, index: int) -> QRectF:
@@ -409,3 +353,81 @@ class PresentationMinimap(OverlayPanel):
         p.drawRoundedRect(chip, 4.0, 4.0)
         p.setPen(QColor("#fffaf6"))
         p.drawText(chip, int(Qt.AlignmentFlag.AlignCenter), text)
+
+
+def render_frames(
+    scene, frames: list[Frame], width: float, height: float, dpr: float
+) -> dict[str, QPixmap]:
+    """Each frame's content as a *width* x *height* picture, keyed by uid.
+
+    Rendered from the live scene with everything the presentation put on top of
+    the page hidden: content lives below FRAME_Z; frame outlines, the spotlight
+    and the laser sit above it.
+    """
+    _wake_media(scene, width * dpr)
+    hidden = [
+        item
+        for item in scene.items()
+        if item.zValue() >= FRAME_Z and item.isVisible()
+    ]
+    for item in hidden:
+        item.setVisible(False)
+    suppressed = scene._suppress_interactive_foreground
+    offscreen = scene._is_offscreen_render_target
+    scene._suppress_interactive_foreground = True
+    # This is the *live* scene rendered at thumbnail scale. Without the
+    # offscreen flag a PDF card would size its raster to the thumbnail and
+    # queue a downgrade, going blurry on the canvas until the next paint
+    # queued it back up — two full page rasterisations for nothing.
+    scene._is_offscreen_render_target = True
+    try:
+        return {
+            frame.uid: _render_one(scene, frame, width, height, dpr)
+            for frame in frames
+        }
+    finally:
+        scene._suppress_interactive_foreground = suppressed
+        scene._is_offscreen_render_target = offscreen
+        for item in hidden:
+            item.setVisible(True)
+
+
+def _wake_media(scene, target_px_width: float) -> None:
+    """Give a card the talk hasn't reached yet something to be a picture of.
+
+    Thumbnails are rendered with the offscreen flag up, which deliberately
+    queues nothing — so a PDF page that has never been on screen would hand
+    back its "Loading PDF…" placeholder, and the cache would keep that for
+    the rest of the run. Rasterising one at thumbnail size costs about 2 ms
+    and is exactly what the card does for itself on its first paint.
+    """
+    page = scene.current_page
+    if page is None:
+        return
+    for media in page.media_items:
+        item = scene.item_for(MEDIA, media)
+        wake = getattr(item, "ensure_preview_render", None)
+        if wake is not None:
+            wake(target_px_width)
+
+
+def _render_one(
+    scene, frame: Frame, width: float, height: float, dpr: float
+) -> QPixmap:
+    pix = QPixmap(round(width * dpr), round(height * dpr))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    source = QRectF(frame.x, frame.y, frame.width, frame.height)
+    if source.width() <= 0 or source.height() <= 0:
+        return pix
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    scene.render(
+        painter,
+        QRectF(0, 0, width, height),
+        source,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+    )
+    painter.end()
+    return pix

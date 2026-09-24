@@ -7,6 +7,7 @@ rehearsal readout and the prompt to keep or drop what was drawn.
 from __future__ import annotations
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from ...core.tools import ToolType
@@ -16,6 +17,7 @@ from ..presentation_panel import PresentationPanel
 from ..presentation_rehearsal import RehearsalPanel, RehearsalReadout
 from ..presentation_save_panel import PresentationSavePanel
 from ..presentation_toolbar import PresentationToolbar
+from ..presenter_view import AudienceView, PresenterStrip, audience_screen
 
 
 class PresentationMixin:
@@ -48,6 +50,7 @@ class PresentationMixin:
             panel.duplicate_requested.connect(self._on_duplicate_requested)
             panel.reorder_requested.connect(self._presentation.move_frame)
             panel.title_edited.connect(self._presentation.set_frame_title)
+            panel.notes_edited.connect(self._presentation.set_frame_notes)
             panel.reveal_toggled.connect(self._presentation.set_frame_reveal)
             panel.total_minutes_edited.connect(self._on_total_minutes_edited)
             panel.duration_edited.connect(self._presentation.set_frame_duration)
@@ -205,12 +208,24 @@ class PresentationMixin:
             bar = self._ensure_pacing_bar()
             if bar.start(self._presentation.frames(), minutes):
                 self._position_pacing_bar()
+        # Before the first flight, which the controller starts once this
+        # returns: with a strip standing on the right, slides land beside it.
+        self._open_presenter_view()
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.screenAdded.connect(self._on_screens_changed)
+            app.screenRemoved.connect(self._on_screens_changed)
         self._view.setFocus()
 
     def _on_presentation_stopped(self) -> None:
         # Paired with nothing here any more, but a talk stopped mid-animation
         # leaves the controller's hold behind — this is where it is dropped.
         self._view.end_render_bypass("presentation")
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.screenAdded.disconnect(self._on_screens_changed)
+            app.screenRemoved.disconnect(self._on_screens_changed)
+        self._close_presenter_view()
         if self._presentation_toolbar is not None:
             self._presentation_toolbar.end()
         if self._pacing_bar is not None:
@@ -244,6 +259,7 @@ class PresentationMixin:
             self._pacing_bar.set_index(index)
         if self._presentation_minimap is not None:
             self._presentation_minimap.set_current(index)
+        self._show_presenter_frame(index)
 
     def _on_flight_finished(self) -> None:
         # The deck can be walked with the arrows while the minimap is up, and
@@ -254,6 +270,66 @@ class PresentationMixin:
         # (Walking the deck from here is a cut, so "arrival" is the keypress.)
         if self._presentation_minimap is not None and self._presentation_minimap.is_open():
             self._refresh_overlay_backdrop(self._presentation_minimap)
+
+    # ── second screen ────────────────────────────────────────────────
+    def _open_presenter_view(self) -> None:
+        """Give the room the other screen, and the presenter their notes.
+
+        Nothing changes with one screen: notes on the only screen there is
+        would be notes on the projector.
+        """
+        screen = audience_screen(self)
+        if screen is None or self._audience_view is not None:
+            return
+        strip = self._presenter_strip
+        if strip is None:
+            strip = PresenterStrip(self._scene, self._view.viewport())
+            self._presenter_strip = strip
+        strip.set_theme(self._theme)
+        strip.start()
+        self._position_presenter_strip()
+        self._view.set_flight_inset(strip.inset())
+
+        audience = AudienceView(self._view)
+        self._audience_view = audience
+        audience.show_on(screen)
+        self._show_presenter_frame(self._presentation.current_index())
+        # Showing a window can hand it the keyboard; the deck keys must stay
+        # with the canvas.
+        self.activateWindow()
+        self._view.setFocus()
+
+    def _close_presenter_view(self) -> None:
+        self._view.set_flight_inset(0)
+        if self._presenter_strip is not None:
+            self._presenter_strip.stop()
+        audience, self._audience_view = self._audience_view, None
+        if audience is not None:
+            audience.close_view()
+
+    def _on_screens_changed(self, *_args) -> None:
+        """A projector plugged in or pulled out mid-talk: land the slide again."""
+        if not self._presentation.is_presenting():
+            return
+        self._close_presenter_view()
+        self._open_presenter_view()
+        self._presentation.goto(self._presentation.current_index())
+
+    def _show_presenter_frame(self, index: int) -> None:
+        frames = self._presentation.frames()
+        if self._presenter_strip is not None and self._presenter_strip.isVisible():
+            self._presenter_strip.show_frame(frames, index)
+        if self._audience_view is not None:
+            self._audience_view.set_frame(
+                frames[index] if 0 <= index < len(frames) else None
+            )
+
+    def _position_presenter_strip(self) -> None:
+        strip = self._presenter_strip
+        if strip is None or not strip.isVisible():
+            return
+        bar = self._pacing_bar
+        strip.pin(bar.height() if bar is not None and bar.isVisible() else 0)
 
     # ── presentation toolbar ─────────────────────────────────────────
     def _ensure_presentation_toolbar(self) -> PresentationToolbar:
@@ -477,6 +553,7 @@ class PresentationMixin:
             self._rehearsal_panel,
             self._rehearsal_readout,
             self._pacing_bar,
+            self._presenter_strip,
         ):
             if surface is not None:
                 surface.set_theme(self._theme)

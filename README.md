@@ -32,7 +32,9 @@ git clone https://github.com/Mischou01/penultimate.git && cd penultimate
 - **Split view** — `Ctrl+\`, both panes live; drag a selection across the seam.
 - **Presentation mode** — save views of a page as frames and fly between them (`F5`),
   annotate mid-talk, or replay a frame at the speed it was written. Rehearse (`Ctrl+F5`)
-  to time a run-through, frame by frame, and pace the talk by it.
+  to time a run-through, frame by frame, and pace the talk by it. With a second screen
+  plugged in, the room gets the slide and you keep the pen, with the clock, the next
+  slide and your speaker notes beside it.
 - **Rich text and media** — per-character formatting, spell-checking, markdown
   autoformat, images and multi-page PDFs dropped onto the page.
 - **Publish to the web** — a page, a section or the notebook as a small static site

@@ -280,6 +280,9 @@ class CanvasView(QGraphicsView):
         # finished() only fires when an animation runs to its end, so a flight
         # cancelled part-way stays silent — which is what callers want.
         self._fly_anim.finished.connect(self.flight_finished)
+        # Viewport pixels along the right edge a flight leaves clear, for a
+        # panel standing there (the presenter's notes).
+        self._flight_inset_right = 0
         self._dragging_ruler_center = False
         self._dragging_ruler_rotation = False
         self._ruler_drag_offset = QPointF()
@@ -1383,12 +1386,21 @@ class CanvasView(QGraphicsView):
             start_center + (target_center - start_center) * t,
         )
 
+    def set_flight_inset(self, right: int) -> None:
+        """Fly rects into the viewport less *right* pixels on its right edge."""
+        self._flight_inset_right = max(0, int(right))
+
     def _flight_target(self, rect: QRectF) -> tuple[float, QPointF]:
         viewport = self.viewport().rect()
+        inset = min(self._flight_inset_right, viewport.width() // 2)
         fit = min(
-            viewport.width() / rect.width(), viewport.height() / rect.height()
+            (viewport.width() - inset) / rect.width(),
+            viewport.height() / rect.height(),
         )
-        return max(0.1, min(fit, self._max_zoom)), rect.center()
+        zoom = max(0.1, min(fit, self._max_zoom))
+        # The flight centres the viewport; the rect belongs in the middle of
+        # what the inset leaves, half the inset to the left of that.
+        return zoom, rect.center() + QPointF(inset / 2 / zoom, 0.0)
 
     def _apply_flight(self, zoom: float, center: QPointF) -> None:
         # NoAnchor: AnchorUnderMouse would re-anchor each step to wherever the
