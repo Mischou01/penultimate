@@ -76,7 +76,7 @@ X11/XWayland is what the app asks for and where the stylus behaves best; native
 Wayland works with weaker pen support (`PENULTIMATE_QT_PLATFORM=wayland`). macOS and
 Windows are untested rather than deliberately excluded.
 
-**Optional extras**, each switched on afterwards under *Settings ▸ Tools*, each
+**Optional extras**, each switched on afterwards under *Settings ▸ Features*, each
 asking before it fetches its model. Both models run on your machine — nothing you say
 or write is sent anywhere.
 
@@ -88,7 +88,7 @@ or write is sent anywhere.
   [manual](MANUAL.md#notes-in-an-assistant-mcp)
 
 **Updating.** The app checks daily in the background and offers the update under
-**Settings › About**; nothing installs unasked, and the check can be switched off. It
+**Settings › Help & About**; nothing installs unasked, and the check can be switched off. It
 saves, quits, updates and reopens rather than rewriting itself while running. From a
 terminal: `penultimate update` (`--check`, `--yes`, `penultimate version`), which
 refuses a checkout with uncommitted changes.
@@ -106,7 +106,7 @@ refuses a checkout with uncommitted changes.
   `PENULTIMATE_QT_PLATFORM=wayland penultimate`.
 - **The stylus draws in the wrong place, or ignores pressure** — the same thing the
   other way round, so force `PENULTIMATE_QT_PLATFORM=xcb`. Side buttons that do
-  nothing are mapped under *Settings ▸ Pen & Stylus*; some tablets report a barrel
+  nothing are mapped under *Settings ▸ Writing*; some tablets report a barrel
   press as an eraser rather than a button.
 - **Python is too old** — `python3.12 -m venv .venv`.
 
@@ -137,7 +137,7 @@ cache); `PENULTIMATE_PAINT_STATS=1` prints paint timings once a second.
 | Print / export | `Ctrl+Alt+P` / `Ctrl+E` |
 | Notebook actions and settings | Top-right hamburger |
 
-Every shortcut is rebindable under **Settings ▸ Help ▸ Customize Shortcuts…**. One
+Every shortcut is rebindable under **Settings ▸ Help & About ▸ Keyboard shortcuts**. One
 belonging to a switched-off feature is greyed out there, with the switch to flip
 named in its tooltip.
 

@@ -201,7 +201,7 @@ class SettingsMixin:
         popup.settings_requested.connect(self._open_settings_window)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
         popup.guided_tour_requested.connect(
-            lambda: self._open_settings_window("help")
+            lambda: self._open_settings_window("about")
         )
         self._settings_popup = popup
         popup.set_theme(self._theme)

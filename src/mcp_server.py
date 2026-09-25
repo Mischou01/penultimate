@@ -125,12 +125,12 @@ def _check_access(*, write: bool) -> None:
     if not _setting_bool("mcp_enabled"):
         raise AccessDenied(
             "This notebook is not open to assistants. Turn on Settings › "
-            "Assistants › Allow access in Penultimate."
+            "Features › Allow access in Penultimate."
         )
     if write and _setting_bool("mcp_read_only"):
         raise AccessDenied(
             "This notebook is open to assistants read-only. Switch off "
-            "Settings › Assistants › Read-only in Penultimate to allow writing."
+            "Settings › Features › Read-only in Penultimate to allow writing."
         )
 
 

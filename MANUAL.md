@@ -38,7 +38,7 @@ on open, at most every fifteen minutes while you work, before bulk deletes and o
 quit, never per autosave — reachable by right-click → **Page History…**; restoring
 one snapshots the current state first, so it is itself undoable. Intervals,
 retention, disk budget and whether history lives outside the notebook folder are
-under **Settings → Saving → Autosave & History…**.
+under **Settings → Saving & Sharing → Autosave & version history**.
 
 ---
 
@@ -57,7 +57,7 @@ file-type list. A web page is a folder with `index.html` in it: ink becomes one 
 with the text boxes over it as real HTML, so the words stay selectable and
 searchable. Right-click a page or section to export just that one.
 
-**Settings → Tools → Publish…** puts that same site on GitHub Pages via the
+**Settings → Saving & Sharing → Publish…** puts that same site on GitHub Pages via the
 [GitHub CLI](https://cli.github.com) — run `gh auth login` once and the app borrows
 that login, storing no token of its own. **A published site can be read by anyone
 with the address**: *Private repository* keeps the files it is built from out of
@@ -104,7 +104,7 @@ The workspace can be handed to any assistant that speaks MCP — Claude Code, Cl
 Desktop, Cursor, Zed, your own. It is a separate little program over stdin/stdout:
 the app need not be running, and nothing leaves the machine.
 
-**Settings → Assistants** is the switch. Until *Allow access* is on, the server
+**Settings → Features → AI assistants** is the switch. Until *Allow access* is on, the server
 refuses every request with a sentence saying where to turn it on, so nothing
 reaches your notes because a config file somewhere still mentions it. That page also
 carries **Read-only**, names the notebook that would be served, says whether an

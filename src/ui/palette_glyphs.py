@@ -556,25 +556,11 @@ def _appearance(path: QPainterPath) -> None:
     path.cubicTo(2.8, 8.2, 4.4, 6.2, 8.0, 2.0)
 
 
-def _page(path: QPainterPath) -> None:
-    """A sheet with something written on it."""
-    path.addRect(QRectF(3.2, 2.0, 9.6, 12.0))
-    _rows(path, (5.2, 8.0), 5.2, 10.8)
-    path.moveTo(5.2, 10.8)
-    path.lineTo(8.8, 10.8)
-
-
 def _canvas(path: QPainterPath) -> None:
     """The dot grid the canvas is ruled in."""
     for y in (4.0, 8.0, 12.0):
         for x in (4.0, 8.0, 12.0):
             _dot(path, x, y, 0.45)
-
-
-def _behaviour(path: QPainterPath) -> None:
-    """A switch, thrown."""
-    path.addRoundedRect(QRectF(2.0, 5.2, 12.0, 5.6), 2.8, 2.8)
-    path.addEllipse(QPointF(11.2, 8.0), 1.7, 1.7)
 
 
 def _sliders(path: QPainterPath) -> None:
@@ -596,16 +582,6 @@ def _saving(path: QPainterPath) -> None:
     path.lineTo(8.0, 2.0)
 
 
-def _assistants(path: QPainterPath) -> None:
-    """The spark that means something else is writing."""
-    for cx, cy, r in ((7.2, 7.2, 5.0), (12.4, 12.4, 2.4)):
-        path.moveTo(cx - r, cy)
-        path.cubicTo(cx - r * 0.3, cy - r * 0.1, cx - r * 0.1, cy - r * 0.3, cx, cy - r)
-        path.cubicTo(cx + r * 0.1, cy - r * 0.3, cx + r * 0.3, cy - r * 0.1, cx + r, cy)
-        path.cubicTo(cx + r * 0.3, cy + r * 0.1, cx + r * 0.1, cy + r * 0.3, cx, cy + r)
-        path.cubicTo(cx - r * 0.1, cy + r * 0.3, cx - r * 0.3, cy + r * 0.1, cx - r, cy)
-
-
 def _help(path: QPainterPath) -> None:
     """A ringed question mark, without the fussy tail."""
     path.addEllipse(QPointF(8.0, 8.0), 5.8, 5.8)
@@ -613,13 +589,6 @@ def _help(path: QPainterPath) -> None:
     path.cubicTo(6.6, 4.4, 9.6, 4.4, 9.8, 6.3)
     path.cubicTo(10.0, 8.0, 8.0, 8.0, 8.0, 9.8)
     _dot(path, 8.0, 11.7, 0.5)
-
-
-def _about(path: QPainterPath) -> None:
-    path.addEllipse(QPointF(8.0, 8.0), 5.8, 5.8)
-    _dot(path, 8.0, 4.8, 0.5)
-    path.moveTo(8.0, 7.0)
-    path.lineTo(8.0, 11.4)
 
 
 def _speck(path: QPainterPath) -> None:
@@ -689,15 +658,14 @@ GLYPHS: dict[str, Glyph] = {
     "tour": _tour,
     # settings pages
     "appearance": _appearance,
-    "page": _page,
-    "pen": _pen,
+    "writing": _pen,
     "canvas": _canvas,
-    "behaviour": _behaviour,
-    "tools": _sliders,
+    "features": _sliders,
     "saving": _saving,
-    "assistants": _assistants,
+    "about": _help,
+    # shortcut families, for rows with no glyph of their own
+    "tools": _sliders,
     "help": _help,
-    "about": _about,
     # families, for anything the registry grows that has no picture yet
     "editing": _text,
     "file": _sheet,
