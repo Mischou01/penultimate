@@ -184,23 +184,24 @@ def iter_equations(
     layout = doc.documentLayout() if within is not None else None
     block = doc.begin()
     while block.isValid():
-        if _OBJECT_CHAR not in block.text() or (
-            layout is not None
-            and not layout.blockBoundingRect(block).intersects(within)
+        if _OBJECT_CHAR in block.text() and (
+            layout is None or layout.blockBoundingRect(block).intersects(within)
         ):
-            block = block.next()
-            continue
-        it = block.begin()
-        while not it.atEnd():
-            frag = it.fragment()
-            if frag.isValid():
-                fmt = frag.charFormat()
-                if fmt.isImageFormat():
-                    eqid = equation_id_of(fmt)
-                    if eqid is not None:
-                        yield eqid, frag.position(), fmt
-            it += 1
+            yield from _block_equations(block)
         block = block.next()
+
+
+def _block_equations(block) -> Iterator[tuple[str, int, QTextCharFormat]]:
+    it = block.begin()
+    while not it.atEnd():
+        frag = it.fragment()
+        if frag.isValid():
+            fmt = frag.charFormat()
+            if fmt.isImageFormat():
+                eqid = equation_id_of(fmt)
+                if eqid is not None:
+                    yield eqid, frag.position(), fmt
+        it += 1
 
 
 class MathHost(Protocol):
@@ -268,15 +269,19 @@ class MathPainter:
         self._host = host
 
     def reserve(
-        self, doc: QTextDocument
-    ) -> tuple[list[int], list[tuple[int, QTextCharFormat.VerticalAlignment]]]:
-        """Refresh the blank each equation stands in.
+        self, doc: QTextDocument, at: int | None = None
+    ) -> tuple[
+        list[int], list[tuple[int, QTextCharFormat.VerticalAlignment]], bool
+    ]:
+        """Refresh the blank each equation stands in — only the one at
+        position *at*, when given: a keystroke in a formula changes no other.
 
         Returns the document positions whose size actually changed, so the
-        caller can relayout only those, and the markers whose alignment no
+        caller can relayout only those, the markers whose alignment no
         longer suits their formula (see :func:`alignment_for`) with the one
-        they want. Sizes follow the alignment a marker has *now*, so a marker
-        the caller leaves as it is still gets the room it needs.
+        they want, and whether any blank got wider. Sizes follow the alignment
+        a marker has *now*, so a marker the caller leaves as it is still gets
+        the room it needs.
 
         Compared against the resource already in the document rather than
         against a remembered size: ``setHtml`` empties a document's resources,
@@ -285,7 +290,12 @@ class MathPainter:
         """
         moved: list[int] = []
         misaligned: list[tuple[int, QTextCharFormat.VerticalAlignment]] = []
-        for eqid, pos, fmt in iter_equations(doc):
+        widened = False
+        if at is None:
+            found = iter_equations(doc)
+        else:
+            found = (e for e in _block_equations(doc.findBlock(at)) if e[1] == at)
+        for eqid, pos, fmt in found:
             font = equation_font(fmt)
             box = self._host.equation_box(eqid, font)
             if box is None:
@@ -307,11 +317,14 @@ class MathPainter:
                 current.height(),
             ) == size:
                 continue
+            widened = widened or not isinstance(current, QImage) or (
+                size[0] > current.width()
+            )
             blank = QImage(size[0], size[1], QImage.Format.Format_ARGB32_Premultiplied)
             blank.fill(Qt.GlobalColor.transparent)
             doc.addResource(_IMAGE_RESOURCE, url, blank)
             moved.append(pos)
-        return moved, misaligned
+        return moved, misaligned, widened
 
     def draw(
         self, painter: QPainter, doc: QTextDocument, within: QRectF | None = None

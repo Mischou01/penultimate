@@ -68,6 +68,17 @@ _INTEGRAL_INK = 1.5
 _INTEGRALS = frozenset("∫∬∭∮")
 _INK_PROBE_PX = 100
 
+# Brackets that pair up within a row and grow to fit, and nest, around what
+# they hold. Bars are left out: ``|a|b|`` cannot say which bar opens.
+_FENCES = {"(": ")", "[": "]", "{": "}", "⟨": "⟩", "⌊": "⌋", "⌈": "⌉"}
+_OPENER_OF = {close: open_ for open_, close in _FENCES.items()}
+# How much taller a pair stands than the tallest pair inside it: about TeX's
+# step from one \big size to the next, so ((a+b)c) reads outer from inner.
+_FENCE_STEP = 1.3
+# A tall bracket widens by only this share of how much it grew, or a bracket
+# around a fraction turns into a thick crescent.
+_FENCE_WIDEN = 0.4
+
 # Characters that form a single number (so "12" / "2.5" stay tight, not "1 2").
 _NUMERIC = set("0123456789.")
 
@@ -290,6 +301,8 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
             w, asc, desc, draw_empty, node=node, is_slot=True, cursor_xs=[w * 0.5]
         )
 
+    boxes = [_layout_node(child, base, base_em, style) for child in node.children]
+    _size_fences(node.children, boxes, m, base, base_em, style)
     placements: list[tuple[LBox, float, float]] = []
     cursor_x = 0.0
     ascent = 0.0
@@ -298,7 +311,7 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
     prev_binary = False
     prev_child: MathNode | None = None
     for index, child in enumerate(node.children):
-        box = _layout_node(child, base, base_em, style)
+        box = boxes[index]
         gap = 0.0
         if index > 0:
             is_binary = isinstance(child, Atom) and child.text in _BINARY
@@ -334,6 +347,103 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
         is_slot=True,
         cursor_xs=cursor_xs,
     )
+
+
+def _closer(node: MathNode) -> str | None:
+    """The closing bracket *node* is: an atom, or one carrying scripts —
+    ``(x+1)^2`` parses with the exponent on the bracket."""
+    if isinstance(node, Script) and len(node.base.children) == 1:
+        node = node.base.children[0]
+    if isinstance(node, Atom) and node.pending is None and node.text in _OPENER_OF:
+        return node.text
+    return None
+
+
+def _size_fences(
+    children: list[MathNode],
+    boxes: list[LBox],
+    m: _Metrics,
+    base: QFont,
+    base_em: float,
+    style: int,
+) -> None:
+    """Grow each matched pair of brackets in a row around what it holds.
+
+    A pair taller than a line of text grows with it — TeX's
+    ``\\left( … \\right)`` — and a pair stands a step taller than any pair
+    it encloses, so nested brackets read from the outside in. A pair that
+    needs neither keeps the font's own glyph.
+
+    Pairs close innermost first, so each one's contents are already final.
+    """
+    # What a bracket around plain text reaches past the axis: its own size.
+    plain = max(m.fm.ascent() - m.axis, m.fm.descent() + m.axis)
+    stack: list[list] = []  # [index, tallest half-height inside]
+    for index, child in enumerate(children):
+        if isinstance(child, Atom) and child.pending is None and child.text in _FENCES:
+            stack.append([index, 0.0])
+            continue
+        closer = _closer(child)
+        if closer is None:
+            continue
+        opener = _OPENER_OF[closer]
+        depth = next(
+            (d for d in range(len(stack) - 1, -1, -1)
+             if children[stack[d][0]].text == opener),  # type: ignore[attr-defined]
+            None,
+        )
+        if depth is None:
+            continue  # a closer with no opener in this row stays as typed
+        start, inner = stack[depth]
+        del stack[depth:]
+        reach = max(
+            [max(b.ascent - m.axis, b.descent + m.axis) for b in boxes[start + 1 : index]],
+            default=0.0,
+        )
+        glyph_half = _ink(m.font, opener).height() * m.em / _INK_PROBE_PX / 2.0
+        # Past a line of text, the bracket grows by as much as its contents do.
+        half = max(glyph_half + reach - plain, inner * _FENCE_STEP, glyph_half)
+        if stack:
+            stack[-1][1] = max(stack[-1][1], half)
+        if half <= glyph_half * 1.01:
+            continue
+        boxes[start] = _fence_box(opener, half, m, children[start])
+        if isinstance(child, Script):
+            glyph = child.base.children[0]
+            fence = _fence_box(closer, half, m, glyph)
+            # Still the editable base slot it was, only taller.
+            slot = LBox(fence.width, fence.ascent, fence.descent, None,
+                        [(fence, 0.0, 0.0)], node=child.base, is_slot=True,
+                        cursor_xs=[0.0, fence.width])
+            script_style = _smaller(style)
+            sup = _layout_node(child.sup, base, base_em, script_style) if child.sup is not None else None
+            sub = _layout_node(child.sub, base, base_em, script_style) if child.sub is not None else None
+            boxes[index] = _attach_scripts(slot, sup, sub, m, node=child)
+        else:
+            boxes[index] = _fence_box(closer, half, m, child)
+
+
+def _fence_box(ch: str, half: float, m: _Metrics, node: MathNode) -> LBox:
+    """*ch* stretched to reach *half* above and below the maths axis."""
+    ink = QFontMetricsF(m.font).tightBoundingRect(ch)
+    sy = 2.0 * half / max(ink.height(), 1e-6)
+    sx = 1.0 + (sy - 1.0) * _FENCE_WIDEN
+    width = m.fm.horizontalAdvance(ch) * sx
+    font = m.font
+    centre = ink.center().y()
+
+    def draw(painter: QPainter, x: float, y: float) -> None:
+        painter.save()
+        painter.setFont(font)
+        painter.translate(x, y - m.axis)
+        painter.scale(sx, sy)
+        painter.drawText(QPointF(0.0, -centre), ch)
+        painter.restore()
+
+    # Never shorter than the plain glyph's box, or a line would lose height.
+    ascent = max(m.axis + half, m.fm.ascent())
+    descent = max(half - m.axis, m.fm.descent())
+    return LBox(width, ascent, descent, draw, node=node)
 
 
 def _layout_fraction(node: Fraction, base: QFont, base_em: float, style: int) -> LBox:

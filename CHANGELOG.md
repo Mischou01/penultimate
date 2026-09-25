@@ -9,6 +9,20 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+- **Typing in a long text box stays quick.** A keystroke redraws the line it
+  changed rather than the whole box, so a box full of formulas and prose types
+  as fast as an empty one. That holds inside a formula too, and in a box that
+  widens as you type.
+- **Brackets in equations grow and nest.** A pair of brackets grows to fit a
+  fraction or anything else taller than a line, even with an exponent on the
+  closing bracket, and each pair stands taller than the pairs inside it, so
+  `((a+b)c)` reads from the outside in. Ordinary brackets keep their size.
+- **Subscripts and superscripts stack on one base.** Typing `O_2^+` puts the
+  charge above the 2, the way LaTeX reads it, instead of raising it off the 2.
+  `O^+_2` works the same way. A second `^` inside a superscript still nests,
+  as in `e^{x^2}`.
+
 ## [0.15.0] — 2026-09-24
 
 Tested on Fedora 44 only.

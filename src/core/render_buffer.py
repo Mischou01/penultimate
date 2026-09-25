@@ -106,6 +106,37 @@ def _lattice_step(dpr: float) -> int | None:
     return step
 
 
+# Pixels a merged band may add before two passes are the cheaper choice.
+_MERGE_SLACK_PX2 = 64 * 64
+
+
+def _merge_bands(bands: list[QRect]) -> list[QRect]:
+    """*bands*, with any two that cost no more drawn as one drawn as one.
+
+    Each band is a whole pass of ``scene.render`` over every item under it,
+    and a keystroke's line, caret and caret-before arrive as separate,
+    overlapping bands of the same text box. A tall strip crossing a wide one
+    stays two: their union is the box.
+    """
+    merged: list[QRect] = []
+    for band in bands:
+        i = 0
+        while i < len(merged):
+            other = merged[i]
+            union = other.united(band)
+            spare = union.width() * union.height() - (
+                other.width() * other.height() + band.width() * band.height()
+            )
+            if spare <= _MERGE_SLACK_PX2:
+                band = union
+                merged.pop(i)
+                i = 0
+            else:
+                i += 1
+        merged.append(band)
+    return merged
+
+
 class ViewportRenderBuffer:
     """A viewport-plus-margin pixmap of the rendered scene, owned by one view.
 
@@ -402,7 +433,7 @@ class ViewportRenderBuffer:
                 area += band.width() * band.height()
         if area * 2 > whole.width() * whole.height():
             return self._render_all(vt)
-        ok = self._render_rects(bands)
+        ok = self._render_rects(_merge_bands(bands))
         self._dirty = not ok
         return ok
 

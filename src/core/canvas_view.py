@@ -1276,6 +1276,11 @@ class CanvasView(QGraphicsView):
 
     def _on_scene_changed(self, regions) -> None:
         if self._render_buffer is not None:
+            # Qt reports a box under edit whole for each keystroke; the box
+            # knows which lines it actually repainted.
+            item = self._scene.focusItem()
+            if isinstance(item, TextBoxItem) and item.is_editing():
+                regions = item.edit_damage.narrow(regions)
             self._render_buffer.invalidate(regions)
 
     def set_render_buffer_enabled(self, enabled: bool) -> None:

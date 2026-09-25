@@ -653,6 +653,8 @@ class MathEditController:
             self.cursor_index = len(self.cursor_row.children)
             self._changed()
             return
+        if self._stack_script(sup):
+            return
         prev = self._pop_preceding()
         if isinstance(prev, Script):
             script = prev
@@ -671,6 +673,37 @@ class MathEditController:
         self.cursor_row = target
         self.cursor_index = len(target.children)
         self._changed()
+
+    def _stack_script(self, sup: bool) -> bool:
+        """``^`` at the end of a subscript (or ``_`` at the end of a
+        superscript) lands on the same base, stacked: ``O_2^+`` reads as LaTeX
+        reads it, a charge over the 2 of O₂, rather than a + raised off the 2.
+
+        Only while that base has no such script yet; once it has, the key
+        scripts what the caret follows, as anywhere else.
+        """
+        row = self.cursor_row
+        if not row.children or self.cursor_index != len(row.children):
+            return False
+        loc = owner_of_slot(self.root, row)
+        if loc is None or not isinstance(loc[2], Script):
+            return False
+        script = loc[2]
+        if row is not (script.sub if sup else script.sup):
+            return False
+        target = script.sup if sup else script.sub
+        if target is not None and not target.is_empty():
+            return False
+        if target is None:
+            target = Row()
+            if sup:
+                script.sup = target
+            else:
+                script.sub = target
+        self.cursor_row = target
+        self.cursor_index = len(target.children)
+        self._changed()
+        return True
 
     # -- deletion -------------------------------------------------------- #
     def backspace(self) -> None:

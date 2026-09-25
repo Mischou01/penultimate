@@ -70,6 +70,7 @@ from .math_object import (
 from .glass_menu import GlassMenu, add_glass_submenu
 from .qt_compat import hand_clipboard_back
 from .render_buffer import repaint_cached
+from .text_damage import EditDamage
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 from . import paint_stats
 
@@ -166,6 +167,10 @@ class TextBoxItem(QGraphicsTextItem):
 
     def __init__(self, text_box: TextBox, parent: QGraphicsItem | None = None):
         super().__init__(parent)
+        # Before anything can call update(); see update and text_damage.
+        self.edit_damage = EditDamage(self)
+        # While auto-width changes the width; see _note_reflow.
+        self._reflowing = False
         self.setAcceptHoverEvents(True)
         self._table_btn_hovered = False
         self._table_btn_pressed = False
@@ -180,6 +185,8 @@ class TextBoxItem(QGraphicsTextItem):
         # Auto-width fast path: see _auto_fit_width_inner.
         self._auto_at_cap = False
         self._auto_last_chars = 0
+        # A formula got wider without the text changing; see reserve.
+        self._auto_widened = False
         # Coalesce per-keystroke model sync: toHtml()/equation-rescan/layout-size
         # are costly, so debounce them and flush immediately at structural points
         # (blur, paste, table ops) via direct sync_to_model() calls. Created early
@@ -245,6 +252,10 @@ class TextBoxItem(QGraphicsTextItem):
         # Formats that never touch the text (a highlight, spelling underlines)
         # reach the item only through the layout's repaint request.
         doc.documentLayout().update.connect(self._on_layout_update)
+        # After the item's own handler, so the bounds read are the new ones.
+        doc.documentLayout().documentSizeChanged.connect(
+            lambda _size: self.edit_damage.saw_bounds()
+        )
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
         self._auto_fit_width()
@@ -264,6 +275,9 @@ class TextBoxItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
+        # Without it the view hands paint the whole box as exposed, and a
+        # one-line repaint draws every line and formula in it.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemUsesExtendedStyleOption, True)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         # Qt's raster glyph cache only holds glyphs up to 64 *device* px, so
         # once view-zoom × DPR pushes text past that (~200% on a 1.5× display),
@@ -297,9 +311,20 @@ class TextBoxItem(QGraphicsTextItem):
         self.setDefaultTextColor(qcolor)
         repaint_cached(self)
 
-    def _on_layout_update(self, _rect=None) -> None:
+    def _on_layout_update(self, rect=None) -> None:
+        if not self._reflowing:
+            self.edit_damage.add(rect)
         if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
             repaint_cached(self)
+
+    def update(self, *args) -> None:  # type: ignore[override]
+        # Only Python callers pass through here; Qt's own repaints reach the
+        # ledger through the layout, or through the state it compares.
+        if len(args) == 4:
+            self.edit_damage.add(QRectF(*args))
+        else:
+            self.edit_damage.add(args[0] if args else None)
+        super().update(*args)
 
     def set_theme_mode(self, dark: bool) -> None:
         """Update highlighter and completer colors for the current theme."""
@@ -420,6 +445,7 @@ class TextBoxItem(QGraphicsTextItem):
             canvas.note_text_edit_start(self)
         self.prepareGeometryChange()
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        self.edit_damage.reset()
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -652,8 +678,11 @@ class TextBoxItem(QGraphicsTextItem):
         for eqid, pos, _fmt in iter_equations(doc):
             yield eqid, pos
 
-    def _reserve_equation_space(self, force: bool = False) -> None:
-        """Resize the blank each equation stands in, and relayout if it moved.
+    def _reserve_equation_space(
+        self, force: bool = False, at: int | None = None
+    ) -> None:
+        """Resize the blank each equation stands in — or only the one at *at* —
+        and relayout if it moved.
 
         Skipped outright for a box holding no equations, which is nearly all of
         them, so ordinary typing never pays for the walk. ``force`` is for the
@@ -665,12 +694,13 @@ class TextBoxItem(QGraphicsTextItem):
         doc = cast(QTextDocument, self.document())
         self._reserving_math = True
         try:
-            moved, misaligned = self._math_painter.reserve(doc)
+            moved, misaligned, widened = self._math_painter.reserve(doc, at)
             # Not while Qt replays its history: an undo that took a retag back
             # would otherwise be answered by a fresh edit, wiping the redo.
             if misaligned and not self._replaying_history:
                 self._retag_equations(doc, misaligned)
-                moved, _ = self._math_painter.reserve(doc)
+                moved, _, again = self._math_painter.reserve(doc, at)
+                widened = widened or again
             for pos in moved:
                 doc.markContentsDirty(pos, 1)
         finally:
@@ -679,6 +709,7 @@ class TextBoxItem(QGraphicsTextItem):
             # markContentsDirty does not emit contentsChanged, so nothing else
             # re-measures the box: a formula outgrowing it used to wrap onto the
             # next line mid-expression rather than widen the box around itself.
+            self._auto_widened = self._auto_widened or widened
             self._auto_fit_width()
 
     @staticmethod
@@ -1004,16 +1035,30 @@ class TextBoxItem(QGraphicsTextItem):
     def _on_math_changed(self) -> None:
         # A keystroke inside a formula changes its width without touching the
         # text, so nothing else asks the document to lay that line out again.
-        self._reserve_equation_space()
-        if self._math_edit_pos is not None:
-            cast(QTextDocument, self.document()).markContentsDirty(
-                self._math_edit_pos, 1
-            )
-        self.update()
-        self.sync_to_model()
+        # That relayout is also what repaints the formula's line.
+        pos = self._math_edit_pos
+        if pos is None:
+            self._reserve_equation_space()
+            self.update()
+        else:
+            self._reserve_equation_space(at=pos)
+            cast(QTextDocument, self.document()).markContentsDirty(pos, 1)
+        # The formula is its model, not the html; the html only holds its
+        # marker, so this can wait for the pause like any other keystroke.
+        self._schedule_sync()
 
     def _on_math_blink(self) -> None:
-        self.update()
+        editor = self._math_editor
+        geom = self._equation_geometry.get(editor.equation_id) if editor else None
+        if geom is None:
+            self.update()
+            return
+        box, ox, baseline_y = geom
+        self.update(
+            QRectF(ox, baseline_y - box.ascent, box.width, box.height).adjusted(
+                -4.0, -4.0, 4.0, 4.0
+            )
+        )
 
     def _handle_math_key(self, event: QKeyEvent) -> bool:  # noqa: C901
         editor = self._math_editor
@@ -2071,25 +2116,74 @@ class TextBoxItem(QGraphicsTextItem):
         # is the cap either way. Anything that isn't pure growth — a deletion, a
         # replacement, a format change, a cap that moved — re-measures.
         chars = doc.characterCount()
-        grew = chars > self._auto_last_chars
+        grew = chars > self._auto_last_chars or self._auto_widened
         self._auto_last_chars = chars
+        self._auto_widened = False
         if self._auto_at_cap and grew and abs(current - cap) < 0.5:
             return
 
         # idealWidth() reports the widest laid-out line, which under a set
         # textWidth is the wrapped width; drop the wrap to read the real one.
-        doc.setTextWidth(-1)
-        natural = doc.idealWidth()
+        # Quietly: the box would otherwise hear of a width it never takes, and
+        # repaint itself whole for it, on every keystroke.
+        layout = doc.documentLayout()
+        was_blocked = layout.blockSignals(True)
+        try:
+            doc.setTextWidth(-1)
+            natural = doc.idealWidth()
+            doc.setTextWidth(current)
+        finally:
+            layout.blockSignals(was_blocked)
         target = max(self._AUTO_MIN_WIDTH, min(natural + 1.0, cap))
         self._auto_at_cap = natural + 1.0 >= cap
         if abs(target - current) < 0.5:
-            doc.setTextWidth(current)
             return
+        before = self._block_marks(doc)
         # Deliberately not self.setTextWidth(): that syncs the model, and a
         # toHtml() per keystroke is exactly what _sync_timer exists to avoid.
         # The same contentsChanged that got us here already armed that timer.
-        QGraphicsTextItem.setTextWidth(self, target)
+        self._reflowing = True
+        try:
+            QGraphicsTextItem.setTextWidth(self, target)
+        finally:
+            self._reflowing = False
         self.text_box.width = target
+        self._note_reflow(doc, before, max(current, target))
+
+    @staticmethod
+    def _block_marks(doc: QTextDocument) -> list[tuple]:
+        layout = doc.documentLayout()
+        marks = []
+        block = doc.begin()
+        while block.isValid():
+            rect = layout.blockBoundingRect(block)
+            lines = block.layout().lineCount() if block.layout() else 0
+            align = block.blockFormat().alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask
+            still = lines <= 1 and align in (
+                Qt.AlignmentFlag(0), Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignLeading
+            )
+            marks.append((rect.top(), rect.height(), still))
+            block = block.next()
+        return marks
+
+    def _note_reflow(self, doc: QTextDocument, before: list[tuple], width: float) -> None:
+        """Repaint only the lines a width change moved.
+
+        Qt relays out and repaints the whole document for a new width, but a
+        left-aligned line that fits either way lands exactly where it was —
+        and that is every line of a box auto-fitting around its longest one.
+        """
+        after = self._block_marks(doc)
+        if len(after) != len(before):
+            self.update()
+            return
+        moved = QRectF()
+        for (top, height, still), now in zip(before, after):
+            if not (still and now[2] and (top, height) == now[:2]):
+                bottom = max(top + height, now[0] + now[1])
+                moved |= QRectF(0.0, min(top, now[0]), width, bottom - min(top, now[0]))
+        if not moved.isNull():
+            self.update(moved)
 
     # Padding reserved around the text so the active-state indicator (drawn in
     # paint) has room without ever painting outside boundingRect. Kept constant
@@ -2254,6 +2348,10 @@ class TextBoxItem(QGraphicsTextItem):
 
             option.state &= ~QStyle.StateFlag.State_Selected
             option.state &= ~QStyle.StateFlag.State_HasFocus
+            # scene.render (the render buffer) reports the whole box exposed
+            # whatever it was asked to draw; its clip is the truth.
+            if painter.hasClipping():
+                option.exposedRect &= painter.clipBoundingRect()
         if self._math_editor is not None:
             # An inline equation being edited draws its own caret; letting
             # QGraphicsTextItem also draw the document caret shows two at once.
