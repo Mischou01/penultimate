@@ -20,6 +20,7 @@ from functools import cache
 from PySide6.QtGui import QColor
 
 from .accent import DEFAULT, derive
+from .glass_popup import glass_alpha
 from .sliding_pill import hover_colors
 
 _NEUTRALS = {
@@ -130,7 +131,7 @@ class Theme:
     def card_tint(self, dark_alpha: int = 208, light_alpha: int = 200) -> QColor:
         """The card colour at a glass card's opacity."""
         tint = QColor(self.card)
-        tint.setAlpha(dark_alpha if self.dark else light_alpha)
+        tint.setAlpha(glass_alpha(dark_alpha if self.dark else light_alpha))
         return tint
 
 

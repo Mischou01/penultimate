@@ -105,9 +105,9 @@ refuses a checkout with uncommitted changes.
   regressed that to an all-black window before; take the other door with
   `PENULTIMATE_QT_PLATFORM=wayland penultimate`.
 - **The stylus draws in the wrong place, or ignores pressure** — the same thing the
-  other way round, so force `PENULTIMATE_QT_PLATFORM=xcb`. Side buttons that do
-  nothing are mapped under *Settings ▸ Writing*; some tablets report a barrel
-  press as an eraser rather than a button.
+  other way round, so force `PENULTIMATE_QT_PLATFORM=xcb`. What each side
+  button does is set under *Settings ▸ Writing ▸ Pen buttons*; some tablets
+  report a barrel press as an eraser, so it answers to the Eraser button row.
 - **Python is too old** — `python3.12 -m venv .venv`.
 
 Settings live in `~/.config/Penultimate/NoteTaking.conf`; deleting it resets the app

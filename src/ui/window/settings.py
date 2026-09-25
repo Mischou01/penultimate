@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ...core.glass_dialog import glass_warn
+from ...core.glass_popup import glass_density
 from ...core.preferences import get_pref, set_pref
 
 if TYPE_CHECKING:
@@ -49,11 +50,13 @@ class SettingsMixin:
         )
         window.pen_stabilization_changed.connect(self._on_pen_stabilization_changed)
         window.pressure_smoothing_changed.connect(self._on_pressure_smoothing_changed)
+        window.stylus_button_changed.connect(self._on_stylus_button_changed)
         window.ignore_touch_while_pen_active_toggled.connect(
             self._on_ignore_touch_while_pen_active_toggled
         )
         window.theme_mode_changed.connect(self._on_theme_mode_changed)
         window.ui_style_changed.connect(self._on_ui_style_changed)
+        window.glass_density_changed.connect(self._on_glass_density_changed)
         window.accent_changed.connect(self._on_accent_changed)
         window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
         window.graph_plotter_requested.connect(self._open_graph_plotter)
@@ -214,6 +217,7 @@ class SettingsMixin:
 
         window.set_theme_mode(self._theme_mode)
         window.set_ui_style(self._ui_style)
+        window.set_glass_density(glass_density())
         window.set_accent(self._accent)
         window.set_sidebar_side(self._sidebar_side)
         window.set_render_options(
@@ -225,6 +229,7 @@ class SettingsMixin:
         window.set_pen_stabilization(self._pen_stabilization_strength)
         window.set_pressure_smoothing(self._pressure_smoothing_strength)
         window.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
+        window.set_stylus_buttons(**self._stylus_buttons)
         window.set_daily_pages_enabled(self._daily_pages_enabled)
         window.set_math_suggestions_enabled(self._math_suggestions_enabled)
         # The plotter carries the same 3D switch and writes the preference

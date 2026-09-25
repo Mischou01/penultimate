@@ -336,11 +336,18 @@ class _Row(QWidget):
         self.text_layout.setSpacing(2)
         self._grid.addWidget(self.text, 0, 0)
         self._control = control
+        self.rule: QFrame | None = None
         # A switch is small enough to stay beside the text at any width.
         self._always_beside = isinstance(control, _Switch)
         if control is not None:
             control.setParent(self)
         self.set_stacked(False)
+
+    def set_shown(self, shown: bool) -> None:
+        """Show or hide the row along with the line above it."""
+        self.setVisible(shown)
+        if self.rule is not None:
+            self.rule.setVisible(shown)
 
     def set_stacked(self, stacked: bool) -> None:
         control = self._control
@@ -369,12 +376,14 @@ class SettingsWindow(OverlayPanel):
     page_layout_changed = Signal(PageLayout)
     theme_mode_changed = Signal(str)
     ui_style_changed = Signal(str)  # "glass" | "plain"
+    glass_density_changed = Signal(str)  # "clear" | "frosted" | "dense"
     accent_changed = Signal(str)  # preset id or "#rrggbb"
     sidebar_side_changed = Signal(str)
     stroke_recognition_mode_changed = Signal(str)
     pen_stabilization_changed = Signal(float)
     pressure_smoothing_changed = Signal(float)
     ignore_touch_while_pen_active_toggled = Signal(bool)
+    stylus_button_changed = Signal(str, str)  # "eraser" | "side", ToolType name
     graph_plotter_requested = Signal()
     graph_view_requested = Signal()
     presentation_panel_requested = Signal()
@@ -427,10 +436,12 @@ class SettingsWindow(OverlayPanel):
         self._rail_labels: dict[int, str] = {}
         self._compact = False
         self._ui_style_buttons: dict[str, QPushButton] = {}
+        self._glass_density_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
         self._layout_actions: dict[PageLayout, QAction] = {}
+        self._stylus_button_pickers: dict[str, tuple[QPushButton, dict]] = {}
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
         self._pen_stabilization_buttons: dict[float, QPushButton] = {}
         self._pressure_smoothing_buttons: dict[float, QPushButton] = {}
@@ -730,12 +741,14 @@ class SettingsWindow(OverlayPanel):
         """Name and a line of why on the left, the control on the right, and
         anything longer — status, a run of buttons — under the text."""
         box = rows.parentWidget()
+        rule = None
         if rows.count():
             rule = QFrame(box)
             rule.setObjectName("swRule")
             rule.setFixedHeight(1)
             rows.addWidget(rule)
         row = _Row(box, control)
+        row.rule = rule
         text = row.text_layout
         text.addWidget(QLabel(title, row.text))
         if description:
@@ -775,6 +788,39 @@ class SettingsWindow(OverlayPanel):
         self._attach_pill(tray, group)
         return tray
 
+    def _dropdown(
+        self, options: list[tuple[str, object]], on_pick
+    ) -> tuple[QPushButton, dict[object, QAction]]:
+        """A chip naming the current choice that opens a menu of all of them,
+        for more choices than a tray can hold. :meth:`_pick` shows a value."""
+        button = self._chip(None, "")
+        menu = GlassMenu(button)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        actions: dict[object, QAction] = {}
+        for label, value in options:
+            action = QAction(label, menu)
+            action.setCheckable(True)
+            action.triggered.connect(lambda _checked=False, v=value: on_pick(v))
+            group.addAction(action)
+            menu.addAction(action)
+            actions[value] = action
+        button.clicked.connect(lambda: popup_below(menu, button))
+        self._pick(button, actions, options[0][1])
+        return button, actions
+
+    @staticmethod
+    def _pick(button: QPushButton, actions: dict, value: object) -> None:
+        action = actions.get(value)
+        if action is None:
+            return
+        # No QSignalBlocker here, unlike every chip setter: the exclusive
+        # QActionGroup unchecks the siblings by *watching* the action, so muting
+        # it leaves the old tick in place and the menu grows a second one.
+        # setChecked emits toggled, not triggered — nothing round-trips.
+        action.setChecked(True)
+        button.setText(f"{action.text()}  ▾")
+
     def _attach_pill(self, parent: QWidget, group: QButtonGroup) -> None:
         """Park the island's sliding selection lozenge behind *group*'s
         checked chip; QSS keeps checked chip backgrounds transparent."""
@@ -809,6 +855,17 @@ class SettingsWindow(OverlayPanel):
                 [("Glass", "glass"), ("Plain", "plain")],
                 self._ui_style_buttons,
                 self.ui_style_changed,
+            ),
+        )
+        self._glass_density_row = self._row(
+            look,
+            "Glass",
+            "How much of the page shows through panels. Dense is the easiest "
+            "to read over busy notes.",
+            self._segmented(
+                [("Clear", "clear"), ("Frosted", "frosted"), ("Dense", "dense")],
+                self._glass_density_buttons,
+                self.glass_density_changed,
             ),
         )
 
@@ -892,6 +949,35 @@ class SettingsWindow(OverlayPanel):
             ),
         )
 
+        buttons = self._group(
+            page,
+            layout,
+            "Pen buttons",
+            "Hold a button to use another tool; let go and you're back.",
+        )
+        choices = [
+            ("Eraser", "ERASER"),
+            ("Select", "SELECT"),
+            ("Highlighter", "HIGHLIGHTER"),
+            ("Laser pointer", "LASER"),
+            ("Pen", "PEN"),
+            ("Nothing", ""),
+        ]
+        for key, title, description in (
+            (
+                "eraser",
+                "Eraser button",
+                "The eraser end, or the button your pen reports as one.",
+            ),
+            ("side", "Side button", "Any other button on the barrel."),
+        ):
+            picker = self._dropdown(
+                choices,
+                lambda tool, k=key: self.stylus_button_changed.emit(k, tool),
+            )
+            self._stylus_button_pickers[key] = picker
+            self._row(buttons, title, description, picker[0])
+
         touch = self._group(page, layout, "Touch")
         self._ignore_touch_while_pen_active_btn = self._switch(
             self.ignore_touch_while_pen_active_toggled
@@ -917,22 +1003,8 @@ class SettingsWindow(OverlayPanel):
         # The paper of the page you are on — a per-page property, so it says
         # so. One dropdown, matching the toolbar's picker next to it.
         this_page = self._group(page, layout, "This page")
-        self._layout_btn = self._chip(None, "Infinite  ▾")
-        menu = GlassMenu(self._layout_btn)
-        group = QActionGroup(menu)
-        group.setExclusive(True)
-        for label, layout_value in PAGE_LAYOUT_CHOICES:
-            action = QAction(label, menu)
-            action.setCheckable(True)
-            action.triggered.connect(
-                lambda _checked=False, v=layout_value: self.page_layout_changed.emit(v)
-            )
-            group.addAction(action)
-            menu.addAction(action)
-            self._layout_actions[layout_value] = action
-        self._layout_menu = menu
-        self._layout_btn.clicked.connect(
-            lambda: popup_below(self._layout_menu, self._layout_btn)
+        self._layout_btn, self._layout_actions = self._dropdown(
+            list(PAGE_LAYOUT_CHOICES), self.page_layout_changed.emit
         )
         self._row(
             this_page,
@@ -1454,6 +1526,15 @@ class SettingsWindow(OverlayPanel):
             blocker = QSignalBlocker(button)
             button.setChecked(True)
             del blocker
+        # Plain has no glass to thin or thicken.
+        self._glass_density_row.set_shown(style != "plain")
+
+    def set_glass_density(self, density: str) -> None:
+        button = self._glass_density_buttons.get(density)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
 
     def set_accent(self, value: str) -> None:
         self._accent = value
@@ -1491,15 +1572,7 @@ class SettingsWindow(OverlayPanel):
         del blocker
 
     def set_page_layout(self, layout: PageLayout) -> None:
-        action = self._layout_actions.get(layout)
-        if action is None:
-            return
-        # No QSignalBlocker here, unlike every chip setter: the exclusive
-        # QActionGroup unchecks the siblings by *watching* the action, so muting
-        # it leaves the old tick in place and the menu grows a second one.
-        # setChecked emits toggled, not triggered — nothing round-trips.
-        action.setChecked(True)
-        self._layout_btn.setText(f"{action.text()}  ▾")
+        self._pick(self._layout_btn, self._layout_actions, layout)
 
     def set_stroke_recognition_mode(self, mode: str) -> None:
         button = self._stroke_recognition_mode_buttons.get(mode)
@@ -1578,6 +1651,11 @@ class SettingsWindow(OverlayPanel):
         if clipboard is not None:
             clipboard.setText(HANDWRITING_INSTALL_COMMAND)
         self._handwriting_copy_btn.setText("Copied")
+
+    def set_stylus_buttons(self, eraser: str, side: str) -> None:
+        for key, tool in (("eraser", eraser), ("side", side)):
+            button, actions = self._stylus_button_pickers[key]
+            self._pick(button, actions, tool)
 
     def set_ignore_touch_while_pen_active(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._ignore_touch_while_pen_active_btn)

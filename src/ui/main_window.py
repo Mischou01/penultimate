@@ -37,8 +37,10 @@ from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_tooltip import set_theme as set_tooltip_theme
 from ..core.glass_popup import (
+    GLASS_DENSITIES,
     blur_pixmap,
     is_plain,
+    set_glass_density,
     set_ui_style,
 )
 from ..core import crash_guard
@@ -465,13 +467,8 @@ class MainWindow(
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
         # Stylus side-button hold → temporary tool; release restores the
-        # previous one. "eraser" is the pen's dedicated eraser button/end.
-        self._stylus_hold_tools = {
-            "eraser": ToolType.ERASER,
-            "barrel": ToolType.SELECT,
-            "middle": ToolType.SELECT,
-            "right": ToolType.SELECT,
-        }
+        # previous one. Which tool is the user's pick — see _load_stylus_buttons.
+        self._load_stylus_buttons()
         self._stylus_hold_prev_tool: ToolType | None = None
         # Where to go home to once a selection a hold caught is put back down.
         self._stylus_kept_selection_from: ToolType | None = None
@@ -566,6 +563,7 @@ class MainWindow(
         # Before anything paints: the material is module state, and a panel
         # built during __init__ would otherwise get one frame of the wrong one.
         set_ui_style(self._ui_style == "plain")
+        set_glass_density(get_pref("glass_density"))
         self._theme = build_theme(dark=False)
         self._applying_style = False
         # Fires once the restyle has actually reached the pixels — see the tail
@@ -1667,6 +1665,17 @@ class MainWindow(
         # the old spread is on the window, not on them — only the window can
         # clear it. _apply_style's own repaints would leave that halo behind.
         self.update()
+
+    def _on_glass_density_changed(self, density: str) -> None:
+        if density not in GLASS_DENSITIES:
+            return
+        set_pref("glass_density", density)
+        set_glass_density(density)
+        if self._settings_window is not None:
+            self._settings_window.set_glass_density(density)
+        # Every card takes its tint from the theme, and the open ones re-grab
+        # their blurred backdrop once the restyle settles.
+        self._apply_style()
 
     def _on_sidebar_side_changed(self, side: str) -> None:
         if side not in {"left", "right"}:

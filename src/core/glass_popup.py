@@ -66,6 +66,34 @@ def is_plain() -> bool:
     return _plain
 
 
+#: How much of what is behind a glass surface shows through, as (how far the
+#: tint's alpha moves toward opaque, what the blur radius is multiplied by).
+#: Frosted is the look every surface was tuned at; Dense is for reading.
+GLASS_DENSITIES: dict[str, tuple[float, float]] = {
+    "clear": (-0.3, 0.6),
+    "frosted": (0.0, 1.0),
+    "dense": (0.6, 1.6),
+}
+_density = "frosted"
+
+
+def set_glass_density(name: str) -> None:
+    global _density
+    _density = name if name in GLASS_DENSITIES else "frosted"
+
+
+def glass_density() -> str:
+    return _density
+
+
+def glass_alpha(alpha: int) -> int:
+    """A glass tint's *alpha*, tuned at Frosted, at the live density."""
+    lift = GLASS_DENSITIES[_density][0]
+    if lift >= 0:
+        return round(alpha + (255 - alpha) * lift)
+    return round(alpha * (1 + lift))
+
+
 def radius_for(radius: float) -> float:
     """The corner radius *radius* becomes under the live interface style."""
     if not _plain:
@@ -93,6 +121,7 @@ def blur_pixmap(src: QPixmap, radius: float = 18.0) -> QPixmap:
     """
     if src.isNull():
         return src
+    radius *= GLASS_DENSITIES[_density][1]
     dpr = src.devicePixelRatio()
     img = src.toImage()
     img.setDevicePixelRatio(1.0)  # operate on real device pixels

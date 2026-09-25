@@ -48,6 +48,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     # palette and layout, with the vibrancy taken out for people who find it
     # loud, and for hardware that would rather not blur a backdrop per frame.
     "ui_style": ("glass", str),
+    # "clear" | "frosted" | "dense": how much of the page shows through the
+    # glass. Only means something while ui_style is "glass".
+    "glass_density": ("frosted", str),
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
     "accent": ("clay", str),
     "sidebar_side": ("left", str),
@@ -84,6 +87,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "pen_stabilization": (0.35, float),
     "pressure_smoothing": (0.35, float),
     "ignore_touch_while_pen_active": (True, bool),
+    # What holding a stylus button switches to, as a ToolType name, or "" for
+    # nothing. The eraser button is the pen's eraser end, or the button the pen
+    # reports as one; the side button is every other button on the barrel.
+    "stylus_eraser_button": ("ERASER", str),
+    "stylus_side_button": ("SELECT", str),
     "text_point_size": (16, int),
     "spell_language": ("en", str),
     # Comma-joined words the user added to their personal dictionary.

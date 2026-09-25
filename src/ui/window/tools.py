@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_number
-from ...core.preferences import set_pref
+from ...core.preferences import get_pref, set_pref
 from ...core.restyle import (
     highlight_boxes,
     restyle_strokes,
@@ -34,6 +34,13 @@ from ..toolbar import ToolBar
 # sets a radius, so the slider is retargeted per tool.
 _STROKE_WIDTH_RANGE = (0.5, 15.0)
 _ERASER_RADIUS_RANGE = (4.0, 40.0)
+
+#: What holding a stylus button can switch to, as ToolType names; "" is nothing.
+STYLUS_BUTTON_CHOICES = ("ERASER", "SELECT", "HIGHLIGHTER", "LASER", "PEN", "")
+
+
+def _hold_tool(name: str) -> ToolType | None:
+    return ToolType[name] if name and name in STYLUS_BUTTON_CHOICES else None
 
 
 class ToolsMixin:
@@ -202,6 +209,38 @@ class ToolsMixin:
             )
         if self._current_tool_type in {ToolType.PEN, ToolType.HIGHLIGHTER}:
             self._apply_tool()
+
+    def _load_stylus_buttons(self) -> None:
+        self._stylus_buttons = {
+            "eraser": get_pref("stylus_eraser_button"),
+            "side": get_pref("stylus_side_button"),
+        }
+        self._map_stylus_buttons()
+
+    def _map_stylus_buttons(self) -> None:
+        """Map each hold channel CanvasView reports to the tool it switches to.
+
+        "eraser" is the pen's eraser end, or a button that flips the pointer to
+        one; "barrel", "middle" and "right" are the other buttons, which pens
+        disagree about how to report, so they share one setting.
+        """
+        eraser = _hold_tool(self._stylus_buttons["eraser"])
+        side = _hold_tool(self._stylus_buttons["side"])
+        self._stylus_hold_tools = {
+            "eraser": eraser,
+            "barrel": side,
+            "middle": side,
+            "right": side,
+        }
+
+    def _on_stylus_button_changed(self, button: str, tool: str) -> None:
+        if button not in {"eraser", "side"} or tool not in STYLUS_BUTTON_CHOICES:
+            return
+        self._stylus_buttons[button] = tool
+        set_pref(f"stylus_{button}_button", tool)
+        self._map_stylus_buttons()
+        if self._settings_window is not None:
+            self._settings_window.set_stylus_buttons(**self._stylus_buttons)
 
     def _on_ignore_touch_while_pen_active_toggled(self, enabled: bool) -> None:
         self._ignore_touch_while_pen_active = bool(enabled)

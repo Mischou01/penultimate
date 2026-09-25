@@ -32,7 +32,14 @@ from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 
 from .accent import accent
-from .glass_popup import blur_pixmap, is_plain, mean_color, paint_glass, tinted
+from .glass_popup import (
+    blur_pixmap,
+    glass_alpha,
+    is_plain,
+    mean_color,
+    paint_glass,
+    tinted,
+)
 from .island import paint_shadow
 from .sliding_pill import HoverPill, hover_colors, paint_pill
 
@@ -91,7 +98,9 @@ def _tint() -> QColor:
     # The island's own surface colours (`Theme.toolbar`), thinned so the
     # blurred page shows through — that shared hue is what makes the menu read
     # as a detached piece of the toolbar.
-    return QColor(38, 38, 36, 192) if _dark else QColor(245, 244, 238, 172)
+    if _dark:
+        return QColor(38, 38, 36, glass_alpha(192))
+    return QColor(245, 244, 238, glass_alpha(172))
 
 
 def _pills() -> dict[str, QColor]:
