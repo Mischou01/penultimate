@@ -926,10 +926,10 @@ class MainWindow(
         for pane in self._panes:
             pane.saved_page_token = None
         self._saved_checkpoint_token = None
-        # …and a different notebook is a different index. Cheap: rescan only
-        # reads the index files and the page stubs already in memory.
+        # …and a different notebook is a different index. Deferred, because
+        # opening the model held the first frame back by half a second.
         self._ink_reader = None
-        self._start_ink_indexing()
+        QTimer.singleShot(2000, self._start_ink_indexing_when_ready)
 
     def _note_ink_activity(self, *_args) -> None:
         if self._ink_indexer is not None:

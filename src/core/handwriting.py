@@ -189,7 +189,8 @@ def _quiet_tqdm(count: bool = False):
 
 def model_is_cached() -> bool:
     """Whether the model is already on disk, asked without touching the network."""
-    return _local_dir(local_files_only=True) is not None
+    # Asking huggingface_hub costs ~300 ms of imports; a loaded model answers it.
+    return _model is not None or _local_dir(local_files_only=True) is not None
 
 
 def _local_dir(*, local_files_only: bool = False) -> Path | None:

@@ -180,16 +180,24 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
     SUPPORTED_LANGUAGES = _installed_language_codes()
 
     def __init__(
-        self, document: QTextDocument | None = None, language: str = DEFAULT_LANGUAGE
+        self,
+        document: QTextDocument | None = None,
+        language: str = DEFAULT_LANGUAGE,
+        enabled: bool = True,
     ):
         """Initialize the spell checker highlighter.
 
         Args:
             document: The QTextDocument to attach the highlighter to.
             language: One of :data:`SUPPORTED_LANGUAGES`. Defaults to English.
+            enabled: Whether to spell-check. The dictionary is only built once
+                something is checked, and building one costs ~150 ms.
         """
         super().__init__(document)
-        self._enabled = True
+        # Off while the formats are set up: the theme's rehighlight below would
+        # otherwise build a dictionary for a box that is about to be disabled.
+        # When enabled, Qt's own deferred first highlight does the checking.
+        self._enabled = False
         type(self)._load_custom_words_once()
         type(self)._instances.add(self)
         language = resolve_language(language)
@@ -208,9 +216,7 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         self.url_format.setFontUnderline(True)
         self._dark = True
         self._apply_theme_colors()
-
-        # Initialize spell checker for the selected language
-        self._ensure_spell_checker(language)
+        self._enabled = enabled
 
     def set_theme_mode(self, dark: bool) -> None:
         """Update colors for the current theme."""
@@ -229,18 +235,21 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         self.rehighlight()
 
     @classmethod
-    def _ensure_spell_checker(cls, language: str) -> None:
-        """Ensure a spell checker exists for the given language.
-
-        Args:
-            language: Language code to create spell checker for.
-        """
+    def _check_supported(cls, language: str) -> None:
         if language not in cls.SUPPORTED_LANGUAGES:
             raise ValueError(
                 f"Unsupported language '{language}'. "
                 f"Supported languages: {sorted(cls.SUPPORTED_LANGUAGES)}"
             )
 
+    @classmethod
+    def _ensure_spell_checker(cls, language: str) -> None:
+        """Ensure a spell checker exists for the given language.
+
+        Args:
+            language: Language code to create spell checker for.
+        """
+        cls._check_supported(language)
         if language not in cls._spell_checkers:
             checker = SpellChecker(language=language)
             if cls._custom_words:
@@ -325,9 +334,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         if not self._enabled:
             return
 
-        spell_checker = self._spell_checkers.get(self._language)
-        if spell_checker is None:
-            return
+        self._ensure_spell_checker(self._language)
+        spell_checker = self._spell_checkers[self._language]
 
         def _overlaps_ignored_ranges(start: int, end: int) -> bool:
             for ignored_start, ignored_end in ignored_ranges:
@@ -357,14 +365,19 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         Raises:
             ValueError: If the language is not supported.
         """
-        self._ensure_spell_checker(language)
+        self._check_supported(language)
+        if language == self._language:
+            return
         self._language = language
+        if self._enabled:
+            self._ensure_spell_checker(language)
         self.rehighlight()
 
     def enable(self) -> None:
         """Enable spell checking and rehighlight the document."""
         if not self._enabled:
             self._enabled = True
+            self._ensure_spell_checker(self._language)
             self.rehighlight()
 
     def disable(self) -> None:

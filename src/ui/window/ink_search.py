@@ -40,6 +40,18 @@ class InkSearchMixin:
             self._ink_reader = ink_index.reader(path)
         return self._ink_reader
 
+    def _start_ink_indexing_when_ready(self) -> None:
+        """Start the pass once the worker has found and opened the model.
+
+        Asked of the worker rather than here: the answer imports
+        huggingface_hub and onnxruntime, which would stall the GUI thread.
+        """
+        if not self._handwriting_enabled or self._notebook is None:
+            return
+        from ...core import handwriting
+
+        handwriting.check_ready(self._on_handwriting_ready)
+
     def _start_ink_indexing(self) -> None:
         if not self._handwriting_enabled or self._notebook is None:
             return

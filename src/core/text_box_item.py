@@ -250,8 +250,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._auto_fit_width()
 
         # Initialize spell checker (disabled by default)
-        self._spell_highlighter = MultiLanguageSpellChecker(doc, language="en")
-        self._spell_highlighter.disable()
+        self._spell_highlighter = MultiLanguageSpellChecker(
+            doc, language="en", enabled=False
+        )
         
         self._completer_popup: QListWidget | None = None
         # Frosted-glass \command suggestion popup for the inline equation
