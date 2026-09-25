@@ -22,6 +22,12 @@ the git history and are summaries rather than complete lists.
   charge above the 2, the way LaTeX reads it, instead of raising it off the 2.
   `O^+_2` works the same way. A second `^` inside a superscript still nests,
   as in `e^{x^2}`.
+- **LaTeX pasted into an equation reads as it was written.** Spacing like
+  `\,dx` and `\quad`, `\mathrm{d}`, `\text{if }`, `\operatorname{sgn}`,
+  `\dfrac`, `\binom`, escaped `\{ \}` and `\%`, and sizing like `\Big(` used to
+  come out as stray commas and command names. The `$…$`, `\(…\)` or `\[…\]`
+  around a copied formula is dropped too. A matrix copied with an empty last
+  row keeps it.
 
 ## [0.15.0] — 2026-09-24
 

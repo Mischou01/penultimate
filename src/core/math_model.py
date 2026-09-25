@@ -119,6 +119,7 @@ RELATIONS: dict[str, str] = {
     r"\ll": "≪",
     r"\gg": "≫",
     r"\cong": "≅",
+    r"\simeq": "≃",
     r"\perp": "⊥",
     r"\parallel": "∥",
     r"\mid": "∣",
@@ -165,13 +166,15 @@ MISC: dict[str, str] = {
     r"\rfloor": "⌋",
     r"\lceil": "⌈",
     r"\rceil": "⌉",
+    r"\therefore": "∴",
+    r"\because": "∵",
 }
 
 # Operator names, drawn upright as words with a thin space after them.
 FUNCTIONS: dict[str, str] = {
     "\\" + name: name
     for name in (
-        "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh "
+        "sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth "
         "log ln exp lim max min sup inf det gcd arg deg dim ker Pr"
     ).split()
 }
@@ -187,6 +190,8 @@ ALIASES: dict[str, str] = {
     r"\lor": "∨",
     r"\lnot": "¬",
     r"\dots": "…",
+    r"\bot": "⊥",
+    r"\varnothing": "∅",
 }
 
 # Blackboard-bold number sets. Typed with the short \R-style command, rendered
@@ -290,7 +295,8 @@ class Atom(MathNode):
     def to_latex(self) -> str:
         if self.latex is not None:
             return self.latex
-        return GLYPH_TO_LATEX.get(self.text, self.text)
+        text = self.text
+        return GLYPH_TO_LATEX.get(text, _ESCAPED.get(text, text))
 
     def to_dict(self) -> dict:
         out: dict = {"type": "atom", "text": self.text}
@@ -337,6 +343,10 @@ class Row(MathNode):
 
 
 _ENDS_IN_COMMAND = re.compile(r"\\[A-Za-z]+$")
+
+# Characters that mean something to LaTeX, typed as themselves.
+_ESCAPED = {c: "\\" + c for c in "{}&%#$"}
+_ESCAPED["‖"] = r"\|"
 
 
 def _grouped_latex(row: Row) -> str:
@@ -593,6 +603,50 @@ _BIG_OP_NAMES = set(BIG_OPS)
 
 # latex command -> accent kind, e.g. ``\hat`` -> ``hat``.
 _ACCENT_BY_CMD = {cmd: kind for kind, cmd in ACCENT_LATEX.items()}
+_ACCENT_BY_CMD.update(
+    {r"\widehat": "hat", r"\widetilde": "tilde", r"\overrightarrow": "vec"}
+)
+
+# Commands that only size or style what follows. The layout decides both.
+_IGNORED = {
+    "\\" + name
+    for name in (
+        "left right middle displaystyle textstyle limits nolimits ! "
+        "big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr"
+    ).split()
+}
+
+# Spacing commands, kept as a space of about the width LaTeX gives them.
+_SPACES = {
+    r"\,": "\u2009",
+    r"\:": "\u205f",
+    r"\;": "\u2004",
+    "\\ ": " ",
+    r"\quad": "\u2003",
+    r"\qquad": "\u2003\u2003",
+}
+
+# Commands whose argument is shown as it is written, upright.
+_TEXT_COMMANDS = {
+    "\\" + name
+    for name in (
+        "text textrm textbf textit mathrm mathbf mathit mathsf mathcal "
+        "boldsymbol operatorname"
+    ).split()
+}
+
+# Other spellings of a delimiter glyph.
+_DELIMITERS = {
+    r"\vert": "|",
+    r"\lvert": "|",
+    r"\rvert": "|",
+    r"\Vert": "‖",
+    r"\|": "‖",
+    r"\lVert": "‖",
+    r"\rVert": "‖",
+    r"\lbrace": "{",
+    r"\rbrace": "}",
+}
 
 
 def _split_matrix_rows(body: str) -> list[str]:
@@ -613,6 +667,8 @@ def _split_matrix_rows(body: str) -> list[str]:
             i += 2
             last = i
             continue
+        elif ch == "\\":
+            i += 1  # an escaped brace or & is not structure
         i += 1
     rows.append(body[last:])
     return rows
@@ -623,14 +679,19 @@ def _split_matrix_cells(row: str) -> list[str]:
     cells: list[str] = []
     depth = 0
     last = 0
-    for i, ch in enumerate(row):
-        if ch == "{":
+    i = 0
+    while i < len(row):
+        ch = row[i]
+        if ch == "\\":
+            i += 1
+        elif ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
         elif ch == "&" and depth == 0:
             cells.append(row[last:i])
             last = i + 1
+        i += 1
     cells.append(row[last:])
     return cells
 
@@ -644,6 +705,13 @@ def from_latex(source: str) -> Row:
     scripts, the big operators, ``\\text`` and every palette symbol.
     """
 
+    source = source.strip()
+    # Pasted maths usually still wears the delimiters that put it in maths mode.
+    for opener, closer in (("$$", "$$"), ("$", "$"), (r"\(", r"\)"), (r"\[", r"\]")):
+        inner = source[len(opener) : len(source) - len(closer)]
+        if source.startswith(opener) and source.endswith(closer) and inner.strip():
+            source = inner
+            break
     parser = _Parser(source)
     row = parser.parse_row()
     return row
@@ -669,7 +737,9 @@ class _Parser:
         j = self.i
         while j < self.n:
             ch = self.s[j]
-            if ch == "{":
+            if ch == "\\":
+                j += 1
+            elif ch == "{":
                 depth += 1
             elif ch == "}":
                 depth -= 1
@@ -713,11 +783,17 @@ class _Parser:
     def _parse_command(self) -> MathNode | None:
         cmd = self._read_command_name()
 
-        if cmd in (r"\left", r"\right"):
-            # Drop fence sizing; the following delimiter stays as an atom.
+        if cmd in _IGNORED:
+            # A following delimiter stays as an atom; the layout sizes it.
             return None
 
-        if cmd == r"\frac":
+        if cmd in _SPACES:
+            return Atom(_SPACES[cmd], latex=cmd)
+
+        if cmd in _DELIMITERS:
+            return Atom(_DELIMITERS[cmd])
+
+        if cmd in (r"\frac", r"\dfrac", r"\tfrac"):
             num_raw = self._read_braced_arg()
             den_raw = self._read_braced_arg()
             return Fraction(
@@ -733,10 +809,14 @@ class _Parser:
             radicand = self._read_arg_row()
             return Root(radicand, index)
 
-        if cmd == r"\text":
-            self._skip_ws()
-            content = self._read_braced() or ""
-            return Atom(content) if content else None
+        if cmd == r"\binom":
+            top = _Parser(self._read_braced_arg()).parse_row()
+            bottom = _Parser(self._read_braced_arg()).parse_row()
+            return Matrix([[top], [bottom]], "pmatrix")
+
+        if cmd in _TEXT_COMMANDS:
+            content = self._read_braced_arg()
+            return Atom(content, latex=cmd + "{" + content + "}") if content else None
 
         if cmd == r"\mathbb":
             self._skip_ws()
@@ -790,8 +870,8 @@ class _Parser:
             [_Parser(cell).parse_row() for cell in _split_matrix_cells(raw)]
             for raw in raw_rows
         ]
-        # Drop a trailing all-empty row left by a final ``\\``.
-        if len(rows) > 1 and all(cell.is_empty() for cell in rows[-1]):
+        # Drop the empty row a final ``\\`` leaves; ``a & \\ & `` is a real row.
+        if len(rows) > 1 and not raw_rows[-1].strip():
             rows.pop()
         return Matrix(rows, delim)
 
