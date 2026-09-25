@@ -15,6 +15,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QPen, QTransform
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
 from ..pdf_text_overlay import PdfTextOverlayItem, pdf_text_at
+from ..qt_compat import is_deleted
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem, text_box_at
 from .base import (
@@ -201,15 +202,25 @@ class SelectTool(CanvasTool):
     def over_pdf_text(self, pos: QPointF) -> bool:
         return self.selects_pdf_text and pdf_text_at(self.scene, pos) is not None
 
+    def _pdf_text_alive(self) -> PdfTextOverlayItem | None:
+        # The overlay is a child of its PDF card, which is rebuilt (re-render,
+        # page reload) without telling the tool that selected text on it.
+        if self._pdf_text is not None and is_deleted(self._pdf_text):
+            self._pdf_text = None
+            self._pdf_text_dragging = False
+        return self._pdf_text
+
     def selected_pdf_text(self) -> str:
-        if self._pdf_text is None or self._pdf_text.scene() is not self.scene:
+        overlay = self._pdf_text_alive()
+        if overlay is None or overlay.scene() is not self.scene:
             return ""
-        return self._pdf_text.get_selected_text()
+        return overlay.get_selected_text()
 
     def _clear_pdf_text(self) -> None:
-        if self._pdf_text is not None:
-            self._pdf_text.clear_selection()
-            self._pdf_text = None
+        overlay = self._pdf_text_alive()
+        if overlay is not None:
+            overlay.clear_selection()
+        self._pdf_text = None
         self._pdf_text_dragging = False
 
     def _press_pdf_text(self, pos: QPointF, word: bool = False) -> bool:
@@ -418,8 +429,9 @@ class SelectTool(CanvasTool):
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
-        if self._pdf_text_dragging and self._pdf_text is not None:
-            self._pdf_text.extend_selection_to(pos)
+        overlay = self._pdf_text_alive()
+        if self._pdf_text_dragging and overlay is not None:
+            overlay.extend_selection_to(pos)
             return
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
