@@ -10,10 +10,6 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Changed
-- **Typing in a long text box stays quick.** A keystroke redraws the line it
-  changed rather than the whole box, so a box full of formulas and prose types
-  as fast as an empty one. That holds inside a formula too, and in a box that
-  widens as you type.
 - **Brackets in equations grow and nest.** A pair of brackets grows to fit a
   fraction or anything else taller than a line, even with an exponent on the
   closing bracket, and each pair stands taller than the pairs inside it, so
@@ -22,12 +18,28 @@ the git history and are summaries rather than complete lists.
   charge above the 2, the way LaTeX reads it, instead of raising it off the 2.
   `O^+_2` works the same way. A second `^` inside a superscript still nests,
   as in `e^{x^2}`.
+
+### Fixed
 - **LaTeX pasted into an equation reads as it was written.** Spacing like
   `\,dx` and `\quad`, `\mathrm{d}`, `\text{if }`, `\operatorname{sgn}`,
   `\dfrac`, `\binom`, escaped `\{ \}` and `\%`, and sizing like `\Big(` used to
   come out as stray commas and command names. The `$…$`, `\(…\)` or `\[…\]`
   around a copied formula is dropped too. A matrix copied with an empty last
   row keeps it.
+- **Selecting PDF text no longer breaks the select tool.** Once a PDF card
+  redrew itself with text selected on it, every later click, tool switch or
+  change of select style raised an error until the app was restarted.
+
+### Performance
+- **The app opens in about half the time.** With handwriting search on, the
+  window used to wait while the handwriting model was found and opened; it now
+  comes up first and handwriting search starts a couple of seconds later.
+  Spelling dictionaries load when spell check is switched on, not for every
+  text box at launch.
+- **Typing in a long text box stays quick.** A keystroke redraws the line it
+  changed rather than the whole box, so a box full of formulas and prose types
+  as fast as an empty one. That holds inside a formula too, and in a box that
+  widens as you type.
 
 ## [0.15.0] — 2026-09-24
 
