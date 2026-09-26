@@ -141,6 +141,21 @@ class Notebook:
         walk(root)
         return out
 
+    def template_for_section(self, section_uid: str) -> str:
+        """The template uid new pages in *section_uid* start from, or "".
+
+        A section with no choice of its own follows its parent; "none" stops
+        that, so a subsection can opt back out into plain pages.
+        """
+        section = self.find_section(section_uid)
+        seen: set[str] = set()
+        while section is not None and section.uid not in seen:
+            seen.add(section.uid)
+            if section.default_template:
+                return "" if section.default_template == "none" else section.default_template
+            section = self.find_section(section.parent_uid) if section.parent_uid else None
+        return ""
+
     def can_reparent_section(
         self, section_uid: str, parent_uid: str | None
     ) -> bool:
@@ -328,6 +343,7 @@ class Notebook:
                     section.modified_at,
                     section.hidden,
                     section.parent_uid,
+                    section.default_template,
                     tuple(page.uid for page in section.pages),
                 )
                 for section in self.sections

@@ -74,6 +74,7 @@ from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.theme import SANS, Theme, build
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
+from .palette_glyphs import paint_glyph
 
 _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
 
@@ -183,6 +184,35 @@ CATEGORIES: list[tuple[str, str]] = [
     ("saving", "Saving & Sharing"),
     ("about", "Help & About"),
 ]
+
+
+class _RailButton(QPushButton):
+    """A rail entry wearing its category's palette glyph, so Ctrl+K and the
+    rail show the same picture for the same place."""
+
+    GLYPH_X = 10.0
+    GLYPH_BOX = 16.0
+
+    def __init__(self, uid: str, label: str, parent: QWidget) -> None:
+        super().__init__(label.replace("&", "&&"), parent)
+        self._uid = uid
+        self._colour = QColor("white")
+        self._checked_colour = QColor("white")
+
+    def set_glyph_colors(self, colour: QColor, checked: QColor) -> None:
+        self._colour, self._checked_colour = QColor(colour), QColor(checked)
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(a0)
+        painter = QPainter(self)
+        paint_glyph(
+            painter,
+            QRectF(self.GLYPH_X, 0.0, self.GLYPH_BOX, float(self.height())),
+            self._uid,
+            self._checked_colour if self.isChecked() else self._colour,
+        )
+        painter.end()
 
 
 class _Switch(QAbstractButton):
@@ -392,6 +422,7 @@ class SettingsWindow(OverlayPanel):
     tour_requested = Signal(str)  # chapter uid
     math_suggestions_toggled = Signal(bool)
     daily_pages_toggled = Signal(bool)
+    daily_template_changed = Signal(str)  # template uid, "" = the built-in page
     voice_assistant_toggled = Signal(bool)
     plots_3d_toggled = Signal(bool)
     handwriting_search_toggled = Signal(bool)
@@ -570,7 +601,7 @@ class SettingsWindow(OverlayPanel):
         page.setMinimumHeight(1)
         index = self._stack.addWidget(scroll)
 
-        button = QPushButton(label.replace("&", "&&"), self._rail)
+        button = _RailButton(uid, label, self._rail)
         button.setProperty("rail", True)
         button.setCheckable(True)
         button.setMinimumHeight(32)
@@ -1052,6 +1083,18 @@ class SettingsWindow(OverlayPanel):
             "Open today's daily page",
             "Start every session on today's page instead of where you left off.",
             self._daily_btn,
+        )
+        # Filled by the host: the list is the open notebook's own templates.
+        self._daily_template_btn = self._chip(None, "")
+        self._daily_template_menu = GlassMenu(self._daily_template_btn)
+        self._daily_template_btn.clicked.connect(
+            lambda: popup_below(self._daily_template_menu, self._daily_template_btn)
+        )
+        self._row(
+            launch,
+            "Daily page template",
+            "What a new day's page starts with. Earlier days keep theirs.",
+            self._daily_template_btn,
         )
 
     def _build_features(self, page: QWidget, layout: QVBoxLayout) -> None:
@@ -1601,6 +1644,27 @@ class SettingsWindow(OverlayPanel):
         self._math_suggest_btn.setChecked(enabled)
         del blocker
 
+    def set_daily_template_choices(
+        self, choices: list[tuple[str, str]], current: str
+    ) -> None:
+        menu = self._daily_template_menu
+        menu.clear()
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        actions: dict[object, QAction] = {}
+        for label, value in choices:
+            action = QAction(label.replace("&", "&&"), menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, v=value: self.daily_template_changed.emit(v)
+            )
+            group.addAction(action)
+            menu.addAction(action)
+            actions[value] = action
+        # A template removed since it was picked: the page falls back to the
+        # built-in one, so that is what the chip says.
+        self._pick(self._daily_template_btn, actions, current if current in actions else "")
+
     def set_daily_pages_enabled(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._daily_btn)
         self._daily_btn.setChecked(enabled)
@@ -1762,6 +1826,8 @@ class SettingsWindow(OverlayPanel):
         for pill in (*self._pills, self._rail_pill):
             pill.set_colors(t.pill_fill, t.pill_edge)
 
+        for button in self._rail_buttons.values():
+            button.set_glyph_colors(QColor(t.muted), QColor(t.accent_text))
         for swatch in self._accent_buttons.values():
             swatch.set_ring_color(QColor(t.text))
         for switch in self._switches:
@@ -1800,7 +1866,7 @@ class SettingsWindow(OverlayPanel):
                 border-radius: {r(8)}px;
                 color: {t.text};
                 font-size: 13px;
-                padding: 6px 10px;
+                padding: 6px 10px 6px 34px;
                 text-align: left;
             }}
             QPushButton[rail="true"]:hover {{

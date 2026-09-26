@@ -25,6 +25,9 @@ class Section:
     # and one flat row of directories on disk, so a subsection is found, saved,
     # renamed and deleted by exactly the code that already did those things.
     parent_uid: str | None = None
+    # The template new pages here start from: a template uid, "none" for plain
+    # pages, or "" to follow the parent section (see Notebook.template_for_section).
+    default_template: str = ""
 
     def add_page(self, page: Page | None = None) -> Page:
         page = page or Page()
@@ -58,6 +61,7 @@ class Section:
             "modified_at": self.modified_at,
             "hidden": self.hidden,
             "parent_uid": self.parent_uid,
+            "default_template": self.default_template,
             "pages": [p.to_dict() for p in self.pages],
         }
 
@@ -70,6 +74,7 @@ class Section:
             modified_at=d.get("modified_at", 0.0),
             hidden=bool(d.get("hidden", False)),
             parent_uid=d.get("parent_uid") or None,
+            default_template=str(d.get("default_template") or ""),
         )
         section.pages = [Page.from_dict(pd) for pd in d.get("pages", [])]
         return section

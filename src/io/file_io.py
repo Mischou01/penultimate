@@ -346,6 +346,7 @@ def _section_payload(section: Section) -> dict:
         "modified_at": section.modified_at,
         "hidden": section.hidden,
         "parent_uid": section.parent_uid,
+        "default_template": section.default_template,
         "page_order": [page.uid for page in section.pages],
     }
 
@@ -412,6 +413,10 @@ def _adopt_section_meta(section: Section, merged: dict) -> bool:
         if parent_uid != section.parent_uid:
             section.parent_uid = parent_uid
             changed = True
+    template = str(merged.get("default_template") or "")
+    if template != section.default_template:
+        section.default_template = template
+        changed = True
     order = merged.get("page_order")
     if isinstance(order, list) and _apply_order(
         section.pages, order, lambda page: page.uid
@@ -768,6 +773,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
             modified_at=sec_dict.get("modified_at", 0.0),
             hidden=bool(sec_dict.get("hidden", False)),
             parent_uid=sec_dict.get("parent_uid") or None,
+            default_template=str(sec_dict.get("default_template") or ""),
         )
         section.pages = []
         if group["dir"] is not None:

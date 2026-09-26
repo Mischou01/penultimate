@@ -116,6 +116,19 @@ _PDF_PAPERS = [
     QPageSize.PageSizeId.Tabloid,
 ]
 
+# The destinations that are a file rather than a printer: label, menu value,
+# the save dialog's filter, the action button. PDF keeps "" — it goes through
+# the printer like paper does. The others are exports, one file per page (or
+# one site), marked with a NUL no printer name can contain.
+_FILE_TARGETS = [
+    ("Save as PDF…", "", "PDF document (*.pdf)", "Save PDF"),
+    ("Save as PNG images…", "\0png", "PNG image (*.png)", "Save PNG"),
+    ("Save as SVG images…", "\0svg", "SVG vector image (*.svg)", "Save SVG"),
+    ("Save as web page…", "\0html", "Web page (*.html)", "Save page"),
+]
+# Rows that only mean something on paper; hidden for an image or a web page.
+_PAPER_ROWS = ("Copies", "Order", "Paper", "Layout", "Sides", "Margins", "Sheets", "Scale", "Ink")
+
 # label, stored value. "min" leaves the printer's own minimum in place; "none"
 # goes edge to edge (full-page mode), which is what an A4 note on A4 paper
 # wants when it should come out the size it was drawn.
@@ -155,6 +168,10 @@ class PrintRequest:
     pages: list[int]  # indices into the page list the dialog was given
     options: PrintOptions
     pdf_path: str = ""  # non-empty when the output is a file rather than a printer
+    # "png", "svg" or "html" when the pages are to be exported rather than
+    # printed; export_path is then where to, and nothing was printed.
+    export_format: str = ""
+    export_path: str = ""
 
 
 # (page index, sheet index, printer, target size, options) -> that sheet drawn.
@@ -414,6 +431,7 @@ class PrintDialog(QWidget):
         # A fresh QPrinter already carries the system default; asking
         # QPrinterInfo for it again is a second trip to CUPS for the same answer.
         self._printer_name = self._printer.printerName()
+        self._file_format = ""  # set only for the export destinations
         self._margins = str(get_pref("print_margins"))
         self._options = PrintOptions(
             include_header=bool(get_pref("export_page_header")),
@@ -791,7 +809,7 @@ class PrintDialog(QWidget):
             self._printer_menu, self._printer_labels(), self._on_printer_picked
         )
         for action in self._printer_menu.actions():
-            action.setChecked(action.data() == self._printer_name)
+            action.setChecked(action.data() == self._target_value())
         if not names:
             first = self._printer_menu.actions()[0]
             note = QAction("No printers found", self._printer_menu)
@@ -822,8 +840,8 @@ class PrintDialog(QWidget):
         self._printer_note.setVisible(empty)
         if empty:
             self._printer_note.setText(
-                "No printers are set up on this computer, so the only "
-                "destination is a PDF file."
+                "No printers are set up on this computer, so this can only "
+                "save a file: a PDF, images or a web page."
             )
 
     def _fill_menu(self, menu: GlassMenu, choices, handler) -> None:
@@ -861,8 +879,15 @@ class PrintDialog(QWidget):
     # ── printer configuration ────────────────────────────────────────
     def _printer_labels(self) -> list[tuple[str, str]]:
         return [(name, name) for name in _available_printer_names()] + [
-            ("Save as PDF…", "")
+            (label, value) for label, value, _filter, _button in _FILE_TARGETS
         ]
+
+    def _target_value(self) -> str:
+        return f"\0{self._file_format}" if self._file_format else self._printer_name
+
+    def _file_target(self) -> tuple[str, str, str, str]:
+        value = self._target_value()
+        return next(t for t in _FILE_TARGETS if t[1] == value)
 
     def _sync_printer(self) -> None:
         """Push every current choice onto the QPrinter, in the order Qt needs."""
@@ -872,7 +897,7 @@ class PrintDialog(QWidget):
             self._printer_btn.setText(f"{_literal(self._printer_name)}  ▾")
         else:
             self._printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-            self._printer_btn.setText("Save as PDF…  ▾")
+            self._printer_btn.setText(f"{self._file_target()[0]}  ▾")
 
         if self._margins == "none":
             self._printer.setFullPage(True)
@@ -929,6 +954,9 @@ class PrintDialog(QWidget):
 
     # ── handlers ─────────────────────────────────────────────────────
     def _on_printer_picked(self, name: str) -> None:
+        self._file_format = name[1:] if name.startswith("\0") else ""
+        if self._file_format:
+            name = ""
         self._printer_name = name
         self._sync_printer()
         self._refresh_paper_menu()
@@ -943,8 +971,24 @@ class PrintDialog(QWidget):
                 "" if name else "A PDF keeps its colours; convert when you print it"
             )
         self._refresh_duplex_menu()
-        self._print_btn.setText("Print" if name else "Save PDF")
+        self._print_btn.setText("Print" if name else self._file_target()[3])
+        self._sync_paper_rows()
         self._invalidate()
+
+    def _sync_paper_rows(self) -> None:
+        paper = not self._file_format
+        for caption in _PAPER_ROWS:
+            row = self._rows.get(caption)
+            if row is None or (paper and caption == "Sides"):
+                continue  # _refresh_duplex_menu decides that one
+            if not paper:
+                row.setVisible(False)
+            elif caption == "Order":
+                row.setVisible(self._copies.value() > 1)
+            elif caption == "Sheets":
+                row.setVisible(self._can_split)
+            else:
+                row.setVisible(True)
 
     def _refresh_duplex_menu(self) -> None:
         """Offer only the ways this printer can actually turn the paper over."""
@@ -1105,6 +1149,12 @@ class PrintDialog(QWidget):
             self._hint.setText("That page range doesn't fit this notebook.")
             self._hint.setProperty("bad", "true")
             self._print_btn.setEnabled(False)
+        elif self._file_format:
+            count = len(selection)
+            noun = "page" if self._file_format == "html" else "image"
+            self._hint.setText(f"{count} {noun}{'' if count == 1 else 's'}")
+            self._hint.setProperty("bad", "false")
+            self._print_btn.setEnabled(True)
         else:
             copies = self._copies.value()
             # A page's sheet count is only known once it has been looked at, so
@@ -1256,9 +1306,24 @@ class PrintDialog(QWidget):
         if selection is None:
             return
 
+        if self._file_format:
+            path = self._ask_output_path()
+            if not path:
+                return
+            self._result = PrintRequest(
+                printer=self._printer,
+                pages=selection,
+                options=PrintOptions(**vars(self._options)),
+                export_format=self._file_format,
+                export_path=path,
+            )
+            if self._loop is not None:
+                self._loop.quit()
+            return
+
         pdf_path = ""
         if not self._printer_name:
-            pdf_path = self._ask_pdf_path()
+            pdf_path = self._ask_output_path()
             if not pdf_path:
                 return
             self._printer.setOutputFileName(pdf_path)
@@ -1275,21 +1340,23 @@ class PrintDialog(QWidget):
         if self._loop is not None:
             self._loop.quit()
 
-    def _ask_pdf_path(self) -> str:
+    def _ask_output_path(self) -> str:
         """Pick the output file — with our input filter off, so it can be used."""
+        label, _value, file_filter, _button = self._file_target()
+        suffix = "." + (self._file_format or "pdf")
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
         try:
-            base = f"{self._start_dir}/{self._doc_name}.pdf" if self._start_dir else ""
+            base = f"{self._start_dir}/{self._doc_name}{suffix}" if self._start_dir else ""
             path, _ = QFileDialog.getSaveFileName(
-                self, "Save as PDF", base, "PDF document (*.pdf)"
+                self, label.rstrip("…"), base, file_filter
             )
         finally:
             if app is not None:
                 app.installEventFilter(self)
-        if path and not path.lower().endswith(".pdf"):
-            path += ".pdf"
+        if path and not path.lower().endswith(suffix):
+            path += suffix
         return path
 
     # ── events ───────────────────────────────────────────────────────

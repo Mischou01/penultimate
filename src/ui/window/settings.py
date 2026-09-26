@@ -66,6 +66,7 @@ class SettingsMixin:
         window.shortcuts_requested.connect(self._open_shortcuts_dialog)
         window.tour_requested.connect(self.start_tour_chapter)
         window.daily_pages_toggled.connect(self._on_daily_pages_toggled)
+        window.daily_template_changed.connect(self._on_daily_template_changed)
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
         window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
@@ -231,6 +232,7 @@ class SettingsMixin:
         window.set_ignore_touch_while_pen_active(self._ignore_touch_while_pen_active)
         window.set_stylus_buttons(**self._stylus_buttons)
         window.set_daily_pages_enabled(self._daily_pages_enabled)
+        self._push_daily_template_to_settings()
         window.set_math_suggestions_enabled(self._math_suggestions_enabled)
         # The plotter carries the same 3D switch and writes the preference
         # itself, so the preference — not what we last heard — is what the chip

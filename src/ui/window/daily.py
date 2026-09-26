@@ -14,6 +14,7 @@ from PySide6.QtCore import QSettings
 
 from ...core.preferences import set_pref
 from ...io.file_io import save_page, save_workspace_metadata_checkpoint
+from ...io.templates import FillIns, find_template, page_from_template
 from ...model.page import BackgroundStyle, Page
 from ...model.section import Section
 from ...model.text_box import TextBox
@@ -174,11 +175,26 @@ class DailyMixin:
             if page.title == today_iso:
                 if not page.is_loaded and self.current_workspace_path:
                     page.load_content(self.current_workspace_path)
-                if self._migrate_daily_page(page, today_iso) and self.current_workspace_path:
+                # A page from the user's own template is theirs as it stands.
+                if (
+                    not section.default_template
+                    and self._migrate_daily_page(page, today_iso)
+                    and self.current_workspace_path
+                ):
                     save_page(self.current_workspace_path, section.title, page, section.uid)
                 return page
-        page = Page(title=today_iso, background=BackgroundStyle.DOT_GRID)
-        page.text_boxes.append(self._daily_template_textbox(today_iso))
+        template = find_template(self.current_workspace_path, section.default_template)
+        if template is not None:
+            fill = FillIns(
+                when=date.fromisoformat(today_iso),
+                section=section.title,
+                n=len(section.pages) + 1,
+            )
+            page = page_from_template(template, today_iso, fill)
+            page.title = today_iso  # today's page is found by its title
+        else:
+            page = Page(title=today_iso, background=BackgroundStyle.DOT_GRID)
+            page.text_boxes.append(self._daily_template_textbox(today_iso))
         self._notebook.add_page(page, section_uid=section.uid)
         if self.current_workspace_path:
             save_page(self.current_workspace_path, section.title, page, section.uid)

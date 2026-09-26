@@ -198,9 +198,11 @@ CUSTOMIZE = TourChapter(
             body=(
                 "Everything sits in a workspace folder as plain files — no "
                 "database, nothing locked in. Autosave runs on whatever "
-                "interval you set, and it remembers the setting now."
+                "interval you set; the dot beside Settings turns red while "
+                "something is waiting to be saved, and fades to green once "
+                "it's on disk."
             ),
-            target="toolbar.settings",
+            target="toolbar.saving",
         ),
         TourStep(
             title="Your keyboard, your rules",

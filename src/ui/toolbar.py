@@ -2077,6 +2077,7 @@ class ToolBar(QWidget):
                 self._ruler_style_btn,
             ),
             "toolbar.settings": self._settings_btn,
+            "toolbar.saving": (self._settings_btn, self._save_indicator),
         }
 
     def set_text_size(self, size: int) -> None:

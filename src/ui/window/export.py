@@ -79,7 +79,11 @@ class ExportMixin:
         if suffix not in {".pdf", ".png", ".svg", ".html"}:
             suffix = self._FILTER_SUFFIX.get(chosen.split(" ")[0], ".pdf")
             output_path = output_path.with_suffix(suffix)
+        self._write_export(output_path, pages, suffix, dialog_title)
 
+    def _write_export(
+        self, output_path: Path, pages: list[Page], suffix: str, dialog_title: str
+    ) -> None:
         options = dict(
             title=self._notebook.title,
             workspace=self.current_workspace_path,
@@ -407,23 +411,25 @@ class ExportMixin:
         if page is None:
             return
         self._scene.sync_text_items_to_model()
-        self._print_pages([page], "Print Page")
+        self._print_pages([page], "Print or Export", name=page.title)
 
     def _on_print_section_requested(self, section_uid: str) -> None:
         section = self._workspace.find_section(section_uid)
         if section is None:
             return
         self._scene.sync_text_items_to_model()
-        self._print_pages(self._section_tree_pages(section_uid), "Print Section")
+        self._print_pages(
+            self._section_tree_pages(section_uid), "Print or Export", name=section.title
+        )
 
-    def _print_pages(self, pages: list[Page], dialog_title: str) -> None:
+    def _print_pages(self, pages: list[Page], dialog_title: str, name: str = "") -> None:
         if not pages:
             glass_info(self, dialog_title, "There are no pages to print.")
             return
 
         from ...ui.print_dialog import PrintDialog, PrintOptions
 
-        doc_name = page_export.safe_filename(self._notebook.title, "notebook")
+        doc_name = page_export.safe_filename(name or self._notebook.title, "notebook")
         # One scene for the whole session: every preview reloads the page into
         # it, and building a CanvasScene per repaint is the expensive half.
         preview_scene = page_export.build_export_scene(dark=self._theme_is_dark)
@@ -481,6 +487,14 @@ class ExportMixin:
         finally:
             preview_scene.clear_active_page()
         if request is None:
+            return
+        if request.export_format:
+            self._write_export(
+                Path(request.export_path),
+                [pages[index] for index in request.pages],
+                f".{request.export_format}",
+                dialog_title,
+            )
             return
 
         request.printer.setDocName(doc_name)
@@ -621,13 +635,6 @@ class ExportMixin:
         self._push_publish_state()
         glass_info(self, "Take it down", "The site is no longer being served.")
 
-    def _on_export_page_requested(self, section_uid: str, page_uid: str) -> None:
-        page = self._notebook.find_page(section_uid, page_uid)
-        if page is None:
-            return
-        filename = page_export.safe_filename(page.title, "notebook")
-        self._export_pages_to_pdf([page], filename, "Export Page")
-
     def _section_tree_pages(self, section_uid: str) -> list[Page]:
         """Every page under a section, its subsections included, in reading order."""
         return [
@@ -635,16 +642,3 @@ class ExportMixin:
             for branch in self._notebook.section_subtree(section_uid)
             for page in branch.pages
         ]
-
-    def _on_export_section_requested(self, section_uid: str) -> None:
-        section = self._notebook.find_section(section_uid)
-        if section is None:
-            return
-        pages = self._section_tree_pages(section_uid)
-        if not pages:
-            glass_info(
-                self, "Export Section", "This section has no pages to export."
-            )
-            return
-        filename = page_export.safe_filename(section.title, "notebook")
-        self._export_pages_to_pdf(pages, filename, "Export Section")

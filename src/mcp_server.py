@@ -33,13 +33,14 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .core import mcp_presence
 from .core.markdown_autoformat import HEADING_SCALE
 from .core.text_search import search_notebook
-from .io import file_io, history
+from .io import file_io, history, templates
 from .model.notebook import Notebook
 from .model.page import PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
 from .model.section import Section
@@ -804,7 +805,8 @@ def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
 _INSTRUCTIONS = """\
 A Penultimate notebook: sections hold pages, pages hold handwriting and text
 boxes. Only the text is readable here — ink is not transcribed. Pages and
-sections can be made, written on and retitled; typed text can be rewritten a
+sections can be made, written on and retitled, and a new page starts from its
+section's template as it would in the app; typed text can be rewritten a
 quoted run at a time, and the #tags and links under a page's title come off as
 readily as they go on. Nothing here deletes a page or a section, moves
 anything, or touches handwriting.
@@ -912,35 +914,90 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         return list_pages(limit=limit)
 
     @server.tool()
+    def list_templates() -> list[dict]:
+        """The notebook's page templates, and which sections start from each.
+
+        A template's *title* is the pattern its pages are titled by, when it
+        has one: {{date}}, {{weekday}}, {{section}} and {{n}} (the page's
+        number in its section) are filled in on each new page.
+        """
+        _check_access(write=False)
+        notebook = workspace.notebook()
+        return [
+            {
+                "uid": template.uid,
+                "name": template.name,
+                "title": template.title or None,
+                "includes_content": template.includes_content,
+                "sections": [
+                    s.title for s in notebook.sections if s.default_template == template.uid
+                ],
+            }
+            for template in templates.list_templates(workspace.path)
+        ]
+
+    @server.tool()
     def create_page(
-        section: str, title: str, text: str = "", page_format: str | None = None
+        section: str,
+        title: str = "",
+        text: str = "",
+        page_format: str | None = None,
+        template: str | None = None,
     ) -> dict:
         """Create a page in *section*, optionally with a first note written on it.
 
+        The page starts from the section's own template, as a page added in
+        the app would; *template* (a name or uid from ``list_templates``)
+        picks another, and "none" gives a plain page. Leave *title* empty to
+        let a template with a title pattern name the page.
+
         *page_format* is the paper the page uses: "Infinite" (the default),
         "Semi-Infinite", "A4", "A5", "Letter", "Legal", or the "A4 Infinite" /
-        "A5 Infinite" pair that keeps a sheet's width but lets it run on.
+        "A5 Infinite" pair that keeps a sheet's width but lets it run on. It
+        wins over the template's.
 
         *text* is markdown: "# ", "## " and "### " head a line, and inline
         `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
-        `` `code` `` all read back the way the editor writes them.
+        `` `code` `` all read back the way the editor writes them. It goes
+        below whatever the template wrote.
         """
         _check_access(write=True)
         notebook = workspace.notebook()
         found_section = _resolve_section(notebook, section)
-        page = Page(title=title.strip() or "Untitled")
+        if template is None:
+            chosen = templates.find_template(
+                workspace.path, notebook.template_for_section(found_section.uid)
+            )
+        elif template.strip().lower() in {"none", "plain", ""}:
+            chosen = None
+        else:
+            chosen = _pick(
+                [(t.uid, t.name, t) for t in templates.list_templates(workspace.path)],
+                template,
+                "template",
+            )
+        wanted = title.strip()
+        if chosen is None:
+            page = Page(title=wanted or "Untitled")
+        else:
+            fill = templates.FillIns(
+                when=date.today(), section=found_section.title, n=len(found_section.pages) + 1
+            )
+            page = templates.page_from_template(chosen, wanted or "Untitled", fill)
+            if wanted:
+                page.title = wanted
         if page_format is not None and page_format.strip():
             page.layout = _resolve_layout(page_format)
         if text.strip():
-            page.text_boxes.append(
-                _new_text_box(text, x=_column_x(page), y=page.content_top_y())
-            )
+            page.text_boxes.append(_new_text_box(text, x=_column_x(page), y=_next_y(page)))
         found_section.add_page(page)
         notebook.touch()
         with _assistant_edit(workspace):
             result = _save_page(workspace, found_section, page)
             # The page reaches the sidebar only once page_order names it.
             file_io.save_workspace_metadata_checkpoint(workspace.path, notebook)
+        if chosen is not None:
+            result["template"] = chosen.name
         return result
 
     @server.tool()

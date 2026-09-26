@@ -18,6 +18,7 @@ from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_confirm, glass_info, glass_warn
 from ...core.preferences import get_pref, set_pref
 from ...core.trash_controller import Restore
+from ...io.templates import seed_starters
 from ...model.page import Page
 
 
@@ -189,6 +190,7 @@ class HistoryMixin:
         self._purge_expired_trash()
         self._watcher.set_workspace(self.current_workspace_path or None)
         self._refresh_conflicts()
+        seed_starters(self.current_workspace_path)
         workspace = self.current_workspace_path
         QTimer.singleShot(
             _HISTORY_ON_OPEN_DELAY_MS, lambda: self._snapshot_opened(workspace)

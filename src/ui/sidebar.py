@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import (
     QEvent,
     QPoint,
@@ -46,6 +48,7 @@ from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.notebook import Notebook
 from ..model.page import Page
 from ..model.section import Section
+from ..io.templates import NO_TEMPLATE, PageTemplate
 
 
 _ROLE_KIND = Qt.ItemDataRole.UserRole
@@ -54,6 +57,8 @@ _ROLE_PAGE_UID = Qt.ItemDataRole.UserRole + 2
 
 _KIND_SECTION = "section"
 _KIND_PAGE = "page"
+
+_NO_TEMPLATES_HINT = "No templates yet — save a page as one"
 
 _INNER_PAD = 8  # breathing room between the island's edge and its contents
 _ROW_RADIUS = 10.0
@@ -473,11 +478,16 @@ class Sidebar(QWidget):
     delete_section_requested = Signal(str)  # section_uid
     duplicate_page_requested = Signal(str, str)  # section_uid, page_uid
     move_page_requested = Signal(str, str)  # page_uid, target_section_uid
-    export_page_requested = Signal(str, str)  # section_uid, page_uid
-    export_section_requested = Signal(str)  # section_uid
     print_page_requested = Signal(str, str)  # section_uid, page_uid
     print_section_requested = Signal(str)  # section_uid
     delete_empty_sections_requested = Signal()
+    save_template_requested = Signal(str, str)  # section_uid, page_uid
+    # section_uid, the page to insert after, template uid
+    new_page_from_template_requested = Signal(str, str, str)
+    rename_template_requested = Signal(str)  # template uid
+    delete_template_requested = Signal(str)  # template uid
+    # section_uid, template uid ("" = follow the parent, "none" = plain pages)
+    section_template_requested = Signal(str, str)
     open_trash_requested = Signal()
     open_conflicts_requested = Signal()
     page_history_requested = Signal(str, str)  # section_uid, page_uid
@@ -497,6 +507,8 @@ class Sidebar(QWidget):
         self._island_tint = QColor(250, 249, 245)
         self._island_dark = False
         self._notebook: Notebook | None = None
+        # Asked each time a menu opens: templates arrive by sync like pages do.
+        self._template_source: Callable[[], list[PageTemplate]] = list
         self._workspace_path: str | None = None
         self._sync_blocked = False
         # Open "tabs" — pages the user has opened this session (session tabs).
@@ -1489,6 +1501,78 @@ class Sidebar(QWidget):
                 )
             )
 
+    def set_template_source(self, source: Callable[[], list[PageTemplate]]) -> None:
+        """Where the template menus get their list of the notebook's templates."""
+        self._template_source = source
+
+    def _add_page_template_menu(
+        self, menu: QMenu, section_uid: str, page_uid: str
+    ) -> None:
+        sub = add_glass_submenu(menu, "Template")
+        save = sub.addAction("Save as Template…")
+        save.triggered.connect(
+            lambda checked=False: self.save_template_requested.emit(section_uid, page_uid)
+        )
+        templates = self._template_source()
+        sub.addSeparator()
+        if not templates:
+            sub.addAction(_NO_TEMPLATES_HINT).setEnabled(False)
+            return
+        heading = sub.addAction("New page below from")
+        heading.setEnabled(False)
+        for template in templates:
+            action = sub.addAction(template.name)
+            action.triggered.connect(
+                lambda checked=False, uid=template.uid: (
+                    self.new_page_from_template_requested.emit(section_uid, page_uid, uid)
+                )
+            )
+        sub.addSeparator()
+        for title, signal in (
+            ("Rename a Template", self.rename_template_requested),
+            ("Remove a Template", self.delete_template_requested),
+        ):
+            pick = add_glass_submenu(sub, title)
+            for template in templates:
+                action = pick.addAction(f"{template.name}…")
+                action.triggered.connect(
+                    lambda checked=False, uid=template.uid, signal=signal: signal.emit(uid)
+                )
+
+    def _add_section_template_menu(self, menu: QMenu, section_uid: str) -> None:
+        """Which template this section's new pages start from."""
+        if self._notebook is None:
+            return
+        section = self._notebook.find_section(section_uid)
+        if section is None:
+            return
+        templates = self._template_source()
+        sub = add_glass_submenu(menu, "Template for New Pages")
+        choices: list[tuple[str, str]] = []
+        if section.parent_uid:
+            inherited = self._notebook.template_for_section(section.parent_uid)
+            name = next((t.name for t in templates if t.uid == inherited), "")
+            choices.append((f"Same as parent ({name or 'plain'})", ""))
+            choices.append(("Plain page", NO_TEMPLATE))
+        else:
+            choices.append(("Plain page", ""))
+        choices += [(t.name, t.uid) for t in templates]
+        current = section.default_template
+        if not section.parent_uid and current == NO_TEMPLATE:
+            current = ""
+        for label, value in choices:
+            action = sub.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(value == current)
+            action.triggered.connect(
+                lambda checked=False, v=value: (
+                    self.section_template_requested.emit(section_uid, v)
+                )
+            )
+        if not templates:
+            sub.addSeparator()
+            sub.addAction(_NO_TEMPLATES_HINT).setEnabled(False)
+
     def _tree_context_menu(self, item: QTreeWidgetItem | None) -> GlassMenu:
         """What right-clicking *item* offers (``None`` = the blank space)."""
         menu = GlassMenu(self)
@@ -1531,14 +1615,10 @@ class Sidebar(QWidget):
 
                     self._add_move_section_menu(menu, section_uid)
 
+                    self._add_section_template_menu(menu, section_uid)
+
                     menu.addSeparator()
-                    export_action = menu.addAction("Export Section…")
-                    export_action.triggered.connect(
-                        lambda checked=False, uid=section_uid: (
-                            self.export_section_requested.emit(uid)
-                        )
-                    )
-                    print_action = menu.addAction("Print Section…")
+                    print_action = menu.addAction("Print or Export…")
                     print_action.triggered.connect(
                         lambda checked=False, uid=section_uid: (
                             self.print_section_requested.emit(uid)
@@ -1576,6 +1656,8 @@ class Sidebar(QWidget):
                         )
                     )
 
+                    self._add_page_template_menu(menu, section_uid, page_uid)
+
                     move_menu = add_glass_submenu(menu, "Move to")
                     moved = False
                     for section, depth in self._section_menu_order():
@@ -1600,13 +1682,7 @@ class Sidebar(QWidget):
                         )
                     )
 
-                    export_action = menu.addAction("Export Page…")
-                    export_action.triggered.connect(
-                        lambda checked=False, sid=section_uid, pid=page_uid: (
-                            self.export_page_requested.emit(sid, pid)
-                        )
-                    )
-                    print_action = menu.addAction("Print Page…")
+                    print_action = menu.addAction("Print or Export…")
                     print_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (
                             self.print_page_requested.emit(sid, pid)

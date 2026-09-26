@@ -131,8 +131,9 @@ class PageActionsMixin:
         if section is None:
             return
 
+        title = f"Page {len(section.pages) + 1}"
         page = self._notebook.add_page(
-            Page(title=f"Page {len(section.pages) + 1}"),
+            self._page_from_section_template(section, title) or Page(title=title),
             section_uid=section_uid,
         )
         if self.current_workspace_path:

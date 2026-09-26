@@ -78,6 +78,7 @@ from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
 from .window.settings import SettingsMixin
 from .window.split_view import SplitViewMixin
+from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.tools import ToolsMixin
 from .window.voice import VoiceMixin
@@ -220,6 +221,7 @@ class SidebarHoverStrip(QWidget):
 class MainWindow(
     NotebookMixin,
     PageActionsMixin,
+    TemplatesMixin,
     DailyMixin,
     FolderSyncMixin,
     HistoryMixin,
@@ -495,9 +497,17 @@ class MainWindow(
             self._on_duplicate_page_requested
         )
         self._sidebar.move_page_requested.connect(self._on_move_page_requested)
-        self._sidebar.export_page_requested.connect(self._on_export_page_requested)
-        self._sidebar.export_section_requested.connect(
-            self._on_export_section_requested
+        self._sidebar.set_template_source(self._templates)
+        self._sidebar.save_template_requested.connect(self._on_save_template_requested)
+        self._sidebar.new_page_from_template_requested.connect(
+            self._on_new_page_from_template_requested
+        )
+        self._sidebar.rename_template_requested.connect(self._on_rename_template_requested)
+        self._sidebar.delete_template_requested.connect(
+            self._on_delete_template_requested
+        )
+        self._sidebar.section_template_requested.connect(
+            self._on_section_template_requested
         )
         self._sidebar.print_page_requested.connect(self._on_print_page_requested)
         self._sidebar.print_section_requested.connect(
