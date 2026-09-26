@@ -7,13 +7,14 @@ check that lives on its rail.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from ...core.glass_dialog import glass_warn
+from ...core.glass_dialog import glass_confirm, glass_warn
 from ...core.glass_popup import glass_density
 from ...core.preferences import get_pref, set_pref
 
@@ -171,6 +172,40 @@ class SettingsMixin:
         self._update_checker.forget_pending()
         relaunch_appimage_after(os.getpid())
         self.close()
+
+    def _keep_menu_entry(self, may_ask: bool) -> bool:
+        """AppImage only: offer a menu entry once, repoint it if the file moved.
+
+        True when it asked, which is this launch's one nudge.
+        """
+        from ...updater import APPIMAGE
+
+        if not APPIMAGE:
+            return False
+        from ...core import desktop_entry
+
+        found = desktop_entry.state(APPIMAGE)
+        if found == "moved":
+            with contextlib.suppress(OSError):
+                desktop_entry.write(APPIMAGE)
+            return False
+        if found != "absent" or not may_ask or get_pref("menu_entry_offered"):
+            return False
+        set_pref("menu_entry_offered", True)
+        if glass_confirm(
+            self,
+            "Add Penultimate to your applications menu?",
+            "Then it opens like any other app. If you move this file, open "
+            "it once from its new place and the entry follows it.",
+            confirm="Add to menu",
+            cancel="Not now",
+            destructive=False,
+        ):
+            try:
+                desktop_entry.write(APPIMAGE)
+            except OSError as exc:
+                glass_warn(self, "Could not add the menu entry", str(exc))
+        return True
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
         self._autosave_interval_ms = interval_ms

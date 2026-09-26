@@ -1041,8 +1041,11 @@ class MainWindow(
         """First launch walks the core chapter; after that it is opt-in."""
         from ..ui.tour import tour_is_seen
 
+        asked = self._keep_menu_entry(may_ask=tour_is_seen())
         if not tour_is_seen():
             self.start_tour_chapter("core")
+            return
+        if asked:
             return
         if self._maybe_offer_year_in_ink():
             return  # one nudge a launch, and in January this is it
