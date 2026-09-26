@@ -20,8 +20,30 @@ the git history and are summaries rather than complete lists.
   builds, Help & About checks GitHub for a newer release. The AppImage
   downloads it and restarts into it; the Windows build opens its download
   page.
+- **Page templates.** Right-click a page ▸ Template to save it as one (just
+  its paper and background, or everything on it too), start a new page from
+  one, or rename or remove one. A section can start its new pages from a
+  template, and its subsections follow unless set to plain pages; the daily
+  page can use one too (Settings ▸ Canvas). `{{date}}`, `{{weekday}}`,
+  `{{section}}` and `{{n}}` in a template are filled in on each new page.
+  Notebooks start with four: Lecture, Revision sheet, Q&A and Project.
+  Assistants can list templates and make pages from them.
+- **A Glass setting.** Appearance ▸ Glass picks how much of the page shows
+  through panels, menus and dialogs: Clear, Frosted as before, or Dense for
+  reading over busy notes.
+- **Pen buttons you can choose.** Writing ▸ Pen buttons picks what holding
+  the eraser or a side button switches to: eraser, select, highlighter,
+  laser, pen, or nothing.
 
 ### Changed
+- **Settings are easier to find and read.** Six pages instead of ten:
+  Appearance, Writing, Canvas, Features, Saving & Sharing, and Help & About.
+  Each setting is a row with a line saying what it does, and on a narrow
+  window the categories become a list you tap into. The graph plotter, graph
+  view, presentation and Year in Ink moved to the command palette (Ctrl+K).
+- **One Print or Export entry.** Export and Print on pages and sections are
+  one menu entry, and PNG, SVG and web page sit beside PDF in its destination
+  list instead of hiding in the save dialog's file types.
 - **Brackets in equations grow and nest.** A pair of brackets grows to fit a
   fraction or anything else taller than a line, even with an exponent on the
   closing bracket, and each pair stands taller than the pairs inside it, so
