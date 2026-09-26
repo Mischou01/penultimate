@@ -32,6 +32,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .core import processes
+
 #: Where the project lives, spelled once. The Help page links to it and the
 #: reinstall hint below clones from it.
 PROJECT_URL = "https://github.com/Mischou01/penultimate"
@@ -296,7 +298,10 @@ def _log_path() -> Path:
     a log dropped next to the code would make the tree dirty and block the
     *next* update.
     """
-    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    if sys.platform == "win32":
+        cache = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(cache) / "penultimate" / "update.log"
 
 
@@ -334,11 +339,7 @@ def _wait_for_exit(pid: int, timeout: float = 30.0) -> bool:
     """Block until ``pid`` is gone. False if it outlived the timeout."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:  # someone else's pid — not ours to wait on
+        if not processes.alive(pid):
             return True
         time.sleep(0.1)
     return False

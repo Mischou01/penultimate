@@ -27,6 +27,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import time
 import zlib
 from pathlib import Path
@@ -41,7 +42,16 @@ ASSISTANT_LABEL = "assistant"
 ASSISTANT_BEFORE_LABEL = "pre-assistant"
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_MAX_BYTES = 500 * 1024 * 1024
-EXTERNAL_ROOT = Path.home() / ".local" / "share" / "penultimate" / "history"
+if sys.platform == "win32":
+    # Local, not Roaming: up to DEFAULT_MAX_BYTES has no business following a
+    # domain profile from machine to machine.
+    EXTERNAL_ROOT = (
+        Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        / "penultimate"
+        / "history"
+    )
+else:
+    EXTERNAL_ROOT = Path.home() / ".local" / "share" / "penultimate" / "history"
 _MANIFEST_VERSION = 1
 
 

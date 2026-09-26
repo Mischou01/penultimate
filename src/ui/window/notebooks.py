@@ -18,7 +18,7 @@ from pathlib import Path
 from PySide6.QtCore import QFile, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QFileDialog
 
-from ...core import crash_guard, recent_notebooks
+from ...core import crash_guard, platform_paths, recent_notebooks
 from ...core.glass_dialog import (
     glass_choose,
     glass_confirm,
@@ -73,7 +73,7 @@ class NotebookMixin:
         selected_path = QFileDialog.getExistingDirectory(
             None, "Where would you like to store your notebooks?"
         )
-        fallback = Path.home() / "Documents" / "penultimate_workspace"
+        fallback = platform_paths.documents_dir() / "penultimate_workspace"
         selected_dir = Path(selected_path) if selected_path else fallback
         selected_dir.mkdir(parents=True, exist_ok=True)
 
@@ -95,7 +95,7 @@ class NotebookMixin:
         if self.current_workspace_path:
             return str(Path(self.current_workspace_path).expanduser().parent)
 
-        notes_root = Path.home() / "Documents" / "notes"
+        notes_root = platform_paths.documents_dir() / "notes"
         notebooks_dir = notes_root / "notebooks"
 
         if ensure_notebooks_dir:
