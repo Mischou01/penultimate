@@ -20,9 +20,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+from . import processes
 
 # Long enough to cover a person reading the answer before asking the next
 # thing, short enough that "active" means what it looks like it means.
@@ -46,53 +49,32 @@ def presence_dir() -> Path:
 
     ``XDG_RUNTIME_DIR`` is per-user, per-session and cleared on logout, which
     is exactly the lifetime a "who is connected" file wants. The temp fallback
-    is name-scoped by uid so two users on one machine cannot read each other's.
+    is name-scoped by uid so two users on one machine cannot read each other's;
+    Windows has no uid, but its temp dir is already per-user.
     """
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         return Path(runtime) / "penultimate" / "mcp"
+    if sys.platform == "win32":
+        return Path(tempfile.gettempdir()) / "penultimate-mcp"
     return Path(tempfile.gettempdir()) / f"penultimate-mcp-{os.getuid()}"
-
-
-def _start_ticks(pid: int) -> int | None:
-    """When *pid* was started, in clock ticks since boot, or None if unknowable.
-
-    Field 22 of ``/proc/<pid>/stat``. The command name in field 2 can itself
-    contain spaces and brackets, so the fields are counted from after its
-    closing one rather than by splitting the whole line.
-    """
-    try:
-        line = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    tail = line.rpartition(")")[2].split()
-    try:
-        return int(tail[19])  # field 22, counting the two before the ")"
-    except (IndexError, ValueError):
-        return None
 
 
 def _alive(pid: int, start_ticks: int | None = None) -> bool:
     """Whether the process that wrote a record is still the one holding *pid*.
 
-    Signal 0 asks whether anything has the pid, which on its own is not the
+    Whether anything has the pid is, on its own, not the
     question: pids are handed back out, so a server that died hours ago is
     eventually impersonated by something unrelated, and its record then reads
     as a connected assistant whose last call was hours ago — which is exactly
     the wrong answer to both halves of the line. When the record says when its
     process started, that is checked too, and only an exact match counts.
     """
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass  # someone else's process, but a process
-    except OSError:
+    if not processes.alive(pid):
         return False
     if start_ticks is None:
         return True
-    current = _start_ticks(pid)
+    current = processes.start_ticks(pid)
     return current is None or current == start_ticks
 
 
@@ -184,7 +166,7 @@ def _write() -> None:
         "pid": os.getpid(),
         # Which incarnation of that pid we are, so a recycled one is not read
         # as us still being here — see _alive.
-        "start_ticks": _start_ticks(os.getpid()),
+        "start_ticks": processes.start_ticks(os.getpid()),
         "started_at": _started_at,
         # Zero until something is actually asked for. Stamping the clock here
         # on announce as well would make a server that has only ever connected

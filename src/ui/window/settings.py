@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+
 from ...core.glass_dialog import glass_warn
 from ...core.glass_popup import glass_density
 from ...core.preferences import get_pref, set_pref
@@ -136,8 +139,11 @@ class SettingsMixin:
         and a history anchor, and the runner waits for this process to exit
         before it touches a file, so quitting *is* the save step.
         """
-        from ...updater import request_update_on_quit
+        from ...updater import FROZEN, RELEASES_URL, request_update_on_quit
 
+        if FROZEN:
+            QDesktopServices.openUrl(QUrl(RELEASES_URL))
+            return
         if not request_update_on_quit():
             glass_warn(
                 self,

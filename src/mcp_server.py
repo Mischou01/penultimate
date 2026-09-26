@@ -49,6 +49,7 @@ from .model.text_box import TextBox
 # Where the desktop app files its QSettings. The workspace it last opened is
 # what a person means by "my notes", so it is the default here too.
 _SETTINGS_RELPATH = ("Penultimate", "NoteTaking.conf")
+_SETTINGS_REGKEY = r"Software\Penultimate\NoteTaking"
 _SETTINGS_KEY = "last_workspace_path"
 
 # Qt writes its own paragraph margins into every text box it saves; a bare <p>
@@ -81,6 +82,8 @@ def _setting(key: str) -> str | None:
     where Qt is not installed. Read afresh every time: the switch in
     Settings must reach a client that is already connected.
     """
+    if sys.platform == "win32":
+        return _registry_setting(key)
     root = os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
     try:
         lines = Path(root, *_SETTINGS_RELPATH).read_text(encoding="utf-8").splitlines()
@@ -91,6 +94,18 @@ def _setting(key: str) -> str | None:
         if sep and name.strip() == key:
             return value.strip().strip('"')
     return None
+
+
+def _registry_setting(key: str) -> str | None:
+    """The same, from where QSettings keeps it on Windows: the registry."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _SETTINGS_REGKEY) as handle:
+            value, _kind = winreg.QueryValueEx(handle, key)
+    except OSError:
+        return None
+    return str(value)
 
 
 def _setting_bool(key: str, default: bool = False) -> bool:

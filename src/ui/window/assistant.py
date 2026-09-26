@@ -44,7 +44,9 @@ class AssistantAccessMixin:
         try:
             done = subprocess.run(
                 [
-                    "claude",
+                    # which() so Windows finds the npm install's claude.cmd,
+                    # which a bare name without a shell never resolves to.
+                    shutil.which("claude") or "claude",
                     "mcp",
                     "add",
                     "--scope",
