@@ -25,9 +25,11 @@ outlives the GUI.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -46,6 +48,13 @@ RELEASES_URL = f"{PROJECT_URL}/releases/latest"
 #: A PyInstaller build (the Windows zip): no checkout, no pip, and a running
 #: .exe cannot replace itself, so updating means downloading the next release.
 FROZEN = bool(getattr(sys, "frozen", False))
+
+#: The AppImage this copy runs from, if it is one. Unlike the Windows folder it
+#: is a single file, and Linux lets a running program's file be renamed over —
+#: the process keeps the old one until it exits — so this build can update
+#: itself.
+APPIMAGE = os.environ.get("APPIMAGE", "") if FROZEN else ""
+_APPIMAGE_ASSET = "Penultimate-x86_64.AppImage"
 
 USAGE = """\
 Usage: penultimate update [--check] [--yes]
@@ -66,7 +75,10 @@ def _repo_root() -> Path:
 
 def install_location() -> Path:
     """Where this copy lives — the checkout an update would move."""
-    return Path(sys.executable).parent if FROZEN else _repo_root()
+    if not FROZEN:
+        return _repo_root()
+    # An AppImage runs from a temporary mount; the file the user has is this.
+    return Path(APPIMAGE) if APPIMAGE else Path(sys.executable).parent
 
 
 def _git(repo: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
@@ -162,6 +174,7 @@ class UpdateStatus:
     dirty: bool = False
     message: str = ""
     upstream: str = ""
+    download_url: str = ""  # the release's AppImage, when there is one
 
     @property
     def available(self) -> bool:
@@ -265,8 +278,17 @@ def _check_release() -> UpdateStatus:
         with urllib.request.urlopen(
             f"{api}/releases/latest", timeout=_FETCH_TIMEOUT_S
         ) as response:
-            tag = str(json.load(response).get("tag_name") or "")
-    except (OSError, ValueError) as exc:
+            release = json.load(response)
+        tag = str(release.get("tag_name") or "")
+        download_url = next(
+            (
+                str(asset.get("browser_download_url") or "")
+                for asset in release.get("assets") or ()
+                if asset.get("name") == _APPIMAGE_ASSET
+            ),
+            "",
+        )
+    except (OSError, ValueError, AttributeError) as exc:
         # 404 is what a repo with no release answers, and a private one too.
         if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
             return UpdateStatus(
@@ -285,7 +307,56 @@ def _check_release() -> UpdateStatus:
             state="current", local_version=local_version, remote_version=local_version
         )
     return UpdateStatus(
-        state="available", local_version=local_version, remote_version=remote_version
+        state="available",
+        local_version=local_version,
+        remote_version=remote_version,
+        download_url=download_url,
+    )
+
+
+def replace_appimage(url: str) -> tuple[bool, str]:
+    """Download the new AppImage over the running one. Blocking.
+
+    Written beside it and renamed over, so a download that fails halfway
+    leaves the old file whole.
+    """
+    target = Path(APPIMAGE)
+    part = target.with_name(f".{target.name}.part")
+    try:
+        with urllib.request.urlopen(url, timeout=_FETCH_TIMEOUT_S) as response:
+            with part.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        with part.open("rb") as check:
+            if check.read(4) != b"\x7fELF":
+                raise ValueError("what arrived is not an AppImage")
+        part.chmod(0o755)
+        os.replace(part, target)
+    except (OSError, ValueError) as exc:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        return False, f"Could not download the update: {exc}"
+    return True, ""
+
+
+def relaunch_appimage_after(pid: int) -> None:
+    """Start the AppImage again once *pid* has quit.
+
+    Waited on by sh rather than by us: this process lives inside the old
+    AppImage's mount, which goes when the app does.
+    """
+    subprocess.Popen(
+        [
+            "sh",
+            "-c",
+            'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2"',
+            "sh",
+            str(pid),
+            APPIMAGE,
+        ],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
 
 

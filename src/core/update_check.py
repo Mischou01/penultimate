@@ -17,7 +17,12 @@ import time
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from ..updater import UpdateStatus, check_for_update, installed_version
+from ..updater import (
+    UpdateStatus,
+    check_for_update,
+    installed_version,
+    replace_appimage,
+)
 from .preferences import get_pref, set_pref
 
 # A day between automatic checks. This is a notes app, not a browser.
@@ -26,6 +31,7 @@ CHECK_INTERVAL_S = 24 * 60 * 60
 
 class _CheckSignals(QObject):
     finished = Signal(object)  # UpdateStatus
+    downloaded = Signal(bool, str)  # ok, why not
 
 
 class _CheckTask(QRunnable):
@@ -48,11 +54,31 @@ class _CheckTask(QRunnable):
             pass  # the window closed during the fetch; nobody is left to tell
 
 
+class _DownloadTask(QRunnable):
+    """The AppImage's new version, fetched over the running one."""
+
+    def __init__(self, signals: _CheckSignals, url: str) -> None:
+        super().__init__()
+        self._signals = signals
+        self._url = url
+
+    def run(self) -> None:
+        try:
+            ok, message = replace_appimage(self._url)
+        except Exception as exc:  # noqa: BLE001 — as in _CheckTask
+            ok, message = False, str(exc)
+        try:
+            self._signals.downloaded.emit(ok, message)
+        except RuntimeError:
+            pass
+
+
 class UpdateChecker(QObject):
     """Owns the "is there a new version" question and its cached answer."""
 
     status_changed = Signal(object)  # UpdateStatus
     busy_changed = Signal(bool)
+    downloaded = Signal(bool, str)  # ok, why not
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -60,7 +86,9 @@ class UpdateChecker(QObject):
         # Emitted from the pool thread to a receiver that lives here, so Qt
         # delivers it queued — the handler runs on the GUI thread.
         self._signals.finished.connect(self._on_finished)
+        self._signals.downloaded.connect(self._on_downloaded)
         self._busy = False
+        self._busy_text = ""
         self._status: UpdateStatus | None = None
         self._reconcile()
 
@@ -73,6 +101,11 @@ class UpdateChecker(QObject):
     @property
     def busy(self) -> bool:
         return self._busy
+
+    @property
+    def busy_text(self) -> str:
+        """What the busy state is doing, for the About page."""
+        return self._busy_text
 
     def pending_version(self) -> str:
         """A waiting update remembered from a previous session, or ""."""
@@ -105,9 +138,23 @@ class UpdateChecker(QObject):
             if last and (time.time() - last) < CHECK_INTERVAL_S:
                 return False
 
+        self._busy_text = "Checking…"
         self._set_busy(True)
         QThreadPool.globalInstance().start(_CheckTask(self._signals))
         return True
+
+    def download(self, url: str) -> bool:
+        """Fetch the AppImage at *url* over this one; ``downloaded`` says how it went."""
+        if self._busy:
+            return False
+        self._busy_text = "Downloading the update…"
+        self._set_busy(True)
+        QThreadPool.globalInstance().start(_DownloadTask(self._signals, url))
+        return True
+
+    def _on_downloaded(self, ok: bool, message: str) -> None:
+        self._set_busy(False)
+        self.downloaded.emit(ok, message)
 
     def _set_busy(self, busy: bool) -> None:
         if self._busy == busy:

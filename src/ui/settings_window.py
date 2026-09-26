@@ -489,6 +489,7 @@ class SettingsWindow(OverlayPanel):
         # check, and the page can be selected the moment it is built.
         self._update_status: object | None = None
         self._update_busy = False
+        self._update_busy_text = "Checking…"
         self._update_pending_version = ""
 
         self._build_ui()
@@ -1459,7 +1460,13 @@ class SettingsWindow(OverlayPanel):
         — the app closes and comes back. See :mod:`src.updater` for why it
         cannot just swap the files underneath itself.
         """
-        from ..updater import FROZEN, PROJECT_URL, install_location, installed_version
+        from ..updater import (
+            APPIMAGE,
+            FROZEN,
+            PROJECT_URL,
+            install_location,
+            installed_version,
+        )
         from .tour_content import ALL_CHAPTERS
 
         help_rows = self._group(page, layout, "Help")
@@ -1521,7 +1528,7 @@ class SettingsWindow(OverlayPanel):
         self._update_check_btn = self._chip(None, "Check for updates")
         self._update_check_btn.clicked.connect(self.update_check_requested.emit)
         self._update_apply_btn = self._chip(
-            None, "Download…" if FROZEN else "Update and restart"
+            None, "Download…" if FROZEN and not APPIMAGE else "Update and restart"
         )
         self._update_apply_btn.setToolTip(
             "Saves your work, closes Penultimate, updates it, and opens it again."
@@ -1734,6 +1741,7 @@ class SettingsWindow(OverlayPanel):
         status: object | None,
         busy: bool = False,
         pending_version: str = "",
+        busy_text: str = "Checking…",
     ) -> None:
         """Show the result of a check — ``status`` is an UpdateStatus or None.
 
@@ -1743,6 +1751,7 @@ class SettingsWindow(OverlayPanel):
         """
         self._update_status = status
         self._update_busy = busy
+        self._update_busy_text = busy_text
         self._update_pending_version = pending_version
         self._render_update_state()
 
@@ -1758,7 +1767,7 @@ class SettingsWindow(OverlayPanel):
         can_apply = False
 
         if self._update_busy:
-            text = "Checking…"
+            text = self._update_busy_text
         elif status is None:
             text = (
                 f"Version {self._update_pending_version} is waiting."

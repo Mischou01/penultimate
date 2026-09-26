@@ -1,0 +1,126 @@
+name: Build
+
+# Tags and by hand only: the repo is private, where Windows minutes count
+# double against the free quota.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: pip install -r requirements.lock pyinstaller
+
+      - name: Build
+        run: pyinstaller --noconfirm packaging/penultimate.spec
+
+      # Still running after 20 s with nothing in crash.log. The notebook path is
+      # seeded first, or the first-run folder picker waits forever and proves
+      # nothing; crash_guard keeps the app alive through an exception, which is
+      # why the log is checked as well as the process.
+      - name: Smoke test
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $ws = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\notebook"
+          New-Item -Force HKCU:\Software\Penultimate\NoteTaking | Out-Null
+          Set-ItemProperty HKCU:\Software\Penultimate\NoteTaking last_workspace_path $ws.FullName
+          $app = Start-Process dist\Penultimate\Penultimate.exe -PassThru
+          Start-Sleep 20
+          if ($app.HasExited) { throw "Penultimate exited early with code $($app.ExitCode)" }
+          Stop-Process $app
+          $log = "$env:APPDATA\penultimate\penultimate\crash.log"
+          if (Test-Path $log) { Get-Content $log; throw "Penultimate logged a crash" }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive dist\Penultimate Penultimate-windows.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Penultimate-windows
+          path: Penultimate-windows.zip
+
+  linux:
+    # The oldest runner on purpose: an AppImage runs on distros at least as new
+    # as the one it was built on.
+    runs-on: ubuntu-22.04
+    env:
+      # No FUSE on the runner, for appimagetool or for the smoke test.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # libxcb-cursor is what Qt's X11 backend needs and not every distro
+      # installs; present at build time, it gets bundled.
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libegl1 libxkbcommon-x11-0
+          pip install -r requirements.lock pyinstaller
+          curl -sSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+
+      - name: Build
+        run: |
+          pyinstaller --noconfirm packaging/penultimate.spec
+          APPIMAGETOOL=./appimagetool packaging/build_appimage.sh
+
+      # Same test as Windows, with the notebook seeded in the ini instead.
+      - name: Smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+          XDG_CONFIG_HOME: ${{ runner.temp }}/config
+          XDG_DATA_HOME: ${{ runner.temp }}/data
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME/Penultimate" "$RUNNER_TEMP/notebook"
+          printf '[General]\nlast_workspace_path=%s\n' "$RUNNER_TEMP/notebook" > "$XDG_CONFIG_HOME/Penultimate/NoteTaking.conf"
+          ./Penultimate-x86_64.AppImage & app=$!
+          sleep 20
+          kill -0 $app || { echo "Penultimate exited early"; exit 1; }
+          kill $app
+          log="$XDG_DATA_HOME/penultimate/penultimate/crash.log"
+          if [ -f "$log" ]; then cat "$log"; exit 1; fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Penultimate-linux
+          path: Penultimate-x86_64.AppImage
+
+  # One job attaches both, so the two builds never race to create the release.
+  # The release notes are that version's CHANGELOG section.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v v="${TAG#v}" '/^## \[/ { on = index($0, "[" v "]") > 0; next } on' CHANGELOG.md > notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+          gh release upload "$TAG" Penultimate-windows.zip Penultimate-x86_64.AppImage --clobber

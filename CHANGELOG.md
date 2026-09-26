@@ -9,6 +9,18 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **Penultimate runs on Windows.** Each release has a Windows download: unzip
+  it and run `Penultimate.exe`, with nothing else to install. Voice notes and
+  handwriting search are not in it yet, and it has not been tried with a pen.
+- **A Linux download that needs no installing.** Each release also has an
+  AppImage for any distro as new as Ubuntu 22.04: make it executable and run
+  it.
+- **Downloaded copies keep themselves current.** In the Windows and AppImage
+  builds, Help & About checks GitHub for a newer release. The AppImage
+  downloads it and restarts into it; the Windows build opens its download
+  page.
+
 ### Changed
 - **Brackets in equations grow and nest.** A pair of brackets grows to fit a
   fraction or anything else taller than a line, even with an exponent on the

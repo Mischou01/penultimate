@@ -7,6 +7,7 @@ check that lives on its rail.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QUrl
@@ -116,6 +117,7 @@ class SettingsMixin:
             self._update_checker.status,
             busy=self._update_checker.busy,
             pending_version=self._update_checker.pending_version(),
+            busy_text=self._update_checker.busy_text,
         )
 
     def _on_update_status(self, status) -> None:
@@ -139,8 +141,12 @@ class SettingsMixin:
         and a history anchor, and the runner waits for this process to exit
         before it touches a file, so quitting *is* the save step.
         """
-        from ...updater import FROZEN, RELEASES_URL, request_update_on_quit
+        from ...updater import APPIMAGE, FROZEN, RELEASES_URL, request_update_on_quit
 
+        status = self._update_checker.status
+        if APPIMAGE and status is not None and status.download_url:
+            self._update_checker.download(status.download_url)
+            return
         if FROZEN:
             QDesktopServices.openUrl(QUrl(RELEASES_URL))
             return
@@ -153,6 +159,17 @@ class SettingsMixin:
             )
             return
         self._update_checker.forget_pending()
+        self.close()
+
+    def _on_update_downloaded(self, ok: bool, message: str) -> None:
+        """The new AppImage is in place: quit, and let it start in our stead."""
+        if not ok:
+            glass_warn(self, "Could not update", message)
+            return
+        from ...updater import relaunch_appimage_after
+
+        self._update_checker.forget_pending()
+        relaunch_appimage_after(os.getpid())
         self.close()
 
     def _set_autosave_interval(self, interval_ms: int) -> None:

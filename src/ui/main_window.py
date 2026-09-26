@@ -657,6 +657,7 @@ class MainWindow(
         self._update_checker = UpdateChecker(self)
         self._update_checker.status_changed.connect(self._on_update_status)
         self._update_checker.busy_changed.connect(self._on_update_busy_changed)
+        self._update_checker.downloaded.connect(self._on_update_downloaded)
         self._toolbar.set_update_available(
             bool(self._update_checker.pending_version())
         )
