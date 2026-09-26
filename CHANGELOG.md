@@ -54,6 +54,11 @@ the git history and are summaries rather than complete lists.
   as in `e^{x^2}`.
 
 ### Fixed
+- **The Linux installer finishes on a fresh system.** When Python 3.12 was not
+  there yet, it installed it and then stopped for want of it. On a minimal
+  Ubuntu or Mint it now installs the three X11 libraries the window needs.
+  `--yes` no longer halts at pacman's own question on Arch, and a Python too
+  old to use (Ubuntu 22.04, Mint 21) is named along with what to do instead.
 - **LaTeX pasted into an equation reads as it was written.** Spacing like
   `\,dx` and `\quad`, `\mathrm{d}`, `\text{if }`, `\operatorname{sgn}`,
   `\dfrac`, `\binom`, escaped `\{ \}` and `\%`, and sizing like `\Big(` used to

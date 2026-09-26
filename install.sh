@@ -262,8 +262,7 @@ detect_python() {
   done
 
   if [[ -z "$PY_INTERP" ]]; then
-    err "No Python >= $MIN_PY_MAJOR.$MIN_PY_MINOR found on PATH."
-    err "The package list below includes a Python $MIN_PY_MAJOR.$MIN_PY_MINOR+ interpreter to install first."
+    warn "No Python >= $MIN_PY_MAJOR.$MIN_PY_MINOR found on PATH."
     PY_VERSION="missing"
   else
     ok "Python: $PY_INTERP ($PY_VERSION)"
@@ -281,6 +280,7 @@ resolve_packages() {
         "python3" "python3-venv" "python3-pip" "python3-dev"
         "build-essential" "libgl1" "libglib2.0-0"
         "libxkbcommon-x11-0" "libdbus-1-3" "libegl1" "libxcb-cursor0"
+        "libxcb-icccm4" "libxcb-keysyms1" "libxcb-shape0"
       )
       MGR_INSTALL=(sudo apt-get install -y)
       MGR_UPDATE=(sudo apt-get update)
@@ -291,6 +291,7 @@ resolve_packages() {
         "qt6-base" "glib2" "libxkbcommon" "gtk3"
       )
       MGR_INSTALL=(sudo pacman -S --needed)
+      [[ $ASSUME_YES -eq 1 ]] && MGR_INSTALL+=(--noconfirm)
       MGR_UPDATE=()
       ;;
     fedora)
@@ -327,8 +328,11 @@ install_system_packages() {
 create_venv() {
   step "Python virtual environment"
   if [[ ! -d "$VENV_DIR" ]]; then
+    # Asked again: the system packages may have just installed it.
+    [[ -z "$PY_INTERP" ]] && detect_python
     if [[ -z "$PY_INTERP" || "$PY_VERSION" == "missing" ]]; then
-      die "Cannot create venv: no suitable Python interpreter. Install one, then re-run."
+      err "Still no Python $MIN_PY_MAJOR.$MIN_PY_MINOR+. Older releases (Ubuntu 22.04, Mint 21) ship 3.10."
+      die "Use the AppImage from the releases page instead, or install python3.$MIN_PY_MINOR (e.g. from the deadsnakes PPA) and re-run."
     fi
     run_or_show "Creating venv at ./$VENV_DIR" "$PY_INTERP" -m venv "$VENV_DIR"
   else
@@ -482,7 +486,9 @@ PY
 
 capability_prompt() {
   step "Capability sanity check"
-  info "Detected: ${STYLUS_FOUND:+stylus present}${STYLUS_FOUND:-no stylus}${RAM_GB:+ | ${RAM_GB} GB RAM}${SESSION_TYPE:+ | session=$SESSION_TYPE}"
+  local stylus="no stylus"
+  [[ $STYLUS_FOUND -eq 1 ]] && stylus="stylus present"
+  info "Detected: $stylus${RAM_GB:+ | ${RAM_GB} GB RAM}${SESSION_TYPE:+ | session=$SESSION_TYPE}"
   if confirm "Is this your primary machine, and are all input devices (tablet, second display, etc.) listed above correct?" y; then
     ok "Noted — proceeding with detected configuration."
   else
@@ -504,9 +510,10 @@ print_summary() {
 
       $venv/bin/penultimate
 
-  On Wayland, if stylus/cursor misbehaves, force XWayland:
+  On Wayland the app runs through XWayland, for steadier pen input. If its
+  window comes up blank, try native Wayland instead:
 
-      QT_QPA_PLATFORM=xcb $venv/bin/penultimate
+      PENULTIMATE_QT_PLATFORM=wayland $venv/bin/penultimate
 
   From a source checkout you can also run:
 
