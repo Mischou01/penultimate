@@ -17,8 +17,12 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The optional packages (voice, handwriting search, assistant access) go
+      # in too, held to the lock's versions of everything they share with it.
       - name: Install
-        run: pip install -r requirements.lock pyinstaller
+        run: |
+          pip install -r requirements.lock pyinstaller
+          pip install -e ".[voice,ocr,mcp]" -c requirements.lock
 
       - name: Build
         run: pyinstaller --noconfirm packaging/penultimate.spec
@@ -41,6 +45,14 @@ jobs:
           Stop-Process $app
           $log = "$env:APPDATA\penultimate\penultimate\crash.log"
           if (Test-Path $log) { Get-Content $log; throw "Penultimate logged a crash" }
+
+      - name: Optional packages and assistant access
+        shell: pwsh
+        run: |
+          $check = Start-Process dist\Penultimate\Penultimate.exe --check-extras -Wait -PassThru -RedirectStandardOutput extras.txt
+          Get-Content extras.txt
+          if ($check.ExitCode -ne 0) { throw "an optional package does not load in the build" }
+          python packaging/check_mcp.py dist\Penultimate\Penultimate.exe "$env:RUNNER_TEMP\notebook"
 
       - name: Zip
         shell: pwsh
@@ -66,12 +78,14 @@ jobs:
           python-version: "3.13"
 
       # libxcb-cursor is what Qt's X11 backend needs and not every distro
-      # installs; present at build time, it gets bundled.
+      # installs; present at build time, it gets bundled. PortAudio is only for
+      # the check below: the spec leaves the audio stack to the system.
       - name: Install
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb-cursor0 libegl1 libxkbcommon-x11-0
+          sudo apt-get install -y libxcb-cursor0 libegl1 libxkbcommon-x11-0 libportaudio2
           pip install -r requirements.lock pyinstaller
+          pip install -e ".[voice,ocr,mcp]" -c requirements.lock
           curl -sSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           chmod +x appimagetool
 
@@ -95,6 +109,11 @@ jobs:
           kill $app
           log="$XDG_DATA_HOME/penultimate/penultimate/crash.log"
           if [ -f "$log" ]; then cat "$log"; exit 1; fi
+
+      - name: Optional packages and assistant access
+        run: |
+          ./Penultimate-x86_64.AppImage --check-extras
+          python packaging/check_mcp.py ./Penultimate-x86_64.AppImage "$RUNNER_TEMP/notebook"
 
       - uses: actions/upload-artifact@v7
         with:

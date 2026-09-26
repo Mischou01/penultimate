@@ -194,6 +194,10 @@ def client_command() -> list[str]:
     which can import the package by definition — never a name that nothing on
     the machine answers to, which a client can only report as "no such file".
     """
+    if getattr(sys, "frozen", False):
+        # One program in a build (packaging/launcher.py); an AppImage's
+        # sys.executable is inside a mount that is gone once it quits.
+        return [os.environ.get("APPIMAGE") or sys.executable, "--mcp"]
     candidate = Path(sys.executable).with_name("penultimate-mcp")
     if candidate.exists():
         return [str(candidate)]
