@@ -25,10 +25,14 @@ outlives the GUI.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +41,11 @@ from .core import processes
 #: Where the project lives, spelled once. The Help page links to it and the
 #: reinstall hint below clones from it.
 PROJECT_URL = "https://github.com/Mischou01/penultimate"
+RELEASES_URL = f"{PROJECT_URL}/releases/latest"
+
+#: A PyInstaller build (the Windows zip): no checkout, no pip, and a running
+#: .exe cannot replace itself, so updating means downloading the next release.
+FROZEN = bool(getattr(sys, "frozen", False))
 
 USAGE = """\
 Usage: penultimate update [--check] [--yes]
@@ -57,7 +66,7 @@ def _repo_root() -> Path:
 
 def install_location() -> Path:
     """Where this copy lives — the checkout an update would move."""
-    return _repo_root()
+    return Path(sys.executable).parent if FROZEN else _repo_root()
 
 
 def _git(repo: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
@@ -176,6 +185,8 @@ def check_for_update(fetch: bool = True) -> UpdateStatus:
     ``fetch=False`` answers from refs already on disk, for a second opinion
     that costs no network (re-reading the same state a moment later).
     """
+    if FROZEN:
+        return _check_release()
     repo = _repo_root()
     local_version = installed_version()
 
@@ -239,6 +250,42 @@ def check_for_update(fetch: bool = True) -> UpdateStatus:
         remote_version=_version_at(repo, upstream) or local_version,
         dirty=dirty,
         upstream=upstream,
+    )
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def _check_release() -> UpdateStatus:
+    """Whether GitHub has a newer release than this build."""
+    local_version = installed_version()
+    api = "https://api.github.com/repos/" + PROJECT_URL.removeprefix("https://github.com/")
+    try:
+        with urllib.request.urlopen(
+            f"{api}/releases/latest", timeout=_FETCH_TIMEOUT_S
+        ) as response:
+            tag = str(json.load(response).get("tag_name") or "")
+    except (OSError, ValueError) as exc:
+        # 404 is what a repo with no release answers, and a private one too.
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+            return UpdateStatus(
+                state="no-remote",
+                local_version=local_version,
+                message="No release has been published to update from.",
+            )
+        return UpdateStatus(
+            state="error",
+            local_version=local_version,
+            message=f"Could not reach GitHub: {exc}",
+        )
+    remote_version = tag.removeprefix("v")
+    if not remote_version or _version_key(remote_version) <= _version_key(local_version):
+        return UpdateStatus(
+            state="current", local_version=local_version, remote_version=local_version
+        )
+    return UpdateStatus(
+        state="available", local_version=local_version, remote_version=remote_version
     )
 
 

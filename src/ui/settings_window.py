@@ -1416,7 +1416,7 @@ class SettingsWindow(OverlayPanel):
         — the app closes and comes back. See :mod:`src.updater` for why it
         cannot just swap the files underneath itself.
         """
-        from ..updater import PROJECT_URL, install_location, installed_version
+        from ..updater import FROZEN, PROJECT_URL, install_location, installed_version
         from .tour_content import ALL_CHAPTERS
 
         help_rows = self._group(page, layout, "Help")
@@ -1477,7 +1477,9 @@ class SettingsWindow(OverlayPanel):
         self._update_status_label = self._wrapping(self._hint(None, ""))
         self._update_check_btn = self._chip(None, "Check for updates")
         self._update_check_btn.clicked.connect(self.update_check_requested.emit)
-        self._update_apply_btn = self._chip(None, "Update and restart")
+        self._update_apply_btn = self._chip(
+            None, "Download…" if FROZEN else "Update and restart"
+        )
         self._update_apply_btn.setToolTip(
             "Saves your work, closes Penultimate, updates it, and opens it again."
         )
@@ -1703,9 +1705,8 @@ class SettingsWindow(OverlayPanel):
             text = "You are running the latest version."
         elif status.state == "available":
             plural = "s" if status.behind != 1 else ""
-            text = (
-                f"Version {status.remote_version} is available — "
-                f"{status.behind} new commit{plural}."
+            text = f"Version {status.remote_version} is available" + (
+                f" — {status.behind} new commit{plural}." if status.behind else "."
             )
             # A fast-forward cannot run over local edits, and discovering that
             # only after the app has quit to apply it would be a silent no-op.
