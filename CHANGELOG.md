@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-09-28
+
+The Windows build has not been tried with a pen yet.
+
 ### Added
 - **Links in PDFs work.** With the select tool, tap a link on a PDF page to
   open it in the browser, or — for a table of contents entry, a citation or
@@ -50,6 +54,9 @@ the git history and are summaries rather than complete lists.
   laser, pen, or nothing.
 
 ### Changed
+- **The guided tour is rewritten by hand.** It now mentions redo with Ctrl+Y,
+  Tab to step through an equation, what the two pen buttons do by default,
+  and the minimap and bottom toolbar while presenting.
 - **Settings are easier to find and read.** Six pages instead of ten:
   Appearance, Writing, Canvas, Features, Saving & Sharing, and Help & About.
   Each setting is a row with a line saying what it does, and on a narrow
