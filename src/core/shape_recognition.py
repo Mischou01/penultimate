@@ -238,9 +238,9 @@ def _peel_arrowhead(verts: list[Point], min_shaft: float) -> tuple[int, int] | N
                 valid = False
                 break  # spills past the head ⇒ wrong tip, not an arrowhead
             cos_fwd = (bx * fx + by * fy) / blen if blen > 1e-6 else 1.0
-            # ~10°–67° off the reverse axis ⇒ cos ∈ [-0.985, -0.40]; rejects
+            # ~10°–72° off the reverse axis ⇒ cos ∈ [-0.985, -0.30]; rejects
             # the gentler splay of ✓ / V / L corners and a straight backtrack.
-            if -0.985 <= cos_fwd <= -0.40 and blen >= min_barb:
+            if -0.985 <= cos_fwd <= -0.30 and blen >= min_barb:
                 barb_count += 1
             elif blen <= return_tol:
                 continue  # near-tip return between two barbs, or a tiny hook
@@ -375,11 +375,14 @@ def _recognize_closed(  # noqa: C901
     if (path_len + end_gap) / (2.0 * (w + h)) > 2.75:
         return None
 
-    turn_complexity = _total_abs_turn(closed_points, closed=True) / (2.0 * math.pi)
-
     resampled_world = _resample_closed_path(closed_points, 64)
     if len(resampled_world) != 64:
         return None
+    # Measured on the even resampling, not on the samples as drawn: summed
+    # over a unit or two per step, a stylus's tremor alone adds up to turns.
+    turn_complexity = _total_abs_turn(
+        [Point(x, y) for x, y in resampled_world], closed=True
+    ) / (2.0 * math.pi)
 
     center_x = sum(x for x, _ in resampled_world) / len(resampled_world)
     center_y = sum(y for _, y in resampled_world) / len(resampled_world)
@@ -433,9 +436,14 @@ def _recognize_closed(  # noqa: C901
     if extent_x <= 1e-6 or extent_y <= 1e-6:
         return None
 
-    normalized: list[tuple[float, float]] = [
-        (lx / extent_x, ly / extent_y) for lx, ly in local_points
-    ]
+    # Spaced evenly around the *stretched* outline: spaced around the drawn
+    # one, a long thin box gave each short side so few samples that its two
+    # corners merged into one peak, and it read as an ellipse.
+    normalized = _resample_closed_path(
+        [Point(lx / extent_x, ly / extent_y) for lx, ly in local_points], 64
+    )
+    if len(normalized) != 64:
+        return None
     radial = [math.hypot(nx, ny) for nx, ny in normalized]
     radial = _circular_smooth(radial, 5)
     mean_r = sum(radial) / len(radial)
@@ -504,7 +512,13 @@ def _recognize_closed(  # noqa: C901
         and turn_complexity <= 2.05
         and (peak_gap_cv is None or peak_gap_cv <= 0.35)
     ):
-        tri_vertices = [resampled_world[idx] for idx in peak_indices]
+        tri_vertices = [
+            (
+                center_x + nx * extent_x * ux + ny * extent_y * vx,
+                center_y + nx * extent_x * uy + ny * extent_y * vy,
+            )
+            for nx, ny in (normalized[idx] for idx in peak_indices)
+        ]
         tri_cx = sum(x for x, _ in tri_vertices) / 3.0
         tri_cy = sum(y for _, y in tri_vertices) / 3.0
         tri_vertices.sort(key=lambda p: math.atan2(p[1] - tri_cy, p[0] - tri_cx))
@@ -815,32 +829,30 @@ def _preprocess(points: list[Point]) -> list[Point]:
 
 
 def _thin(points: list[Point]) -> list[Point]:
-    """Near-duplicate samples merged, then at most 128 kept, evenly strided."""
+    """About 128 samples at most, spaced evenly along the path, ends kept.
+
+    Spacing is measured from the last sample *kept*.  Measuring from the
+    previous raw sample instead let a stroke whose every step is short —
+    a stylus at 120 Hz, zoomed in, moves under a unit per sample — creep
+    into a single point, which is why hold-to-snap worked with a trackpad
+    and hardly ever with a pen.
+    """
     if len(points) <= 3:
         return points
 
-    min_step = 1.6
-    deduped: list[Point] = [points[0]]
-    for point in points[1:]:
-        last = deduped[-1]
+    min_step = max(1.6, _polyline_length(points) / 128)
+    kept: list[Point] = [points[0]]
+    for point in points[1:-1]:
+        last = kept[-1]
         if math.hypot(point.x - last.x, point.y - last.y) >= min_step:
-            deduped.append(point)
-        else:
-            deduped[-1] = point
-
-    if len(deduped) <= 3:
-        return deduped
-
-    max_samples = 128
-    if len(deduped) <= max_samples:
-        return deduped
-
-    stride = max(1, math.ceil(len(deduped) / max_samples))
-    sampled = [deduped[0]]
-    for idx in range(stride, len(deduped) - 1, stride):
-        sampled.append(deduped[idx])
-    sampled.append(deduped[-1])
-    return sampled
+            kept.append(point)
+    end = points[-1]
+    # A stub of a last segment is all direction noise; the end takes its place.
+    if len(kept) > 1 and math.hypot(end.x - kept[-1].x, end.y - kept[-1].y) < min_step:
+        kept[-1] = end
+    else:
+        kept.append(end)
+    return kept
 
 
 def _trim_trailing_hook(points: list[Point]) -> list[Point]:

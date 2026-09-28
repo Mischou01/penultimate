@@ -61,6 +61,13 @@ the git history and are summaries rather than complete lists.
   as in `e^{x^2}`.
 
 ### Fixed
+- **Hold-to-snap works with a pen.** Holding the pen still at the end of a
+  stroke to turn it into a clean shape nearly always did nothing with a
+  stylus, though it worked with a mouse or trackpad: a pen reports its
+  position so often that the stroke came out as a single point before any
+  shape was looked for. Long thin boxes also snap to boxes now instead of
+  ellipses, and an arrow whose head has one steeply drawn side still snaps to
+  an arrow.
 - **The Linux installer finishes on a fresh system.** When Python 3.12 was not
   there yet, it installed it and then stopped for want of it. On a minimal
   Ubuntu or Mint it now installs the three X11 libraries the window needs.

@@ -293,6 +293,9 @@ class PenTool(CanvasTool):
         self._hold_timer.setSingleShot(True)
         self._hold_timer.timeout.connect(self._on_hold_recognition_timeout)
         self._hold_anchor_pos: QPointF | None = None
+        # Where in the stroke the pen came to rest: every sample after it is
+        # tremor shed while holding, and nothing before it is.
+        self._hold_anchor_index = 0
         self._hold_searching = False
         self._hold_last_adjust_pos: QPointF | None = None
         self._hold_shape_principal = 0.0
@@ -456,6 +459,7 @@ class PenTool(CanvasTool):
         self._is_snapped = False
         self._is_near_original = False
         self._hold_anchor_pos = None
+        self._hold_anchor_index = 0
         self._hold_searching = False
         self._hold_last_adjust_pos = None
         self._hold_shape_principal = 0.0
@@ -487,8 +491,17 @@ class PenTool(CanvasTool):
         radius = self._hold_dwell_radius()
         if anchor is not None and self._distance(anchor, pos) <= radius:
             return
-        self._hold_anchor_pos = QPointF(pos)
+        self._set_hold_anchor(pos)
         self._arm_hold_timer()
+
+    def _set_hold_anchor(self, pos: QPointF) -> None:
+        self._hold_anchor_pos = QPointF(pos)
+        points = self._current_stroke.points if self._current_stroke else []
+        # The sample at *pos*: already in the stroke on a press, next to land
+        # on a move.
+        last = points[-1] if points else None
+        on_last = last is not None and self._points_close(QPointF(last.x, last.y), pos)
+        self._hold_anchor_index = len(points) - 1 if on_last else len(points)
 
     def _stop_hold_timer(self) -> None:
         self._hold_timer.stop()
@@ -951,28 +964,19 @@ class PenTool(CanvasTool):
         return True
 
     @staticmethod
-    def _trim_dwell_tail(
-        points: list[Point], anchor: QPointF | None, radius: float
-    ) -> list[Point]:
+    def _trim_dwell_tail(points: list[Point], rest_index: int) -> list[Point]:
         """Drop the samples the pen shed while resting on the hold.
 
         Those samples are tremor, but they are neither few nor small: they pile
-        up at one end of the stroke, and the recogniser weights points by index,
-        so the blob reads as a burst of turning right where a shape's corner or
-        closure is judged.  Trimming back to the first resting sample is what
-        makes hold-to-snap classify the same for a stylus as for a mouse.
+        up at one end of the stroke, right where a shape's corner or closure is
+        judged, and read as a burst of turning.  They are cut at the sample
+        where the pen came to rest rather than by distance from it: a distance
+        cut also took the real ink that led into the rest, the last few units
+        of a line or of a box's closing side.
         """
-        if anchor is None or len(points) < 6:
+        if rest_index < 2:
             return points
-        idx = len(points) - 1
-        # A long enough rest can shed more samples than the shape itself has;
-        # the floor is only there so a genuinely tiny stroke keeps a body.
-        floor = max(6, int(len(points) * 0.25))
-        while idx > floor and math.hypot(
-            points[idx - 1].x - anchor.x(), points[idx - 1].y - anchor.y()
-        ) <= radius:
-            idx -= 1
-        return points if idx >= len(points) - 1 else points[: idx + 1]
+        return points[: rest_index + 1]
 
     def _apply_recognized_shape(self, pos: QPointF) -> bool:
         if (
@@ -986,9 +990,7 @@ class PenTool(CanvasTool):
         recognized = self._recognized_shape_for_tool(
             recognize_shape(
                 self._trim_dwell_tail(
-                    self._current_stroke.points,
-                    self._hold_anchor_pos,
-                    self._hold_dwell_radius(),
+                    self._current_stroke.points, self._hold_anchor_index
                 )
             )
         )
@@ -1144,7 +1146,7 @@ class PenTool(CanvasTool):
         self._set_ink_overlay(True)
         self._preview_dirty = False
         self._preview_timer.start()
-        self._hold_anchor_pos = QPointF(pos)
+        self._set_hold_anchor(pos)
         self._arm_hold_timer()
 
     def on_move(
@@ -1171,7 +1173,7 @@ class PenTool(CanvasTool):
             and not was_active
             and not self._hold_shape_recognized
         ):
-            self._hold_anchor_pos = QPointF(pos)
+            self._set_hold_anchor(pos)
             self._arm_hold_timer()
         if self._distance(self._last_input_pos, pos) < self._effective_min_move_distance():
             if self._hold_shape_recognized:
