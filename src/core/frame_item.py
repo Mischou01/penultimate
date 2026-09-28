@@ -61,6 +61,7 @@ class FrameItem(QGraphicsItem):
         self._active = False
         self._accent = QColor("#c96442")
         self._dark = False
+        self._bounds = QRectF()
         self.setZValue(FRAME_Z)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.sync_from_model()
@@ -69,6 +70,7 @@ class FrameItem(QGraphicsItem):
     def sync_from_model(self) -> None:
         self.prepareGeometryChange()
         self.setPos(self.frame.x, self.frame.y)
+        self._bounds = self._current_bounds()
         self.update()
 
     def sync_to_model(self) -> None:
@@ -80,6 +82,7 @@ class FrameItem(QGraphicsItem):
         self.prepareGeometryChange()
         self.setPos(rect.topLeft())
         self.frame.set_rect(rect.x(), rect.y(), rect.width(), rect.height())
+        self._bounds = self._current_bounds()
         self.update()
 
     def set_index(self, index: int) -> None:
@@ -107,20 +110,29 @@ class FrameItem(QGraphicsItem):
             self.frame.x, self.frame.y, self.frame.width, self.frame.height
         )
 
-    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt override)
+    def _current_bounds(self) -> QRectF:
         # Handles straddle the border at a fixed *device* size, so their reach in
         # scene units grows as you zoom out — hence refresh_bounds() on zoom.
         margin = (_HANDLE_R + _ACTIVE_OUTLINE_WIDTH + 1.0) / _item_view_scale(self)
         return self.local_rect().adjusted(-margin, -margin, margin, margin)
 
-    def refresh_bounds(self) -> None:
-        """Re-read the bounds after a zoom, whose scale they depend on.
+    def boundingRect(self) -> QRectF:  # noqa: N802 (Qt override)
+        # A cache, never the live zoom or model: removeItem un-indexes by the
+        # CURRENT boundingRect, so a rect that shrank unannounced leaves the item
+        # in index cells it no longer covers — dangling once it is freed, and a
+        # segfault on the next paint. Only refresh it after prepareGeometryChange.
+        return self._bounds
 
-        Qt caches boundingRect in the scene index until it is told otherwise; a
-        stale one leaves handle droppings behind as the zoom changes.
-        """
+    def refresh_bounds(self) -> None:
+        """Re-read the bounds after a zoom, whose scale they depend on."""
         self.prepareGeometryChange()
+        self._bounds = self._current_bounds()
         self.update()
+
+    def itemChange(self, change, value):  # noqa: N802 (Qt override)
+        if change == QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged:
+            self.refresh_bounds()
+        return super().itemChange(change, value)
 
     def handle_at(self, scene_pos: QPointF, tolerance: float) -> str | None:
         """Which resize handle is under *scene_pos*, if any."""
