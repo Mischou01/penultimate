@@ -23,8 +23,9 @@ CORE = TourChapter(
             title="The page has no edges",
             body=(
                 "Scroll to pan, Ctrl+scroll to zoom. There is always more room "
-                "in every direction — and if you'd rather work to a fixed size, "
-                "a page can take on a background: grid, lines, dots, or blank."
+                "in every direction — if you'd rather work on a fixed size, "
+                "you can select from different backgrounds like (dot) grid, lines "
+                "or similar."
             ),
             target="canvas",
             placement=CENTER,
@@ -32,9 +33,9 @@ CORE = TourChapter(
         TourStep(
             title="Your tools",
             body=(
-                "Pen, highlighter, eraser, select, text, laser. The pen, the "
-                "highlighter and the eraser each remember their own width, so "
-                "the slider always shows the tool you're actually holding."
+                "Pen, highlighter, eraser, select, text, laser. The tools "
+                "remember their width, and the top bar shows which tool you're "
+                "holding with its according width."
             ),
             target="toolbar.tools",
         ),
@@ -43,17 +44,17 @@ CORE = TourChapter(
             body=(
                 "Notes live in sections, sections hold pages. The Pages tab "
                 "tracks what you have open this session — Ctrl+Tab and "
-                "Shift+Tab step through them without touching the mouse."
+                "Shift+Tab cycle through them."
             ),
             target="sidebar",
         ),
         TourStep(
-            title="Rulers, and taking it back",
+            title="Rulers and un- or redoing",
             body=(
                 "Switch the ruler on and drag it where you want it; strokes "
-                "that start on its edge run straight along it. And nothing "
-                "here is permanent: Ctrl+Z steps back through everything, "
-                "across page switches included."
+                "that start on its edge run straight along it. You can undo "
+                "actions via Ctrl+Z and redo with Ctrl+Y — actions supported "
+                "over different pages."
             ),
             target="toolbar.ruler_history",
             next_label="Start writing",
@@ -71,7 +72,8 @@ WRITING = TourChapter(
             title="Type anywhere",
             body=(
                 "The text tool drops a box wherever you click, and the box "
-                "grows as you write. Drag it later like anything else on the "
+                "grows as you write. You can adjust the text in the top bar, for "
+                "example making text bold. Drag it later like anything else on the "
                 "page."
             ),
             target="toolbar.tools",
@@ -80,8 +82,7 @@ WRITING = TourChapter(
             title="Markdown, as you type",
             body=(
                 "Start a line with # for a heading or - for a bullet and it "
-                "formats on the spot. No preview pane, no source mode — what "
-                "you typed is what stays."
+                "formats on the spot."
             ),
             target="toolbar.text",
         ),
@@ -90,7 +91,8 @@ WRITING = TourChapter(
             body=(
                 "Type \\ inside a text box to open the command list: fractions, "
                 "roots, matrices, accents. Double-click a finished equation to "
-                "open it again — it is stored as maths, not as a picture."
+                "open it again, press Tab to go through the editables — it is "
+                "stored as maths, not as a picture."
             ),
             target="toolbar.text",
         ),
@@ -104,7 +106,7 @@ PEN = TourChapter(
     summary="Shape snapping, stylus buttons, and tuning the nib.",
     steps=(
         TourStep(
-            title="Rough shapes, clean results",
+            title="Shape recognition",
             body=(
                 "Draw a shape and hold still at the end instead of lifting — a "
                 "ring fills at the nib as it thinks. It snaps: lines, arrows, "
@@ -118,12 +120,12 @@ PEN = TourChapter(
         TourStep(
             title="The buttons on your pen",
             body=(
-                "Hold a side button for a temporary tool — eraser by default — "
-                "and let go to drop straight back to what you were drawing "
-                "with. If you picked something up with it, it stays selected "
-                "and the tool stays put so you can move it — put the selection "
-                "down and you are back on your pen. The eraser end of the "
-                "stylus works too."
+                "Depending on the pen used, it might support side-buttons. This "
+                "app currently can support up to two different buttons, "
+                "defaulting to the eraser and selection tool. The eraser tool "
+                "usually only stays active while the button is pressed, the "
+                "selection tool selects items. Once you move it, the tool switches "
+                "back to your original working tool."
             ),
             target="toolbar.tools",
         ),
@@ -148,9 +150,9 @@ CONTENT = TourChapter(
         TourStep(
             title="Bring things in",
             body=(
-                "The Img and PDF buttons put a file on the canvas as a card you "
-                "can move and resize. A web address written in a text box turns "
-                "into a link you can click straight through to."
+                "The Img and PDF buttons place a file on the canvas as a card "
+                "you can move and resize. A web address written in a text box turns "
+                "into a link you can click."
             ),
             target="toolbar.insert",
         ),
@@ -159,7 +161,7 @@ CONTENT = TourChapter(
             body=(
                 "Ink goes over a PDF the same as over blank page. A stroke that "
                 "lands mostly inside the card attaches to it, so moving the "
-                "document takes those notes along."
+                "document moves those notes along."
             ),
             target="toolbar.pdf",
         ),
@@ -168,9 +170,9 @@ CONTENT = TourChapter(
             body=(
                 "Ctrl+Shift+P opens the frame panel, where you save views of "
                 "this page as frames; F5 then presents them (Shift+F5 starts "
-                "from the frame you're on). The laser pointer is in your hand "
-                "from the first frame, and when you stop it asks whether to "
-                "keep what you wrote."
+                "from the frame you're on). The laser pointer is the default "
+                "tool. When exiting presentation mode while having made edits, it "
+                "asks whether to keep or discard them."
             ),
             target="canvas",
             placement=CENTER,
@@ -187,9 +189,9 @@ CUSTOMIZE = TourChapter(
         TourStep(
             title="Light, dark, or neither",
             body=(
-                "Pick a theme or let it follow your system. Ink you haven't "
+                "Pick a theme or choose the system theme. Ink you haven't "
                 "explicitly coloured flips with it, so black notes don't "
-                "vanish on a dark page."
+                "disappear on a dark page."
             ),
             target="toolbar.settings",
         ),
@@ -205,7 +207,7 @@ CUSTOMIZE = TourChapter(
             target="toolbar.saving",
         ),
         TourStep(
-            title="Your keyboard, your rules",
+            title="Setting shortcuts",
             body=(
                 "The shortcuts panel lists every command that has a key — "
                 "tools, pages, presenting, the lot — and each one can be "
@@ -300,8 +302,9 @@ SESSION_TIPS = (
         title="Pages can be presentations",
         body=(
             "Any page can be a deck. Ctrl+Shift+P opens the frame panel — save "
-            "a frame per view you want — then F5 flies between them with a "
-            "laser pointer in hand."
+            "a frame per view you want — start presenting with F5, arrow keys "
+            "to move between the slides and press M for a minimap-view of the "
+            "slides. The lower area of the screen also holds tools."
         ),
         target="canvas",
         session=5,
