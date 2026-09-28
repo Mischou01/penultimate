@@ -48,7 +48,6 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         initial_rotation = media_item.rotation
         self.media_item = media_item
         self._sync_in_progress = False
-        self._last_selection_text = ""
         self._text_overlay = None
 
         # PDF pages render lazily off the GUI thread: the first paint (i.e.
@@ -497,7 +496,6 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             self.media_item.source_path,
             self.media_item.page_index,
         )
-        self._last_selection_text = text
         return text
 
     def set_pdf_page(self, page_number_one_based: int) -> bool:

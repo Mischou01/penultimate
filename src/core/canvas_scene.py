@@ -536,12 +536,6 @@ class CanvasScene(QGraphicsScene):
         self.media_changed.emit()  # marks dirty so the change is autosaved
         self._position_page_header_item()
 
-    def update_page_tags(self, tags: list[str]) -> None:
-        if self.current_page is None:
-            return
-        self.current_page.tags = tags
-        self.refresh_page_connections()
-
     def header_anchor_position(self) -> QPointF | None:
         page = self.current_page
         if page is None:
@@ -2199,9 +2193,6 @@ class CanvasScene(QGraphicsScene):
         return 1.0 / zoom if zoom > 1e-6 else 1.0
 
     # ── The ruler (its geometry and drawing: core/ruler.py) ──────────
-
-    def ruler_edge_line(self) -> QLineF | None:
-        return ruler.edge_line(self.current_page)
 
     def ruler_center_point(self) -> QPointF | None:
         return ruler.center_point(self.current_page)

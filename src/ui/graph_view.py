@@ -204,7 +204,6 @@ class GraphNode(QGraphicsItem):
         self.degree = 0
         self.radius = _BASE_RADIUS.get(node_type, 7.0)
         self.sim_index = -1
-        self.is_dragging = False
 
         self._theme = theme
         self._hovered = False
@@ -331,7 +330,6 @@ class GraphNode(QGraphicsItem):
         super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        self.is_dragging = True
         scene = self.scene()
         if isinstance(scene, GraphScene):
             scene.begin_drag(self)
@@ -339,7 +337,6 @@ class GraphNode(QGraphicsItem):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        self.is_dragging = False
         scene = self.scene()
         if isinstance(scene, GraphScene):
             scene.end_drag(self)
@@ -600,9 +597,6 @@ class GraphScene(QGraphicsScene):
         return rect
 
     # ── focus / dimming ──────────────────────────────────────────
-    def focus_set(self) -> Optional[Set[str]]:
-        return self._focus
-
     def focus_root(self) -> Optional[str]:
         return self._paint_root
 

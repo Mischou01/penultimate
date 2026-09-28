@@ -540,9 +540,6 @@ class _ToolArranger(QObject):
     def watch(self, button: QToolButton) -> None:
         button.installEventFilter(self)
 
-    def is_dragging(self) -> bool:
-        return self._dragging is not None
-
     # ── telling a click from a drag ──────────────────────────────────
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
         etype = event.type()
@@ -1852,10 +1849,6 @@ class ToolBar(QWidget):
         self._current_text_color = color
         self._update_text_color_swatch()
 
-    @property
-    def current_text_color(self) -> str:
-        return self._current_text_color
-
     def _on_width_changed(self, value: int) -> None:
         self._current_width = value / 2.0
         self._width_label.setText(f"{self._current_width:.1f}")
@@ -2268,11 +2261,3 @@ class ToolBar(QWidget):
         self._width_slider.setValue(int(width * 2))
         del blocker
         self._width_label.setText(f"{width:.1f}")
-
-    @property
-    def current_color(self) -> str:
-        return self._current_color
-
-    @property
-    def current_width(self) -> float:
-        return self._current_width

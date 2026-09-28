@@ -319,9 +319,6 @@ class PresenterStrip(QWidget):
     def notes_text(self) -> str:
         return self._notes.text()
 
-    def clock_text(self) -> str:
-        return self._clock.text()
-
     def _refresh_clock(self) -> None:
         elapsed = time.monotonic() - self._started if self._started else 0.0
         self._clock.setText(f"{_mmss(elapsed)}   ·   {time.strftime('%H:%M')}")

@@ -412,7 +412,3 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             return []
 
         return list(candidates)
-
-    def get_language(self) -> str:
-        """Get the current language code."""
-        return self._language

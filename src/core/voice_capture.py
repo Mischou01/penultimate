@@ -239,7 +239,6 @@ class VoiceCapture:
         self._meter = LevelTracker()
         self._level = 0.0
         self._error: str | None = None
-        self._overflowed = False
         # Chunking state. The audio thread only ever increments these; the GUI
         # thread reads them and resets them when it takes a chunk.
         self._quiet_run = 0
@@ -302,7 +301,6 @@ class VoiceCapture:
         self._meter.reset()
         self._level = 0.0
         self._error = None
-        self._overflowed = False
         self._quiet_run = 0
         self._voiced = False
         self._total_blocks = 0
@@ -385,10 +383,6 @@ class VoiceCapture:
 
     def _on_audio(self, indata, frames, time_info, status) -> None:
         """PortAudio's callback. No Qt, no locks, no blocking calls."""
-        if status:
-            # An overrun means we lost samples; worth reporting once, but not
-            # worth stopping for — the sentence is mostly still there.
-            self._overflowed = True
         if self._warmup > 0:
             self._warmup -= 1
             return

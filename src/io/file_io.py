@@ -18,7 +18,6 @@ from ..model.page import Page
 from ..model.section import Section
 from . import sync
 
-NOTE_EXTENSION = ".note"
 MANIFEST_NAME = "notebook.json"
 
 
@@ -895,6 +894,3 @@ def load_notebook(path: Path | str) -> Notebook:
     return notebook
 
 
-def import_legacy_note(path: str | Path) -> Notebook:
-    """Load a notebook from a legacy .note file."""
-    return load_notebook(path)

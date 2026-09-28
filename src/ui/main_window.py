@@ -708,9 +708,6 @@ class MainWindow(
     def _pane(self) -> CanvasPane:
         return self._panes[self._active_pane]
 
-    def _pane_of(self, scene: CanvasScene) -> CanvasPane | None:
-        return next((pane for pane in self._panes if pane.scene is scene), None)
-
     def _pane_for_page(self, page: Page) -> CanvasPane | None:
         """The pane showing *page*, or None — the "is anyone looking at it?"."""
         return next(

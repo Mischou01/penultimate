@@ -574,7 +574,6 @@ class FunctionRow(QWidget):
     def __init__(self, color: str, index: int, parent: QWidget | None = None):
         super().__init__(parent)
         self._color = color
-        self._visible = True
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1169,7 +1168,6 @@ class GraphPlotterWindow(QWidget):
 
         content = QWidget()
         content.setObjectName("plotterLeftContent")
-        self._left_content = content
         self._left = QVBoxLayout(content)
         self._left.setContentsMargins(16, 14, 16, 14)
         self._left.setSpacing(10)
@@ -1461,7 +1459,6 @@ class GraphPlotterWindow(QWidget):
         self._y_input_row.setVisible(False)
         window.add_widget(self._y_input_row)
 
-        self._window_section = window
         self._left.addWidget(window)
 
     def _build_display_section(self) -> None:
@@ -1491,7 +1488,7 @@ class GraphPlotterWindow(QWidget):
 
         appearance = _CollapsibleSection("Appearance", expanded=False)
 
-        holder, self._theme_btns = self._segmented(
+        holder, _ = self._segmented(
             [(name, name, "") for name in ("Default", "Dark", "Minimal")],
             self._current_plot_theme,
             self._set_plot_theme,
