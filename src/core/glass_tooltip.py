@@ -205,6 +205,10 @@ def _tip_text(obj: QObject, pos: QPoint) -> tuple[str, QWidget | None]:
         if text:
             return str(text).strip(), obj
     elif isinstance(view, QGraphicsView) and obj is view.viewport():
+        tip_at = getattr(view, "tool_tip_at", None)
+        text = tip_at(pos) if callable(tip_at) else ""
+        if text:
+            return text, obj
         for item in view.items(pos):
             if item.toolTip():
                 return item.toolTip().strip(), obj

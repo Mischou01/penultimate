@@ -1,7 +1,9 @@
 """The select tool: click, lasso, rectangle or ellipse to pick items up.
 
 Its "text" style also selects the text inside PDF pages — the one place that
-text is selectable, so every other tool can write over a PDF unhindered.
+text is selectable, so every other tool can write over a PDF unhindered. For
+the same reason a PDF's links answer only this tool: a tap follows one, and a
+press that moves on becomes whatever it would have been without the link.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QPen, QTransform
 
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
-from ..pdf_text_overlay import PdfTextOverlayItem, pdf_text_at
+from ..pdf_text_overlay import PdfTextOverlayItem, pdf_link_at, pdf_text_at
 from ..qt_compat import is_deleted
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem, text_box_at
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from PySide6.QtGui import QCursor
 
     from ..canvas_scene import CanvasScene
+    from ..pdf_render import PdfLink
 
 
 class SelectTool(CanvasTool):
@@ -52,6 +55,10 @@ class SelectTool(CanvasTool):
         )
         self._pdf_text: PdfTextOverlayItem | None = None
         self._pdf_text_dragging = False
+        # A press on a PDF link, held until it proves to be a tap or a drag.
+        self._link_press: (
+            tuple[PdfTextOverlayItem, PdfLink, QPointF, KeyboardModifiers] | None
+        ) = None
         self._lasso_points: list[QPointF] = []
         self._lasso_active = False
         self._lasso_painted = QRectF()  # footprint of the last repaint we asked for
@@ -199,6 +206,10 @@ class SelectTool(CanvasTool):
 
     # ── PDF text ─────────────────────────────────────────────────────
 
+    def over_pdf_link(self, pos: QPointF) -> PdfLink | None:
+        hit = pdf_link_at(self.scene, pos)
+        return hit[1] if hit is not None else None
+
     def over_pdf_text(self, pos: QPointF) -> bool:
         return self.selects_pdf_text and pdf_text_at(self.scene, pos) is not None
 
@@ -240,6 +251,7 @@ class SelectTool(CanvasTool):
         return True
 
     def deactivate(self) -> None:
+        self._link_press = None
         self._clear_pdf_text()
         self._remove_lasso_visual()
         overlay = self._overlay_alive()
@@ -310,6 +322,14 @@ class SelectTool(CanvasTool):
         if active_text is not None and active_text.is_editing():
             self.scene.finalize_active_text_item(clear_selection=True)
 
+        self._link_press = None
+        hit = pdf_link_at(self.scene, pos)
+        if hit is not None:
+            self._link_press = (*hit, pos, modifiers)
+            return
+        self._press(pos, modifiers)
+
+    def _press(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
         if self._press_pdf_text(pos):
             return
         self._clear_pdf_text()
@@ -396,6 +416,8 @@ class SelectTool(CanvasTool):
         self._transforming = False
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
+        if pdf_link_at(self.scene, pos) is not None:
+            return  # the first click already followed it
         if self._press_pdf_text(pos, word=True):
             return
         tolerance = self._scene_click_tolerance()
@@ -429,6 +451,14 @@ class SelectTool(CanvasTool):
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        if self._link_press is not None:
+            _, _, start, press_mods = self._link_press
+            if math.dist(
+                (pos.x(), pos.y()), (start.x(), start.y())
+            ) <= self._scene_click_tolerance():
+                return
+            self._link_press = None
+            self._press(start, press_mods)
         overlay = self._pdf_text_alive()
         if self._pdf_text_dragging and overlay is not None:
             overlay.extend_selection_to(pos)
@@ -446,6 +476,12 @@ class SelectTool(CanvasTool):
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
     ) -> None:
+        if self._link_press is not None:
+            overlay, link, _, _ = self._link_press
+            self._link_press = None
+            if not is_deleted(overlay):
+                overlay.follow_link(link)
+            return
         if self._pdf_text_dragging:
             self._pdf_text_dragging = False
             return

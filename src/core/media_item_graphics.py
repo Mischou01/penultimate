@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 from .glass_dialog import glass_number
 from ..model.media_item import MediaItem
 from . import pdf_render
+from .spell_checker import normalize_url
 
 if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
@@ -578,9 +579,20 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             header = menu.addAction(page_label)
             header.setEnabled(False)
             menu.addSeparator()
+            overlay = self._text_overlay
+            link = overlay.link_at(event.pos()) if overlay is not None else None
+            open_link_action = copy_link_action = None
+            if link is not None and link.url:
+                open_link_action = menu.addAction("Open Link")
+                copy_link_action = menu.addAction("Copy Link Address")
+                menu.addSeparator()
+            elif link is not None:
+                open_link_action = menu.addAction(
+                    f"Go to Linked Page ({link.page_index + 1})"
+                )
+                menu.addSeparator()
             jump_action = menu.addAction("Go to PDF Page...")
             menu.addSeparator()
-            overlay = self._text_overlay
             selected_text = overlay.get_selected_text() if overlay else ""
             copy_selected_action = (
                 menu.addAction("Copy Selected Text") if selected_text else None
@@ -596,6 +608,12 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 return
 
             scene_obj = self._scene_typed()
+            if chosen == open_link_action and overlay is not None:
+                overlay.follow_link(link)
+                return
+            if chosen == copy_link_action and scene_obj is not None:
+                scene_obj.copy_text_to_clipboard(normalize_url(link.url))
+                return
             if chosen == jump_action and scene_obj is not None:
                 total = max(1, self.media_item.pdf_page_count)
                 current = self.media_item.page_index + 1

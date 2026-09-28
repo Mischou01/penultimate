@@ -10,6 +10,13 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **Links in PDFs work.** With the select tool, tap a link on a PDF page to
+  open it in the browser, or — for a table of contents entry, a citation or
+  a figure reference — to scroll to the spot on the page it points at. Web
+  addresses printed as plain text count too. Hovering shows where a link goes,
+  and right-clicking one offers to open it or copy its address. Every other
+  tool still writes straight over links, and dragging from a link still
+  selects or moves as before.
 - **Penultimate runs on Windows.** Each release has a Windows download: unzip
   it and run `Penultimate.exe`, with nothing else to install. It has not been
   tried with a pen yet.

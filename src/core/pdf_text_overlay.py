@@ -1,4 +1,4 @@
-"""The selectable text layer over a PDF page, driven by the select tool."""
+"""The selectable text and link layer over a PDF page, driven by the select tool."""
 
 from __future__ import annotations
 
@@ -6,14 +6,19 @@ import typing
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath
-from PySide6.QtWidgets import QApplication, QGraphicsObject
+from PySide6.QtWidgets import QGraphicsObject
 
 from .accent import accent
+from .spell_checker import normalize_url
 
 if typing.TYPE_CHECKING:
     from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
     from .media_item_graphics import MediaGraphicsItem
-    from .pdf_render import PdfTextData
+    from .pdf_render import PdfLink, PdfTextData
+
+# A PDF can link anywhere — file://, javascript:, a launch action — and a tap
+# should never do more than a browser or mail client would.
+_FOLLOWED_SCHEMES = ("http://", "https://", "mailto:")
 
 
 class PdfTextOverlayItem(QGraphicsObject):
@@ -32,6 +37,7 @@ class PdfTextOverlayItem(QGraphicsObject):
         self._full_text = text_data.text
         self.pdf_width = text_data.page_width
         self.pdf_height = text_data.page_height
+        self._links = list(text_data.links)
 
         self._selection_start = -1
         self._selection_end = -1
@@ -80,6 +86,49 @@ class PdfTextOverlayItem(QGraphicsObject):
                     best_idx = i
 
         return best_idx
+
+    def link_at(self, pos: QPointF) -> PdfLink | None:
+        """The link under an item-local point, if a PDF link sits there."""
+        if not self._links:
+            return None
+        scale_x, scale_y = self._get_scale_factors()
+        pdf_x = pos.x() / scale_x
+        pdf_y = self.pdf_height - pos.y() / scale_y
+        for link in self._links:
+            for left, bottom, right, top in link.rects:
+                if (
+                    min(left, right) <= pdf_x <= max(left, right)
+                    and min(bottom, top) <= pdf_y <= max(bottom, top)
+                ):
+                    return link
+        return None
+
+    def follow_link(self, link: PdfLink) -> bool:
+        """Open a web link in the browser, or bring the linked PDF page into view."""
+        scene = self.scene()
+        if scene is None:
+            return False
+        if link.url:
+            url = normalize_url(link.url)
+            if not url.lower().startswith(_FOLLOWED_SCHEMES):
+                return False
+            navigate = getattr(scene, "request_navigation", None)
+            if callable(navigate):
+                navigate("url", url)
+            return callable(navigate)
+        if link.page_index < 0:
+            return False
+        # Measured against this page: a PDF's pages are nearly always one size.
+        y_fraction = None
+        if link.dest_y is not None and self.pdf_height:
+            y_fraction = 1.0 - link.dest_y / self.pdf_height
+        jump = getattr(scene, "select_pdf_group_page_item", None)
+        return callable(jump) and jump(
+            self.media_item_graphics.media_item,
+            link.page_index + 1,
+            y_fraction=y_fraction,
+            select=False,
+        )
 
     def _line_boxes(self, start: int, end: int) -> list[list[float]]:
         """One (left, bottom, right, top) box per line the selection crosses.
@@ -177,15 +226,27 @@ class PdfTextOverlayItem(QGraphicsObject):
 
         return self._full_text[start : end + 1]
 
-    def copy_selection(self):
-        text = self.get_selected_text()
-        if text:
-            QApplication.clipboard().setText(text)
-
     def clear_selection(self):
         self._selection_start = -1
         self._selection_end = -1
         self.update()
+
+
+def describe_link(link: PdfLink) -> str:
+    if link.url:
+        url = normalize_url(link.url)
+        return url if len(url) <= 72 else url[:48] + "…" + url[-20:]
+    return f"Go to page {link.page_index + 1}"
+
+
+def pdf_link_at(scene, scene_pos: QPointF) -> tuple[PdfTextOverlayItem, PdfLink] | None:
+    """The PDF link under a point, looking past ink drawn over it."""
+    for item in scene.items(scene_pos):
+        if isinstance(item, PdfTextOverlayItem):
+            link = item.link_at(item.mapFromScene(scene_pos))
+            if link is not None:
+                return item, link
+    return None
 
 
 def pdf_text_at(scene, scene_pos: QPointF) -> tuple[PdfTextOverlayItem, int] | None:

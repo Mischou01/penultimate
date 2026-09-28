@@ -864,8 +864,18 @@ class CanvasScene(QGraphicsScene):
         pdf_render.drop_document(targets[0]._pdf_cache_key())
 
     def select_pdf_group_page_item(
-        self, media_item: MediaItem, page_number_one_based: int
+        self,
+        media_item: MediaItem,
+        page_number_one_based: int,
+        *,
+        y_fraction: float | None = None,
+        select: bool = True,
     ) -> bool:
+        """Bring the card showing that page of the same PDF into view.
+
+        *y_fraction* (0 = top edge, 1 = foot) centres on one spot of the page
+        rather than the whole card — where a link points.
+        """
         page = self.current_page
         if page is None or media_item.kind != "pdf":
             return False
@@ -894,11 +904,17 @@ class CanvasScene(QGraphicsScene):
         if target_item is None:
             return False
 
-        self.clearSelection()
-        target_item.setSelected(True)
+        if select:
+            self.clearSelection()
+            target_item.setSelected(True)
         views = self.views()
         if views:
-            views[0].centerOn(target_item)
+            rect = target_item.boundingRect()
+            if y_fraction is not None:
+                y = rect.height() * min(max(y_fraction, 0.0), 1.0)
+                views[0].centerOn(target_item.mapToScene(rect.center().x(), y))
+            else:
+                views[0].centerOn(target_item)
         return True
 
     @staticmethod

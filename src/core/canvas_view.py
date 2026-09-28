@@ -101,6 +101,7 @@ from .render_buffer import ViewportRenderBuffer
 from .smooth_scroll import attach_smooth_scrolling
 from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
+from .pdf_text_overlay import describe_link
 from .text_box_item import TextBoxItem, text_box_at
 from .stroke_item import StrokeItem
 from .media_item_graphics import MediaGraphicsItem
@@ -723,6 +724,13 @@ class CanvasView(QGraphicsView):
                 child.setCursor(Qt.CursorShape.ArrowCursor)
         return super().viewportEvent(event)
 
+    def tool_tip_at(self, view_pos: QPoint) -> str:
+        """Where a PDF link goes, shown while the select tool can follow it."""
+        if not isinstance(self._tool, SelectTool):
+            return ""
+        link = self._tool.over_pdf_link(self.mapToScene(view_pos))
+        return describe_link(link) if link is not None else ""
+
     def _apply_tool_cursor(self, view_pos: QPoint | None = None) -> None:
         if self._is_panning or self._space_held:
             self._clear_override_cursor()
@@ -746,8 +754,11 @@ class CanvasView(QGraphicsView):
             return
 
         cursor = self._tool.get_cursor()
-        if isinstance(self._tool, SelectTool) and self._tool.over_pdf_text(scene_pos):
-            cursor = Qt.CursorShape.IBeamCursor
+        if isinstance(self._tool, SelectTool):
+            if self._tool.over_pdf_link(scene_pos) is not None:
+                cursor = Qt.CursorShape.PointingHandCursor
+            elif self._tool.over_pdf_text(scene_pos):
+                cursor = Qt.CursorShape.IBeamCursor
         if _CURSOR_DEBUG:
             _cdebug(
                 f"apply_tool_cursor: {type(self._tool).__name__} "

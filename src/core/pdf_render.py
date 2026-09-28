@@ -13,10 +13,11 @@ instead of re-opening the file per card and per text overlay.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import queue
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from PySide6.QtCore import QObject, Signal
@@ -45,14 +46,28 @@ def _get_pypdfium2():
     return _PYPDFIUM2
 
 
+Box = tuple[float, float, float, float]  # (left, bottom, right, top), PDF points
+
+
+@dataclass(frozen=True)
+class PdfLink:
+    """One clickable spot on a page: a web address or a page of the same PDF."""
+
+    rects: tuple[Box, ...]
+    url: str = ""
+    page_index: int = -1
+    dest_y: float | None = None  # where on the target page, PDF points up
+
+
 @dataclass
 class PdfTextData:
     """Everything the selection overlay needs, detached from pdfium objects."""
 
-    char_boxes: list[tuple[float, float, float, float]]
+    char_boxes: list[Box]
     text: str
     page_width: float
     page_height: float
+    links: list[PdfLink] = field(default_factory=list)
 
 
 @dataclass
@@ -156,13 +171,93 @@ def _render_locked(
                 n = textpage.count_chars()
                 boxes = [textpage.get_charbox(i, loose=True) for i in range(n)]
                 text = textpage.get_text_range(0, n) if n > 0 else ""
+                links = _page_links(doc, page, textpage)
             finally:
                 textpage.close()
-            text_data = PdfTextData(boxes, text or "", pt_w, pt_h)
+            text_data = PdfTextData(boxes, text or "", pt_w, pt_h, links)
 
         return RenderResult(image, page_count, (pt_w, pt_h), text_data)
     finally:
         page.close()
+
+
+def _page_links(doc, page, textpage) -> list[PdfLink]:
+    """Link annotations, plus web addresses printed as plain text. Lock held.
+
+    Addresses a link annotation already covers are left out, so one printed
+    URL under a real link is one link, not two.
+    """
+    import pypdfium2.raw as raw
+
+    links: list[PdfLink] = []
+    pos, annot = ctypes.c_int(0), raw.FPDF_LINK()
+    while raw.FPDFLink_Enumerate(page.raw, ctypes.byref(pos), ctypes.byref(annot)):
+        rect = raw.FS_RECTF()
+        if not raw.FPDFLink_GetAnnotRect(annot, ctypes.byref(rect)):
+            continue
+        box = (rect.left, rect.bottom, rect.right, rect.top)
+        dest = raw.FPDFLink_GetDest(doc.raw, annot)
+        action = raw.FPDFLink_GetAction(annot)
+        if not dest and action:
+            kind = raw.FPDFAction_GetType(action)
+            if kind == raw.PDFACTION_URI:
+                size = raw.FPDFAction_GetURIPath(doc.raw, action, None, 0)
+                buf = ctypes.create_string_buffer(size)
+                raw.FPDFAction_GetURIPath(doc.raw, action, buf, size)
+                url = buf.value.decode("utf-8", "replace").strip()
+                if url:
+                    links.append(PdfLink((box,), url=url))
+                continue
+            if kind == raw.PDFACTION_GOTO:
+                dest = raw.FPDFAction_GetDest(doc.raw, action)
+        if not dest:
+            continue
+        index = raw.FPDFDest_GetDestPageIndex(doc.raw, dest)
+        if index < 0:
+            continue
+        has = [ctypes.c_int() for _ in range(3)]
+        xyz = [ctypes.c_float() for _ in range(3)]
+        dest_y = None
+        if raw.FPDFDest_GetLocationInPage(
+            dest, *(ctypes.byref(v) for v in has + xyz)
+        ) and has[1].value:
+            dest_y = xyz[1].value
+        links.append(PdfLink((box,), page_index=index, dest_y=dest_y))
+
+    annotated = [link.rects[0] for link in links]
+    weblinks = raw.FPDFLink_LoadWebLinks(textpage.raw)
+    if not weblinks:
+        return links
+    try:
+        for i in range(raw.FPDFLink_CountWebLinks(weblinks)):
+            size = raw.FPDFLink_GetURL(weblinks, i, None, 0)
+            if size <= 1:
+                continue
+            buf = (ctypes.c_ushort * size)()
+            raw.FPDFLink_GetURL(weblinks, i, buf, size)
+            url = bytes(buf).decode("utf-16-le").rstrip("\x00").strip()
+            rects = []
+            for j in range(raw.FPDFLink_CountRects(weblinks, i)):
+                l, t, r, b = (ctypes.c_double() for _ in range(4))
+                if raw.FPDFLink_GetRect(
+                    weblinks, i, j, *(ctypes.byref(v) for v in (l, t, r, b))
+                ):
+                    rects.append((l.value, b.value, r.value, t.value))
+            if url and rects and not any(
+                _covers(outer, inner) for outer in annotated for inner in rects
+            ):
+                links.append(PdfLink(tuple(rects), url=url))
+    finally:
+        raw.FPDFLink_CloseWebLinks(weblinks)
+    return links
+
+
+def _covers(outer: Box, inner: Box) -> bool:
+    cx, cy = (inner[0] + inner[2]) / 2, (inner[1] + inner[3]) / 2
+    return (
+        min(outer[0], outer[2]) <= cx <= max(outer[0], outer[2])
+        and min(outer[1], outer[3]) <= cy <= max(outer[1], outer[3])
+    )
 
 
 def render_page_sync(
