@@ -116,7 +116,7 @@ class ToolPagesMixin:
             self._center_stack.addWidget(self._graph_view_page)
 
         self._graph_window.set_theme(self._theme)
-        self._graph_window.build_graph(self._notebook)
+        self._graph_window.build_graph(self._notebook, self.current_workspace_path or "")
         self._center_stack.setCurrentWidget(self._graph_view_page)
 
     def _on_graph_navigation_requested(self, section_uid: str, page_uid: str) -> None:

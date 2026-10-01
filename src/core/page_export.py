@@ -135,6 +135,46 @@ def export_rect(scene: CanvasScene, page: Page) -> QRectF:
     return rect
 
 
+def page_thumbnail(
+    scene: CanvasScene, file: str, workspace: str, size: QSize, dark: bool, dpr: float
+) -> QPixmap | None:
+    """The top-left of the page saved in *file*, at *size*.
+
+    *scene* is an export scene without the header: whoever shows a thumbnail
+    shows the title beside it. Read from the file rather than a notebook's Page,
+    because the open page is on the canvas and one Page never goes on two scenes.
+    """
+    import json
+
+    page = Page.from_dict(json.loads(Path(file).read_bytes()))
+    page.file_path = file
+    page.resolve_assets(workspace)
+    scene.set_theme_mode(dark=dark)
+    sheet = load_into(scene, page, workspace)
+    if page.layout == PageLayout.INFINITE:
+        # Wherever the writing is, but never blown up past a readable scale
+        # for a page with one line on it.
+        content = scene.itemsBoundingRect()
+        if content.isEmpty():
+            scene.clear_active_page()
+            return None
+        sheet = content.adjusted(-24, -24, 24, 24)
+        sheet.setWidth(max(sheet.width(), 440.0))
+    # Cut to the thumbnail's shape from the top: a page is read from the top,
+    # and Qt's render pins the source's top-left whatever the aspect mode.
+    source = QRectF(sheet.left(), sheet.top(), sheet.width(), sheet.width() * size.height() / size.width())
+    pixmap = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
+    pixmap.setDevicePixelRatio(dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    scene.render(painter, QRectF(0, 0, size.width(), size.height()), source, Qt.AspectRatioMode.KeepAspectRatio)
+    painter.end()
+    scene.clear_active_page()
+    return pixmap
+
+
 # ── Cutting a page into sheets ───────────────────────────────────────
 
 

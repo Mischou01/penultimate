@@ -28,6 +28,8 @@ the git history and are summaries rather than complete lists.
   Starting a new conversation keeps the old one for 30 days (star it to keep
   it for good); ⋯ › Earlier conversations lists them, and the ones open on
   other pages, to pick up where you left off.
+- **Page previews in the graph.** Hovering a page in the notebook graph shows
+  the top of it.
 - **Flashcard decks with spaced repetition.** Generated cards are listed for
   you to edit or untick before you keep any of them. Decks live in the
   notebook, so they sync with it. Review them on the Studio's Cards tab (Space
@@ -46,6 +48,7 @@ the git history and are summaries rather than complete lists.
 - The settings for assistants over MCP moved from Features to the new AI page.
 
 ### Fixed
+- Year in Ink thumbnails of infinite pages show the writing, not blank paper.
 - Dragging in the sidebar is saved again. A page dragged into another section
   or subsection, a section dragged onto another to nest it, and a reordering
   used to look done but were back where they started after a restart.

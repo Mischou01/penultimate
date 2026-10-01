@@ -12,10 +12,8 @@ the day, the real pen colours. Each figure grows in as its card arrives.
 from __future__ import annotations
 
 import html
-import json
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -1360,45 +1358,13 @@ class _Scrim(QWidget):
 
 
 def render_thumbnail(scene, ref: PageRef, size: QSize, dark: bool, dpr: float) -> QPixmap | None:
-    """A small picture of the top of a page, through the export scene."""
-    from ..model.page import Page
+    """A small picture of the top of a page; the card writes its title under it."""
+    from ..core.page_export import page_thumbnail
 
     try:
-        data = json.loads(Path(ref.file).read_bytes())
-        page = Page.from_dict(data)
+        return page_thumbnail(scene, ref.file, ref.workspace, size, dark, dpr)
     except (OSError, ValueError, KeyError, TypeError):
         return None  # moved or rewritten since the scan; the card keeps its frame
-    page.file_path = ref.file
-    page.resolve_assets(ref.workspace)
-    scene.set_theme_mode(dark=dark)
-    scene.load_page(page)
-    scene.prepare_media_for_export()
-
-    sheets = page.sheet_rects()
-    if sheets:
-        source = QRectF(*sheets[0])
-    else:
-        source = scene.itemsBoundingRect().adjusted(-32, -32, 32, 32)
-    if source.isEmpty():
-        return None
-    # The top of the page, cut to the thumbnail's shape: a page is read from
-    # the top, and a whole tall page shrunk to a stamp is a grey stripe.
-    source.setHeight(min(source.height(), source.width() * size.height() / size.width()))
-
-    pixmap = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    scene.render(
-        painter,
-        QRectF(0, 0, size.width(), size.height()),
-        source,
-        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-    )
-    painter.end()
-    return pixmap
 
 
 class RecapOverlay(QObject):
@@ -1542,13 +1508,9 @@ class RecapOverlay(QObject):
             return
         month, ref = self._queue.pop(0)
         if self._thumb_scene is None:
-            from ..core.canvas_scene import CanvasScene
+            from ..core.page_export import build_export_scene
 
-            scene = CanvasScene()
-            scene._suppress_interactive_foreground = True
-            scene._suppress_media_badges = True
-            scene._suppress_ui_affordances = True
-            self._thumb_scene = scene
+            self._thumb_scene = build_export_scene(dark=self._dark, include_header=False)
         try:
             pixmap = render_thumbnail(
                 self._thumb_scene, ref, thumbnails.thumb_size(), self._dark,

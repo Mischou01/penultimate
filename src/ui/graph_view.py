@@ -47,6 +47,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QRadialGradient,
     QTransform,
@@ -212,8 +213,9 @@ class GraphNode(QGraphicsItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setAcceptHoverEvents(True)
         self.setZValue(1.0)
-        hint = "Double-click to open" if node_type != "tag" else "Double-click to isolate"
-        self.setToolTip(f"{node_type.capitalize()}: {title}\n{hint}")
+        if node_type != "page":  # a page's preview card says it
+            hint = "Double-click to open" if node_type != "tag" else "Double-click to isolate"
+            self.setToolTip(f"{node_type.capitalize()}: {title}\n{hint}")
 
     # ── geometry ─────────────────────────────────────────────────
     def set_degree(self, degree: int) -> None:
@@ -318,6 +320,7 @@ class GraphNode(QGraphicsItem):
         scene = self.scene()
         if isinstance(scene, GraphScene):
             scene.hover_node(self)
+            scene.hovered.emit(self)
         self.update()
         super().hoverEnterEvent(event)
 
@@ -326,12 +329,14 @@ class GraphNode(QGraphicsItem):
         scene = self.scene()
         if isinstance(scene, GraphScene):
             scene.hover_node(None)
+            scene.hovered.emit(None)
         self.update()
         super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         scene = self.scene()
         if isinstance(scene, GraphScene):
+            scene.hovered.emit(None)
             scene.begin_drag(self)
             scene.lock_focus(self.uid)
         super().mousePressEvent(event)
@@ -448,6 +453,7 @@ class EdgeLayer(QGraphicsItem):
 
 class GraphScene(QGraphicsScene):
     node_activated = Signal(str, str)  # section uid, page uid
+    hovered = Signal(object)  # GraphNode, or None when the pointer leaves
     stepped = Signal()
     settled = Signal()
 
@@ -1155,6 +1161,65 @@ def _dot_icon(color: QColor) -> QIcon:
 # ── window ───────────────────────────────────────────────────────────
 
 
+class _PreviewCard(QWidget):
+    """The top of a hovered page, with its title. Never takes the mouse."""
+
+    THUMB = QSize(224, 150)
+    PAD = 8
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._theme: Optional[GraphTheme] = None
+        self._pixmap: Optional[QPixmap] = None
+        self._title = ""
+        self.resize(self.THUMB.width() + 2 * self.PAD, self.THUMB.height() + 2 * self.PAD + 40)
+        self.hide()
+
+    def set_page(self, title: str, pixmap: Optional[QPixmap], theme: GraphTheme) -> None:
+        self._title, self._pixmap, self._theme = title, pixmap, theme
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
+        t = self._theme
+        if t is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(_alpha(t.ink, 40), 1.0))
+        p.setBrush(t.bg.lighter(112) if t.dark else t.bg.darker(103))
+        p.drawRoundedRect(frame, 12, 12)
+
+        shot = QRectF(self.PAD, self.PAD, self.THUMB.width(), self.THUMB.height())
+        clip = QPainterPath()
+        clip.addRoundedRect(shot, 7, 7)
+        p.save()
+        p.setClipPath(clip)
+        p.fillRect(shot, t.bg)
+        if self._pixmap is not None:
+            p.drawPixmap(shot.topLeft(), self._pixmap)
+        else:
+            p.setPen(t.muted)
+            p.drawText(shot, Qt.AlignmentFlag.AlignCenter, "No preview")
+        p.restore()
+
+        text = QRectF(self.PAD + 2, shot.bottom() + 6, self.THUMB.width() - 4, 18)
+        font = QFont(self.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        p.setPen(t.ink)
+        title = QFontMetricsF(font).elidedText(self._title or "Untitled", Qt.TextElideMode.ElideRight, text.width())
+        p.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.Normal)
+        p.setFont(font)
+        p.setPen(t.muted)
+        p.drawText(text.translated(0, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Double-click to open")
+        p.end()
+
+
 class GraphWindow(QWidget):
     request_navigation = Signal(str, str)
 
@@ -1167,7 +1232,11 @@ class GraphWindow(QWidget):
 
         self._theme = build_theme(build(dark=True))
         self._notebook: Optional[Notebook] = None
+        self._workspace = ""
         self._auto_fit = True
+        self._thumbs: Dict[str, Optional[QPixmap]] = {}
+        self._thumb_scene = None
+        self._previewed: Optional[GraphNode] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1175,6 +1244,7 @@ class GraphWindow(QWidget):
 
         self.scene = GraphScene(self)
         self.scene.node_activated.connect(self.request_navigation)
+        self.scene.hovered.connect(self._on_hovered)
         self.scene.stepped.connect(self._on_step)
         self.scene.settled.connect(self._on_settled)
 
@@ -1189,6 +1259,12 @@ class GraphWindow(QWidget):
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._empty.hide()
+
+        self._card = _PreviewCard(self)
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(260)
+        self._preview_timer.timeout.connect(self._show_preview)
 
         self.controls = _GraphControls(self)
         self.controls.btn_sections.toggled.connect(self._on_filters_changed)
@@ -1215,8 +1291,11 @@ class GraphWindow(QWidget):
         )
 
     # ── build ────────────────────────────────────────────────────
-    def build_graph(self, notebook: Notebook) -> None:
+    def build_graph(self, notebook: Notebook, workspace: str = "") -> None:
         self._notebook = notebook
+        self._workspace = workspace or ""
+        self._thumbs.clear()
+        self._hide_preview()
         self.scene.clear_graph()
 
         # Storage-only sections (daily notes) are hidden from the sidebar, so
@@ -1313,7 +1392,7 @@ class GraphWindow(QWidget):
 
     def refresh_graph(self) -> None:
         if self._notebook is not None:
-            self.build_graph(self._notebook)
+            self.build_graph(self._notebook, self._workspace)
 
     # ── reactions ────────────────────────────────────────────────
     def _on_filters_changed(self, *_args) -> None:
@@ -1325,11 +1404,70 @@ class GraphWindow(QWidget):
 
     def _on_user_moved(self) -> None:
         self._auto_fit = False
+        self._hide_preview()
 
     def _on_step(self) -> None:
         # Keep the camera framed while the cloud unfolds, then hand it over.
         if self._auto_fit and self.scene.alpha() > 0.25:
             self.view.fit()
+        if self._card.isVisible():
+            self._place_preview()
+
+    # ── page preview ─────────────────────────────────────────────
+    def _on_hovered(self, node: Optional[GraphNode]) -> None:
+        if node is None or node.node_type != "page":
+            self._hide_preview()
+            return
+        self._previewed = node
+        self._preview_timer.start()
+
+    def _hide_preview(self) -> None:
+        self._preview_timer.stop()
+        self._previewed = None
+        self._card.hide()
+
+    def _show_preview(self) -> None:
+        node = self._previewed
+        if node is None or node.scene() is not self.scene:
+            return
+        if node.uid not in self._thumbs:
+            self._thumbs[node.uid] = self._render_thumb(node)
+        self._card.set_page(node.title, self._thumbs[node.uid], self._theme)
+        self._place_preview()
+        self._card.show()
+        self._card.raise_()
+
+    def _place_preview(self) -> None:
+        node = self._previewed
+        if node is None:
+            return
+        centre = self.view.mapTo(self, self.view.mapFromScene(node.scenePos()))
+        reach = node.radius * self.view.zoom() + 10
+        card = self._card.size()
+        x = max(8, min(centre.x() - card.width() // 2, self.width() - card.width() - 8))
+        y = centre.y() - reach - card.height()
+        if y < 8:  # no room above: below the label instead
+            y = centre.y() + reach + 22
+        self._card.move(int(x), int(min(y, self.height() - card.height() - 8)))
+
+    def _render_thumb(self, node: GraphNode) -> Optional[QPixmap]:
+        from ..core.page_export import build_export_scene, page_thumbnail
+
+        page = None
+        if self._notebook is not None and node.section_uid:
+            page = self._notebook.find_page(node.section_uid, node.uid)
+        if page is None or not page.file_path or not self._workspace:
+            return None
+        if self._thumb_scene is None:
+            self._thumb_scene = build_export_scene(dark=self._theme.dark, include_header=False)
+        try:
+            return page_thumbnail(
+                self._thumb_scene, str(page.file_path), self._workspace,
+                _PreviewCard.THUMB, self._theme.dark, self.devicePixelRatioF(),
+            )
+        except Exception as exc:  # noqa: BLE001 - a preview is never worth a crash
+            print(f"Graph preview failed: {exc}")
+            return None
 
     def _on_settled(self) -> None:
         if self._auto_fit:
@@ -1356,4 +1494,9 @@ class GraphWindow(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt override)
         self.scene.idle()  # don't burn CPU behind the canvas
+        self._hide_preview()
+        if self._thumb_scene is not None:
+            self._thumb_scene.clear_active_page()
+            self._thumb_scene.deleteLater()
+            self._thumb_scene = None
         super().hideEvent(event)
