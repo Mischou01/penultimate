@@ -1,6 +1,7 @@
 """Flashcard decks and Studio conversations, kept beside the notebook.
 
-``.studio/decks/<uid>.json`` and ``.studio/threads/<page uid>.json``. Inside
+``.studio/decks/<uid>.json``, ``.studio/threads/<page uid>.json`` and the
+conversations set aside, ``.studio/threads/past/<id>.json``. Inside
 the workspace and synced like ``.index/``: cards are the person's work, and a
 deck reviewed on the laptop should be due on the phone.
 
@@ -292,7 +293,7 @@ def load_thread(workspace: Path | str, page_uid: str) -> list[dict]:
     return [m for m in rows or () if isinstance(m, dict) and m.get("role") and "text" in m]
 
 
-def save_thread(workspace: Path | str, page_uid: str, messages: list[dict]) -> None:
+def save_thread(workspace: Path | str, page_uid: str, messages: list[dict], title: str = "") -> None:
     if not page_uid:
         return
     path = threads_dir(workspace) / f"{page_uid}.json"
@@ -300,4 +301,116 @@ def save_thread(workspace: Path | str, page_uid: str, messages: list[dict]) -> N
         with contextlib.suppress(OSError):
             path.unlink()
         return
-    _write_json(path, {"page": page_uid, "messages": messages[-_THREAD_CAP:]})
+    _write_json(path, {"page": page_uid, "title": title, "messages": messages[-_THREAD_CAP:]})
+
+
+# A page's conversation is kept as long as the page. One set aside with "New
+# conversation" is kept _KEEP_DAYS after it was last used, or for good if starred.
+_KEEP_DAYS = 30
+
+
+@dataclass
+class Conversation:
+    id: str  # "" for the conversation open on its page
+    page: str
+    title: str  # the page's
+    subject: str  # the first thing asked
+    updated: float
+    turns: int
+    starred: bool = False
+
+
+def past_dir(workspace: Path | str) -> Path:
+    return threads_dir(workspace) / "past"
+
+
+def _summary(data: dict, id_: str) -> Conversation | None:
+    rows = [m for m in data.get("messages") or () if isinstance(m, dict) and m.get("role")]
+    if not rows:
+        return None
+    asked = [m for m in rows if m.get("role") == "user"]
+    stamps = [float(m.get("at") or 0) for m in rows]
+    return Conversation(
+        id=id_,
+        page=str(data.get("page") or ""),
+        title=str(data.get("title") or ""),
+        subject=" ".join(str(asked[0].get("text", "") if asked else "").split()),
+        updated=float(data.get("updated") or max(stamps, default=0.0)),
+        turns=len(asked),
+        starred=bool(data.get("starred")),
+    )
+
+
+def archive_thread(
+    workspace: Path | str, page_uid: str, messages: list[dict], title: str = "", now: float | None = None
+) -> str:
+    """Set a page's conversation aside, so a new one can start. Returns its id."""
+    if not page_uid or not messages:
+        return ""
+    stamps = [float(m.get("at") or 0) for m in messages]
+    id_ = _uid()
+    _write_json(
+        past_dir(workspace) / f"{id_}.json",
+        {
+            "id": id_,
+            "page": page_uid,
+            "title": title,
+            "updated": max(stamps, default=0.0) or (time.time() if now is None else now),
+            "starred": False,
+            "messages": messages[-_THREAD_CAP:],
+        },
+    )
+    return id_
+
+
+def list_conversations(workspace: Path | str, now: float | None = None) -> list[Conversation]:
+    """Every page's open conversation and every one set aside, newest first.
+
+    Set-aside ones past their time are deleted on the way.
+    """
+    now = time.time() if now is None else now
+    found: list[Conversation] = []
+    for path in threads_dir(workspace).glob("*.json"):
+        data = _read_json(path)
+        if isinstance(data, dict) and (c := _summary({"page": path.stem, **data}, "")):
+            found.append(c)
+    for path in past_dir(workspace).glob("*.json"):
+        data = _read_json(path)
+        c = _summary(data, path.stem) if isinstance(data, dict) else None
+        if c is None or (not c.starred and now - c.updated > _KEEP_DAYS * _DAY):
+            with contextlib.suppress(OSError):
+                path.unlink()
+            continue
+        found.append(c)
+    found.sort(key=lambda c: c.updated, reverse=True)
+    return found
+
+
+def star_conversation(workspace: Path | str, id_: str, starred: bool) -> None:
+    path = past_dir(workspace) / f"{id_}.json"
+    data = _read_json(path)
+    if isinstance(data, dict):
+        _write_json(path, {**data, "starred": starred})
+
+
+def delete_conversation(workspace: Path | str, id_: str) -> None:
+    with contextlib.suppress(OSError):
+        (past_dir(workspace) / f"{id_}.json").unlink()
+
+
+def restore_conversation(workspace: Path | str, id_: str) -> str:
+    """Make a set-aside conversation its page's open one again.
+
+    Whatever was open on that page is set aside in its place. Returns the
+    page's uid, or "" if the conversation is gone.
+    """
+    data = _read_json(past_dir(workspace) / f"{id_}.json")
+    if not isinstance(data, dict) or not data.get("page"):
+        return ""
+    page = str(data["page"])
+    open_now = _read_json(threads_dir(workspace) / f"{page}.json")
+    if isinstance(open_now, dict):
+        archive_thread(workspace, page, load_thread(workspace, page), str(open_now.get("title") or ""))
+    save_thread(workspace, page, list(data.get("messages") or []), str(data.get("title") or ""))
+    delete_conversation(workspace, id_)
+    return page

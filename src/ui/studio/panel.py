@@ -19,6 +19,7 @@ listens for what it asks for: insert this, open that page, snip an area.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 from collections.abc import Callable
@@ -218,6 +219,62 @@ class _Chip(QFrame):
         layout.addWidget(close)
 
 
+class _PastRow(QFrame):
+    """A conversation in the list of earlier ones: click to carry on with it."""
+
+    opened = Signal(object)
+    starred = Signal(str, bool)
+    deleted = Signal(str)
+
+    def __init__(self, conversation: sd.Conversation, parent: QWidget, here: bool = False) -> None:
+        super().__init__(parent)
+        self.setObjectName("studioPast")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._conversation = conversation
+        line = QHBoxLayout(self)
+        line.setContentsMargins(12, 8, 6, 8)
+        line.setSpacing(4)
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        text.addWidget(_Elided(conversation.subject or "(no question)", "studioDeckTitle", self))
+        facts = [_ago(conversation.updated), f"{conversation.turns} asked"]
+        if not conversation.id:
+            facts.insert(0, "open")
+        if not here:
+            facts.insert(0, conversation.title or "Another page")
+        caption = _Elided("  ·  ".join(facts), "studioCaption", self)
+        text.addWidget(caption)
+        line.addLayout(text, 1)
+        if conversation.id:
+            star = _button("★" if conversation.starred else "☆", "studioIcon", "Keep it")
+            star.setCheckable(True)
+            star.setChecked(conversation.starred)
+
+            def on_star(on: bool) -> None:
+                star.setText("★" if on else "☆")
+                self.starred.emit(conversation.id, on)
+
+            star.toggled.connect(on_star)
+            drop = _button("✕", "studioIcon", "Delete it")
+            drop.clicked.connect(lambda: self.deleted.emit(conversation.id))
+            for button in (star, drop):
+                button.setFixedSize(28, 28)
+                line.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.opened.emit(self._conversation)
+        super().mouseReleaseEvent(e)
+
+
+def _ago(stamp: float) -> str:
+    days = int((time.time() - stamp) // 86_400) if stamp else -1
+    if days < 0:
+        return ""
+    return "today" if days == 0 else "yesterday" if days == 1 else f"{days} days ago"
+
+
 class _Bubble(QFrame):
     """One turn of the conversation."""
 
@@ -305,7 +362,8 @@ class StudioPanel(QWidget):
         self._cards.export_requested.connect(self.export_deck_requested)
         self._picker = self._build_picker()
         self._setup = self._build_setup()
-        for page in (self._ask, self._cards, self._picker, self._setup):
+        self._past = self._build_past()
+        for page in (self._ask, self._cards, self._picker, self._setup, self._past):
             self._stack.addWidget(page)
         column.addWidget(self._stack, 1)
         self._update_model_button()
@@ -471,20 +529,20 @@ class StudioPanel(QWidget):
         return row
 
     def _fill_options(self, menu: GlassMenu, action: study.Action, run: bool = True) -> None:
-        if run:
-            now = menu.addAction(f"{action.label} now")
-            now.triggered.connect(lambda: self.run_action(action.id))
-            menu.addSeparator()
+        """With *run*, picking an option runs the action with it."""
         chosen = self._options(action.id)
-        for key, values in action.options.items():
-            header = menu.addAction(key.upper())
-            header.setEnabled(False)
+        for index, (key, values) in enumerate(action.options.items()):
+            if len(action.options) > 1:
+                if index:
+                    menu.addSeparator()
+                header = menu.addAction(key.upper())
+                header.setEnabled(False)
             for value, label in values:
                 item = menu.addAction(label)
                 item.setCheckable(True)
                 item.setChecked(chosen.get(key) == value)
                 item.triggered.connect(
-                    lambda _=False, k=key, v=value, a=action.id: self._set_option(a, k, v)
+                    lambda _=False, k=key, v=value, a=action.id: self._set_option(a, k, v, run)
                 )
 
     # Options are remembered per action: "summarize:style=cornell;flashcards:count=10,kind=cloze"
@@ -499,13 +557,15 @@ class StudioPanel(QWidget):
     def _options(self, action_id: str) -> dict[str, str]:
         return {**study.defaults(action_id), **self._all_options().get(action_id, {})}
 
-    def _set_option(self, action_id: str, key: str, value: str) -> None:
+    def _set_option(self, action_id: str, key: str, value: str, run: bool = False) -> None:
         every = self._all_options()
         every.setdefault(action_id, {})[key] = value
         set_pref(
             "studio_action_options",
             ";".join(f"{a}:" + ",".join(f"{k}={v}" for k, v in o.items()) for a, o in every.items()),
         )
+        if run:
+            self.run_action(action_id)
 
     def _build_picker(self) -> QWidget:
         page = QWidget(self)
@@ -540,6 +600,78 @@ class StudioPanel(QWidget):
         self._picker_status = _label("", "studioCaption")
         column.addWidget(self._picker_status)
         return page
+
+    def _build_past(self) -> QWidget:
+        page = QWidget(self)
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
+        top = QHBoxLayout()
+        back = _button("‹ Back", "studioGhost")
+        back.clicked.connect(self._show_home)
+        top.addWidget(back)
+        top.addStretch(1)
+        column.addLayout(top)
+        column.addWidget(
+            _label(
+                "Conversations you started over are kept for 30 days — star one to keep it.",
+                "studioHint",
+            )
+        )
+        area = QScrollArea(page)
+        area.setObjectName("studioScroll")
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        attach_smooth_scrolling(area)
+        body = QWidget(area)
+        body.setObjectName("studioScrollBody")
+        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._past_column = QVBoxLayout(body)
+        self._past_column.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self._past_column.setContentsMargins(0, 0, 4, 0)
+        self._past_column.setSpacing(6)
+        area.setWidget(body)
+        column.addWidget(area, 1)
+        return page
+
+    def _show_past(self) -> None:
+        self._save_thread()
+        _clear(self._past_column)
+        found = sd.list_conversations(self._workspace) if self._workspace else []
+        here = [c for c in found if c.page == self._page_uid and c.id]
+        elsewhere = [c for c in found if c.page != self._page_uid]
+        for heading, group in (("THIS PAGE", here), ("OTHER PAGES", elsewhere)):
+            if group:
+                self._past_column.addWidget(_label(heading, "studioCaption"))
+            for conversation in group:
+                row = _PastRow(conversation, self, here=group is here)
+                row.opened.connect(self._open_past)
+                row.starred.connect(lambda id_, on: sd.star_conversation(self._workspace, id_, on))
+                row.deleted.connect(self._delete_past)
+                self._past_column.addWidget(row)
+        if not (here or elsewhere):
+            self._past_column.addWidget(_label("Nothing here yet.", "studioHint"))
+        self._past_column.addStretch(1)
+        self._stack.setCurrentWidget(self._past)
+
+    def _open_past(self, conversation: sd.Conversation) -> None:
+        if self._request is not None:
+            return
+        page = conversation.page
+        if conversation.id:
+            self._save_thread()
+            page = sd.restore_conversation(self._workspace, conversation.id)
+            if page == self._page_uid:
+                self._thread = sd.load_thread(self._workspace, page)
+                self._render_thread()
+        if page and page != self._page_uid:
+            self.open_page_requested.emit(page)
+        self.show_tab("ask")
+
+    def _delete_past(self, id_: str) -> None:
+        sd.delete_conversation(self._workspace, id_)
+        self._show_past()
 
     def _build_setup(self) -> QWidget:
         area = QScrollArea(self)
@@ -768,11 +900,10 @@ class StudioPanel(QWidget):
         page = menu.addAction("Write conversation to a page")
         page.setEnabled(bool(self._thread))
         page.triggered.connect(lambda: self.insert_requested.emit(self._thread_markdown()))
+        past = menu.addAction("Earlier conversations…")
+        past.setEnabled(bool(self._workspace))
+        past.triggered.connect(self._show_past)
         menu.addSeparator()
-        models = menu.addAction("Change model…")
-        models.triggered.connect(self._open_picker)
-        add = menu.addAction("Connect another provider…")
-        add.triggered.connect(self._show_setup)
         settings = menu.addAction("AI settings…")
         settings.triggered.connect(self.settings_requested)
         popup_below(menu, anchor)
@@ -1252,6 +1383,9 @@ class StudioPanel(QWidget):
         )
 
     def _clear_thread(self) -> None:
+        if self._workspace:
+            with contextlib.suppress(OSError):
+                sd.archive_thread(self._workspace, self._page_uid, self._thread, self._page_title)
         self._thread = []
         self._save_thread()
         self._render_thread()
@@ -1277,7 +1411,7 @@ class StudioPanel(QWidget):
     def _save_thread(self) -> None:
         if self._workspace and self._page_uid:
             try:
-                sd.save_thread(self._workspace, self._page_uid, self._thread)
+                sd.save_thread(self._workspace, self._page_uid, self._thread, self._page_title)
             except OSError:
                 pass
 

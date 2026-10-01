@@ -123,6 +123,8 @@ def studio_sheet(t: Theme) -> str:
         background: {t.group}; border: 1px solid {t.border}; border-radius: {r(14)}px;
     }}
     #studioFlash {{ border-color: {chip_edge}; }}
+    #studioPast {{ background: {t.group}; border: 1px solid {t.border}; border-radius: {r(12)}px; }}
+    #studioPast:hover {{ border-color: {t.accent}; }}
     #studioFlash #studioAnswer {{ font-size: 15px; }}
     #studioDivider {{ background: {t.border}; }}
     #studioStageRow {{ background: {row}; border-radius: {r(10)}px; }}

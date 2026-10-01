@@ -25,6 +25,9 @@ the git history and are summaries rather than complete lists.
   Right-click a PDF page to explain, summarize or make flashcards from just
   that page. For a longer session the Studio can fill the window (⤢ or
   Ctrl+Shift+J, Esc to put it back beside the page).
+  Starting a new conversation keeps the old one for 30 days (star it to keep
+  it for good); ⋯ › Earlier conversations lists them, and the ones open on
+  other pages, to pick up where you left off.
 - **Flashcard decks with spaced repetition.** Generated cards are listed for
   you to edit or untick before you keep any of them. Decks live in the
   notebook, so they sync with it. Review them on the Studio's Cards tab (Space
