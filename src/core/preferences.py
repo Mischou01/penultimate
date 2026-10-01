@@ -76,6 +76,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "eraser_radius": (12.0, float),
     "pen_style": ("solid", str),
     "select_style": ("lasso", str),
+    # A dragged selection lines up with the paper and with nearby boxes,
+    # images and shapes, showing a guide where it does.
+    "alignment_guides": (True, bool),
     # "freehand" draws translucent ink; "text" marks typed words instead.
     "highlighter_mode": ("freehand", str),
     # The order of the icons in the toolbar's tool group, comma-joined ToolType

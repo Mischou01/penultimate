@@ -29,6 +29,7 @@ from PySide6.QtGui import (
     QColor,
     QPainter,
     QPen,
+    QPixmap,
     QTextCursor,
     QTextListFormat,
     QFontMetricsF,
@@ -55,6 +56,7 @@ from .page_header_item import PageHeaderItem
 from .page_metadata_item import PageMetadataItem
 from . import page_bounds, ruler
 from .paper_background import PaperBackground
+from .paste_ghost import PasteGhost, render_items
 from . import text_commands
 from .preferences import get_pref
 from .spell_checker import resolve_language
@@ -167,6 +169,17 @@ def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
 # are two scenes and still only one user: a clipboard per scene means copying
 # in one half and pasting in the other quietly does nothing.
 _SHARED_CLIPBOARD: list[dict[str, Any]] = []
+
+
+class _CopyExtras:
+    """What a paste needs beyond the payload: the scene rect the copy spanned,
+    so it can be centred somewhere new, and a picture of it to place by."""
+
+    bounds = QRectF()
+    preview: QPixmap | None = None
+
+
+_SHARED_COPY = _CopyExtras()
 # Put on the system clipboard by a canvas copy. Its absence at paste time means
 # something was copied since — a screenshot, a file — and that is what to paste.
 CANVAS_COPY_MIME = "application/x-penultimate-canvas-copy"
@@ -1976,7 +1989,17 @@ class CanvasScene(QGraphicsScene):
                 viewport.update()
 
     def copy_selected_items(self) -> None:
-        _SHARED_CLIPBOARD[:] = self.selection_payload()[0]
+        payload, bounds = self.selection_payload()
+        _SHARED_CLIPBOARD[:] = payload
+        _SHARED_COPY.bounds = QRectF(bounds)
+        _SHARED_COPY.preview = render_items(
+            [
+                item
+                for item in self.selectedItems()
+                if isinstance(item, StrokeItem | TextBoxItem | MediaGraphicsItem)
+            ],
+            bounds,
+        )
         clipboard = QApplication.clipboard()
         if not _SHARED_CLIPBOARD or clipboard is None:
             return
@@ -2034,8 +2057,19 @@ class CanvasScene(QGraphicsScene):
 
         return payload, bounds
 
-    def paste_copied_items(self) -> None:
+    @staticmethod
+    def copied_ghost() -> PasteGhost | None:
+        """The canvas copy as something to place, if there is one."""
+        if not _SHARED_CLIPBOARD:
+            return None
+        return PasteGhost(_SHARED_COPY.bounds.size(), _SHARED_COPY.preview)
+
+    def paste_copied_items(self, at: QPointF | None = None) -> None:
+        """Paste the canvas copy centred on *at*, or nudged off the original."""
         if not _SHARED_CLIPBOARD or self.current_page is None:
+            return
+        if at is not None and not _SHARED_COPY.bounds.isNull():
+            self.drop_payload(list(_SHARED_CLIPBOARD), _SHARED_COPY.bounds, at)
             return
         self._paste_clipboard_payload(list(_SHARED_CLIPBOARD))
 

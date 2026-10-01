@@ -84,6 +84,25 @@ def toolbar(t: Theme) -> str:
         #topToolbar QToolButton[hasDropMenu="true"] {{
             padding-right: 20px;
         }}
+        /* The Paste pill only shows while there is something to paste; the
+           accent rim is what makes it read as an offer, not another tool. */
+        #topToolbar QToolButton#widthStep {{
+            min-width: 22px;
+            max-width: 22px;
+            min-height: 22px;
+            max-height: 22px;
+            padding: 0px;
+            border-radius: {r(12)}px;
+            background: transparent;
+        }}
+        #topToolbar QToolButton#widthStep:hover {{
+            background: {t.hover};
+        }}
+        #topToolbar QToolButton#pastePill {{
+            font-size: 14px;
+            border-color: {t.accent};
+            padding: 2px 12px 2px 8px;
+        }}
         /* The ⋯ glyph already reads as "more"; a menu arrow beside it is
            noise, and the drop-menu padding would shove it off-centre. */
         #topToolbar QToolButton#overflowBtn::menu-indicator,
@@ -208,8 +227,6 @@ def toolbar(t: Theme) -> str:
         }}
         /* Every _ChevronComboBox paints its own chevron — leaving the CSS
            triangle on too stacks the two into a grey box. */
-        #topToolbar QComboBox#backgroundCombo::down-arrow,
-        #topToolbar QComboBox#pageFormatCombo::down-arrow,
         #topToolbar QComboBox#spellLanguageCombo::down-arrow {{
             image: none;
             width: 0px;

@@ -96,6 +96,7 @@ from .qt_compat import is_deleted
 
 from . import glass_tooltip, paint_stats
 from .canvas_scene import CANVAS_COPY_MIME, CanvasScene
+from .paste_ghost import PasteGhost
 from .pan_coalescer import PanCoalescer
 from .render_buffer import ViewportRenderBuffer
 from .smooth_scroll import attach_smooth_scrolling
@@ -213,6 +214,8 @@ class CanvasView(QGraphicsView):
     files_dropped = Signal(object, QPointF)  # list[Path], scene position
     # An image pasted from outside (a screenshot), and where it should land.
     image_pasted = Signal(QImage, QPointF)
+    # A paste is being aimed (the ghost follows the pointer) or no longer is.
+    paste_placement_changed = Signal(bool)
 
     def __init__(self, scene: CanvasScene, parent=None):
         super().__init__(scene, parent)
@@ -270,6 +273,11 @@ class CanvasView(QGraphicsView):
         self._max_zoom = self._MAX_ZOOM
         self._space_held = False
         self._paste_anchor: tuple[str | None, QPointF] | None = None
+        # The copy being aimed by the pointer; the next tap puts it down.
+        self._placing: PasteGhost | None = None
+        self._ghost_rect = QRectF()
+        # Where a finger came down while placing: lifted near there, it's a tap.
+        self._place_touch_start: QPointF | None = None
         self._paste_cascade = 0
 
         # Eased flights to a scene rect (presentation). State lives in _flight
@@ -696,6 +704,8 @@ class CanvasView(QGraphicsView):
             return False
         self._last_cursor_view_pos = view_pos
         self._pointer_over_canvas = True
+        if self._placing is not None:
+            self._move_ghost()
         return True
 
     def viewportEvent(self, event: QEvent | None) -> bool:  # noqa: N802 (Qt override)
@@ -819,6 +829,13 @@ class CanvasView(QGraphicsView):
         # painted here rather than kept in the scene, so it rides over a buffer
         # blit instead of invalidating it — see CanvasTool.paint_overlay.
         self._tool.paint_overlay(painter, rect)
+        if self._placing is not None:
+            painter.save()
+            painter.resetTransform()
+            self._placing.paint(
+                painter, self._ghost_rect, self._scene.selection_outline_color
+            )
+            painter.restore()
         if not (self._pen_ring_enabled and self._pen_ring_visible):
             return
         pos = self._pen_ring_pos
@@ -843,6 +860,7 @@ class CanvasView(QGraphicsView):
             self._scene.finalize_active_text_item(clear_selection=True)
         self._tool.deactivate()
         self._tool = tool
+        self.cancel_paste_placement()
         # The new tool is not the one that carried a selection off this canvas,
         # so nothing is being offered anywhere — take the highlight back down.
         if self._selection_left_canvas:
@@ -1062,6 +1080,8 @@ class CanvasView(QGraphicsView):
             ):
                 self._touch_ruler_drag = True
 
+        if self._placing is not None:
+            self._track_placing_tap(event)
         if not points:
             self._reset_touch_state()
             event.accept()
@@ -1654,6 +1674,10 @@ class CanvasView(QGraphicsView):
         ):
             a0.accept()
             return
+        if etype == QEvent.Type.TabletPress and self._placing is not None:
+            self._drop_placed_paste(a0.position())
+            a0.accept()
+            return
         if etype == QEvent.Type.TabletPress:
             self._end_zoom_preview()  # ink must never land on a frozen frame
             self._apply_tool_cursor(view_pos)
@@ -1751,6 +1775,13 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
         if self._touch_active and self._is_mouse_synthesized(event):
+            event.accept()
+            return
+        if self._placing is not None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._drop_placed_paste(event.position())
+            else:
+                self.cancel_paste_placement()
             event.accept()
             return
         if self._space_held or event.button() == Qt.MouseButton.MiddleButton:
@@ -2067,7 +2098,8 @@ class CanvasView(QGraphicsView):
 
     # ── Files dropped from outside ───────────────────────────────────
 
-    def _dropped_paths(self, mime) -> list[str]:
+    @staticmethod
+    def _dropped_paths(mime) -> list[str]:
         """Local files in *mime*, in the order they were dragged."""
         if mime is None or not mime.hasUrls():
             return []
@@ -2129,16 +2161,117 @@ class CanvasView(QGraphicsView):
         step = self._PASTE_CASCADE * self._paste_cascade
         return at + QPointF(step, step)
 
-    def _paste(self) -> None:
-        """The canvas's own copy, unless a file or image was copied since."""
+    @classmethod
+    def clipboard_paste_kind(cls) -> str:
+        """What a paste would put down, in words, or "" if nothing."""
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData() if clipboard is not None else None
+        if mime is None:
+            return ""
+        if not mime.hasFormat(CANVAS_COPY_MIME):
+            paths = cls._dropped_paths(mime)
+            if paths:
+                return "file" if len(paths) == 1 else "files"
+            return "image" if mime.hasImage() else ""
+        return "selection" if CanvasScene.copied_ghost() is not None else ""
+
+    def _clipboard_ghost(self) -> PasteGhost | None:
         clipboard = QApplication.clipboard()
         mime = clipboard.mimeData() if clipboard is not None else None
         if mime is not None and not mime.hasFormat(CANVAS_COPY_MIME):
+            paths = self._dropped_paths(mime)
+            if paths:
+                return PasteGhost.for_files(paths)
+            image = mime.imageData() if mime.hasImage() else None
+            if isinstance(image, QImage) and not image.isNull():
+                return PasteGhost.for_image(image)
+            return None
+        return CanvasScene.copied_ghost()
+
+    # ── Placing a paste by pointing ──────────────────────────────────
+    #
+    # For pasting without a keyboard: the copy hangs under the pen (or mouse)
+    # as a see-through ghost, and the next tap puts one down there. One tap,
+    # one copy — the tap after that is ink again.
+
+    def start_paste_placement(self) -> bool:
+        ghost = self._clipboard_ghost()
+        if ghost is None:
+            return False
+        self._placing = ghost
+        self._ghost_rect = QRectF()
+        self._move_ghost()
+        self.paste_placement_changed.emit(True)
+        return True
+
+    def cancel_paste_placement(self) -> None:
+        if self._placing is None:
+            return
+        self._placing = None
+        self._place_touch_start = None
+        self.viewport().update(self._ghost_rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+        self.paste_placement_changed.emit(False)
+
+    def is_placing_paste(self) -> bool:
+        return self._placing is not None
+
+    def _move_ghost(self) -> None:
+        """Re-centre the ghost on the pointer, or mid-view with none over us."""
+        if self._placing is None:
+            return
+        viewport = self.viewport()
+        centre = (
+            QPointF(self._last_cursor_view_pos)
+            if self._pointer_over_canvas and self._last_cursor_view_pos is not None
+            else QPointF(viewport.rect().center())
+        )
+        zoom = math.hypot(self.transform().m11(), self.transform().m12())
+        old = self._ghost_rect
+        self._ghost_rect = self._placing.view_rect(centre, zoom)
+        for rect in (old, self._ghost_rect):
+            if not rect.isNull():
+                viewport.update(rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+
+    def _drop_placed_paste(self, view_pos: QPointF) -> None:
+        self.cancel_paste_placement()
+        self._paste(self._scene_pos(view_pos))
+
+    def _track_placing_tap(self, event: QTouchEvent) -> None:
+        """A finger has no hover: a tap is both the aim and the drop."""
+        all_points = event.points()
+        if event.type() == QEvent.Type.TouchBegin and len(all_points) == 1:
+            self._place_touch_start = all_points[0].position()
+            return
+        start = self._place_touch_start
+        if start is None:
+            return
+        if len(all_points) != 1:
+            self._place_touch_start = None  # a pinch or pan, not a tap
+            return
+        at = all_points[0].position()
+        if (at - start).manhattanLength() > self._PLACE_TAP_SLOP:
+            self._place_touch_start = None
+        elif event.type() == QEvent.Type.TouchEnd:
+            self._place_touch_start = None
+            self._drop_placed_paste(at)
+
+    _PLACE_TAP_SLOP = 14.0
+
+    def _paste(self, at: QPointF | None = None) -> None:
+        """The canvas's own copy, unless a file or image was copied since.
+
+        Whatever is pasted lands centred on *at*: by default under the pointer,
+        or mid-view if it is away.
+        """
+        if at is None:
             viewport = self.viewport()
             local = viewport.mapFromGlobal(QCursor.pos())
             if not viewport.rect().contains(local):
                 local = viewport.rect().center()
             at = self._scene_pos(QPointF(local))
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData() if clipboard is not None else None
+        if mime is not None and not mime.hasFormat(CANVAS_COPY_MIME):
             paths = self._dropped_paths(mime)
             if paths:
                 self.files_dropped.emit(paths, self._cascaded(at))
@@ -2147,7 +2280,7 @@ class CanvasView(QGraphicsView):
             if isinstance(image, QImage) and not image.isNull():
                 self.image_pasted.emit(image, self._cascaded(at))
                 return
-        self._scene.paste_copied_items()
+        self._scene.paste_copied_items(self._cascaded(at))
 
     # ── Zoom (scroll wheel) ──────────────────────────────────────────
 
@@ -2388,6 +2521,10 @@ class CanvasView(QGraphicsView):
                 self._space_held = False
                 self._apply_tool_cursor()
             super().keyPressEvent(event)
+            return
+        if event.key() == Qt.Key.Key_Escape and self._placing is not None:
+            self.cancel_paste_placement()
+            event.accept()
             return
         if event.key() == Qt.Key.Key_Escape and not event.isAutoRepeat():
             self._scene.finalize_active_text_item(clear_selection=True)

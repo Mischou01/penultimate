@@ -73,6 +73,10 @@ class SettingsMixin:
         window.daily_pages_toggled.connect(self._on_daily_pages_toggled)
         window.daily_template_changed.connect(self._on_daily_template_changed)
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
+        # Read by the selection overlay as each drag starts.
+        window.alignment_guides_toggled.connect(
+            lambda enabled: set_pref("alignment_guides", bool(enabled))
+        )
         window.voice_assistant_toggled.connect(self._on_voice_assistant_toggled)
         window.plots_3d_toggled.connect(self._on_plots_3d_toggled)
         window.handwriting_search_toggled.connect(
@@ -295,6 +299,7 @@ class SettingsMixin:
         window.set_daily_pages_enabled(self._daily_pages_enabled)
         self._push_daily_template_to_settings()
         window.set_math_suggestions_enabled(self._math_suggestions_enabled)
+        window.set_alignment_guides_enabled(bool(get_pref("alignment_guides")))
         # The plotter carries the same 3D switch and writes the preference
         # itself, so the preference — not what we last heard — is what the chip
         # has to show.

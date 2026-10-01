@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
+    QSizePolicy,
     QToolButton,
     QToolTip,
     QStyle,
@@ -48,7 +50,7 @@ from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_be
 from ..core.glass_slider import GlassSlider
 from ..core.hidpi import blank_pixmap
 from ..core.preferences import get_pref, set_pref
-from ..core.qt_compat import is_deleted, named_enum
+from ..core.qt_compat import is_deleted
 from ..core.sliding_pill import SlidingPill
 from ..core.spell_checker import available_languages, resolve_language
 from ..core.text_commands import THEME_INK
@@ -62,6 +64,16 @@ from ..model.page import (
 
 if TYPE_CHECKING:
     from ..core.canvas_scene import CanvasScene
+
+_BACKGROUND_CHOICES = (
+    ("Dot Grid", BackgroundStyle.DOT_GRID),
+    ("Grid", BackgroundStyle.GRID),
+    ("Lines", BackgroundStyle.LINED),
+    ("Cornell", BackgroundStyle.CORNELL),
+    ("Music Lines", BackgroundStyle.MUSIC_LINES),
+    ("Blank", BackgroundStyle.BLANK),
+    ("Custom", BackgroundStyle.CUSTOM),
+)
 
 
 def _color_icon(color: str, size: int = 20) -> QIcon:
@@ -222,6 +234,87 @@ def _fullscreen_icon(active: bool, size: int = 22, *, dark: bool = False) -> QIc
         bracket(m, size - m, +1, -1)
         bracket(size - m, size - m, -1, -1)
 
+    painter.end()
+    return QIcon(pix)
+
+
+def _ink(dark: bool) -> QColor:
+    return QColor("#e8e5dc") if dark else QColor("#3d3929")
+
+
+def _line_pen(color: QColor, width: float) -> QPen:
+    return QPen(
+        color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+
+
+def _layout_icon(size: int = 22, *, dark: bool = False) -> QIcon:
+    """A sheet with a folded corner over a dot grid: the page's paper and pattern."""
+    pix = blank_pixmap(size)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(_line_pen(_ink(dark), 1.6))
+    sheet = QPainterPath(QPointF(5.0, 3.0))
+    for x, y in ((13.0, 3.0), (17.0, 7.0), (17.0, 19.0), (5.0, 19.0)):
+        sheet.lineTo(x, y)
+    sheet.closeSubpath()
+    sheet.moveTo(13.0, 3.0)
+    sheet.lineTo(13.0, 7.0)
+    sheet.lineTo(17.0, 7.0)
+    painter.drawPath(sheet)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(accent("border")))
+    for x in (8.5, 11.0, 13.5):
+        for y in (10.5, 13.25, 16.0):
+            painter.drawEllipse(QPointF(x, y), 0.95, 0.95)
+    painter.end()
+    return QIcon(pix)
+
+
+def _insert_icon(size: int = 22, *, dark: bool = False) -> QIcon:
+    pix = blank_pixmap(size)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(_line_pen(_ink(dark), 2.0))
+    c = size / 2.0
+    painter.drawLine(QPointF(c, c - 6.0), QPointF(c, c + 6.0))
+    painter.drawLine(QPointF(c - 6.0, c), QPointF(c + 6.0, c))
+    painter.end()
+    return QIcon(pix)
+
+
+def _step_icon(plus: bool, size: int = 14, *, dark: bool = False) -> QIcon:
+    """A minus, or a plus: one notch thinner or thicker."""
+    icon = QIcon()
+    # Qt's own disabled tint barely moves light ink on a dark bar, so the
+    # button at the end of the range is dimmed by hand.
+    for mode, alpha in ((QIcon.Mode.Normal, 1.0), (QIcon.Mode.Disabled, 0.3)):
+        pix = blank_pixmap(size)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        ink = _ink(dark)
+        ink.setAlphaF(alpha)
+        painter.setPen(_line_pen(ink, 1.7))
+        c = size / 2.0
+        painter.drawLine(QPointF(c - 4.5, c), QPointF(c + 4.5, c))
+        if plus:
+            painter.drawLine(QPointF(c, c - 4.5), QPointF(c, c + 4.5))
+        painter.end()
+        icon.addPixmap(pix, mode)
+    return icon
+
+
+def _paste_icon(size: int = 18, *, dark: bool = False) -> QIcon:
+    """A clipboard."""
+    pix = blank_pixmap(size)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(_line_pen(_ink(dark), 1.5))
+    painter.drawRoundedRect(QRectF(3.5, 3.5, 11.0, 13.0), 2.0, 2.0)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(accent("border")))
+    painter.drawRoundedRect(QRectF(6.0, 1.5, 6.0, 4.0), 1.5, 1.5)
     painter.end()
     return QIcon(pix)
 
@@ -752,6 +845,7 @@ class ToolBar(QWidget):
     custom_background_requested = Signal()
     image_insert_requested = Signal()
     pdf_insert_requested = Signal()
+    paste_requested = Signal()
     settings_requested = Signal()
     studio_requested = Signal()
     fullscreen_toggle_requested = Signal()
@@ -927,17 +1021,33 @@ class ToolBar(QWidget):
         # Store reference to stroke group container widget
         self._stroke_group_widget = stroke_group.parent()
 
-        self._width_title = QLabel("Width")
-        stroke_group.addWidget(self._width_title)
+        # The slider and its number stay together however wide the window
+        # gets; letting the group grow only spread them apart.
+        self._stroke_group_widget.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred
+        )
+        stroke_group.setContentsMargins(6, 6, 10, 6)
+        stroke_group.setSpacing(2)
         self._width_slider = GlassSlider(Qt.Orientation.Horizontal)
+        self._width_slider.setToolTip("Width")
         self._width_slider.setRange(1, 30)
         self._width_slider.setValue(int(self._current_width * 2))
-        self._width_slider.setFixedWidth(110)
+        self._width_slider.setFixedWidth(96)
         self._width_slider.valueChanged.connect(self._on_width_changed)
+        # A notch at a time, for a pen that can't land on one: the slider
+        # moves in half-unit steps, which the thumb alone rarely hits.
+        self._width_minus = self._width_step_button(False)
+        self._width_plus = self._width_step_button(True)
+        stroke_group.addWidget(self._width_minus)
         stroke_group.addWidget(self._width_slider)
+        stroke_group.addWidget(self._width_plus)
+        stroke_group.addSpacing(4)
         self._width_label = QLabel(f"{self._current_width:.1f}")
-        self._width_label.setFixedWidth(34)
+        self._width_label.setFixedWidth(
+            self._width_label.fontMetrics().horizontalAdvance("00.0") + 4
+        )
         stroke_group.addWidget(self._width_label)
+        self._sync_width_steps()
 
         text_group = self._create_group(layout)
         # Store reference to the text group container widget
@@ -1043,43 +1153,39 @@ class ToolBar(QWidget):
 
         page_group = self._create_group(layout)
 
-        # Paper size sits beside the background picker because they are the same
-        # kind of thing — the two properties of the page you are looking at.
-        self._page_format_combo = _ChevronComboBox()
-        self._page_format_combo.setObjectName("pageFormatCombo")
-        for label, layout_value in PAGE_LAYOUT_CHOICES:
-            self._page_format_combo.addItem(label, layout_value)
-        self._page_format_combo.setToolTip("Paper size and scrolling for this page")
-        self._page_format_combo.currentIndexChanged.connect(
-            self._on_page_format_changed
+        # Paper and pattern are set once per page, so one button holds both.
+        self._page_layout: PageLayout | None = None
+        self._background_style = BackgroundStyle.DOT_GRID
+        self._layout_btn = self._icon_menu_button(
+            _layout_icon(dark=self._icons_dark), "Paper and background for this page"
         )
-        page_group.addWidget(self._page_format_combo)
+        layout_menu = GlassMenu(self._layout_btn)
+        layout_menu.aboutToShow.connect(self._fill_layout_menu)
+        self._layout_btn.setMenu(layout_menu)
+        page_group.addWidget(self._layout_btn)
 
-        self._background_combo = _ChevronComboBox()
-        self._background_combo.setObjectName("backgroundCombo")
-        self._background_combo.addItem("Dot Grid", BackgroundStyle.DOT_GRID)
-        self._background_combo.addItem("Grid", BackgroundStyle.GRID)
-        self._background_combo.addItem("Lines", BackgroundStyle.LINED)
-        self._background_combo.addItem("Cornell", BackgroundStyle.CORNELL)
-        self._background_combo.addItem("Music Lines", BackgroundStyle.MUSIC_LINES)
-        self._background_combo.addItem("Blank", BackgroundStyle.BLANK)
-        self._background_combo.addItem("Custom", BackgroundStyle.CUSTOM)
-        self._background_combo.currentIndexChanged.connect(self._on_background_changed)
-        page_group.addWidget(self._background_combo)
+        self._insert_btn = self._icon_menu_button(
+            _insert_icon(dark=self._icons_dark), "Insert an image or a PDF"
+        )
+        insert_menu = GlassMenu(self._insert_btn)
+        self._add_insert_actions(insert_menu)
+        self._insert_btn.setMenu(insert_menu)
+        page_group.addWidget(self._insert_btn)
 
-        self._insert_image_btn = QToolButton()
-        self._insert_image_btn.setText("Img")
-        self._insert_image_btn.setToolTip("Insert image")
-        self._insert_image_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._insert_image_btn.clicked.connect(self.image_insert_requested.emit)
-        page_group.addWidget(self._insert_image_btn)
-
-        self._insert_pdf_btn = QToolButton()
-        self._insert_pdf_btn.setText("PDF")
-        self._insert_pdf_btn.setToolTip("Insert PDF")
-        self._insert_pdf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._insert_pdf_btn.clicked.connect(self.pdf_insert_requested.emit)
-        page_group.addWidget(self._insert_pdf_btn)
+        # Only there while the clipboard holds something the canvas can take.
+        self._paste_btn = QToolButton()
+        self._paste_btn.setObjectName("pastePill")
+        self._paste_btn.setText("Paste")
+        self._paste_btn.setIcon(_paste_icon(dark=self._icons_dark))
+        self._paste_btn.setIconSize(QSize(18, 18))
+        self._paste_btn.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+        )
+        self._paste_btn.setCheckable(True)
+        self._paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._paste_btn.clicked.connect(self.paste_requested.emit)
+        self._paste_btn.hide()
+        page_group.addWidget(self._paste_btn)
 
         self._undo_btn = QToolButton()
         self._undo_btn.setText("↶")
@@ -1198,6 +1304,84 @@ class ToolBar(QWidget):
         layout.addWidget(self._settings_btn)
         self.sync_active_tool(self._active_tool)
 
+    def _icon_menu_button(self, icon: QIcon, tooltip: str) -> _MenuChevronToolButton:
+        button = _MenuChevronToolButton()
+        button.setIcon(icon)
+        button.setIconSize(QSize(22, 22))
+        button.setFixedSize(46, 38)
+        button.setToolTip(tooltip)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        button.setProperty("hasDropMenu", "true")
+        self._menu_tool_buttons.append(button)
+        return button
+
+    def _fill_layout_menu(self) -> None:
+        menu = self._layout_btn.menu()
+        menu.clear()
+        for title, add in (
+            ("Paper", self._add_paper_actions),
+            ("Background", self._add_background_actions),
+        ):
+            if menu.actions():
+                menu.addSeparator()
+            header = QAction(title, menu)
+            header.setEnabled(False)
+            menu.addAction(header)
+            add(menu)
+
+    def _add_paper_actions(self, menu: QMenu) -> list[QAction]:
+        entries = []
+        for label, value in PAGE_LAYOUT_CHOICES:
+            entry = QAction(label, menu)
+            entry.setCheckable(True)
+            entry.setChecked(value == self._page_layout)
+            # No page open, no paper to pick.
+            entry.setEnabled(self._page_layout is not None)
+            entry.triggered.connect(
+                lambda _checked, v=value: self._on_page_format_picked(v)
+            )
+            menu.addAction(entry)
+            entries.append(entry)
+        return entries
+
+    def _add_background_actions(self, menu: QMenu) -> list[QAction]:
+        entries = []
+        for label, style in _BACKGROUND_CHOICES:
+            entry = QAction(label, menu)
+            entry.setCheckable(True)
+            entry.setChecked(style == self._background_style)
+            entry.triggered.connect(
+                lambda _checked, s=style: self._on_background_picked(s)
+            )
+            menu.addAction(entry)
+            entries.append(entry)
+        return entries
+
+    def _add_insert_actions(self, menu: QMenu) -> None:
+        image = QAction("Image…", menu)
+        image.triggered.connect(self.image_insert_requested.emit)
+        menu.addAction(image)
+        pdf = QAction("PDF…", menu)
+        pdf.triggered.connect(self.pdf_insert_requested.emit)
+        menu.addAction(pdf)
+
+    def set_paste_available(self, what: str) -> None:
+        """Show the Paste pill for *what* is on the clipboard, or hide it ("")."""
+        if what:
+            # Its word is the point: a squeezed bar must collapse something
+            # else rather than clip "Paste" down to an icon.
+            self._paste_btn.setMinimumWidth(self._paste_btn.sizeHint().width())
+            self._paste_btn.setToolTip(
+                f"Paste the copied {what}, then tap where it goes (Ctrl+V)"
+            )
+        if self._paste_btn.isHidden() == bool(what):
+            self._paste_btn.setVisible(bool(what))
+            self._apply_responsive_collapse()
+
+    def set_paste_placing(self, placing: bool) -> None:
+        self._paste_btn.setChecked(placing)
+
     def set_studio_state(self, available: bool, open_: bool) -> None:
         self._studio_btn.setVisible(available)
         self._studio_btn.setChecked(open_)
@@ -1234,6 +1418,28 @@ class ToolBar(QWidget):
             blocker = QSignalBlocker(action)
             action.setChecked(style == current_style)
             del blocker
+
+    def _width_step_button(self, plus: bool) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName("widthStep")
+        button.setIcon(_step_icon(plus, dark=self._icons_dark))
+        button.setIconSize(QSize(14, 14))
+        button.setFixedSize(24, 24)
+        button.setToolTip("Thicker" if plus else "Thinner")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setAutoRepeat(True)
+        button.setAutoRepeatDelay(350)
+        button.setAutoRepeatInterval(80)
+        step = 1 if plus else -1
+        button.clicked.connect(
+            lambda: self._width_slider.setValue(self._width_slider.value() + step)
+        )
+        return button
+
+    def _sync_width_steps(self) -> None:
+        slider = self._width_slider
+        self._width_minus.setEnabled(slider.value() > slider.minimum())
+        self._width_plus.setEnabled(slider.value() < slider.maximum())
 
     def _create_group(self, root_layout: QHBoxLayout) -> QHBoxLayout:
         group = QWidget(self)
@@ -1491,14 +1697,13 @@ class ToolBar(QWidget):
     # that is actionable rather than a readout comes back in the overflow menu.
     def _collapse_steps(self) -> list[tuple[str, list[QWidget]]]:
         return [
-            ("readout", [self._width_title, self._width_label]),
+            ("readout", [self._width_label]),
             ("zoom", [self._zoom_label]),
             ("ruler", [self._ruler_style_btn]),
-            ("insert", [self._insert_image_btn, self._insert_pdf_btn]),
+            ("insert", [self._insert_btn]),
             ("history", [self._undo_btn, self._redo_btn]),
             ("spell", [self._spell_group_widget]),
-            ("format", [self._page_format_combo]),
-            ("background", [self._background_combo]),
+            ("layout", [self._layout_btn]),
         ]
 
     def _apply_responsive_collapse(self) -> None:
@@ -1578,25 +1783,9 @@ class ToolBar(QWidget):
     def _build_overflow_menu(self) -> None:
         menu = self._overflow_menu
         menu.clear()
-        if "format" in self._collapsed:
-            paper = add_glass_submenu(menu, "Paper")
-            for index in range(self._page_format_combo.count()):
-                entry = QAction(self._page_format_combo.itemText(index), paper)
-                entry.setCheckable(True)
-                entry.setChecked(index == self._page_format_combo.currentIndex())
-                entry.triggered.connect(
-                    lambda checked, i=index: self._page_format_combo.setCurrentIndex(i)
-                )
-                paper.addAction(entry)
-        if "background" in self._collapsed:
-            background = add_glass_submenu(menu, "Background")
-            for index in range(self._background_combo.count()):
-                label = self._background_combo.itemText(index)
-                action = QAction(label, background)
-                action.triggered.connect(
-                    lambda checked, i=index: self._background_combo.setCurrentIndex(i)
-                )
-                background.addAction(action)
+        if "layout" in self._collapsed:
+            self._add_paper_actions(add_glass_submenu(menu, "Paper"))
+            self._add_background_actions(add_glass_submenu(menu, "Background"))
         if "spell" in self._collapsed:
             spell = QAction("Spell check", menu)
             spell.setCheckable(True)
@@ -1625,12 +1814,7 @@ class ToolBar(QWidget):
             redo.triggered.connect(self.redo_requested.emit)
             menu.addAction(redo)
         if "insert" in self._collapsed:
-            image = QAction("Insert image…", menu)
-            image.triggered.connect(self.image_insert_requested.emit)
-            menu.addAction(image)
-            pdf = QAction("Insert PDF…", menu)
-            pdf.triggered.connect(self.pdf_insert_requested.emit)
-            menu.addAction(pdf)
+            self._add_insert_actions(add_glass_submenu(menu, "Insert"))
         if "ruler" in self._collapsed:
             ruler = add_glass_submenu(menu, "Ruler")
             off = QAction("Off", ruler)
@@ -1693,7 +1877,12 @@ class ToolBar(QWidget):
 
         if hasattr(self, "_color_group_widget"):
             self._color_group_widget.setVisible(color_mode)
-        for widget in [self._width_slider, self._width_label]:
+        for widget in [
+            self._width_minus,
+            self._width_slider,
+            self._width_plus,
+            self._width_label,
+        ]:
             widget.setVisible(width_mode)
 
         # Show text controls only in text mode (keep individual visibility logic for responsive behavior)
@@ -1720,6 +1909,12 @@ class ToolBar(QWidget):
             button.setIcon(tool_icon(tool_type, dark=dark))
         if hasattr(self, "_ruler_style_btn"):
             self._ruler_style_btn.setIcon(tool_icon(ToolType.RULER, dark=dark))
+            self._layout_btn.setIcon(_layout_icon(dark=dark))
+            self._insert_btn.setIcon(_insert_icon(dark=dark))
+            self._paste_btn.setIcon(_paste_icon(dark=dark))
+        if hasattr(self, "_width_minus"):
+            self._width_minus.setIcon(_step_icon(False, dark=dark))
+            self._width_plus.setIcon(_step_icon(True, dark=dark))
         if hasattr(self, "_fullscreen_btn"):
             self._fullscreen_btn.setIcon(
                 _fullscreen_icon(self._fullscreen_active, dark=dark)
@@ -1869,6 +2064,7 @@ class ToolBar(QWidget):
     def _on_width_changed(self, value: int) -> None:
         self._current_width = value / 2.0
         self._width_label.setText(f"{self._current_width:.1f}")
+        self._sync_width_steps()
         self.width_changed.emit(self._current_width)
 
     def _attach_line_style_menu(self, button: QToolButton, tool: ToolType) -> None:
@@ -2074,9 +2270,9 @@ class ToolBar(QWidget):
             "toolbar.width": self._stroke_group_widget,
             "toolbar.text": self._text_group_widget,
             "toolbar.spell": self._spell_group_widget,
-            "toolbar.insert": self._insert_image_btn,
-            "toolbar.pdf": self._insert_pdf_btn,
-            "toolbar.background": self._background_combo,
+            "toolbar.insert": self._insert_btn,
+            "toolbar.pdf": self._insert_btn,
+            "toolbar.background": self._layout_btn,
             "toolbar.undo": self._undo_btn,
             "toolbar.redo": self._redo_btn,
             "toolbar.ruler": self._ruler_style_btn,
@@ -2169,29 +2365,23 @@ class ToolBar(QWidget):
         self._italic_btn.blockSignals(False)
         self._underline_btn.blockSignals(False)
 
-    def _on_background_changed(self, index: int) -> None:
-        style = named_enum(BackgroundStyle, self._background_combo.itemData(index))
-        if style is None:
-            return
+    def _on_background_picked(self, style: BackgroundStyle) -> None:
         if style == BackgroundStyle.CUSTOM:
+            # The window answers with set_background_style once one is chosen.
             self.custom_background_requested.emit()
             return
+        self._background_style = style
         self.background_style_changed.emit(style)
 
-    def _on_page_format_changed(self, index: int) -> None:
-        layout_value = named_enum(PageLayout, self._page_format_combo.itemData(index))
-        if layout_value is not None:
-            self.page_layout_changed.emit(layout_value)
+    def _on_page_format_picked(self, layout: PageLayout) -> None:
+        if layout == self._page_layout:
+            return
+        self._page_layout = layout
+        self.page_layout_changed.emit(layout)
 
     def set_page_layout(self, layout: PageLayout | None) -> None:
         """Reflect the open page's paper without echoing the change back."""
-        self._page_format_combo.setEnabled(layout is not None)
-        index = self._page_format_combo.findData(layout)
-        if index < 0 or index == self._page_format_combo.currentIndex():
-            return
-        blocker = QSignalBlocker(self._page_format_combo)
-        self._page_format_combo.setCurrentIndex(index)
-        del blocker
+        self._page_layout = layout
 
     def set_zoom_text(self, factor: float) -> None:
         self._zoom_label.setText(f"{int(factor * 100)}%")
@@ -2210,16 +2400,9 @@ class ToolBar(QWidget):
         return self._settings_btn.mapToGlobal(self._settings_btn.rect().bottomRight())
 
     def set_background_style(self, style: BackgroundStyle) -> None:
-        index = self._background_combo.findData(style)
-        if index < 0 or index == self._background_combo.currentIndex():
-            return
-        blocker = QSignalBlocker(self._background_combo)
-        self._background_combo.setCurrentIndex(index)
-        del blocker
+        self._background_style = style
 
     def set_background_combo_arrow_color(self, color: str) -> None:
-        self._background_combo.set_chevron_color(color)
-        self._page_format_combo.set_chevron_color(color)
         self._spell_language_combo.set_chevron_color(color)
         for button in self._menu_tool_buttons:
             button.set_chevron_color(color)
@@ -2266,10 +2449,11 @@ class ToolBar(QWidget):
         self, minimum: float, maximum: float, label: str = "Width"
     ) -> None:
         """Retarget the width slider — the eraser sizes on a coarser scale."""
-        self._width_title.setText(label)
+        self._width_slider.setToolTip(label)
         blocker = QSignalBlocker(self._width_slider)
         self._width_slider.setRange(int(minimum * 2), int(maximum * 2))
         del blocker
+        self._sync_width_steps()
 
     def set_current_width(self, width: float) -> None:
         """Update the width slider and label without emitting width_changed."""
@@ -2278,3 +2462,4 @@ class ToolBar(QWidget):
         self._width_slider.setValue(int(width * 2))
         del blocker
         self._width_label.setText(f"{width:.1f}")
+        self._sync_width_steps()

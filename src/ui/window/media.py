@@ -21,8 +21,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ...core.canvas_view import CanvasView
 from ...core.glass_dialog import glass_choose, glass_info, glass_warn
 from ...core.glass_popup import css_radius
+from ...core.paste_ghost import fit_image_size
 from ...core.preferences import get_pref, set_pref
 from ...model.media_item import MediaItem
 from ..canvas_panes import CanvasPane
@@ -30,12 +32,6 @@ from ..canvas_panes import CanvasPane
 # QtPdf is optional in some builds; looked up once, on the first PDF.
 _QPDF_DOCUMENT_CLASS_UNSET = object()
 _QPDF_DOCUMENT_CLASS = _QPDF_DOCUMENT_CLASS_UNSET
-
-
-def _fit_image_size(width: float, height: float) -> tuple[float, float]:
-    """A new image card's size: its own, shrunk to fit a comfortable box."""
-    scale = min(520.0 / width, 380.0 / height, 1.0)
-    return max(64.0, width * scale), max(64.0, height * scale)
 
 
 def _get_qpdf_document_class():
@@ -183,6 +179,22 @@ class MediaMixin:
             at=at,
         )
 
+    def _sync_paste_pill(self) -> None:
+        self._toolbar.set_paste_available(CanvasView.clipboard_paste_kind())
+
+    def _on_paste_pill(self) -> None:
+        """The toolbar's Paste: hang the copy under the pointer, or stop."""
+        view = self._view
+        if view.is_placing_paste():
+            view.cancel_paste_placement()
+            return
+        for pane in self._panes:
+            pane.view.cancel_paste_placement()
+        if not view.start_paste_placement():
+            # The clipboard moved on since the pill last looked.
+            self._toolbar.set_paste_placing(False)
+            self._sync_paste_pill()
+
     def _on_image_pasted(self, pane: CanvasPane, image: QImage, at: QPointF) -> None:
         """A screenshot or copied picture, kept as a PNG inside the notebook."""
         if pane in self._panes:
@@ -194,7 +206,7 @@ class MediaMixin:
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         image.save(buffer, "PNG")
         buffer.close()
-        size = _fit_image_size(float(image.width()), float(image.height()))
+        size = fit_image_size(float(image.width()), float(image.height()))
         self._place_media("image", data.data(), ".png", size, at=at)
 
     def _place_media(
@@ -405,14 +417,14 @@ class MediaMixin:
                 if renderer.isValid():
                     svg_size = renderer.defaultSize()
                     if svg_size.isValid() and svg_size.width() > 0 and svg_size.height() > 0:
-                        return _fit_image_size(
+                        return fit_image_size(
                             float(svg_size.width()), float(svg_size.height())
                         )
                 return (320.0, 220.0)
             reader = QImageReader(path)
             size = reader.size()
             if size.isValid() and size.width() > 0 and size.height() > 0:
-                return _fit_image_size(float(size.width()), float(size.height()))
+                return fit_image_size(float(size.width()), float(size.height()))
             return (320.0, 220.0)
 
         qpdf_document = _get_qpdf_document_class()

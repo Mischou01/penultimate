@@ -269,6 +269,7 @@ class SettingsWindow(OverlayPanel):
     history_settings_requested = Signal()
     antialiasing_toggled = Signal(bool)
     smooth_images_toggled = Signal(bool)
+    alignment_guides_toggled = Signal(bool)
     render_mode_changed = Signal(str)  # "buffered" | "compatibility"
     page_layout_changed = Signal(PageLayout)
     theme_mode_changed = Signal(str)
@@ -948,6 +949,16 @@ class SettingsWindow(OverlayPanel):
             self._smooth_btn,
         )
 
+        arranging = self._group(page, layout, "Arranging")
+        self._alignment_guides_btn = self._switch(self.alignment_guides_toggled)
+        self._row(
+            arranging,
+            "Alignment guides",
+            "A selection you drag lines up with the paper and with nearby text, "
+            "images and shapes, and keeps even gaps between them.",
+            self._alignment_guides_btn,
+        )
+
         launch = self._group(page, layout, "On launch")
         self._daily_btn = self._switch(self.daily_pages_toggled)
         self._row(
@@ -1603,6 +1614,11 @@ class SettingsWindow(OverlayPanel):
         button = registry[values[0]]
         blocker = QSignalBlocker(button)
         button.setChecked(True)
+        del blocker
+
+    def set_alignment_guides_enabled(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._alignment_guides_btn)
+        self._alignment_guides_btn.setChecked(enabled)
         del blocker
 
     def set_math_suggestions_enabled(self, enabled: bool) -> None:

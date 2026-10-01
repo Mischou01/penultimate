@@ -150,7 +150,7 @@ CONTENT = TourChapter(
         TourStep(
             title="Bring things in",
             body=(
-                "The Img and PDF buttons place a file on the canvas as a card "
+                "The + button places an image or a PDF on the canvas as a card "
                 "you can move and resize. A web address written in a text box turns "
                 "into a link you can click."
             ),

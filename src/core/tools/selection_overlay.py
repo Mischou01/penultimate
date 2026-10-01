@@ -1,4 +1,4 @@
-"""The box and handles around a selection: move, scale, rotate, delete."""
+"""The box and handles around a selection: move, scale, rotate, copy, delete."""
 
 from __future__ import annotations
 
@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import align_guides
 from ..canvas_of import canvas_of
+from ..preferences import get_pref
 from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import DIRECTIONAL_SHAPES
 from ..stroke_item import StrokeItem
@@ -36,9 +38,30 @@ class SelectionOverlayItem(QGraphicsPathItem):
     _HANDLE_SIZE = 10.0
     # Clearance between a text box's outline and its two width handles.
     _TEXT_HANDLE_GAP = 3.0
-    _ROTATE_OFFSET = 26.0
-    _DELETE_SIZE = 16.0
-    _DELETE_OFFSET = 8.0
+    # The frame stands a little off the ink, so the brackets never sit on it.
+    _FRAME_PAD = 6.0
+    _FRAME_RADIUS = 6.0
+    _TINT_ALPHA = 0.07
+    # Corner brackets and edge ticks are drawn slim but grabbed generously:
+    # a fingertip is far wider than the 3 px it is aiming at.
+    _GRIP_HIT = 22.0
+    _BRACKET_ARM = 16.0
+    _BRACKET_WIDTH = 3.0
+    _EDGE_TICK = 14.0
+    # Below the frame, because the action pill has the space above it.
+    _ROTATE_OFFSET = 22.0
+    _ROTATE_KNOB = 22.0
+    # The action pill: copy and delete, a deliberate gap and a hairline apart
+    # so one can't be hit for the other.
+    _PILL_HEIGHT = 32.0
+    _PILL_BUTTON = 32.0
+    _PILL_INSET = 4.0
+    _PILL_SPLIT = 14.0
+    _PILL_GAP = 12.0
+    # How long the copy button wears a tick after it was pressed.
+    _COPIED_FLASH_MS = 900
+    # Presses that act on the selection at once rather than start a drag.
+    _BUTTON_MODES = {"delete", "copy"}
     _ANGLE_LABEL_MARGIN = 72.0
 
     # ── Rotation snapping ────────────────────────────────────────────
@@ -90,7 +113,16 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._group_base_angle = 0.0
         self._local_pivot = QPointF()
         self._scene_pivot = QPointF()
+        self._frame = QRectF()
+        # The pill and its two buttons are in SCENE coordinates: the pill stays
+        # upright over a rotated text box instead of tilting with it.
+        self._pill = QRectF()
         self._delete_button = QRectF()
+        self._copy_button = QRectF()
+        self._copied_flash = QTimer()
+        self._copied_flash.setSingleShot(True)
+        self._copied_flash.setInterval(self._COPIED_FLASH_MS)
+        self._copied_flash.timeout.connect(self.update)
         self._start_overlay_scene_transform = QTransform()
         self._raw_angle = 0.0
         self._snap_candidate: float | None = None
@@ -112,6 +144,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._end_direction = 0.0
         # Scene units per screen pixel, refreshed whenever the geometry is.
         self._scale = 1.0
+        # A move's alignment targets, gathered once when it starts, and the
+        # guides showing what it lines up with right now.
+        self._align_rects: list[QRectF] = []
+        self._align_paper: tuple[list[align_guides.Line], list[align_guides.Line]] | None = None
+        self.guides: list[align_guides.Guide] = []
 
     def _screen_scale(self) -> float:
         """Scene units per screen pixel, from the view this overlay is shown in."""
@@ -135,10 +172,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def boundingRect(self) -> QRectF:
         if self._bounds.isNull():
             return QRectF()
-        margin = (
-            self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
-        ) * self._scale
-        rect = self._bounds.adjusted(-margin, -margin, margin, margin)
+        margin = (self._GRIP_HIT + self._ANGLE_LABEL_MARGIN) * self._scale
+        rect = self._frame.adjusted(-margin, -margin, margin, margin)
+        rect = rect.united(self._rotation_handle)
+        if not self._pill.isNull():
+            rect = rect.united(self.mapRectFromScene(self._pill))
         if self._interacting and self._mode in self._ANGLE_MODES:
             reach = (self._dial_radius() + self._ANGLE_LABEL_MARGIN) * self._scale
             center = self.mapFromScene(self._scene_pivot)
@@ -218,9 +256,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self.setRotation(0)
             self.setTransformOriginPoint(0, 0)
             self._bounds = QRectF()
+            self._frame = QRectF()
+            self._pill = QRectF()
             self._handles = {}
             self._rotation_handle = QRectF()
             self._delete_button = QRectF()
+            self._copy_button = QRectF()
             self.setPath(QPainterPath())
             return
 
@@ -264,61 +305,81 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def _update_path_from_bounds(self) -> None:
         bounds = self._bounds
         self._scale = scale = self._screen_scale()
-        hs = self._HANDLE_SIZE * scale
-        cx = bounds.center().x()
-        cy = bounds.center().y()
+        pad = self._FRAME_PAD * scale
+        frame = self._frame = bounds.adjusted(-pad, -pad, pad, pad)
+        # Never so big that the grips swallow a small selection's body, which
+        # would leave nothing to grab it by and move it.
+        hs = min(self._GRIP_HIT * scale, frame.width() / 3.0, frame.height() / 3.0)
+        hs = max(hs, self._HANDLE_SIZE * scale)
+
+        def grip(x: float, y: float, size: float = hs) -> QRectF:
+            return QRectF(x - size / 2, y - size / 2, size, size)
+
+        cx, cy = frame.center().x(), frame.center().y()
+        left, top, right, bottom = frame.left(), frame.top(), frame.right(), frame.bottom()
         self._handles = {
-            "nw": QRectF(bounds.left() - hs / 2, bounds.top() - hs / 2, hs, hs),
-            "n": QRectF(cx - hs / 2, bounds.top() - hs / 2, hs, hs),
-            "ne": QRectF(bounds.right() - hs / 2, bounds.top() - hs / 2, hs, hs),
-            "e": QRectF(bounds.right() - hs / 2, cy - hs / 2, hs, hs),
-            "se": QRectF(bounds.right() - hs / 2, bounds.bottom() - hs / 2, hs, hs),
-            "s": QRectF(cx - hs / 2, bounds.bottom() - hs / 2, hs, hs),
-            "sw": QRectF(bounds.left() - hs / 2, bounds.bottom() - hs / 2, hs, hs),
-            "w": QRectF(bounds.left() - hs / 2, cy - hs / 2, hs, hs),
+            "nw": grip(left, top),
+            "n": grip(cx, top),
+            "ne": grip(right, top),
+            "e": grip(right, cy),
+            "se": grip(right, bottom),
+            "s": grip(cx, bottom),
+            "sw": grip(left, bottom),
+            "w": grip(left, cy),
         }
         if self._is_lone_text_box():
             # A text box's height is whatever its text needs, so the six handles
             # with a vertical component had nothing to resize: dragging one only
-            # slid the box sideways or up. Offer the two that do something — and
-            # set them outside the outline rather than astride it, where they
-            # covered the first and last character.
-            gap = (self._HANDLE_SIZE / 2 + self._TEXT_HANDLE_GAP) * scale
-            self._handles = {
-                "w": QRectF(bounds.left() - gap - hs / 2, cy - hs / 2, hs, hs),
-                "e": QRectF(bounds.right() + gap - hs / 2, cy - hs / 2, hs, hs),
-            }
+            # slid the box sideways or up. Offer the two that do something.
+            self._handles = {"w": grip(left, cy), "e": grip(right, cy)}
         elif (stroke_item := self._endpoint_stroke()) is not None:
             # A single target's overlay shares its frame, so the stroke's own
             # points are already in overlay coordinates.
             points = stroke_item.stroke.points
             self._handles = {
-                key: QRectF(points[index].x - hs / 2, points[index].y - hs / 2, hs, hs)
+                key: grip(points[index].x, points[index].y)
                 for key, index in self._ENDPOINTS.items()
             }
-        self._rotation_handle = QRectF(
-            cx - hs / 2, bounds.top() - self._ROTATE_OFFSET * scale - hs / 2, hs, hs
+        knob = self._ROTATE_KNOB * scale
+        self._rotation_handle = grip(
+            cx, bottom + (self._ROTATE_OFFSET + self._ROTATE_KNOB / 2) * scale, knob
         )
-        ds = self._DELETE_SIZE * scale
-        self._delete_button = QRectF(
-            bounds.right() - ds / 2 + self._DELETE_OFFSET * scale,
-            bounds.top() - ds / 2 - self._DELETE_OFFSET * scale,
-            ds,
-            ds,
-        )
+        self._place_pill()
 
         path = QPainterPath()
-        path.addRect(bounds)
-        for key, handle_rect in self._handles.items():
-            if key in self._ENDPOINTS:
-                path.addEllipse(handle_rect)
-            else:
-                path.addRect(handle_rect)
+        path.addRect(frame)
+        for handle_rect in self._handles.values():
+            path.addRect(handle_rect)
         path.addEllipse(self._rotation_handle)
-        path.addEllipse(self._delete_button)
-        path.moveTo(QPointF(cx, bounds.top()))
-        path.lineTo(QPointF(cx, self._rotation_handle.center().y()))
+        path.addRect(self.mapRectFromScene(self._pill))
         self.setPath(path)
+
+    def _place_pill(self) -> None:
+        """Above the selection, or below its rotate knob when that is off-screen."""
+        scale = self._scale
+        width = (
+            2 * self._PILL_INSET + 2 * self._PILL_BUTTON + self._PILL_SPLIT
+        ) * scale
+        height = self._PILL_HEIGHT * scale
+        frame = self.mapRectToScene(self._frame)
+        knob = self.mapRectToScene(self._rotation_handle)
+        gap = self._PILL_GAP * scale
+        x = frame.center().x() - width / 2
+        y = frame.top() - gap - height
+        scene = self.scene()
+        if scene is not None and scene.views():
+            view = scene.views()[0]
+            visible = view.mapToScene(view.viewport().rect()).boundingRect()
+            if y < visible.top():
+                y = max(frame.bottom(), knob.bottom()) + gap
+            x = min(max(x, visible.left() + gap), visible.right() - gap - width)
+        pill = self._pill = QRectF(x, y, width, height)
+        button = self._PILL_BUTTON * scale
+        inset = self._PILL_INSET * scale
+        self._copy_button = QRectF(pill.left() + inset, pill.top(), button, height)
+        self._delete_button = QRectF(
+            pill.right() - inset - button, pill.top(), button, height
+        )
 
     @staticmethod
     def _screen_pen(
@@ -344,55 +405,180 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return
         outline = QColor(0, 120, 215, 220)
         handle_fill = QColor("#ffffff")
-        handle_border = QColor(0, 120, 215, 240)
         guide = QColor(0, 120, 215, 200)
         canvas = canvas_of(self)
         if canvas is not None:
             outline = canvas.selection_outline_color
             handle_fill = canvas.selection_handle_fill_color
-            handle_border = canvas.selection_handle_border_color
             guide = canvas.selection_guide_color
+        accent = QColor(outline)
+        accent.setAlpha(255)
 
-        is_rotating = self._interacting and self._mode in self._ANGLE_MODES
-
-        if not is_rotating:
-            painter.setPen(self._screen_pen(outline, 1.4, style=Qt.PenStyle.DashLine))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self._bounds)
-
-            painter.setPen(self._screen_pen(handle_border, 1.1))
-            painter.setBrush(handle_fill)
-            for key, handle_rect in self._handles.items():
-                if key in self._ENDPOINTS:
-                    painter.drawEllipse(handle_rect)
-                else:
-                    painter.drawRect(handle_rect)
-            painter.drawEllipse(self._rotation_handle)
-            painter.setPen(self._screen_pen(guide, 1.0))
-            painter.drawLine(
-                QPointF(self._bounds.center().x(), self._bounds.top()),
-                self._rotation_handle.center(),
-            )
-
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#ef4444"))
-            painter.drawEllipse(self._delete_button)
-            painter.setPen(
-                self._screen_pen(QColor("#ffffff"), 1.5, cap=Qt.PenCapStyle.RoundCap)
-            )
-            c = self._delete_button.center()
-            r = self._delete_button.width() * 0.22
-            painter.drawLine(
-                QPointF(c.x() - r, c.y() - r), QPointF(c.x() + r, c.y() + r)
-            )
-            painter.drawLine(
-                QPointF(c.x() - r, c.y() + r), QPointF(c.x() + r, c.y() - r)
-            )
-
-        if is_rotating:
+        if self._interacting and self._mode in self._ANGLE_MODES:
             self._paint_rotation_dial(painter, outline, guide, handle_fill)
+            return
 
-    # ── Rotation dial ────────────────────────────────────────────────
+        scale = self._scale
+        frame = self._frame
+        endpoints = any(key in self._ENDPOINTS for key in self._handles)
+        if not endpoints:
+            # A line's box is mostly empty paper either side of it; tinting it
+            # would colour what was never selected.
+            tint = QColor(accent)
+            tint.setAlphaF(self._TINT_ALPHA)
+            radius = self._FRAME_RADIUS * scale
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(tint)
+            painter.drawRoundedRect(frame, radius, radius)
+
+        if endpoints:
+            painter.setPen(self._screen_pen(accent, 1.6))
+            painter.setBrush(handle_fill)
+            radius = self._HANDLE_SIZE * scale / 2
+            for handle_rect in self._handles.values():
+                painter.drawEllipse(handle_rect.center(), radius, radius)
+        else:
+            self._paint_grips(painter, accent)
+
+        if not self._interacting:
+            self._paint_rotate_knob(painter, accent, handle_fill)
+            painter.save()
+            # The pill is laid out in the scene, upright whatever this overlay's
+            # own rotation, so it is drawn there too.
+            painter.setTransform(self.sceneTransform().inverted()[0], True)
+            self._paint_pill(painter, accent, handle_fill)
+            painter.restore()
+
+    def _paint_grips(self, painter: QPainter, accent: QColor) -> None:
+        """Bold brackets on the corners; short ticks where an edge can be pulled."""
+        scale = self._scale
+        frame = self._frame
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        corners = {
+            "nw": (frame.topLeft(), 1, 1),
+            "ne": (frame.topRight(), -1, 1),
+            "sw": (frame.bottomLeft(), 1, -1),
+            "se": (frame.bottomRight(), -1, -1),
+        }
+        arm = min(
+            self._BRACKET_ARM * scale, frame.width() * 0.35, frame.height() * 0.35
+        )
+        bend = min(4.0 * scale, arm / 2)
+        painter.setPen(
+            self._screen_pen(accent, self._BRACKET_WIDTH, cap=Qt.PenCapStyle.RoundCap)
+        )
+        for key, (corner, sx, sy) in corners.items():
+            if key not in self._handles:
+                continue
+            x, y = corner.x(), corner.y()
+            bracket = QPainterPath(QPointF(x, y + sy * arm))
+            bracket.lineTo(x, y + sy * bend)
+            bracket.quadTo(x, y, x + sx * bend, y)
+            bracket.lineTo(x + sx * arm, y)
+            painter.drawPath(bracket)
+        tick = QColor(accent)
+        tick.setAlphaF(0.7)
+        painter.setPen(
+            self._screen_pen(tick, self._BRACKET_WIDTH - 0.4, cap=Qt.PenCapStyle.RoundCap)
+        )
+        half = min(self._EDGE_TICK * scale, frame.width() * 0.3, frame.height() * 0.3) / 2
+        for key in ("n", "s", "e", "w"):
+            if key not in self._handles:
+                continue
+            c = self._handles[key].center()
+            if key in ("n", "s"):
+                painter.drawLine(QPointF(c.x() - half, c.y()), QPointF(c.x() + half, c.y()))
+            else:
+                painter.drawLine(QPointF(c.x(), c.y() - half), QPointF(c.x(), c.y() + half))
+
+    def _paint_shadow(self, painter: QPainter, rect: QRectF, radius: float) -> None:
+        scale = self._scale
+        painter.setPen(Qt.PenStyle.NoPen)
+        for step, alpha in ((3.0, 10), (2.0, 12), (1.0, 16)):
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            grow = step * scale
+            painter.drawRoundedRect(
+                rect.adjusted(-grow, -grow + scale, grow, grow + scale),
+                radius + grow,
+                radius + grow,
+            )
+
+    def _paint_rotate_knob(
+        self, painter: QPainter, accent: QColor, fill: QColor
+    ) -> None:
+        knob = self._rotation_handle
+        radius = knob.width() / 2
+        self._paint_shadow(painter, knob, radius)
+        painter.setPen(self._screen_pen(accent, 1.3))
+        painter.setBrush(fill)
+        painter.drawEllipse(knob)
+        # A curl with its head, the usual "turn this" mark.
+        c, r = knob.center(), radius * 0.45
+        arc = QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r)
+        painter.setPen(self._screen_pen(accent, 1.4, cap=Qt.PenCapStyle.RoundCap))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(arc, 30 * 16, 260 * 16)
+        tip = QPointF(c.x() + r * math.cos(math.radians(30)), c.y() - r * 0.5)
+        head = r * 0.6
+        painter.drawLine(tip, tip + QPointF(-head, -0.1 * head))
+        painter.drawLine(tip, tip + QPointF(0.1 * head, -head))
+
+    def _paint_pill(self, painter: QPainter, accent: QColor, fill: QColor) -> None:
+        """The floating copy / delete pill, in scene coordinates."""
+        pill = self._pill
+        if pill.isNull():
+            return
+        scale = self._scale
+        dark = fill.lightnessF() < 0.5
+        radius = pill.height() / 2
+        self._paint_shadow(painter, pill, radius)
+        rim = QColor(255, 255, 255, 28) if dark else QColor(0, 0, 0, 20)
+        painter.setPen(self._screen_pen(rim, 1.0))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(pill, radius, radius)
+        mid = (self._copy_button.right() + self._delete_button.left()) / 2
+        rule = pill.height() * 0.28
+        painter.setPen(self._screen_pen(rim, 1.0))
+        painter.drawLine(
+            QPointF(mid, pill.center().y() - rule), QPointF(mid, pill.center().y() + rule)
+        )
+
+        ink = QColor("#e8e4dc") if dark else QColor("#2b2a27")
+        size = 14.0 * scale
+        c = self._copy_button.center()
+        if self._copied_flash.isActive():
+            painter.setPen(self._screen_pen(accent, 1.8, cap=Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            tick = QPainterPath(QPointF(c.x() - 0.4 * size, c.y()))
+            tick.lineTo(QPointF(c.x() - 0.1 * size, c.y() + 0.3 * size))
+            tick.lineTo(QPointF(c.x() + 0.42 * size, c.y() - 0.3 * size))
+            painter.drawPath(tick)
+        else:
+            corner = 2.0 * scale
+            back = QRectF(c.x() - 0.45 * size, c.y() - 0.5 * size, 0.6 * size, 0.72 * size)
+            front = back.translated(0.25 * size, 0.25 * size)
+            painter.setPen(self._screen_pen(ink, 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(back, corner, corner)
+            # The front sheet hides the back one where they overlap.
+            painter.setBrush(fill)
+            painter.drawRoundedRect(front, corner, corner)
+
+        red = QColor("#f08b75") if dark else QColor("#c4452f")
+        c = self._delete_button.center()
+        painter.setPen(self._screen_pen(red, 1.4, cap=Qt.PenCapStyle.RoundCap))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        lid = c.y() - 0.32 * size
+        painter.drawLine(QPointF(c.x() - 0.45 * size, lid), QPointF(c.x() + 0.45 * size, lid))
+        painter.drawLine(
+            QPointF(c.x() - 0.15 * size, c.y() - 0.47 * size),
+            QPointF(c.x() + 0.15 * size, c.y() - 0.47 * size),
+        )
+        can = QPainterPath(QPointF(c.x() - 0.35 * size, lid))
+        can.lineTo(c.x() - 0.27 * size, c.y() + 0.48 * size)
+        can.lineTo(c.x() + 0.27 * size, c.y() + 0.48 * size)
+        can.lineTo(c.x() + 0.35 * size, lid)
+        painter.drawPath(can)
 
     def _dial_radius(self) -> float:
         """In screen pixels — ``_paint_rotation_dial`` draws in that space."""
@@ -601,16 +787,25 @@ class SelectionOverlayItem(QGraphicsPathItem):
         pos = self.mapFromScene(scene_pos)
         self._mode = None
         if not grab_handles:
-            if not self._bounds.contains(pos):
+            if not self._frame.contains(pos):
                 return False
             self._mode = "move"
-        elif self._delete_button.contains(pos):
+        elif self._delete_button.contains(scene_pos):
             canvas = canvas_of(self)
             if canvas is not None:
                 canvas.delete_selected_items(list(self._targets))
             self._targets = []
             self.hide()
             self._mode = "delete"
+            self._interacting = False
+            return True
+        elif self._copy_button.contains(scene_pos):
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.copy_selected_items()
+            self._copied_flash.start()
+            self.update()
+            self._mode = "copy"
             self._interacting = False
             return True
         if self._mode is None:
@@ -620,7 +815,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     break
         if self._mode is None and self._rotation_handle.contains(pos):
             self._mode = "rotate"
-        if self._mode is None and self._bounds.contains(pos):
+        if self._mode is None and self._frame.contains(pos):
             self._mode = "move"
         if self._mode is None:
             return False
@@ -709,9 +904,64 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._current_angle = 0.0
         if self._mode in self._ENDPOINTS:
             self._start_endpoint_drag(scene_pos)
+        self._gather_align_targets()
         self._interacting = True
         _bypass_render_buffer(self.scene(), "selection-drag", True)
         return True
+
+    # ── Alignment guides ─────────────────────────────────────────────
+
+    # Freehand writing has ragged edges and there is a lot of it: offered as
+    # targets, every stroke on the page would tug at the drag. Things with
+    # edges someone placed on purpose are what a selection lines up with.
+    @staticmethod
+    def _is_align_target(item: QGraphicsItem) -> bool:
+        if isinstance(item, (TextBoxItem, MediaGraphicsItem)):
+            return True
+        return isinstance(item, StrokeItem) and item.stroke.shape is not None
+
+    def _gather_align_targets(self) -> None:
+        self._align_rects = []
+        self._align_paper = None
+        self.guides = []
+        scene = self.scene()
+        canvas = canvas_of(self)
+        if (
+            self._mode != "move"
+            or scene is None
+            or canvas is None
+            or not scene.views()
+            or not get_pref("alignment_guides")
+        ):
+            return
+        view = scene.views()[0]
+        visible = view.mapToScene(view.viewport().rect()).boundingRect()
+        selected = set(self._targets)
+        for item in scene.items(visible):
+            if not item.isVisible() or not self._is_align_target(item):
+                continue
+            parent = item.parentItem()
+            if item in selected or (parent is not None and parent in selected):
+                continue
+            self._align_rects.append(
+                item.mapRectToScene(self._target_bounds(item))
+            )
+        start_rect = self._start_overlay_scene_transform.mapRect(self._start_bounds)
+        self._align_paper = align_guides.paper_lines(
+            canvas.current_page, start_rect, visible
+        )
+
+    def _align(self, rect: QRectF) -> QPointF:
+        """The nudge that lines *rect* up, remembering the guides to draw."""
+        if self._align_paper is None:
+            return QPointF()
+        shift, self.guides = align_guides.snap_rect(
+            rect,
+            self._align_rects,
+            self._align_paper,
+            align_guides.SNAP_PX * self._scale,
+        )
+        return shift
 
     def _start_endpoint_drag(self, scene_pos: QPointF) -> None:
         """Measure the end being dragged from the end that stays.
@@ -841,6 +1091,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     self._start_bounds
                 )
                 scene_group_rect.translate(dx, dy)
+                aligned = self._align(scene_group_rect)
+                dx += aligned.x()
+                dy += aligned.y()
+                scene_group_rect.translate(aligned)
                 nudge = canvas.page_bounds_correction(scene_group_rect)
                 dx += nudge.x()
                 dy += nudge.y()
@@ -984,6 +1238,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._native_preview = set()
         self._current_scale = (1.0, 1.0)
         self._clear_snap_state()
+        self._align_paper = None
+        self.guides = []
         self._rebuild_geometry()
 
     def end_interaction(self) -> None:
@@ -992,7 +1248,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         _bypass_render_buffer(self.scene(), "selection-drag", False)
         if was == "move":
             self._bake_move_offsets()
-        elif was is not None and was != "delete":
+        elif was is not None and was not in self._BUTTON_MODES:
             self._bake_stroke_geometry()
             if was in self._ANGLE_MODES:
                 self._bake_rotation()
@@ -1012,6 +1268,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._native_preview = set()
         self._current_scale = (1.0, 1.0)
         self._clear_snap_state()
+        self._align_paper = None
+        self.guides = []
         self._rebuild_geometry()
 
     # ── Undo for drags ───────────────────────────────────────────────
@@ -1070,7 +1328,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             canvas is None
             or canvas.current_page is None
             or mode is None
-            or mode == "delete"
+            or mode in self._BUTTON_MODES
             or not self._before
         ):
             self._before = []

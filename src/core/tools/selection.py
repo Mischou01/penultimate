@@ -12,8 +12,9 @@ import math
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
 
+from .. import align_guides
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
 from ..pdf_text_overlay import PdfTextOverlayItem, pdf_link_at, pdf_text_at
@@ -62,6 +63,7 @@ class SelectTool(CanvasTool):
         self._lasso_points: list[QPointF] = []
         self._lasso_active = False
         self._lasso_painted = QRectF()  # footprint of the last repaint we asked for
+        self._guides_painted = QRectF()
         self._lasso_min_x = self._lasso_max_x = 0.0
         self._lasso_min_y = self._lasso_max_y = 0.0
         self._overlay: SelectionOverlayItem | None = None
@@ -81,6 +83,7 @@ class SelectTool(CanvasTool):
     _LASSO_PEN_MARGIN = 2.0  # scene units: half the pen, plus its antialiasing
 
     def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        self._paint_guides(painter)
         if not (self._lasso_active and self._lasso_points):
             return
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -88,6 +91,44 @@ class SelectTool(CanvasTool):
             QPen(self.scene.selection_outline_color, 1.5, Qt.PenStyle.DashLine)
         )
         painter.drawPath(self._selection_path(self._select_style, self._lasso_points))
+
+    _GUIDE_TICK_PX = 3.0
+    # Guides only say "lined up": they should sit behind the ink, not over it.
+    _GUIDE_ALPHA = 0.45
+
+    def _paint_guides(self, painter: QPainter) -> None:
+        overlay = self._overlay_alive()
+        if overlay is None or not overlay.guides:
+            return
+        world = painter.worldTransform()
+        tick = self._GUIDE_TICK_PX / max(math.hypot(world.m11(), world.m12()), 1e-6)
+        colour = QColor(self.scene.selection_outline_color)
+        colour.setAlphaF(colour.alphaF() * self._GUIDE_ALPHA)
+        painter.save()
+        for guide in overlay.guides:
+            pen = QPen(colour, 1.0)
+            pen.setCosmetic(True)
+            if guide.kind == "paper":
+                pen.setDashPattern([3.0, 5.0])
+            painter.setPen(pen)
+            line = guide.line
+            painter.drawLine(line)
+            if guide.kind == "gap":
+                # An equal spacing reads as a measured span: ticks at each end.
+                normal = line.normalVector().unitVector()
+                offset = QPointF(normal.dx() * tick, normal.dy() * tick)
+                for end in (line.p1(), line.p2()):
+                    painter.drawLine(end - offset, end + offset)
+        painter.restore()
+
+    def _repaint_guides(self, overlay: SelectionOverlayItem) -> None:
+        """Repaint where the guides are now *and* where they just were."""
+        rect = align_guides.guides_rect(overlay.guides)
+        if not rect.isNull():
+            pad = (self._GUIDE_TICK_PX + 1.0) * overlay._scale
+            rect = rect.adjusted(-pad, -pad, pad, pad)
+        self._repaint_scene_rect(rect.united(self._guides_painted))
+        self._guides_painted = rect
 
     def _lasso_rect(self) -> QRectF:
         points = self._lasso_points
@@ -263,6 +304,7 @@ class SelectTool(CanvasTool):
                 # the move is lost on the next save.
                 if self._transforming:
                     overlay.end_interaction()
+                    self._repaint_guides(overlay)
                 _remove_overlay_item(self.scene, overlay)
             except RuntimeError:
                 pass
@@ -415,6 +457,7 @@ class SelectTool(CanvasTool):
         overlay = self._overlay_alive()
         if overlay is not None:
             overlay.abort_interaction()
+            self._repaint_guides(overlay)
         self._transforming = False
 
     def on_double_click(self, pos: QPointF, modifiers: KeyboardModifiers) -> None:
@@ -468,6 +511,7 @@ class SelectTool(CanvasTool):
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
             overlay.update_interaction(pos, modifiers)
+            self._repaint_guides(overlay)
             return
         if not self._lasso_points:
             return
@@ -490,6 +534,7 @@ class SelectTool(CanvasTool):
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
             overlay.end_interaction()
+            self._repaint_guides(overlay)
             self._transforming = False
             self._sync_overlay()
             self.settle_gesture()

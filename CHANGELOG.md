@@ -10,6 +10,21 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **A copy button on the selection**, in a small pill that floats above it,
+  next to delete (with a gap and a divider between them). It shows a tick when
+  it has copied, and moves below the selection when there is no room on screen
+  above.
+- **Paste without a keyboard.** While there is something to paste (a canvas
+  copy, a screenshot or copied files) a Paste pill shows in the toolbar. Tap
+  it and a see-through copy follows the pen or mouse; tap the page to put it
+  down there. A finger tap works too. Each tap on the pill pastes once, as
+  often as you like; Esc or a right-click calls it off.
+- **Alignment guides when moving things.** A dragged selection catches on the
+  edges and centres of nearby text boxes, images and shapes, and on the
+  paper's edges and middle, with a guide line showing what it lined up with.
+  Next to two items in a row it also catches at the same gap they keep, or
+  centred between them, and marks the equal gaps. Handwriting doesn't pull.
+  Switch it off in Settings › Canvas › Arranging.
 - **AI Studio, for studying your own notes.** Turn it on in Settings › AI and
   it opens beside the canvas (Ctrl+J). It can summarize a page (brief, detailed,
   outline or Cornell style), explain something at the level you pick, write
@@ -45,6 +60,19 @@ the git history and are summaries rather than complete lists.
   you ask something.
 
 ### Changed
+- **New selection look.** The dashed box with square grips is gone. A selection
+  now has a light tint in your accent colour, with bold corner brackets to
+  resize it and short ticks on the edges. The grips are bigger targets for a
+  pen or finger than they look. The rotate knob sits below the selection.
+- **Ctrl+V pastes canvas copies under the pointer,** instead of just beside
+  the original. That works across pages too.
+- **A tidier toolbar.** Paper size and background share one Layout button,
+  Img and PDF became one + button, and the "Width" label is gone (it's the
+  slider's tooltip now). The bar needs about 300 px less before anything
+  folds into ⋯.
+- **− and + beside the width slider** change the width one step at a time
+  (hold to keep going), and the slider no longer spreads out across a wide
+  window.
 - The settings for assistants over MCP moved from Features to the new AI page.
 - A selected line, arrow or curve is grabbed by its ends: drag one end and the
   other stays put. Rest near level or upright and it locks there; hold Shift

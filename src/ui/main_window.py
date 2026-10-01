@@ -469,6 +469,9 @@ class MainWindow(
         )
         self._toolbar.image_insert_requested.connect(self._on_insert_image_requested)
         self._toolbar.pdf_insert_requested.connect(self._on_insert_pdf_requested)
+        self._toolbar.paste_requested.connect(self._on_paste_pill)
+        QApplication.clipboard().dataChanged.connect(self._sync_paste_pill)
+        self._sync_paste_pill()
         self._toolbar.settings_requested.connect(self._open_settings_popup)
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
@@ -755,6 +758,7 @@ class MainWindow(
         view.image_pasted.connect(
             lambda image, pos, p=pane: self._on_image_pasted(p, image, pos)
         )
+        view.paste_placement_changed.connect(self._toolbar.set_paste_placing)
         view.set_selection_handoff(
             self._take_dragged_selection, self._hover_dragged_selection
         )
