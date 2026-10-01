@@ -13,7 +13,11 @@ from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from ...model.stroke import Point, Stroke
 from ..media_item_graphics import MediaGraphicsItem
-from ..shape_recognition import principal_angle, recognize_shape
+from ..shape_recognition import (
+    DIRECTIONAL_SHAPES,
+    principal_angle,
+    recognize_shape,
+)
 from ..stroke_item import StrokeItem, theme_ink
 from ..undo import STROKE, AddItems, Entry
 from .base import (
@@ -279,16 +283,11 @@ class PenTool(CanvasTool):
         self._preview_timer.setInterval(self._PREVIEW_INTERVAL_MS)
         self._preview_timer.timeout.connect(self._flush_preview)
         self._hold_shape_points: list[Point] | None = None
-        self._hold_shape_center: QPointF | None = None
+        self._hold_pivot: QPointF | None = None
         self._hold_reference_vector: QPointF | None = None
         self._hold_initial_pos: QPointF | None = None
         self._hold_shape_recognized = False
         self._has_moved_since_recognition = False
-        self._is_snapped = False
-        self._is_near_original = False
-        self._snap_timer = QTimer()
-        self._snap_timer.setSingleShot(True)
-        self._snap_timer.timeout.connect(self._on_snap_timeout)
         self._hold_timer = QTimer()
         self._hold_timer.setSingleShot(True)
         self._hold_timer.timeout.connect(self._on_hold_recognition_timeout)
@@ -449,15 +448,12 @@ class PenTool(CanvasTool):
 
     def _clear_hold_state(self) -> None:
         self._hold_timer.stop()
-        self._snap_timer.stop()
         self._hold_shape_points = None
-        self._hold_shape_center = None
+        self._hold_pivot = None
         self._hold_reference_vector = None
         self._hold_initial_pos = None
         self._hold_shape_recognized = False
         self._has_moved_since_recognition = False
-        self._is_snapped = False
-        self._is_near_original = False
         self._hold_anchor_pos = None
         self._hold_anchor_index = 0
         self._hold_searching = False
@@ -627,9 +623,8 @@ class PenTool(CanvasTool):
     # ── Canvas-axis guide ────────────────────────────────────────────
 
     def _show_axis_guide(self, strength: float) -> None:
-        center = self._hold_shape_center
         item = self._current_item
-        if center is None or item is None:
+        if self._hold_pivot is None or item is None:
             return
         self._set_ink_overlay(False)  # as the ring: the guide animates in the scene
         try:
@@ -911,39 +906,29 @@ class PenTool(CanvasTool):
             or self._current_item is None
             or not self._hold_shape_recognized
             or self._hold_shape_points is None
-            or self._hold_shape_center is None
+            or self._hold_pivot is None
             or self._hold_reference_vector is None
         ):
             return False
         self._hold_last_adjust_pos = QPointF(pos)
         to_vector = QPointF(
-            pos.x() - self._hold_shape_center.x(),
-            pos.y() - self._hold_shape_center.y(),
+            pos.x() - self._hold_pivot.x(),
+            pos.y() - self._hold_pivot.y(),
         )
-        if self._hold_initial_pos is not None:
-            dist = math.hypot(
-                pos.x() - self._hold_initial_pos.x(),
-                pos.y() - self._hold_initial_pos.y(),
-            )
-            if dist < 12.0:
-                if not self._is_near_original:
-                    self._is_near_original = True
-                    if self._has_moved_since_recognition:
-                        self._snap_timer.start(1000)
-
-                if self._is_snapped or not self._has_moved_since_recognition:
-                    to_vector = self._hold_reference_vector
+        # Tremor around the snap point is not a resize.  Once the pen has
+        # genuinely left it, the shape follows the pen wherever it goes —
+        # including back past where it started.
+        if not self._has_moved_since_recognition:
+            initial = self._hold_initial_pos
+            if initial is not None and self._distance(initial, pos) < 12.0:
+                to_vector = self._hold_reference_vector
             else:
                 self._has_moved_since_recognition = True
-                self._is_snapped = False
-                if self._is_near_original:
-                    self._is_near_original = False
-                    self._snap_timer.stop()
 
         to_vector = self._snap_hold_rotation(to_vector)
         transformed = self._transform_shape_points(
             self._hold_shape_points,
-            self._hold_shape_center,
+            self._hold_pivot,
             self._hold_reference_vector,
             to_vector,
         )
@@ -978,6 +963,18 @@ class PenTool(CanvasTool):
             return points
         return points[: rest_index + 1]
 
+    @classmethod
+    def _hold_pivot_for(cls, shape: str, points: list[Point], pen: QPointF) -> QPointF:
+        """What a held shape turns and stretches about.
+
+        An open shape keeps the end the pen is not on, as its end handles do
+        under the select tool; anything else keeps its middle.
+        """
+        if shape not in DIRECTIONAL_SHAPES:
+            return cls._point_center(points)
+        ends = (QPointF(points[0].x, points[0].y), QPointF(points[-1].x, points[-1].y))
+        return max(ends, key=lambda end: cls._distance(end, pen))
+
     def _apply_recognized_shape(self, pos: QPointF) -> bool:
         if (
             self._current_stroke is None
@@ -1001,22 +998,20 @@ class PenTool(CanvasTool):
         if not points:
             return False
 
-        center = self._point_center(points)
-        reference_vector = QPointF(pos.x() - center.x(), pos.y() - center.y())
+        pivot = self._hold_pivot_for(shape, points, pos)
+        reference_vector = QPointF(pos.x() - pivot.x(), pos.y() - pivot.y())
         if math.hypot(reference_vector.x(), reference_vector.y()) <= 1e-3:
             reference_vector = QPointF(1.0, 0.0)
 
         self._current_stroke.shape = shape
         self._current_stroke.points = self._copy_points(points)
         self._hold_shape_points = self._copy_points(points)
-        self._hold_shape_center = center
+        self._hold_pivot = pivot
         self._hold_shape_principal = principal_angle(shape, points)
         self._hold_reference_vector = reference_vector
         self._hold_initial_pos = pos
         self._hold_shape_recognized = True
         self._has_moved_since_recognition = False
-        self._is_snapped = True
-        self._is_near_original = True
         self._hold_timer.stop()
         # Leaving freehand preview for shape adjustment: restore the tight
         # bounds so adjustment moves repaint only the shape, not the frozen
@@ -1033,12 +1028,6 @@ class PenTool(CanvasTool):
         self._current_item.update_path()
         _bypass_render_buffer(self.scene, "shape-adjust", True)
         return True
-
-    def _on_snap_timeout(self) -> None:
-        if self._hold_shape_recognized and self._is_near_original:
-            self._is_snapped = True
-            if self._last_input_pos is not None:
-                self._update_hold_shape_adjustment(self._last_input_pos)
 
     def _on_hold_recognition_timeout(self) -> None:
         if (

@@ -352,7 +352,9 @@ class SelectTool(CanvasTool):
                 hit.setSelected(True)
             self._sync_overlay()
             overlay = self._overlay_alive()
-            if overlay is not None and overlay.start_interaction(pos):
+            if overlay is not None and overlay.start_interaction(
+                pos, grab_handles=False
+            ):
                 self._transforming = True
             self._lasso_points.clear()
             self._remove_lasso_visual()

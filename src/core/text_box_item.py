@@ -1595,24 +1595,15 @@ class TextBoxItem(QGraphicsTextItem):
             return
 
         if event.modifiers() == Qt.KeyboardModifier.ControlModifier:
-            if event.key() == Qt.Key.Key_B:
-                fmt = self.textCursor().charFormat()
-                bold = fmt.fontWeight() != 700
-                text_commands.set_char_style(self, bold=bold)
-                self._notify_format_change()
-                event.accept()
-                return
-            elif event.key() == Qt.Key.Key_I:
-                fmt = self.textCursor().charFormat()
-                italic = not fmt.fontItalic()
-                text_commands.set_char_style(self, italic=italic)
-                self._notify_format_change()
-                event.accept()
-                return
-            elif event.key() == Qt.Key.Key_U:
-                fmt = self.textCursor().charFormat()
-                underline = not fmt.fontUnderline()
-                text_commands.set_char_style(self, underline=underline)
+            fmt = self._shown_char_format()
+            toggles = {
+                Qt.Key.Key_B: ("bold", fmt.fontWeight() == 700),
+                Qt.Key.Key_I: ("italic", fmt.fontItalic()),
+                Qt.Key.Key_U: ("underline", fmt.fontUnderline()),
+            }
+            if event.key() in toggles:
+                style, on = toggles[event.key()]
+                text_commands.set_char_style(self, **{style: not on})
                 self._notify_format_change()
                 event.accept()
                 return
@@ -1989,18 +1980,21 @@ class TextBoxItem(QGraphicsTextItem):
         super().keyReleaseEvent(event)
         self._notify_format_change()
 
+    def _shown_char_format(self) -> QTextCharFormat:
+        """The style the toolbar shows, and so the one a shortcut toggles."""
+        cursor = self.textCursor()
+        if not cursor.hasSelection():
+            return cursor.charFormat()
+        # charFormat() reports the char *before* position(), which for a
+        # backwards selection sits outside it — probe the first selected char.
+        probe = QTextCursor(cursor)
+        probe.setPosition(cursor.selectionStart() + 1)
+        return probe.charFormat()
+
     def _notify_format_change(self) -> None:
         if not self.is_editing():
             return
-        cursor = self.textCursor()
-        fmt = cursor.charFormat()
-        if cursor.hasSelection():
-            # charFormat() reports the char *before* position(), which for a
-            # backwards selection sits outside it — probe the first selected
-            # char instead so the reported style matches what's highlighted.
-            probe = QTextCursor(cursor)
-            probe.setPosition(cursor.selectionStart() + 1)
-            fmt = probe.charFormat()
+        fmt = self._shown_char_format()
         bold = fmt.fontWeight() == 700
         italic = fmt.fontItalic()
         underline = fmt.fontUnderline()

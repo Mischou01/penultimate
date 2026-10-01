@@ -46,8 +46,17 @@ the git history and are summaries rather than complete lists.
 
 ### Changed
 - The settings for assistants over MCP moved from Features to the new AI page.
+- A selected line, arrow or curve is grabbed by its ends: drag one end and the
+  other stays put. Rest near level or upright and it locks there; hold Shift
+  for 15° steps.
+- A shape you have just snapped with the pen no longer springs back to its
+  original size and angle when you bring the pen back to where it started.
+- Stretching a line or arrow you have just snapped with the pen keeps its
+  start where you drew it, instead of growing both ways from the middle.
 
 ### Fixed
+- Ctrl+B, Ctrl+I and Ctrl+U take bold, italic and underline back off text
+  selected right to left, as the toolbar buttons already did.
 - Year in Ink thumbnails of infinite pages show the writing, not blank paper.
 - Dragging in the sidebar is saved again. A page dragged into another section
   or subsection, a section dragged onto another to nest it, and a reordering

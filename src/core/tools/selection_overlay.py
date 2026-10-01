@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..canvas_of import canvas_of
 from ..media_item_graphics import MediaGraphicsItem
+from ..shape_recognition import DIRECTIONAL_SHAPES
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem
 from ..undo import MEDIA, STROKE, TEXT, ChangeItems, Patch
@@ -52,6 +53,18 @@ class SelectionOverlayItem(QGraphicsPathItem):
     _SNAP_DWELL_MS = 550.0
     _SNAP_TICK_MS = 33
     _SHIFT_STEP_DEG = 15.0
+
+    # ── Endpoint handles ─────────────────────────────────────────────
+    #
+    # A lone open shape (a line, an arrow) is grabbed by its two ends rather
+    # than by a box: dragging one end swings and stretches the shape about the
+    # other, which stays put.  Handle key -> index of the point that end is.
+    # The keys avoid the letters n/s/e/w, which name box edges to
+    # ``_scale_factors``.
+    _ENDPOINTS = {"tip0": 0, "tip1": -1}
+    # Drags that turn the selection about a pivot, and so get the dial and
+    # the quarter-turn latch.
+    _ANGLE_MODES = {"rotate", *_ENDPOINTS}
 
     def __init__(self):
         super().__init__()
@@ -92,6 +105,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._current_scale: tuple[float, float] = (1.0, 1.0)
         # Strokes riding the drag on their own transform (see _apply_transform).
         self._native_preview: set[StrokeItem] = set()
+        # An endpoint drag: where the pointer holds the dragged end, and that
+        # end's distance and direction from the anchored one when grabbed.
+        self._grab_offset = QPointF()
+        self._end_length = 1.0
+        self._end_direction = 0.0
         # Scene units per screen pixel, refreshed whenever the geometry is.
         self._scale = 1.0
 
@@ -121,7 +139,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._ROTATE_OFFSET + self._HANDLE_SIZE + self._ANGLE_LABEL_MARGIN
         ) * self._scale
         rect = self._bounds.adjusted(-margin, -margin, margin, margin)
-        if self._interacting and self._mode == "rotate":
+        if self._interacting and self._mode in self._ANGLE_MODES:
             reach = (self._dial_radius() + self._ANGLE_LABEL_MARGIN) * self._scale
             center = self.mapFromScene(self._scene_pivot)
             rect = rect.united(
@@ -228,6 +246,21 @@ class SelectionOverlayItem(QGraphicsPathItem):
         """A single text box, whose only meaningful resize is its wrap width."""
         return len(self._targets) == 1 and isinstance(self._targets[0], TextBoxItem)
 
+    def _endpoint_stroke(self) -> StrokeItem | None:
+        """The selection, if it is one open shape that is grabbed by its ends."""
+        if len(self._targets) != 1:
+            return None
+        target = self._targets[0]
+        if not isinstance(target, StrokeItem):
+            return None
+        stroke = target.stroke
+        if stroke.shape not in DIRECTIONAL_SHAPES or len(stroke.points) < 2:
+            return None
+        first, last = stroke.points[0], stroke.points[-1]
+        if math.hypot(last.x - first.x, last.y - first.y) <= 1e-6:
+            return None  # no direction to swing about
+        return target
+
     def _update_path_from_bounds(self) -> None:
         bounds = self._bounds
         self._scale = scale = self._screen_scale()
@@ -255,6 +288,14 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 "w": QRectF(bounds.left() - gap - hs / 2, cy - hs / 2, hs, hs),
                 "e": QRectF(bounds.right() + gap - hs / 2, cy - hs / 2, hs, hs),
             }
+        elif (stroke_item := self._endpoint_stroke()) is not None:
+            # A single target's overlay shares its frame, so the stroke's own
+            # points are already in overlay coordinates.
+            points = stroke_item.stroke.points
+            self._handles = {
+                key: QRectF(points[index].x - hs / 2, points[index].y - hs / 2, hs, hs)
+                for key, index in self._ENDPOINTS.items()
+            }
         self._rotation_handle = QRectF(
             cx - hs / 2, bounds.top() - self._ROTATE_OFFSET * scale - hs / 2, hs, hs
         )
@@ -268,8 +309,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
         path = QPainterPath()
         path.addRect(bounds)
-        for handle_rect in self._handles.values():
-            path.addRect(handle_rect)
+        for key, handle_rect in self._handles.items():
+            if key in self._ENDPOINTS:
+                path.addEllipse(handle_rect)
+            else:
+                path.addRect(handle_rect)
         path.addEllipse(self._rotation_handle)
         path.addEllipse(self._delete_button)
         path.moveTo(QPointF(cx, bounds.top()))
@@ -309,7 +353,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             handle_border = canvas.selection_handle_border_color
             guide = canvas.selection_guide_color
 
-        is_rotating = self._mode == "rotate" and self._interacting
+        is_rotating = self._interacting and self._mode in self._ANGLE_MODES
 
         if not is_rotating:
             painter.setPen(self._screen_pen(outline, 1.4, style=Qt.PenStyle.DashLine))
@@ -318,8 +362,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
             painter.setPen(self._screen_pen(handle_border, 1.1))
             painter.setBrush(handle_fill)
-            for handle_rect in self._handles.values():
-                painter.drawRect(handle_rect)
+            for key, handle_rect in self._handles.items():
+                if key in self._ENDPOINTS:
+                    painter.drawEllipse(handle_rect)
+                else:
+                    painter.drawRect(handle_rect)
             painter.drawEllipse(self._rotation_handle)
             painter.setPen(self._screen_pen(guide, 1.0))
             painter.drawLine(
@@ -543,10 +590,21 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 return first % 360.0
         return self.rotation() % 360.0
 
-    def start_interaction(self, scene_pos: QPointF) -> bool:  # noqa: C901
+    def start_interaction(  # noqa: C901
+        self, scene_pos: QPointF, *, grab_handles: bool = True
+    ) -> bool:
+        """Begin the drag *scene_pos* grabs.
+
+        *grab_handles* False takes only the body: the press that selects
+        something was aimed at the item, not at handles it could not yet see.
+        """
         pos = self.mapFromScene(scene_pos)
         self._mode = None
-        if self._delete_button.contains(pos):
+        if not grab_handles:
+            if not self._bounds.contains(pos):
+                return False
+            self._mode = "move"
+        elif self._delete_button.contains(pos):
             canvas = canvas_of(self)
             if canvas is not None:
                 canvas.delete_selected_items(list(self._targets))
@@ -555,10 +613,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._mode = "delete"
             self._interacting = False
             return True
-        for key, rect in self._handles.items():
-            if rect.contains(pos):
-                self._mode = key
-                break
+        if self._mode is None:
+            for key, rect in self._handles.items():
+                if rect.contains(pos):
+                    self._mode = key
+                    break
         if self._mode is None and self._rotation_handle.contains(pos):
             self._mode = "rotate"
         if self._mode is None and self._bounds.contains(pos):
@@ -586,6 +645,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._pivot = ref.topRight()
         elif self._mode == "w":
             self._pivot = QPointF(ref.right(), ref.center().y())
+        elif self._mode in self._ENDPOINTS:
+            points = self._targets[0].stroke.points
+            anchor = points[-1] if self._ENDPOINTS[self._mode] == 0 else points[0]
+            self._pivot = QPointF(anchor.x, anchor.y)
         else:
             self._pivot = ref.center()
         self._local_pivot = QPointF(self._pivot)
@@ -644,9 +707,29 @@ class SelectionOverlayItem(QGraphicsPathItem):
             scene_pos.x() - self._scene_pivot.x(),
         )
         self._current_angle = 0.0
+        if self._mode in self._ENDPOINTS:
+            self._start_endpoint_drag(scene_pos)
         self._interacting = True
         _bypass_render_buffer(self.scene(), "selection-drag", True)
         return True
+
+    def _start_endpoint_drag(self, scene_pos: QPointF) -> None:
+        """Measure the end being dragged from the end that stays.
+
+        The dial and the axis latch read the shape's own direction, anchor to
+        grabbed end, so resting it near level latches it level — not the turn
+        since it was drawn, which is what the rotate handle reads.
+        """
+        stroke_item = self._targets[0]
+        tip = stroke_item.stroke.points[self._ENDPOINTS[self._mode]]
+        end = stroke_item.mapToScene(QPointF(tip.x, tip.y))
+        anchor = self._scene_pivot
+        # Kept so the end does not jump onto the pointer when the grab was a
+        # few pixels off its centre.
+        self._grab_offset = end - scene_pos
+        self._end_length = math.hypot(end.x() - anchor.x(), end.y() - anchor.y())
+        self._end_direction = math.atan2(end.y() - anchor.y(), end.x() - anchor.x())
+        self._group_base_angle = math.degrees(self._end_direction) % 360.0
 
     # ── Rotation snapping ────────────────────────────────────────────
 
@@ -708,7 +791,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     def _on_snap_tick(self) -> None:
         """Advance the dwell countdown while the pointer rests on an axis."""
-        if not self._interacting or self._mode != "rotate":
+        if not self._interacting or self._mode not in self._ANGLE_MODES:
             self._clear_snap_state()
             return
         target = self._snap_candidate
@@ -727,7 +810,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._snap_candidate = None
             self._snap_progress = 1.0
             self._current_angle = self._delta_for_total(target)
-            self._apply_transform()
+            self._apply_transform(*self._current_scale)
         except RuntimeError:
             # The overlay went away mid-countdown; an escaping exception in a
             # Qt slot takes the whole app down.
@@ -797,9 +880,33 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._apply_transform()
             return
 
+        if self._mode in self._ENDPOINTS:
+            self._drag_endpoint(scene_pos, shift)
+            return
+
         sx, sy = self._scale_factors(local_pos_at_start)
         self._current_scale = (sx, sy)
         self._apply_transform(scale_x=sx, scale_y=sy)
+
+    def _drag_endpoint(self, scene_pos: QPointF, shift: bool) -> None:
+        """Swing and stretch the shape about its anchored end.
+
+        Moving one end of a line is a turn plus a uniform scale about the
+        other, so it rides the same transform as a rotate and holds for any
+        open shape: a curve keeps its bend, an arrow its head.
+        """
+        anchor = self._scene_pivot
+        end = scene_pos + self._grab_offset
+        dx, dy = end.x() - anchor.x(), end.y() - anchor.y()
+        # Dragged onto its anchor a shape would collapse to a point whose two
+        # handles sit on top of each other, past grabbing apart again.
+        floor = min(2.0 * self._HANDLE_SIZE * self._scale, self._end_length)
+        length = max(math.hypot(dx, dy), floor)
+        self._raw_angle = math.atan2(dy, dx) - self._end_direction
+        self._current_angle = self._resolve_rotation(self._raw_angle, shift)
+        scale = length / self._end_length
+        self._current_scale = (scale, scale)
+        self._apply_transform(scale, scale)
 
     def _bake_move_offsets(self) -> None:
         """Fold a finished move back into the stroke models.
@@ -887,7 +994,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._bake_move_offsets()
         elif was is not None and was != "delete":
             self._bake_stroke_geometry()
-            if was == "rotate":
+            if was in self._ANGLE_MODES:
                 self._bake_rotation()
         # Before the clamp, so its sync_to_model() isn't suppressed as a preview.
         for item, _data in self._start_data:
@@ -909,7 +1016,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     # ── Undo for drags ───────────────────────────────────────────────
 
-    _MODE_VERBS = {"move": "Move", "rotate": "Rotate"}
+    _MODE_VERBS = {
+        "move": "Move",
+        "rotate": "Rotate",
+        **dict.fromkeys(_ENDPOINTS, "Reshape"),
+    }
 
     @staticmethod
     def _geometry_state(item: Any) -> tuple[str, Any, dict[str, Any]] | None:
