@@ -600,6 +600,14 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             copy_action = menu.addAction("Copy Page Text")
             selector_action = menu.addAction("Open Text Selector")
             menu.addSeparator()
+            # Entries a feature of the window adds (the AI Studio), when it is on.
+            extras_for = getattr(self._scene_typed(), "context_extras", None)
+            extras = {
+                menu.addAction(label): callback
+                for label, callback in (extras_for(self, selected_text) if callable(extras_for) else ())
+            }
+            if extras:
+                menu.addSeparator()
             delete_this_action = menu.addAction("Delete This PDF Page")
             delete_all_action = menu.addAction("Delete Entire PDF")
 
@@ -608,6 +616,9 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 return
 
             scene_obj = self._scene_typed()
+            if chosen in extras:
+                extras[chosen]()
+                return
             if chosen == open_link_action and overlay is not None:
                 overlay.follow_link(link)
                 return

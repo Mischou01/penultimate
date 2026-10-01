@@ -158,6 +158,20 @@ def toolbar(t: Theme) -> str:
             background: {t.hover};
             color: {t.text};
         }}
+        #studioBtn {{
+            font-size: 16px;
+            border: 1px solid transparent;
+            border-radius: {r(12)}px;
+            background: transparent;
+            color: {t.muted};
+        }}
+        #studioBtn:hover {{
+            background: {t.hover};
+            color: {t.text};
+        }}
+        #studioBtn:checked {{
+            color: {t.accent};
+        }}
         #fullscreenBtn {{
             border: 1px solid transparent;
             border-radius: {r(12)}px;

@@ -191,6 +191,7 @@ class HistoryMixin:
         self._watcher.set_workspace(self.current_workspace_path or None)
         self._refresh_conflicts()
         seed_starters(self.current_workspace_path)
+        self._studio_workspace_changed()
         workspace = self.current_workspace_path
         QTimer.singleShot(
             _HISTORY_ON_OPEN_DELAY_MS, lambda: self._snapshot_opened(workspace)

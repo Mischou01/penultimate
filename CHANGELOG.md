@@ -9,6 +9,44 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **AI Studio, for studying your own notes.** Turn it on in Settings › AI and
+  it opens beside the canvas (Ctrl+J). It can summarize a page (brief, detailed,
+  outline or Cornell style), explain something at the level you pick, write
+  flashcards, quiz you, list the key terms (and tag the page with them), or
+  check your notes against the source. Annotated PDF pages and handwriting are
+  sent as screenshots, so the model sees your highlights and margin notes as
+  they are. Typed text, equations and the PDF's own text go as text. You can
+  also add a selection, snip any area of the canvas, send a whole PDF or
+  section, or attach a file. Answers show equations properly and cite your
+  notes: each point gets a number, the words it rests on are listed under the
+  answer, and clicking one opens the page with that passage flashed. Answers
+  can be put on the page as a text box with real, editable equations.
+  Right-click a PDF page to explain, summarize or make flashcards from just
+  that page. For a longer session the Studio can fill the window (⤢ or
+  Ctrl+Shift+J, Esc to put it back beside the page).
+- **Flashcard decks with spaced repetition.** Generated cards are listed for
+  you to edit or untick before you keep any of them. Decks live in the
+  notebook, so they sync with it. Review them on the Studio's Cards tab (Space
+  to flip, 1–4 to grade, Ctrl+Shift+R for what's due), with each card linked
+  back to its page. Decks export to Anki or onto a page.
+- **Any provider:** OpenRouter, OpenAI, Anthropic, Google Gemini, Mistral,
+  Groq, DeepSeek, any OpenAI-compatible server, or a model running on your own
+  computer with Ollama or LM Studio. API keys are kept in the system keyring
+  (Windows Credential Manager, or GNOME Keyring or KWallet through
+  `secret-tool`), with nothing extra to install, or read from an environment
+  variable. Without a keyring, the app asks before saving a key in a private,
+  unencrypted file. Keys never go in the settings file. Nothing is sent until
+  you ask something.
+
+### Changed
+- The settings for assistants over MCP moved from Features to the new AI page.
+
+### Fixed
+- Dragging in the sidebar is saved again. A page dragged into another section
+  or subsection, a section dragged onto another to nest it, and a reordering
+  used to look done but were back where they started after a restart.
+
 ## [0.16.0] — 2026-09-28
 
 The Windows build has not been tried with a pen yet.

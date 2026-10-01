@@ -78,6 +78,7 @@ from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
 from .window.settings import SettingsMixin
 from .window.split_view import SplitViewMixin
+from .window.studio import StudioMixin
 from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.tools import ToolsMixin
@@ -236,6 +237,7 @@ class MainWindow(
     InkSearchMixin,
     VoiceMixin,
     AssistantAccessMixin,
+    StudioMixin,
     YearInInkMixin,
     QMainWindow,
 ):
@@ -323,6 +325,8 @@ class MainWindow(
         self._voice_orb: VoiceOrb | None = None
         self._voice_setup: VoiceSetupCard | None = None
         self._voice_needs_install = False
+        self._studio = None  # ui/studio/panel.StudioPanel, built on first open
+        self._studio_expanded = False  # filling the window in place of the canvas
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_settings_panel: HistorySettingsPanel | None = None
@@ -592,6 +596,8 @@ class MainWindow(
         self._voice_enabled = get_pref("experimental_voice")
         self._plots_3d_enabled = get_pref("experimental_3d_plots")
         self._shortcuts.set_available("voice_orb", self._voice_enabled)
+        self._studio_enabled = get_pref("experimental_ai_studio")
+        self._apply_studio_availability()
         self._handwriting_enabled = get_pref("experimental_handwriting_search")
         self._shortcuts.set_available("copy_ink_as_text", self._handwriting_enabled)
         # Both stay None until the feature is switched on: importing the
@@ -629,6 +635,9 @@ class MainWindow(
         self._apply_tool()
 
         self._sync_settings_window_from_state()
+        if self._studio_enabled and get_pref("studio_open"):
+            # Once the window has laid out, and without taking the canvas's focus.
+            QTimer.singleShot(0, lambda: self._open_studio(tab="restore"))
 
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
@@ -875,6 +884,7 @@ class MainWindow(
         self._toolbar.set_zoom_text(self._view.zoom_level)
         self._sync_settings_window_from_state()
         self._position_overlays()
+        self._studio_follow_page()
         self._view.setFocus()
 
     def _reseat_overlays(self, closed: bool = False) -> None:
@@ -1000,6 +1010,13 @@ class MainWindow(
         reg("tool_laser", lambda: self._switch_tool(ToolType.LASER))
         reg("voice_orb", self._toggle_voice_orb)
         reg("copy_ink_as_text", self._copy_ink_as_text)
+        reg("studio_toggle", self._toggle_studio)
+        self._toolbar.studio_requested.connect(self._toggle_studio)
+        reg("studio_fullscreen", self._toggle_studio_expanded)
+        reg("studio_review", self._studio_review)
+        reg("studio_explain", lambda: self._studio_run("explain", selection=True))
+        reg("studio_flashcards", lambda: self._studio_run("flashcards", selection=True))
+        reg("studio_summarize", lambda: self._studio_run("summarize"))
         reg("presentation_panel", self._toggle_presentation_panel)
         reg("present_start", lambda: self._start_presentation(from_here=False))
         reg("present_here", lambda: self._start_presentation(from_here=True))
@@ -1161,7 +1178,10 @@ class MainWindow(
         if text_item is not None:
             text_item.reanchor_math_suggestions()
 
-    def _show_canvas(self) -> None:
+    def _show_canvas(self, *, keep_studio: bool = False) -> None:
+        # The panels this opens sit over the canvas, which a full-window Studio hides.
+        if not keep_studio:
+            self._set_studio_expanded(False)
         page = self._scene.current_page
         self._center_stack.setCurrentWidget(
             self._canvas_split if page is not None else self._empty_state
@@ -1415,6 +1435,8 @@ class MainWindow(
         view and that scene when the window was built, and a page arriving in
         the split half is not its business.
         """
+        if pane is None or pane is self._pane:
+            self._studio_follow_page()
         if pane is not None and pane is not self._panes[0]:
             return
         self._presentation.reload()
@@ -1427,7 +1449,7 @@ class MainWindow(
             self._canvas_split,
             self._empty_state,
         ):
-            self._show_canvas()
+            self._show_canvas(keep_studio=True)
 
     def _on_sidebar_toggled(self) -> None:
         # A reveal in fullscreen is on loan for one errand, so it must not
@@ -1639,6 +1661,8 @@ class MainWindow(
         # closing, so there is nowhere left for the text to land.
         if self._voice_orb is not None:
             self._voice_orb.abandon_capture()
+        if self._studio is not None:
+            self._studio.shutdown()
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
         # the binding's final collection — dismiss ours rather than gamble on
         # GC order.
@@ -1700,6 +1724,10 @@ class MainWindow(
     def _apply_sidebar_side(self) -> None:
         on_right = self._sidebar_side == "right"
         order = [self._hover_strip, self._sidebar, self._center_stack]
+        # The Studio docks on the side the sidebar does not.
+        if self._studio is not None:
+            order.append(self._studio)
+            self._studio.set_side(not on_right)
         if on_right:
             order.reverse()
         for widget in order:
@@ -1747,6 +1775,7 @@ class MainWindow(
                 self._recap,
                 self._recap_offer,
                 self._presentation_panel,
+                self._studio,
             ):
                 if surface is not None:
                     surface.set_theme(t)

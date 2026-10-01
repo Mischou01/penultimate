@@ -449,6 +449,46 @@ def _voice(path: QPainterPath) -> None:
     path.lineTo(8.0, 14.2)
 
 
+# ── studio ───────────────────────────────────────────────────────────
+def _sparkle(path: QPainterPath) -> None:
+    """A four-pointed spark, and a small one beside it."""
+    for cx, cy, r, w in ((7.0, 8.5, 5.6, 1.3), (12.6, 3.6, 2.2, 0.55)):
+        path.moveTo(cx, cy - r)
+        path.quadTo(cx + w, cy - w, cx + r, cy)
+        path.quadTo(cx + w, cy + w, cx, cy + r)
+        path.quadTo(cx - w, cy + w, cx - r, cy)
+        path.quadTo(cx - w, cy - w, cx, cy - r)
+
+
+def _flashcards(path: QPainterPath) -> None:
+    """Two cards, one fanned behind the other."""
+    path.addRoundedRect(QRectF(2.2, 4.6, 9.4, 7.4), 1.4, 1.4)
+    path.moveTo(5.0, 4.6)
+    path.lineTo(5.6, 2.4)
+    path.lineTo(14.2, 4.2)
+    path.lineTo(12.6, 11.4)
+    path.lineTo(11.6, 11.2)
+
+
+def _explain(path: QPainterPath) -> None:
+    """A speech bubble with a spark in it."""
+    path.addRoundedRect(QRectF(1.8, 2.4, 12.4, 8.8), 3.0, 3.0)
+    path.moveTo(4.6, 11.2)
+    path.lineTo(4.0, 14.0)
+    path.lineTo(7.4, 11.2)
+    path.moveTo(8.0, 4.4)
+    path.lineTo(8.0, 9.2)
+    path.moveTo(5.6, 6.8)
+    path.lineTo(10.4, 6.8)
+
+
+def _summarize(path: QPainterPath) -> None:
+    """Lines of text, each shorter than the one above."""
+    for y, end in ((3.5, 13.5), (6.5, 11.5), (9.5, 9.0), (12.5, 6.5)):
+        path.moveTo(2.5, y)
+        path.lineTo(end, y)
+
+
 # ── presentation ─────────────────────────────────────────────────────
 def _frames(path: QPainterPath) -> None:
     """The screen, and the deck of frames feeding it."""
@@ -641,6 +681,14 @@ GLYPHS: dict[str, Glyph] = {
     "tool_text": _text,
     "tool_laser": _laser,
     "voice_orb": _voice,
+    # studio
+    "studio_toggle": _sparkle,
+    "studio_review": _flashcards,
+    "studio_explain": _explain,
+    "studio_flashcards": _flashcards,
+    "studio_summarize": _summarize,
+    "ai": _sparkle,
+    "studio": _sparkle,
     # presentation
     "presentation_panel": _frames,
     "present_start": _present_start,

@@ -16,17 +16,15 @@ the same contract as :class:`~src.ui.history_settings_panel.HistorySettingsPanel
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import (
-    QEasingCurve,
-    QPoint,
     QRect,
     QRectF,
     QSignalBlocker,
-    QSize,
     Qt,
     QTimer,
     QUrl,
-    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -50,8 +48,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLayout,
-    QLayoutItem,
     QPushButton,
     QScrollArea,
     QScroller,
@@ -71,10 +67,13 @@ from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius
 from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from ..core.preferences import set_pref
 from ..core.theme import SANS, Theme, build
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
 from .palette_glyphs import paint_glyph
+from .widgets import FlowLayout as _FlowLayout
+from .widgets import Switch as _Switch
 
 _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
 
@@ -181,6 +180,7 @@ CATEGORIES: list[tuple[str, str]] = [
     ("writing", "Writing"),
     ("canvas", "Canvas"),
     ("features", "Features"),
+    ("ai", "AI"),
     ("saving", "Saving & Sharing"),
     ("about", "Help & About"),
 ]
@@ -213,139 +213,6 @@ class _RailButton(QPushButton):
             self._checked_colour if self.isChecked() else self._colour,
         )
         painter.end()
-
-
-class _Switch(QAbstractButton):
-    """An on/off switch, so a setting no longer looks like a button that does
-    something. The knob slides; its position is the only state it shows."""
-
-    W, H = 38, 22
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setCheckable(True)
-        self.setFixedSize(self.W, self.H)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pos = 0.0
-        self._anim = QVariantAnimation(self)
-        self._anim.setDuration(160)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.valueChanged.connect(self._on_frame)
-        self._off = QColor(128, 128, 128, 90)
-        self._on = QColor("#d97757")
-        self._knob = QColor("white")
-
-    def set_colors(self, off: QColor, on: QColor, knob: QColor) -> None:
-        self._off, self._on, self._knob = QColor(off), QColor(on), QColor(knob)
-        self.update()
-
-    # Both ways a switch changes — a click, or a setter under a signal
-    # blocker — pass through one of these, so the knob follows either.
-    def nextCheckState(self) -> None:  # noqa: N802 (Qt override)
-        super().nextCheckState()
-        self._retarget()
-
-    def checkStateSet(self) -> None:  # noqa: N802 (Qt override)
-        super().checkStateSet()
-        self._retarget()
-
-    def _retarget(self) -> None:
-        target = 1.0 if self.isChecked() else 0.0
-        self._anim.stop()
-        if not self.isVisible():
-            self._pos = target
-            self.update()
-            return
-        self._anim.setStartValue(self._pos)
-        self._anim.setEndValue(target)
-        self._anim.start()
-
-    def _on_frame(self, value) -> None:
-        self._pos = float(value)
-        self.update()
-
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = QRectF(0.5, 0.5, self.W - 1, self.H - 1)
-        colour = QColor(self._off)
-        on = self._on
-        t = self._pos
-        colour.setRgbF(
-            colour.redF() + (on.redF() - colour.redF()) * t,
-            colour.greenF() + (on.greenF() - colour.greenF()) * t,
-            colour.blueF() + (on.blueF() - colour.blueF()) * t,
-            colour.alphaF() + (on.alphaF() - colour.alphaF()) * t,
-        )
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(colour)
-        radius = track.height() / 2
-        p.drawRoundedRect(track, radius, radius)
-        d = self.H - 6
-        x = 3 + (self.W - 6 - d) * t
-        p.setBrush(self._knob)
-        p.setPen(QPen(QColor(0, 0, 0, 35), 0.8))
-        p.drawEllipse(QRectF(x, 3, d, d))
-
-
-class _FlowLayout(QLayout):
-    """Left to right, wrapping onto the next line when the width runs out."""
-
-    def __init__(self, parent: QWidget | None = None, spacing: int = 6) -> None:
-        super().__init__(parent)
-        self._items: list[QLayoutItem] = []
-        self.setContentsMargins(0, 0, 0, 0)
-        self.setSpacing(spacing)
-
-    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802 (Qt override)
-        self._items.append(item)
-
-    def count(self) -> int:
-        return len(self._items)
-
-    def itemAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index: int) -> QLayoutItem | None:  # noqa: N802
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
-
-    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        return self._arrange(QRect(0, 0, width, 0), move=False)
-
-    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
-        super().setGeometry(rect)
-        self._arrange(rect, move=True)
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        return self.minimumSize()
-
-    def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize()
-        for item in self._items:
-            if not item.isEmpty():
-                size = size.expandedTo(item.minimumSize())
-        return size
-
-    def _arrange(self, rect: QRect, move: bool) -> int:
-        x, y, line = rect.x(), rect.y(), 0
-        gap = self.spacing()
-        for item in self._items:
-            if item.isEmpty():
-                continue
-            hint = item.sizeHint()
-            if x > rect.x() and x + hint.width() > rect.right() + 1:
-                x, y, line = rect.x(), y + line + gap, 0
-            if move:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x += hint.width() + gap
-            line = max(line, hint.height())
-        return y + line - rect.y()
 
 
 class _Row(QWidget):
@@ -428,6 +295,9 @@ class SettingsWindow(OverlayPanel):
     handwriting_search_toggled = Signal(bool)
     handwriting_reindex_requested = Signal()
     mcp_access_toggled = Signal(bool)
+    ai_studio_toggled = Signal(bool)
+    ai_setup_requested = Signal()  # open the Studio on its connect face
+    ai_provider_removed = Signal(str)  # provider id
     mcp_read_only_toggled = Signal(bool)
     mcp_add_to_claude_requested = Signal()
     publish_requested = Signal()
@@ -558,6 +428,7 @@ class SettingsWindow(OverlayPanel):
             "writing": self._build_writing,
             "canvas": self._build_canvas,
             "features": self._build_features,
+            "ai": self._build_ai,
             "saving": self._build_saving,
             "about": self._build_about,
         }
@@ -1172,11 +1043,97 @@ class SettingsWindow(OverlayPanel):
             below=(self._handwriting_panel,),
         )
 
+    def _build_ai(self, page: QWidget, layout: QVBoxLayout) -> None:
+        studio = self._group(page, layout, "AI Studio")
+        self._studio_btn = self._switch(self.ai_studio_toggled)
+        self._row(
+            studio,
+            "AI Studio",
+            "Summaries, explanations, flashcards and quizzes from your pages and "
+            "annotated PDFs, beside the canvas (Ctrl+J). Nothing is sent until you "
+            "ask, and only to the provider you connect.",
+            self._studio_btn,
+        )
+
+        # Everything else about the Studio is gone while it is off, as a whole.
+        self._ai_panel = QWidget(page)
+        panel = QVBoxLayout(self._ai_panel)
+        panel.setContentsMargins(0, 0, 0, 0)
+        panel.setSpacing(layout.spacing())
+        providers = self._group(self._ai_panel, panel, "Providers")
+        self._ai_providers_box = QWidget(self._ai_panel)
+        self._ai_providers_list = QVBoxLayout(self._ai_providers_box)
+        self._ai_providers_list.setContentsMargins(0, 4, 0, 0)
+        self._ai_providers_list.setSpacing(6)
+        connect = self._chip(None, "Connect a provider…")
+        connect.clicked.connect(self.ai_setup_requested.emit)
+        self._row(
+            providers,
+            "Connected",
+            "OpenRouter, OpenAI, Anthropic, Gemini, Mistral, Groq, DeepSeek, or a "
+            "model on this computer with Ollama or LM Studio. Keys live in your "
+            "system keyring or an environment variable — or, if you agree to it, a "
+            "private file — never in the settings file.",
+            below=(self._ai_providers_box, self._buttons(connect)),
+        )
+
+        send = self._group(
+            self._ai_panel,
+            panel,
+            "What the Studio may send",
+            "Off sends text only: typed words, recognised handwriting and a PDF's own text.",
+        )
+        self._ai_ink_btn = _Switch(self)
+        self._switches.append(self._ai_ink_btn)
+        self._ai_ink_btn.toggled.connect(lambda on: set_pref("ai_send_ink_images", on))
+        self._row(
+            send,
+            "Handwriting as screenshots",
+            "So the model reads what you wrote by hand, drawings and arrows included.",
+            self._ai_ink_btn,
+        )
+        self._ai_pdf_btn = _Switch(self)
+        self._switches.append(self._ai_pdf_btn)
+        self._ai_pdf_btn.toggled.connect(lambda on: set_pref("ai_send_pdf_images", on))
+        self._row(
+            send,
+            "Annotated PDF pages as screenshots",
+            "Your highlights and margin notes, exactly as they sit on the page. "
+            "Pages you haven't marked go as text.",
+            self._ai_pdf_btn,
+        )
+
+        answers = self._group(self._ai_panel, panel, "Answers")
+        self._ai_language_btn, self._ai_language_actions = self._dropdown(
+            [
+                ("Same as my notes", ""),
+                ("English", "English"),
+                ("Deutsch", "German"),
+                ("Français", "French"),
+                ("Español", "Spanish"),
+                ("Italiano", "Italian"),
+                ("Nederlands", "Dutch"),
+                ("Português", "Portuguese"),
+                ("Polski", "Polish"),
+                ("日本語", "Japanese"),
+                ("中文", "Chinese"),
+            ],
+            self._on_ai_language,
+        )
+        self._row(answers, "Language", "", self._ai_language_btn)
+        layout.addWidget(self._ai_panel)
+        self._ai_panel.hide()
+
         # The server is a separate program a client starts for itself, so
         # there is nothing here to run — what this group decides is whether
         # the notebook answers when one does, and it hands over the setup a
         # client needs rather than sending anyone to the README for it.
-        assistants = self._group(page, layout, "AI assistants")
+        assistants = self._group(
+            page,
+            layout,
+            "Assistants over MCP",
+            "For AI apps outside Penultimate, like Claude Code or Claude Desktop.",
+        )
         self._mcp_access_btn = _Switch(self)
         self._switches.append(self._mcp_access_btn)
         self._mcp_access_btn.toggled.connect(self._on_mcp_access_chip)
@@ -1678,6 +1635,63 @@ class SettingsWindow(OverlayPanel):
         blocker = QSignalBlocker(self._daily_btn)
         self._daily_btn.setChecked(enabled)
         del blocker
+
+    def set_ai_state(
+        self,
+        *,
+        enabled: bool,
+        providers: list[tuple[str, str, str]],
+        ink_images: bool,
+        pdf_images: bool,
+        language: str,
+    ) -> None:
+        """The AI page: the switch, and while it is on, who is connected.
+
+        *providers* is ``(id, label, status)`` per connected provider.
+        """
+        for button, value in (
+            (self._studio_btn, enabled),
+            (self._ai_ink_btn, ink_images),
+            (self._ai_pdf_btn, pdf_images),
+        ):
+            blocker = QSignalBlocker(button)
+            button.setChecked(value)
+            del blocker
+        self._pick(self._ai_language_btn, self._ai_language_actions, language)
+        self._ai_panel.setVisible(enabled)
+        rows = self._ai_providers_list
+        while rows.count():
+            widget = rows.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        if not providers:
+            rows.addWidget(self._wrapping(self._hint(self._ai_providers_box, "None yet.")))
+        for pid, label, status in providers:
+            line = QWidget(self._ai_providers_box)
+            row = QHBoxLayout(line)
+            row.setContentsMargins(0, 0, 0, 0)
+            text = self._wrapping(
+                self._hint(line, f"<b>{html.escape(label)}</b> — {html.escape(status)}")
+            )
+            text.setTextFormat(Qt.TextFormat.RichText)
+            remove = self._chip(line, "Remove")
+            remove.setToolTip("Forget this provider and the key saved for it")
+            remove.clicked.connect(lambda _=False, b=remove, p=pid: self._confirm_remove(b, p))
+            row.addWidget(text, 1)
+            row.addWidget(remove)
+            rows.addWidget(line)
+
+    def _confirm_remove(self, button: QPushButton, provider_id: str) -> None:
+        if not button.property("armed"):
+            button.setProperty("armed", True)
+            button.setText("Remove?")
+            return
+        self.ai_provider_removed.emit(provider_id)
+
+    def _on_ai_language(self, value: str) -> None:
+        set_pref("ai_answer_language", value)
+        self._pick(self._ai_language_btn, self._ai_language_actions, value)
 
     def set_experimental(
         self, voice: bool, plots_3d: bool, handwriting: bool = False

@@ -129,6 +129,25 @@ _SPEC: dict[str, tuple[object, type]] = {
     # client that is already connected.
     "mcp_enabled": (False, bool),
     "mcp_read_only": (False, bool),
+    # The AI Studio (src/core/ai, src/ui/studio). Off until asked for, and off
+    # means absent: it sends notes to a third party, so nothing of it should
+    # arrive unasked. The provider list is JSON and never holds a key — those
+    # live in the system keyring, a private file or the environment
+    # (core/ai/secrets).
+    "experimental_ai_studio": (False, bool),
+    "ai_providers": ("", str),
+    # "provider id/model id" — split on the FIRST slash, since OpenRouter's
+    # model ids carry one of their own.
+    "ai_model": ("", str),
+    "ai_send_ink_images": (True, bool),
+    "ai_send_pdf_images": (True, bool),
+    # "" answers in the language of the notes.
+    "ai_answer_language": ("", str),
+    "studio_open": (False, bool),
+    "studio_width": (380, int),
+    # Remembered per action as "action:key=value,…;…", so Summarize keeps
+    # being Cornell once it was asked for.
+    "studio_action_options": ("", str),
     # Publishing a notebook as a small website. A published site is public —
     # GitHub Pages has no access control below Enterprise — so nothing here is
     # remembered that would let a publish happen without being asked for. The

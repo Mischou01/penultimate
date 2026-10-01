@@ -175,6 +175,10 @@ CANVAS_COPY_MIME = "application/x-penultimate-canvas-copy"
 class CanvasScene(QGraphicsScene):
     """Custom scene that draws page backgrounds and manages undo."""
 
+    # (media item, selected text) -> [(label, callback)]: extra entries for a
+    # PDF card's menu, from a feature the window owns. None while it is off.
+    context_extras = None
+
     stroke_added = Signal()
     ruler_center_changed = Signal()
     ruler_angle_changed = Signal(float)

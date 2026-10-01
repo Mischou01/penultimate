@@ -94,6 +94,21 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef(
         "presentation_panel", "Edit presentation frames", "Presentation", "Ctrl+Shift+P"
     ),
+    # The AI Studio. Only the panel, its full-window view and review carry a
+    # key; the actions are for the palette, where they are found by name
+    # ("explain", "flashcards").
+    ShortcutDef("studio_toggle", "AI Studio", "Studio", "Ctrl+J", requires="AI Studio"),
+    ShortcutDef(
+        "studio_fullscreen", "AI Studio fills the window", "Studio", "Ctrl+Shift+J", requires="AI Studio"
+    ),
+    ShortcutDef(
+        "studio_review", "Review due flashcards", "Studio", "Ctrl+Shift+R", requires="AI Studio"
+    ),
+    ShortcutDef("studio_explain", "Explain the selection", "Studio", "", requires="AI Studio"),
+    ShortcutDef(
+        "studio_flashcards", "Make flashcards from the selection", "Studio", "", requires="AI Studio"
+    ),
+    ShortcutDef("studio_summarize", "Summarize this page", "Studio", "", requires="AI Studio"),
     ShortcutDef("present_start", "Present from the start", "Presentation", "F5"),
     ShortcutDef("present_here", "Present from this frame", "Presentation", "Shift+F5"),
     ShortcutDef("present_rehearse", "Rehearse the timing", "Presentation", "Ctrl+F5"),

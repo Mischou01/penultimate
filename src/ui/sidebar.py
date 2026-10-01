@@ -161,6 +161,8 @@ class _PillTreeWidget(QTreeWidget):
 
     # A row asked for in the other half of a split, rather than in this one.
     open_beside_clicked = Signal(QTreeWidgetItem)
+    # A drag landed and the rows are where it put them.
+    dropped = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -284,6 +286,13 @@ class _PillTreeWidget(QTreeWidget):
         )
         if self._is_descendant(target, dragged) or (target is dragged and onto):
             e.ignore()
+
+    def dropEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        # Qt carries out an internal move as take + insert, which the model
+        # reports as rows removed and inserted — never rowsMoved — so the drop
+        # itself is the only reliable cue that the tree was rearranged.
+        super().dropEvent(e)
+        self.dropped.emit()
 
     def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         # Selection is what opens a page, and Qt's default right-press moves the
@@ -650,9 +659,7 @@ class Sidebar(QWidget):
         )
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._open_context_menu)
-        tree_model = self._tree.model()
-        if tree_model is not None:
-            tree_model.rowsMoved.connect(self._on_rows_moved)
+        self._tree.dropped.connect(self._on_tree_dropped)
         tree_view_layout.addWidget(self._tree)
 
         buttons = QWidget(self)
@@ -1279,7 +1286,7 @@ class Sidebar(QWidget):
             return
         self._sync_model_from_tree()
 
-    def _on_rows_moved(self, *_args) -> None:
+    def _on_tree_dropped(self) -> None:
         if self._sync_blocked:
             return
         self._sync_model_from_tree()

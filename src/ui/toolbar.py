@@ -753,6 +753,7 @@ class ToolBar(QWidget):
     image_insert_requested = Signal()
     pdf_insert_requested = Signal()
     settings_requested = Signal()
+    studio_requested = Signal()
     fullscreen_toggle_requested = Signal()
 
     # Six rungs, not every whole number: a footnote, three body sizes and two
@@ -1165,6 +1166,18 @@ class ToolBar(QWidget):
         self._overflow_btn.hide()
         layout.addWidget(self._overflow_btn)
 
+        # The AI Studio's door; only there while the Studio is switched on.
+        self._studio_btn = QToolButton()
+        self._studio_btn.setObjectName("studioBtn")
+        self._studio_btn.setText("✦")
+        self._studio_btn.setToolTip("AI Studio (Ctrl+J)")
+        self._studio_btn.setCheckable(True)
+        self._studio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._studio_btn.setFixedSize(34, 36)
+        self._studio_btn.clicked.connect(self.studio_requested.emit)
+        self._studio_btn.hide()
+        layout.addWidget(self._studio_btn)
+
         self._fullscreen_btn = QToolButton()
         self._fullscreen_btn.setObjectName("fullscreenBtn")
         self._fullscreen_btn.setIcon(_fullscreen_icon(False, dark=self._icons_dark))
@@ -1184,6 +1197,10 @@ class ToolBar(QWidget):
         self._settings_btn.setFixedSize(36, 36)
         layout.addWidget(self._settings_btn)
         self.sync_active_tool(self._active_tool)
+
+    def set_studio_state(self, available: bool, open_: bool) -> None:
+        self._studio_btn.setVisible(available)
+        self._studio_btn.setChecked(open_)
 
     def _on_ruler_btn_clicked(self, checked: bool) -> None:
         style = self._current_ruler_style if checked else RulerStyle.OFF
