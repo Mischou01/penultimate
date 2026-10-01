@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-10-01
+
+Tested on Fedora 44 only.
+
 ### Added
 - **A copy button on the selection**, in a small pill that floats above it,
   next to delete (with a gap and a divider between them). It shows a tick when
