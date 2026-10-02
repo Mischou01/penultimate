@@ -6,6 +6,8 @@ import json
 import re
 import time
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
 import uuid
@@ -93,6 +95,65 @@ _MATH_NODES_MIME = "application/x-penultimate-math-nodes"
 _CHECKBOX_TOGGLE = {"☐": "☑", "☑": "☐"}
 # Extra px around the glyph so the box stays a usable stylus target.
 _CHECKBOX_HIT_PAD = 2.0
+
+# Typing that stops this long is a phrase finished: the next key starts a new
+# undo step.
+_RUN_PAUSE_S = 1.0
+_SENTENCE_END = re.compile(r"[.!?]\s+$")
+_MODIFIER_KEYS = frozenset(
+    {
+        Qt.Key.Key_Shift,
+        Qt.Key.Key_Control,
+        Qt.Key.Key_Alt,
+        Qt.Key.Key_AltGr,
+        Qt.Key.Key_Meta,
+        Qt.Key.Key_Super_L,
+        Qt.Key.Key_Super_R,
+        Qt.Key.Key_CapsLock,
+    }
+)
+
+
+def history_key(event: QKeyEvent) -> str | None:
+    """"undo" or "redo" if *event* is one of the history keys, else None."""
+    if event.matches(QKeySequence.StandardKey.Undo):
+        return "undo"
+    if event.matches(QKeySequence.StandardKey.Redo) or (
+        event.key() == Qt.Key.Key_Y
+        and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+    ):
+        return "redo"
+    return None
+
+
+def _typing_kind(event: QKeyEvent) -> str | None:
+    """What a key does to a run of typing: "type", "delete", "newline", or
+    "other" (anything that might edit or move the caret). None for a bare
+    modifier, which does neither."""
+    key = event.key()
+    if key in _MODIFIER_KEYS:
+        return None
+    if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        return "newline"
+    if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+        return "delete"
+    text = event.text()
+    chord = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+    if text and text.isprintable() and not event.modifiers() & chord:
+        return "type"
+    return "other"
+
+
+def changed_span(before: str, after: str) -> tuple[int, int, int]:
+    """Where *before* and *after* differ: (start, end in before, end in after)."""
+    limit = min(len(before), len(after))
+    start = 0
+    while start < limit and before[start] == after[start]:
+        start += 1
+    tail = 0
+    while tail < limit - start and before[-1 - tail] == after[-1 - tail]:
+        tail += 1
+    return start, len(before) - tail, len(after) - tail
 
 
 def canonical_html(html: str) -> str:
@@ -200,7 +261,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._dark = False
         # True while one of our QMenus is open: suppresses the focus-out
         # finalize so an empty box isn't removed before the chosen action runs.
-        self._menu_active = False
+        self._editing_held = False
 
         # Transient highlight painted over a match when search jumps here.
         self._search_flash_range: tuple[int, int] | None = None
@@ -224,8 +285,13 @@ class TextBoxItem(QGraphicsTextItem):
         self._math_painter = MathPainter(self)
         # Guards the re-entry from markContentsDirty back into contentsChanged.
         self._reserving_math = False
-        # True while Qt's own Ctrl+Z / Ctrl+Y runs (see keyPressEvent).
-        self._replaying_history = False
+        # The run of typing the next undo step will hold (see
+        # _break_typing_run). Qt's own undo stack only says *that* something
+        # changed since the last step; the app's history is what Ctrl+Z replays.
+        self._run_kind: str | None = None
+        self._run_caret = -1
+        self._run_at = 0.0
+        self._keyed_edit = False
         self._hydrate_equations(text_box.equations)
 
         self.setHtml(text_box.html)
@@ -249,6 +315,7 @@ class TextBoxItem(QGraphicsTextItem):
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
         doc.contentsChange.connect(self._on_contents_change)
+        doc.undoCommandAdded.connect(self._on_doc_edit)
         # Formats that never touch the text (a highlight, spelling underlines)
         # reach the item only through the layout's repaint request.
         doc.documentLayout().update.connect(self._on_layout_update)
@@ -440,6 +507,7 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.endEditBlock()
 
     def begin_editing(self) -> None:
+        self.reset_typing_run()
         canvas = canvas_of(self)
         if canvas is not None:
             canvas.note_text_edit_start(self)
@@ -472,10 +540,23 @@ class TextBoxItem(QGraphicsTextItem):
             self.textInteractionFlags() & Qt.TextInteractionFlag.TextEditorInteraction
         )
 
+    @contextmanager
+    def keep_editing(self) -> Iterator[None]:
+        """Stay in editing, selection intact, while something else has focus.
+
+        For a menu or prompt that applies to the text: losing focus to it would
+        otherwise finalize the box and drop the selection it was opened for.
+        """
+        self._editing_held = True
+        try:
+            yield
+        finally:
+            self._editing_held = False
+
     def focusOutEvent(self, event) -> None:
         self._hide_completer()
         self._hide_math_suggestions()
-        if self._menu_active or event.reason() in (
+        if self._editing_held or event.reason() in (
             Qt.FocusReason.ActiveWindowFocusReason,
             Qt.FocusReason.PopupFocusReason,
         ):
@@ -590,6 +671,7 @@ class TextBoxItem(QGraphicsTextItem):
         wants, so the caret carries on in the text after the formula."""
         if not self.is_editing():
             self.begin_editing()
+        self.close_typing_run()
         if model is None:
             model = Row()
         eqid = uuid.uuid4().hex[:8]
@@ -653,6 +735,51 @@ class TextBoxItem(QGraphicsTextItem):
         self.update()
         self.sync_to_model()
 
+    def _on_doc_edit(self) -> None:
+        if not self._keyed_edit:
+            # A paste, a toolbar format, a list: the next keystroke starts a
+            # fresh run rather than joining this edit's step.
+            self._run_kind = "other"
+        if cast(QTextDocument, self.document()).availableUndoSteps() == 1:
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.note_text_pending(self)
+
+    def close_typing_run(self) -> None:
+        """Make what was typed since the last undo step a step of its own."""
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.checkpoint_text_edit(self)
+        else:
+            self.reset_typing_run()
+
+    def reset_typing_run(self) -> None:
+        self._run_kind = None
+        self._run_caret = -1
+        cast(QTextDocument, self.document()).clearUndoRedoStacks()
+
+    def _break_typing_run(self, kind: str, text: str) -> None:
+        """Close the run before this key if the key starts something new.
+
+        A run is what one Ctrl+Z takes back — roughly a phrase. It ends at a
+        pause, a new line, the end of a sentence, a switch between typing and
+        deleting, the caret moving elsewhere, and around any edit that isn't
+        plain typing.
+        """
+        if not cast(QTextDocument, self.document()).isUndoAvailable():
+            return  # nothing since the last step
+        cursor = self.textCursor()
+        typed = cursor.block().text()[: cursor.positionInBlock()]
+        if (
+            kind in ("other", "newline")
+            or kind != self._run_kind
+            or cursor.hasSelection()
+            or cursor.position() != self._run_caret
+            or time.monotonic() - self._run_at > _RUN_PAUSE_S
+            or (kind == "type" and not text.isspace() and _SENTENCE_END.search(typed))
+        ):
+            self.close_typing_run()
+
     def _on_contents_change(self, position: int, _removed: int, added: int) -> None:
         """Re-measure the equations when an edit reached one.
 
@@ -695,9 +822,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._reserving_math = True
         try:
             moved, misaligned, widened = self._math_painter.reserve(doc, at)
-            # Not while Qt replays its history: an undo that took a retag back
-            # would otherwise be answered by a fresh edit, wiping the redo.
-            if misaligned and not self._replaying_history:
+            if misaligned:
                 self._retag_equations(doc, misaligned)
                 moved, _, again = self._math_painter.reserve(doc, at)
                 widened = widened or again
@@ -965,6 +1090,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _begin_math_edit(self, eqid: str, at_point: QPointF | None = None) -> None:
         self._end_math_edit()
+        self.close_typing_run()
         model = self._equations.get(eqid)
         if model is None:
             return
@@ -993,6 +1119,10 @@ class TextBoxItem(QGraphicsTextItem):
         editor.attach_blink(self._on_math_blink)
         self.update()
 
+    def end_math_edit(self) -> None:
+        if self._math_editor is not None:
+            self._end_math_edit()
+
     def _end_math_edit(self) -> None:
         self._hide_math_suggestions()
         self._math_dragging = False
@@ -1014,6 +1144,8 @@ class TextBoxItem(QGraphicsTextItem):
             self._math_edit_pos = None
             self.update()
             self.sync_to_model()
+        if editor is not None:
+            self.close_typing_run()
 
     def _exit_math_to_doc(self, after: bool) -> None:
         pos = self._math_edit_pos
@@ -1461,11 +1593,10 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _exec_menu(self, menu: QMenu, global_pos) -> None:
         """Show *menu* with focus-out finalize suppressed for its lifetime."""
-        self._menu_active = True
         try:
-            menu.exec(global_pos)
+            with self.keep_editing():
+                menu.exec(global_pos)
         finally:
-            self._menu_active = False
             # Nothing owns a parentless menu, and every action here hands its
             # handler a closure over the menu, so the menu and its actions hold
             # each other up. shiboken6 will not take that cycle apart the way
@@ -1474,6 +1605,14 @@ class TextBoxItem(QGraphicsTextItem):
             menu.deleteLater()
 
     def sceneEvent(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride and history_key(
+            cast(QKeyEvent, event)
+        ):
+            # Qt's text control would claim Ctrl+Z for the box's own history.
+            # Left unclaimed, the window's shortcut runs the one history the
+            # box and the page share.
+            event.ignore()
+            return True
         if event.type() == QEvent.Type.KeyPress:
             key_event = cast(QKeyEvent, event)
             if (
@@ -1518,6 +1657,16 @@ class TextBoxItem(QGraphicsTextItem):
         if event is None:
             return
 
+        # Normally the window's shortcut takes these (see sceneEvent); this is
+        # for a canvas without one.
+        history = history_key(event)
+        if history is not None:
+            canvas = canvas_of(self)
+            if canvas is not None:
+                getattr(canvas, history)()
+            event.accept()
+            return
+
         if self._math_editor is not None and self._handle_math_key(event):
             event.accept()
             return
@@ -1557,6 +1706,21 @@ class TextBoxItem(QGraphicsTextItem):
         if not self.is_editing():
             super().keyPressEvent(event)
             return
+        kind = _typing_kind(event)
+        if kind is not None:
+            self._break_typing_run(kind, event.text())
+        self._keyed_edit = kind not in (None, "other")
+        try:
+            self._edit_with_key(event)
+        finally:
+            self._keyed_edit = False
+        if kind not in (None, "other"):
+            # A new line opens the next run rather than closing this one.
+            self._run_kind = "type" if kind == "newline" else kind
+            self._run_caret = self.textCursor().position()
+            self._run_at = time.monotonic()
+
+    def _edit_with_key(self, event: QKeyEvent) -> None:
         # Copy/cut/paste must carry inline-equation models, which the document
         # itself doesn't hold (only their ``eqn:<id>`` markers). Left to Qt's
         # default, an equation pastes as an empty glyph anywhere its model isn't
@@ -1647,14 +1811,8 @@ class TextBoxItem(QGraphicsTextItem):
             if text_fmt is not fmt:
                 cursor.setCharFormat(text_fmt)
                 self.setTextCursor(cursor)
-        self._replaying_history = event.matches(
-            QKeySequence.StandardKey.Undo
-        ) or event.matches(QKeySequence.StandardKey.Redo)
-        try:
-            super().keyPressEvent(event)
-        finally:
-            self._replaying_history = False
-        text_markdown.apply_inline_markdown(self, event.text())
+        super().keyPressEvent(event)
+        text_markdown.apply_inline_markdown(self, text)
         self._check_for_completer()
 
     def _check_for_completer(self) -> None:
@@ -1827,7 +1985,9 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _toggle_checkbox_block(self, block: QTextBlock) -> None:
         editing = self.is_editing()
-        if not editing:
+        if editing:
+            self.close_typing_run()
+        else:
             self.sync_to_model()
         html_before = self.text_box.html
 
@@ -1839,12 +1999,12 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.insertText(_CHECKBOX_TOGGLE[block.text()[0]])
         self.sync_to_model()
 
-        # An editing session pushes its own undo step when it ends; a tick made
-        # outside one would otherwise be unundoable.
-        if not editing:
-            canvas = canvas_of(self)
-            if canvas is not None:
-                canvas.push_text_html_change(self, html_before, text="Toggle checkbox")
+        if editing:
+            self.close_typing_run()
+            return
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.push_text_html_change(self, html_before, text="Toggle checkbox")
 
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
@@ -2432,15 +2592,30 @@ class TextBoxItem(QGraphicsTextItem):
     def reload_html_from_model(self) -> None:
         """Take up html the model gained from outside this item.
 
-        The document is replaced wholesale, so the caret and selection do not
-        survive — callers leave a box alone while it is being edited. The sync
-        back afterwards is what re-measures the box around its new text.
+        The sync back afterwards is what re-measures the box around its new
+        text.
         """
+        self.show_model_html()
+        self.sync_to_model()
+
+    def show_model_html(self) -> None:
+        """Replace the document with the model's html, leaving the model be.
+
+        A box open for editing keeps a caret, put where the text changed: an
+        undo while typing lands where the undone words were.
+        """
+        before = self.toPlainText() if self.is_editing() else None
         # The formulas travel beside the html, and a document holding markers
         # for models this item never had draws them as nothing.
         self._hydrate_equations(self.text_box.equations)
         self.setHtml(self.text_box.html)
-        self.sync_to_model()
+        if before is None:
+            return
+        _start, _old_end, new_end = changed_span(before, self.toPlainText())
+        cursor = self.textCursor()
+        doc = cast(QTextDocument, self.document())
+        cursor.setPosition(max(0, min(new_end, doc.characterCount() - 1)))
+        self.setTextCursor(cursor)
 
     def sync_to_model(self) -> None:
         if self._sync_in_progress:

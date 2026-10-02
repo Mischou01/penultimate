@@ -977,9 +977,12 @@ class MainWindow(
     # ── The shortcut registry ────────────────────────────────────────
     def _register_shortcuts(self) -> None:
         reg = self._shortcuts.register
-        reg("undo", self._scene.undo)
-        reg("redo", self._scene.redo)
-        reg("redo_alt", self._scene.redo)
+        # Lambdas, not bound methods: QAction.triggered hands over `checked`,
+        # which undo() would take as steps=False and do nothing — and a bound
+        # method would stay with the first pane in split view.
+        reg("undo", lambda: self._scene.undo())
+        reg("redo", lambda: self._scene.redo())
+        reg("redo_alt", lambda: self._scene.redo())
         reg("bullet_list", self._scene.insert_bullet_list)
         reg("numbered_list", self._scene.insert_numbered_list)
         reg("checklist", self._scene.insert_checklist)

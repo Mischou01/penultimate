@@ -61,7 +61,7 @@ from . import text_commands
 from .preferences import get_pref
 from .spell_checker import resolve_language
 from .stroke_item import StrokeItem, view_device_scale
-from .text_box_item import TextBoxItem
+from .text_box_item import TextBoxItem, changed_span
 from .undo import (
     MEDIA,
     STROKE,
@@ -171,6 +171,37 @@ def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
 _SHARED_CLIPBOARD: list[dict[str, Any]] = []
 
 
+class _TextSession:
+    """A text box open for editing, as of its last undo step."""
+
+    def __init__(self, box: TextBox, html: str, plain: str, new: bool, depth: int):
+        self.box = box
+        self.html = html
+        self.equations = dict(box.equations)
+        self.plain = plain
+        # Blank when opened: its first words bring the box into being, so they
+        # undo to no box at all rather than an empty one.
+        self.new = new
+        self.depth = depth  # the history's length as the session opened
+
+
+def _describe_typing(before: str, after: str) -> str:
+    """A history label for one run of typing, e.g. 'Type "hello world"'."""
+    start, old_end, new_end = changed_span(before, after)
+    gone, came = before[start:old_end], after[start:new_end]
+    if came and gone:
+        return "Edit text"
+    raw = came or gone
+    if not raw:
+        return "Format text"
+    shown = " ".join(raw.split())
+    if not shown:
+        return "New line" if "\n" in raw or "\u2029" in raw else "Type space"
+    if len(shown) > 24:
+        shown = shown[:23] + "…"
+    return f'{"Type" if came else "Delete"} "{shown}"'
+
+
 class _CopyExtras:
     """What a paste needs beyond the payload: the scene rect the copy spanned,
     so it can be centred somewhere new, and a picture of it to place by."""
@@ -274,8 +305,7 @@ class CanvasScene(QGraphicsScene):
         self._undo: UndoStack | None = None
         # uid → live graphics item, so a command can find what shows its model.
         self._items_by_uid: dict[str, Any] = {}
-        # (text_box, html, was_blank) as an editing session opened.
-        self._text_edit_before: tuple[TextBox, str, bool] | None = None
+        self._text_session: _TextSession | None = None
 
         # Deferred stroke-path simplification (see StrokeItem.ensure_simplified):
         # debounced so page loads and drags never pay the cost inline, then
@@ -1026,55 +1056,143 @@ class CanvasScene(QGraphicsScene):
         return removed
 
     def note_text_edit_start(self, item: TextBoxItem) -> None:
-        """Remember a text box's contents as an editing session opens.
+        """Open the history's view of an editing session on *item*.
 
-        Qt's own Ctrl+Z handles keystrokes while the caret is in the box, so
-        the history only wants the session as a whole: one step per visit, not
-        one per letter.
+        Typing lands in the history a phrase at a time — the box decides where
+        one ends (TextBoxItem._break_typing_run) and calls
+        :meth:`checkpoint_text_edit`.
         """
         item.sync_to_model()
         # Blankness comes from Qt's plain-text view, not the html: an "empty"
         # QTextDocument still serialises a <style> block, whose CSS survives
         # tag-stripping and reads as content.
-        self._text_edit_before = (
+        self._text_session = _TextSession(
             item.text_box,
             item.text_box.html,
+            item.toPlainText(),
             self._is_text_item_empty(item),
+            self.undo_depth(),
         )
 
-    def _push_text_edit_command(self, item: TextBoxItem) -> None:
+    def _session_item(self) -> TextBoxItem | None:
+        session = self._text_session
+        if session is None:
+            return None
+        item = self.item_for(TEXT, session.box)
+        return item if isinstance(item, TextBoxItem) and item.is_editing() else None
+
+    def note_text_pending(self, item: TextBoxItem) -> None:
+        """The box has typing no undo step holds yet: Ctrl+Z has work to do."""
+        if self._text_session is not None and item.text_box is self._text_session.box:
+            self.undo_availability_changed.emit()
+
+    def _text_pending(self) -> bool:
+        item = self._session_item()
+        return item is not None and item.document().isUndoAvailable()
+
+    def checkpoint_text_edit(self, item: TextBoxItem | None = None) -> None:
+        """Record what was typed since the last step as an undo step."""
+        session = self._text_session
+        item = item or self._session_item()
+        if item is None:
+            return
+        item.reset_typing_run()
         page = self.current_page
-        before = self._text_edit_before
-        self._text_edit_before = None
-        if page is None or before is None or before[0] is not item.text_box:
+        if session is None or session.box is not item.text_box or page is None:
             return
-        text_box, html_before, was_blank = before
-        if text_box.html == html_before:
+        item.sync_to_model()
+        box = item.text_box
+        if box.html == session.html:
             return
-        # A box that was blank when the session opened only exists because of
-        # what was typed into it, so the honest inverse is to take it away —
-        # not to leave an empty box behind.
-        if was_blank:
-            for index, existing in enumerate(page.text_boxes):
-                if existing is text_box:
-                    self.push_command(
-                        AddItems([Entry(TEXT, text_box, index)], text="Add text box")
-                    )
-                    return
-            return
-        self.push_command(
-            ChangeItems(
-                [Patch(TEXT, text_box, {"html": html_before}, {"html": text_box.html})],
-                text="Edit text",
+        plain = item.toPlainText()
+        label = _describe_typing(session.plain, plain)
+        if session.new:
+            index = next(
+                (i for i, existing in enumerate(page.text_boxes) if existing is box),
+                None,
             )
-        )
+            if index is None:
+                return
+            command: Command = AddItems([Entry(TEXT, box, index)], text=label)
+            session.new = False
+        else:
+            command = ChangeItems(
+                [
+                    Patch(
+                        TEXT,
+                        box,
+                        {"html": session.html, "equations": session.equations},
+                        {"html": box.html, "equations": dict(box.equations)},
+                    )
+                ],
+                text=label,
+            )
+        session.html, session.plain = box.html, plain
+        session.equations = dict(box.equations)
+        self.push_command(command)
+
+    def _rebaseline_text_session(self) -> None:
+        """After a history step, the open box's current text is the new base."""
+        session = self._text_session
+        if session is None:
+            return
+        item = self._session_item()
+        page = self.current_page
+        if (
+            item is None
+            or page is None
+            or not any(existing is session.box for existing in page.text_boxes)
+        ):
+            self._text_session = None
+            return
+        item.reset_typing_run()
+        item.sync_to_model()
+        session.html, session.plain = session.box.html, item.toPlainText()
+        session.equations = dict(session.box.equations)
+        self.undo_availability_changed.emit()
+
+    def _close_text_session(self, item: TextBoxItem) -> None:
+        """Settle the history as an editing session ends."""
+        self.checkpoint_text_edit(item)
+        item.end_editing()  # may close an equation: one last step
+        session, self._text_session = self._text_session, None
+        page = self.current_page
+        if (
+            session is None
+            or session.box is not item.text_box
+            or session.new  # never recorded, so there is nothing to take back
+            or self._undo is None
+            or page is None
+            or not self._is_text_item_empty(item)
+        ):
+            return
+        # The box is about to go for being empty. That has to be a step too, or
+        # the undo after it would edit a box that is no longer on the page.
+        box = session.box
+        taken = self._undo.take_since(session.depth)
+        if all(t is box for c in taken for t in c.targets()):
+            if any(type(c) is AddItems for c in taken):
+                return  # a new box typed into and emptied again: nothing happened
+            last = taken[-1] if taken else None
+            if isinstance(last, ChangeItems):
+                # Fold the step that emptied it into the removal, so one undo
+                # brings the box back with the text it had.
+                taken.pop()
+                for name, value in last.patches[0].before.items():
+                    setattr(box, name, value)
+        for command in taken:
+            self._undo.push(command)
+        index = next((i for i, b in enumerate(page.text_boxes) if b is box), None)
+        if index is None:
+            return
+        self.push_command(RemoveItems([Entry(TEXT, box, index)], text="Delete text box"))
 
     def push_text_html_change(
         self, item: TextBoxItem, html_before: str, *, text: str = "Edit text"
     ) -> None:
         """Record an undo step for a text edit made outside an editing session.
 
-        Editing sessions bookend themselves (see :meth:`_push_text_edit_command`);
+        Editing sessions record themselves (see :meth:`checkpoint_text_edit`);
         one-shot edits like ticking a checkbox have to push their own.
         """
         if self.current_page is None or item.text_box.html == html_before:
@@ -1104,8 +1222,7 @@ class CanvasScene(QGraphicsScene):
             return
 
         item.sync_to_model()
-        self._push_text_edit_command(item)
-        item.end_editing()
+        self._close_text_session(item)
         item.clearFocus()
         # No caret anymore — snap the toolbar swatch back to the default ink.
         self.notify_text_color(text_commands.THEME_INK)
@@ -1535,6 +1652,8 @@ class CanvasScene(QGraphicsScene):
     ) -> None:
         item = self.active_text_item()
         if item is not None:
+            if item.is_editing():
+                item.close_typing_run()
             text_commands.set_char_style(
                 item, bold=bold, italic=italic, underline=underline
             )
@@ -1542,11 +1661,15 @@ class CanvasScene(QGraphicsScene):
     def apply_text_color(self, color: str) -> None:
         item = self.active_text_item()
         if item is not None:
+            if item.is_editing():
+                item.close_typing_run()
             text_commands.set_char_color(item, color)
 
     def apply_text_size(self, point_size: int) -> None:
         item = self.active_text_item()
         if item is not None:
+            if item.is_editing():
+                item.close_typing_run()
             text_commands.set_char_point_size(item, point_size)
 
     @property
@@ -1588,6 +1711,7 @@ class CanvasScene(QGraphicsScene):
             return None
         if not item.is_editing():
             item.begin_editing()
+        item.close_typing_run()
         return item
 
     def _edit_active_text(self, command: Callable[..., bool], *args, **kwargs) -> bool:
@@ -1832,7 +1956,7 @@ class CanvasScene(QGraphicsScene):
             item.update_path()
         elif kind == TEXT:
             if item.toHtml() != obj.html:
-                item.setHtml(obj.html)
+                item.show_model_html()
             item.setPos(obj.x, obj.y)
             item.setRotation(obj.rotation)
             item.setTextWidth(obj.width)
@@ -1881,25 +2005,47 @@ class CanvasScene(QGraphicsScene):
             self._undo.push(command)
 
     def can_undo(self) -> bool:
-        return self._undo is not None and self._undo.can_undo()
+        return self._undo is not None and (self._undo.can_undo() or self._text_pending())
 
     def can_redo(self) -> bool:
-        return self._undo is not None and self._undo.can_redo()
+        # Typing nobody has recorded yet is still typing after the undone
+        # steps, so it rules out redo just as a recorded step would.
+        return (
+            self._undo is not None and self._undo.can_redo() and not self._text_pending()
+        )
 
     def history_labels(self) -> tuple[list[str], list[str]]:
         """Undo steps then redo steps, each nearest first."""
-        return self._undo.labels() if self._undo is not None else ([], [])
+        if self._undo is None:
+            return ([], [])
+        undos, redos = self._undo.labels()
+        if self._text_pending():
+            return (["Typing", *undos], [])
+        return (undos, redos)
 
     def undo(self, steps: int = 1) -> None:
+        self._settle_text_run()
         if self._undo is not None and self._undo.undo(self, steps):
             self._after_history_step()
 
     def redo(self, steps: int = 1) -> None:
+        self._settle_text_run()
         if self._undo is not None and self._undo.redo(self, steps):
             self._after_history_step()
 
+    def _settle_text_run(self) -> None:
+        """Make the typing in progress a step, so a history step can see it."""
+        item = self._session_item()
+        if item is None:
+            return
+        # An open formula is live state over the document; close it first.
+        item.end_math_edit()
+        self.checkpoint_text_edit(item)
+
     def _after_history_step(self) -> None:
-        self._dismiss_selection_overlay()
+        if self._session_item() is None:
+            self._dismiss_selection_overlay()
+        self._rebaseline_text_session()
         self._position_page_header_item()
 
     def _dismiss_selection_overlay(self) -> None:

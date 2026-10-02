@@ -2,8 +2,8 @@
 
 A selection's colour and size, and highlighting typed text. Each change is one
 undo step addressed to the models, like the rest of the history (see
-core/undo.py). A box that is open for editing is the exception: Qt's own
-Ctrl+Z covers it, and the session is recorded as a whole when it closes.
+core/undo.py). A box that is open for editing is the exception: its edits
+are recorded by the editing session (CanvasScene.checkpoint_text_edit).
 """
 
 from __future__ import annotations

@@ -7,6 +7,10 @@ is holding, or highlighting typed text. The tools themselves are core/tools.py.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
+from PySide6.QtCore import Qt
+
 from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_number
 from ...core.preferences import get_pref, set_pref
@@ -386,15 +390,23 @@ class ToolsMixin:
         self._scene.apply_text_size(size)  # the selection, on this canvas only
 
     def _on_custom_text_size(self) -> None:
-        size = glass_number(
-            self,
-            "Text size",
-            value=int(self._text_point_size),
-            minimum=ToolBar.TEXT_SIZE_MIN,
-            maximum=ToolBar.TEXT_SIZE_MAX,
-            compact=True,
-            confirm="Set",
-        )
+        editing = self._scene.active_text_item()
+        if editing is not None and not editing.is_editing():
+            editing = None
+        with editing.keep_editing() if editing is not None else nullcontext():
+            size = glass_number(
+                self,
+                "Text size",
+                value=int(self._text_point_size),
+                minimum=ToolBar.TEXT_SIZE_MIN,
+                maximum=ToolBar.TEXT_SIZE_MAX,
+                compact=True,
+                confirm="Set",
+            )
+        if editing is not None:
+            # The prompt took the keyboard; the box gets it back, and with it
+            # becomes the scene's focus item again for apply_text_size.
+            self._view.setFocus(Qt.FocusReason.OtherFocusReason)
         if size is None:
             return
         self._toolbar.set_text_size(size)
@@ -491,6 +503,7 @@ class ToolsMixin:
         color = self._highlighter_color
         item = self._scene.active_text_item()
         if item is not None and item.is_editing():
+            item.close_typing_run()
             cursor = item.textCursor()
             toggle_highlight(cursor, color)
             item.setTextCursor(cursor)

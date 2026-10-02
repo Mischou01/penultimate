@@ -9,6 +9,26 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+- **Undo in text goes a phrase at a time.** Typing is taken back in short runs
+  instead of a whole line or a whole visit to the box at once. A new run starts
+  when you pause, press Enter, finish a sentence, switch between typing and
+  deleting, move the caret, or format something. The ↶ menu names each run,
+  e.g. *Type "hello world"*.
+- **One history for text and the page.** Ctrl+Z inside a text box now carries
+  on into the strokes and moves made before it, rather than stopping when the
+  box's own edits run out. Ctrl+Y and Ctrl+Shift+Z redo inside a box as well.
+  Emptying a box and clicking away is one step, and undoing it brings the box
+  back with its text.
+
+### Fixed
+- **Ctrl+Z and Ctrl+Y did nothing on the page** (since 0.15) — only the toolbar
+  buttons worked. Spoken "undo" was affected the same way. In split view the
+  keys now act on the side you're working in.
+- **A custom text size now resizes the selected words.** Choosing "Custom
+  size…" while typing used to close the box and drop the selection, so the new
+  size only applied to the next box.
+
 ## [0.17.0] — 2026-10-01
 
 Tested on Fedora 44 only.

@@ -76,6 +76,10 @@ class Command:
         """Absorb *other*, which happened after self. False = keep both."""
         return False
 
+    def targets(self) -> list[Any]:
+        """The model objects this command edits."""
+        return []
+
 
 @dataclass
 class AddItems(Command):
@@ -92,6 +96,9 @@ class AddItems(Command):
     def undo(self, canvas: Canvas, page: Any) -> None:
         for entry in self.entries:
             canvas.remove_model(page, entry.kind, entry.obj)
+
+    def targets(self) -> list[Any]:
+        return [entry.obj for entry in self.entries]
 
 
 @dataclass
@@ -132,6 +139,9 @@ class ChangeItems(Command):
             for name, value in getattr(patch, side).items():
                 setattr(patch.obj, name, value)
             canvas.refresh_model(page, patch.kind, patch.obj)
+
+    def targets(self) -> list[Any]:
+        return [patch.obj for patch in self.patches]
 
     def merge_with(self, other: Command) -> bool:
         if (
@@ -212,6 +222,14 @@ class UndoStack(QObject):
             self.availability_changed.emit()
             self.changed.emit()
         return bool(taken)
+
+    def take_since(self, depth: int) -> list[Command]:
+        """Withdraw the steps recorded after *depth* without undoing them."""
+        taken = self._done[depth:]
+        del self._done[depth:]
+        if taken:
+            self.availability_changed.emit()
+        return taken
 
     def clear(self) -> None:
         self._done.clear()
