@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-10-02
+
+Tested on Fedora 44 only.
+
 ### Changed
 - **Undo in text goes a phrase at a time.** Typing is taken back in short runs
   instead of a whole line or a whole visit to the box at once. A new run starts
