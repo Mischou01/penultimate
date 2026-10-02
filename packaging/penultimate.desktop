@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Penultimate
-Comment=Another note-taking app
-Exec=Penultimate
-Icon=penultimate
-Terminal=false
-Categories=Utility;
-StartupWMClass=penultimate

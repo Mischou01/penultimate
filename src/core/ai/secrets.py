@@ -253,6 +253,16 @@ def set_key(provider: Provider, key: str, *, allow_file: bool = False) -> bool:
     return _write_file(keys)
 
 
+def forget_all() -> None:
+    """Every key this app saved, from the keyring and the file. For uninstalling."""
+    from ..preferences import get_pref
+    from .providers import PRESETS, load
+
+    for provider in (*PRESETS, *load(str(get_pref("ai_providers")))):
+        set_key(provider, "")
+    key_file().unlink(missing_ok=True)
+
+
 def scrub(text: str, provider: Provider) -> str:
     key = get_key(provider)
     if key and len(key) > 6:

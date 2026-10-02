@@ -9,6 +9,33 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **A Windows installer.** `Penultimate-Setup.exe` puts Penultimate in the Start
+  menu (and on the desktop if you like) and in *Installed apps* to uninstall.
+  It needs no administrator rights. The zip stays, for running it without
+  installing.
+- **The installed Windows version updates itself**, as the AppImage already
+  did: *Update and restart* downloads the next installer, which waits for the
+  app to close, replaces it, and opens it again.
+- **A welcome on first launch.** It shows where your notes are kept, lets you
+  move them to another folder before you start, and asks whether to check for
+  updates. The AppImage also asks here whether to add itself to the
+  applications menu. Before, the first launch opened a bare folder picker
+  before the window had even appeared.
+- **Uninstalling cleans up after itself.** The Windows uninstaller and the new
+  `./install.sh --uninstall` always remove your saved API keys, and offer to
+  remove your settings and the downloaded speech and handwriting models too.
+  Your notes are never touched.
+- **Free up a model's space.** Once dictation or handwriting search is turned
+  off, *Settings ▸ Features* offers to delete the model it downloaded.
+- **The AppImage can take its menu entry back off**, under *Settings ▸ Help &
+  About*, so deleting the file doesn't leave an entry that opens nothing.
+
+### Changed
+- **One menu entry, however you install.** `install.sh`, the AppImage and its
+  "Add to menu" offer now write the same Linux menu entry and icons, from one
+  place in the app.
+
 ## [0.18.0] — 2026-10-02
 
 Tested on Fedora 44 only.

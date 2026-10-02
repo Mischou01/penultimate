@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -55,6 +56,20 @@ FROZEN = bool(getattr(sys, "frozen", False))
 #: itself.
 APPIMAGE = os.environ.get("APPIMAGE", "") if FROZEN else ""
 _APPIMAGE_ASSET = "Penultimate-x86_64.AppImage"
+
+#: The Windows build as the installer put it — told from the zip by the
+#: uninstaller Inno Setup leaves beside the program. It updates by running the
+#: next release's installer over itself once the app has quit.
+INSTALLED = (
+    FROZEN
+    and sys.platform == "win32"
+    and (Path(sys.executable).parent / "unins000.exe").is_file()
+)
+_INSTALLER_ASSET = "Penultimate-Setup.exe"
+
+#: Whether this copy can fetch and apply a release by itself. The Windows zip
+#: cannot: it has nowhere it was installed to, so it is sent to the download.
+SELF_UPDATING = bool(APPIMAGE or INSTALLED)
 
 USAGE = """\
 Usage: penultimate update [--check] [--yes]
@@ -280,11 +295,12 @@ def _check_release() -> UpdateStatus:
         ) as response:
             release = json.load(response)
         tag = str(release.get("tag_name") or "")
+        wanted = _APPIMAGE_ASSET if APPIMAGE else _INSTALLER_ASSET if INSTALLED else ""
         download_url = next(
             (
                 str(asset.get("browser_download_url") or "")
                 for asset in release.get("assets") or ()
-                if asset.get("name") == _APPIMAGE_ASSET
+                if wanted and asset.get("name") == wanted
             ),
             "",
         )
@@ -358,6 +374,68 @@ def relaunch_appimage_after(pid: int) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def installer_path() -> Path:
+    """Where the next release's Windows installer is downloaded to."""
+    return Path(tempfile.gettempdir()) / _INSTALLER_ASSET
+
+
+def fetch_installer(url: str) -> tuple[bool, str]:
+    """Download the next release's installer. Blocking."""
+    target = installer_path()
+    part = target.with_name(f"{target.name}.part")
+    try:
+        with urllib.request.urlopen(url, timeout=_FETCH_TIMEOUT_S) as response:
+            with part.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        with part.open("rb") as check:
+            if check.read(2) != b"MZ":
+                raise ValueError("what arrived is not a Windows program")
+        os.replace(part, target)
+    except (OSError, ValueError) as exc:
+        with contextlib.suppress(OSError):
+            part.unlink()
+        return False, f"Could not download the update: {exc}"
+    return True, ""
+
+
+def run_installer_after(pid: int) -> None:
+    """Start the downloaded installer, to replace this copy once *pid* quits.
+
+    The installer does the waiting (``/waitpid``, see packaging/penultimate.iss):
+    nothing of this program may still be running while its files are replaced.
+    ``/SILENT`` still shows a progress window, so the gap between the app
+    closing and coming back is not a blank one.
+    """
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+    subprocess.Popen(
+        [
+            str(installer_path()),
+            "/SILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            f"/waitpid={pid}",
+            "/relaunch=1",
+        ],
+        creationflags=flags,
+        close_fds=True,
+    )
+
+
+def download_update(url: str) -> tuple[bool, str]:
+    """Fetch the release at *url* the way this build updates. Blocking."""
+    return replace_appimage(url) if APPIMAGE else fetch_installer(url)
+
+
+def restart_into_update(pid: int) -> None:
+    """Have the downloaded update take over once *pid* has quit."""
+    if APPIMAGE:
+        relaunch_appimage_after(pid)
+    else:
+        run_installer_after(pid)
 
 
 def _install_steps(repo: Path) -> list[list[str]]:

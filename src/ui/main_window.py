@@ -83,6 +83,7 @@ from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.tools import ToolsMixin
 from .window.voice import VoiceMixin
+from .window.welcome import WelcomeMixin
 from .window.year_in_ink import YearInInkMixin
 from ..core.glass_dialog import (
     glass_confirm,
@@ -239,6 +240,7 @@ class MainWindow(
     AssistantAccessMixin,
     StudioMixin,
     YearInInkMixin,
+    WelcomeMixin,
     QMainWindow,
 ):
     """The composition root: builds the window and wires its parts together.
@@ -1059,9 +1061,10 @@ class MainWindow(
         return self._tour
 
     def _maybe_start_tour(self) -> None:
-        """First launch walks the core chapter; after that it is opt-in."""
+        """First launch welcomes, then walks the core chapter; after that it is opt-in."""
         from ..ui.tour import tour_is_seen
 
+        self._maybe_welcome()
         asked = self._keep_menu_entry(may_ask=tour_is_seen())
         if not tour_is_seen():
             self.start_tour_chapter("core")

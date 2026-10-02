@@ -149,10 +149,15 @@ class SettingsMixin:
         and a history anchor, and the runner waits for this process to exit
         before it touches a file, so quitting *is* the save step.
         """
-        from ...updater import APPIMAGE, FROZEN, RELEASES_URL, request_update_on_quit
+        from ...updater import (
+            FROZEN,
+            RELEASES_URL,
+            SELF_UPDATING,
+            request_update_on_quit,
+        )
 
         status = self._update_checker.status
-        if APPIMAGE and status is not None and status.download_url:
+        if SELF_UPDATING and status is not None and status.download_url:
             self._update_checker.download(status.download_url)
             return
         if FROZEN:
@@ -170,14 +175,14 @@ class SettingsMixin:
         self.close()
 
     def _on_update_downloaded(self, ok: bool, message: str) -> None:
-        """The new AppImage is in place: quit, and let it start in our stead."""
+        """The update is downloaded: quit, and let it take over from us."""
         if not ok:
             glass_warn(self, "Could not update", message)
             return
-        from ...updater import relaunch_appimage_after
+        from ...updater import restart_into_update
 
         self._update_checker.forget_pending()
-        relaunch_appimage_after(os.getpid())
+        restart_into_update(os.getpid())
         self.close()
 
     def _keep_menu_entry(self, may_ask: bool) -> bool:

@@ -39,6 +39,9 @@ _ONNX_ASR = _ONNX_ASR_UNSET
 # download is bigger for it — 670 MB at int8 against small.en's 487 — which is
 # the one thing here that got worse, and the reason this stays an extra.
 MODEL_NAME = "nemo-parakeet-tdt-0.6b-v3"
+# Where onnx-asr fetches MODEL_NAME from. Only removing the model needs it by
+# name; downloading asks onnx-asr (see _model_files).
+MODEL_REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
 _QUANTIZATION = "int8"
 
 # onnxruntime would otherwise take every core, and the orb is animating at 60 fps

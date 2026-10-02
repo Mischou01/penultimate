@@ -13,7 +13,7 @@ cp -r "$dist" "$appdir"
 ln -s Penultimate "$appdir/AppRun"
 # penultimate, not Penultimate: the app tells Wayland its id is "penultimate",
 # and that is the name a desktop matches the window to its entry and icon by.
-cp "$root/packaging/penultimate.desktop" "$appdir/penultimate.desktop"
+(cd "$root" && "${PYTHON:-python}" -m src.core.desktop_entry print Penultimate) > "$appdir/penultimate.desktop"
 cp "$root/src/assets/app_icon.png" "$appdir/penultimate.png"
 
 ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" "$appdir" "$output"

@@ -61,6 +61,10 @@ def _run_subcommand(argv: list[str]) -> int | None:
         return None
     if argv[0] == "update":
         return run_update(argv[1:])
+    if argv[0] == "remove-data":
+        from .core.app_files import main as remove_data
+
+        return remove_data(argv[1:])
     if argv[0] in ("--version", "-V", "version"):
         print(f"penultimate {installed_version()}")
         return 0
@@ -70,7 +74,11 @@ def _run_subcommand(argv: list[str]) -> int | None:
             "With no command, Penultimate opens.\n\n"
             "Commands:\n"
             "  update      pull the latest version into this checkout\n"
-            "  version     print the installed version\n\n" + USAGE
+            "  version     print the installed version\n"
+            "  remove-data [--settings] [--models]\n"
+            "              before uninstalling: forget saved API keys, and with\n"
+            "              the flags settings and downloaded models (never notes)\n\n"
+            + USAGE
         )
         return 0
     return None

@@ -58,10 +58,46 @@ jobs:
         shell: pwsh
         run: Compress-Archive dist\Penultimate Penultimate-windows.zip
 
+      # The installer wraps the same folder the zip holds. The version comes
+      # from pyproject.toml, which is what the app reports and the update check
+      # compares against.
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          New-Item -ItemType Directory -Force build | Out-Null
+          python -c "from PIL import Image; Image.open('src/assets/app_icon.png').save('build/penultimate.ico', sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])"
+          & $iscc /Qp "/DAppVersion=$version" "/DSetupIcon=..\build\penultimate.ico" packaging\penultimate.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Move-Item dist\Penultimate-Setup.exe .
+
+      # Installs silently into a scratch folder, starts the installed copy, and
+      # uninstalls again: proves the installer runs, not only that it built.
+      - name: Installer smoke test
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $dir = "$env:RUNNER_TEMP\installed"
+          $setup = Start-Process .\Penultimate-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/DIR=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "the installer exited with $($setup.ExitCode)" }
+          if (-not (Test-Path "$dir\unins000.exe")) { throw "no uninstaller beside the program" }
+          $app = Start-Process "$dir\Penultimate.exe" -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "the installed copy exited early with code $($app.ExitCode)" }
+          Stop-Process $app
+          Start-Sleep 2
+          $remove = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { throw "the uninstaller exited with $($remove.ExitCode)" }
+
       - uses: actions/upload-artifact@v7
         with:
           name: Penultimate-windows
-          path: Penultimate-windows.zip
+          path: |
+            Penultimate-windows.zip
+            Penultimate-Setup.exe
 
   linux:
     # The oldest runner on purpose: an AppImage runs on distros at least as new
@@ -142,4 +178,4 @@ jobs:
         run: |
           awk -v v="${TAG#v}" '/^## \[/ { on = index($0, "[" v "]") > 0; next } on' CHANGELOG.md > notes.md
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
-          gh release upload "$TAG" Penultimate-windows.zip Penultimate-x86_64.AppImage --clobber
+          gh release upload "$TAG" Penultimate-Setup.exe Penultimate-windows.zip Penultimate-x86_64.AppImage --clobber

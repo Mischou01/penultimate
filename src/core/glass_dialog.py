@@ -212,6 +212,7 @@ class GlassDialog(QWidget):
         checks: Sequence[str] = (),
         verify: str = "",
         verify_label: str = "",
+        options: Sequence[tuple[str, bool]] = (),
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -230,6 +231,9 @@ class GlassDialog(QWidget):
         self._path_button: _PathButton | None = None
         self._default_button: QPushButton | None = None
         self._checks: list[QCheckBox] = []
+        #: Each of *options*' ticks as it stands. A plain list on purpose: the
+        #: caller keeps it, since the dialog deletes itself before exec returns.
+        self.option_states: list[bool] = [checked for _label, checked in options]
         self._verify = verify
         self._verify_field: QLineEdit | None = None
         self._gate_button: QPushButton | None = None
@@ -247,7 +251,7 @@ class GlassDialog(QWidget):
 
         self._build(
             title, message, detail, choices, buttons, spin, default_index, path,
-            checks, verify_label, text, placeholder,
+            checks, verify_label, text, placeholder, options,
         )
         self._apply_theme(theme)
         self._fit_actions()
@@ -282,6 +286,7 @@ class GlassDialog(QWidget):
         verify_label: str = "",
         text: str | None = None,
         placeholder: str = "",
+        options: Sequence[tuple[str, bool]] = (),
     ) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -341,6 +346,18 @@ class GlassDialog(QWidget):
             box.toggled.connect(self._update_gate)
             inner.addWidget(box)
             self._checks.append(box)
+
+        # Settings to take along with the answer; unlike the hurdles above,
+        # they never hold the buttons shut.
+        for index, (caption, checked) in enumerate(options):
+            box = QCheckBox(caption, card)
+            box.setObjectName("dlgCheck")
+            box.setCursor(Qt.CursorShape.PointingHandCursor)
+            box.setChecked(checked)
+            box.toggled.connect(
+                lambda on, i=index: self.option_states.__setitem__(i, on)
+            )
+            inner.addWidget(box)
 
         if self._verify:
             prompt = QLabel(verify_label or f"Type “{self._verify}” to confirm", card)
@@ -913,6 +930,41 @@ def glass_gauntlet(
             verify_label=verify_label,
         )
     )
+
+
+def glass_options(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    options: Sequence[tuple[str, bool]],
+    buttons: Sequence[tuple[str, Any, str]],
+    cancel_value: Any = None,
+    detail: str = "",
+    path: str = "",
+) -> tuple[Any, list[bool]]:
+    """Ask with *buttons*, and a tick box for each ``(label, checked)`` option.
+
+    Returns the button's value and every option's final state. With no window
+    to sit in, the options keep the states they were offered with.
+    """
+    host = parent.window() if parent is not None else None
+    if host is None or not host.isVisible():
+        kwargs = dict(title=title, message=message, detail=detail, path=path)
+        answer = _fallback(buttons=buttons, cancel_value=cancel_value, **kwargs)
+        return answer, [checked for _label, checked in options]
+    dialog = GlassDialog(
+        host,
+        title=title,
+        message=message,
+        detail=detail,
+        path=path,
+        buttons=buttons,
+        cancel_value=cancel_value,
+        options=options,
+    )
+    states = dialog.option_states
+    return dialog.exec(), states
 
 
 def glass_choose(

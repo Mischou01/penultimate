@@ -10,6 +10,7 @@
 #   ./install.sh --dry-run  detect + print commands, change nothing
 #   ./install.sh --yes      non-interactive, no prompts (still asks for sudo)
 #   ./install.sh --latest   ignore requirements.lock, take the newest deps
+#   ./install.sh --uninstall  remove the venv, menu entry and saved API keys
 #
 set -euo pipefail
 
@@ -38,6 +39,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=0
 ASSUME_YES=0
 USE_LOCK=1
+UNINSTALL=0
 LOCK_FILE="requirements.lock"
 
 # --------------------------------------------------------------------------- #
@@ -387,16 +389,10 @@ smoke_test() {
 
 create_desktop_entry() {
   step "Desktop launcher"
-  # Freedesktop Desktop Entry spec — same file works unmodified on GNOME
-  # (Ubuntu/Fedora), Cinnamon (Mint), KDE and XFCE (Arch): all of them watch
-  # ~/.local/share/applications for changes, so no distro-specific handling.
-  local apps_dir="$HOME/.local/share/applications"
-  local desktop_file="$apps_dir/$APP_NAME.desktop"
   local exec_path="$PROJECT_ROOT/$VENV_DIR/bin/penultimate"
-  local icon_source="$PROJECT_ROOT/icons/Penultimate-icon-light.png"
 
   if [[ $DRY_RUN -eq 1 ]]; then
-    warn "[dry-run] would offer to write a desktop entry to $desktop_file"
+    warn "[dry-run] would offer to write a desktop entry to ~/.local/share/applications/$APP_NAME.desktop"
     printf '    Exec="%s"\n    Icon=%s (installed into the hicolor icon theme)\n' \
       "$exec_path" "$APP_NAME"
     return
@@ -407,81 +403,54 @@ create_desktop_entry() {
     return
   fi
 
-  install_icon_theme "$icon_source"
-
-  mkdir -p "$apps_dir"
-  # StartupWMClass ties the running window back to this entry: without it the
-  # taskbar treats the window as an unknown app and shows a generic icon (most
-  # visible on KDE and GNOME). Qt reports the class as the application name.
-  cat > "$desktop_file" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Penultimate
-Comment=Another note-taking app
-Exec="$exec_path"
-Icon=$APP_NAME
-Terminal=false
-Categories=Utility;
-StartupWMClass=$APP_NAME
-EOF
+  # The app writes the entry itself, so this launcher and the AppImage's are
+  # the same file: src/core/desktop_entry.py.
+  local desktop_file
+  if ! desktop_file="$("$VENV_DIR/bin/python" -m src.core.desktop_entry install "$exec_path")"; then
+    warn "Could not write the desktop launcher; the app still runs from the commands below."
+    return
+  fi
   ok "Desktop entry written: $desktop_file"
 
-  # Cache refresh is a nicety for MIME "Open With" lookups, not required for
-  # the entry to show up in app menus (those pick up new files via inotify).
+  # Cache refreshes are a nicety: menus pick up new entries via inotify.
   if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+    update-desktop-database "$(dirname "$desktop_file")" >/dev/null 2>&1 || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" >/dev/null 2>&1 || true
   fi
 }
 
-# install_icon_theme <source-png>
-# Copies the icon into the user's hicolor theme. An absolute Icon= path is
-# legal but several desktops (and every Wayland compositor, which matches
-# windows to .desktop files rather than reading a window icon) only look the
-# name up in the theme, so a checkout-local path silently yields no icon.
-install_icon_theme() {
-  local source="$1"
-  if [[ ! -r "$source" ]]; then
-    warn "Icon not found at $source — the launcher will fall back to a generic icon."
-    return
+uninstall() {
+  cd "$PROJECT_ROOT"
+  step "Uninstalling"
+  local py="$VENV_DIR/bin/python" exec_path="$PROJECT_ROOT/$VENV_DIR/bin/penultimate"
+  [[ -x "$py" ]] || die "No $VENV_DIR in $PROJECT_ROOT: nothing was installed from here."
+  info "Removes $VENV_DIR, the menu entry and any saved API keys. Your notes, this"
+  info "checkout and the system packages (other software may use them) stay."
+  if [[ $DRY_RUN -eq 0 ]] && ! confirm "Uninstall Penultimate?" y; then
+    info "Nothing was changed."
+    exit 0
   fi
-  local theme_dir="$HOME/.local/share/icons/hicolor"
-  local size
-  for size in 512 256 128 64 48; do
-    mkdir -p "$theme_dir/${size}x${size}/apps"
-  done
 
-  # Qt is already in the venv by now, so the per-size copies can be resampled
-  # properly instead of leaning on ImageMagick or shipping one 1024px file
-  # under every size directory (which reads as mush at 48px on some panels).
-  if ! "$VENV_DIR/bin/python" - "$source" "$theme_dir" "$APP_NAME" <<'PY' 2>/dev/null
-import sys
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage
+  local data_args=()
+  if [[ $DRY_RUN -eq 1 ]]; then
+    info "Would ask whether to remove settings and models too (--settings --models)."
+  elif [[ $ASSUME_YES -eq 1 ]]; then
+    info "Keeping settings and downloaded models: --yes never removes them."
+  elif confirm "Also remove your settings, the version history kept outside your notebooks, and the downloaded speech and handwriting models?" n; then
+    data_args=(--settings --models)
+  fi
 
-source, theme_dir, name = sys.argv[1:4]
-image = QImage(source)
-if image.isNull():
-    raise SystemExit(1)
-for size in (512, 256, 128, 64, 48):
-    scaled = image.scaled(
-        size,
-        size,
-        Qt.AspectRatioMode.KeepAspectRatio,
-        Qt.TransformationMode.SmoothTransformation,
-    )
-    if not scaled.save(f"{theme_dir}/{size}x{size}/apps/{name}.png"):
-        raise SystemExit(1)
-PY
-  then
-    warn "Could not resample the icon; installing the full-size copy instead."
-    for size in 512 256 128 64 48; do
-      cp -f "$source" "$theme_dir/${size}x${size}/apps/$APP_NAME.png"
-    done
+  run_or_show "Removing the menu entry" \
+    "$py" -m src.core.desktop_entry remove "$exec_path"
+  run_or_show "Removing saved API keys${data_args[*]:+, settings and models}" \
+    "$py" -m src.core.app_files "${data_args[@]}"
+  run_or_show "Deleting the virtual environment" rm -rf "$PROJECT_ROOT/$VENV_DIR"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
   fi
-  ok "Icon installed into $theme_dir"
-  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$theme_dir" >/dev/null 2>&1 || true
-  fi
+  [[ $DRY_RUN -eq 1 ]] || ok "Penultimate is uninstalled. To reinstall, run $0 again."
 }
 
 capability_prompt() {
@@ -537,6 +506,7 @@ Options:
   -h, --help     Show this help
   -y, --yes      Non-interactive: auto-confirm prompts (sudo still prompts)
   -n, --dry-run  Detect + print actions, change nothing
+  --uninstall    Remove what this script installed (asks about settings/models)
   --latest       Ignore requirements.lock; resolve the newest dependencies
 
 Supported: Ubuntu, Linux Mint, Arch (and derivatives), Fedora.
@@ -549,6 +519,7 @@ while [[ $# -gt 0 ]]; do
     -y|--yes)  ASSUME_YES=1;;
     -n|--dry-run) DRY_RUN=1;;
     --latest) USE_LOCK=0;;
+    --uninstall) UNINSTALL=1;;
     *) usage >&2; die "Unknown option: $1";;
   esac
   shift
@@ -563,6 +534,12 @@ main() {
   # from — otherwise `bash ~/path/to/install.sh` builds a venv in $PWD and then
   # asks to install from PyPI because it can't see the pyproject.toml next door.
   cd "$PROJECT_ROOT"
+
+  if [[ $UNINSTALL -eq 1 ]]; then
+    uninstall
+    INSTALL_OK=1
+    exit 0
+  fi
 
   step "Detecting system (local only)"
   ok "Project root: $PROJECT_ROOT"

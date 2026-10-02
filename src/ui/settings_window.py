@@ -1054,6 +1054,23 @@ class SettingsWindow(OverlayPanel):
             below=(self._handwriting_panel,),
         )
 
+        # A model stays on disk after its feature is turned off, in case it is
+        # turned back on; this is where that space comes back.
+        self._model_chips: dict[str, QPushButton] = {}
+        for kind in ("speech", "handwriting"):
+            chip = self._chip(None, "")
+            chip.clicked.connect(lambda _=False, k=kind: self._delete_model(k))
+            self._model_chips[kind] = chip
+        self._models_row = self._row(
+            experimental,
+            "Downloaded models",
+            "Kept after their feature is turned off. Turning it back on downloads "
+            "the model again.",
+            below=(self._buttons(*self._model_chips.values()),),
+        )
+        for switch in (self._voice_btn, self._handwriting_btn):
+            switch.toggled.connect(lambda _on: self._refresh_models())
+
     def _build_ai(self, page: QWidget, layout: QVBoxLayout) -> None:
         studio = self._group(page, layout, "AI Studio")
         self._studio_btn = self._switch(self.ai_studio_toggled)
@@ -1342,6 +1359,8 @@ class SettingsWindow(OverlayPanel):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._refresh_models()
+        self._refresh_menu_entry()
         self._refresh_mcp_presence()
         self._mcp_presence_timer.start()
         # Reopening on the page it was left on is not a rail click, so ask
@@ -1432,6 +1451,7 @@ class SettingsWindow(OverlayPanel):
             APPIMAGE,
             FROZEN,
             PROJECT_URL,
+            SELF_UPDATING,
             install_location,
             installed_version,
         )
@@ -1492,11 +1512,23 @@ class SettingsWindow(OverlayPanel):
         )
         self._row(about, f"Penultimate {installed_version()}", below=(location,))
 
+        self._menu_entry_btn = None
+        if APPIMAGE:
+            self._menu_entry_btn = self._chip(None, "")
+            self._menu_entry_btn.clicked.connect(self._toggle_menu_entry)
+            self._row(
+                about,
+                "Applications menu",
+                "Opens Penultimate like any other app. Remove it before deleting "
+                "this file, or the menu keeps an entry that opens nothing.",
+                self._menu_entry_btn,
+            )
+
         self._update_status_label = self._wrapping(self._hint(None, ""))
         self._update_check_btn = self._chip(None, "Check for updates")
         self._update_check_btn.clicked.connect(self.update_check_requested.emit)
         self._update_apply_btn = self._chip(
-            None, "Download…" if FROZEN and not APPIMAGE else "Update and restart"
+            None, "Download…" if FROZEN and not SELF_UPDATING else "Update and restart"
         )
         self._update_apply_btn.setToolTip(
             "Saves your work, closes Penultimate, updates it, and opens it again."
@@ -1705,6 +1737,62 @@ class SettingsWindow(OverlayPanel):
             return
         self.ai_provider_removed.emit(provider_id)
 
+    def _refresh_models(self) -> None:
+        """Offer each downloaded model whose feature is off for deleting."""
+        from ..core.app_files import model_bytes, model_repos
+
+        repos = model_repos()
+        on = {
+            "speech": self._voice_btn.isChecked(),
+            "handwriting": self._handwriting_btn.isChecked(),
+        }
+        shown = False
+        for kind, chip in self._model_chips.items():
+            size = 0 if on[kind] else model_bytes(repos[kind])
+            chip.setProperty("armed", False)
+            chip.setText(f"Delete the {kind} model ({size / 1e6:.0f} MB)")
+            chip.setVisible(size > 0)
+            shown = shown or size > 0
+        self._models_row.set_shown(shown)
+
+    def _delete_model(self, kind: str) -> None:
+        chip = self._model_chips[kind]
+        if not chip.property("armed"):
+            chip.setProperty("armed", True)
+            chip.setText("Delete?")
+            return
+        from ..core.app_files import model_repos, remove_model
+
+        remove_model(model_repos()[kind])
+        self._refresh_models()
+
+    def _refresh_menu_entry(self) -> None:
+        if self._menu_entry_btn is None:
+            return
+        from ..core import desktop_entry
+        from ..updater import APPIMAGE
+
+        found = desktop_entry.state(APPIMAGE)
+        self._menu_entry_btn.setText("Add to menu" if found == "absent" else "Remove")
+        # A source install's launcher is install.sh's to remove, not ours.
+        self._menu_entry_btn.setEnabled(found != "other")
+
+    def _toggle_menu_entry(self) -> None:
+        from ..core import desktop_entry
+        from ..core.glass_dialog import glass_warn
+        from ..updater import APPIMAGE
+
+        try:
+            if desktop_entry.state(APPIMAGE) == "absent":
+                desktop_entry.write(APPIMAGE)
+            else:
+                desktop_entry.remove(APPIMAGE)
+                # Removed on purpose: no offer to add it back at the next launch.
+                set_pref("menu_entry_offered", True)
+        except OSError as exc:
+            glass_warn(self, "Could not change the menu entry", str(exc))
+        self._refresh_menu_entry()
+
     def _on_ai_language(self, value: str) -> None:
         set_pref("ai_answer_language", value)
         self._pick(self._ai_language_btn, self._ai_language_actions, value)
@@ -1720,6 +1808,8 @@ class SettingsWindow(OverlayPanel):
             blocker = QSignalBlocker(button)
             button.setChecked(value)
             del blocker
+        if self.isVisible():
+            self._refresh_models()
 
     def set_handwriting_state(
         self,

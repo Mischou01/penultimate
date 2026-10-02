@@ -20,8 +20,8 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from ..updater import (
     UpdateStatus,
     check_for_update,
+    download_update,
     installed_version,
-    replace_appimage,
 )
 from .preferences import get_pref, set_pref
 
@@ -55,7 +55,7 @@ class _CheckTask(QRunnable):
 
 
 class _DownloadTask(QRunnable):
-    """The AppImage's new version, fetched over the running one."""
+    """The next release, fetched the way this build updates (see updater)."""
 
     def __init__(self, signals: _CheckSignals, url: str) -> None:
         super().__init__()
@@ -64,7 +64,7 @@ class _DownloadTask(QRunnable):
 
     def run(self) -> None:
         try:
-            ok, message = replace_appimage(self._url)
+            ok, message = download_update(self._url)
         except Exception as exc:  # noqa: BLE001 — as in _CheckTask
             ok, message = False, str(exc)
         try:
@@ -144,7 +144,7 @@ class UpdateChecker(QObject):
         return True
 
     def download(self, url: str) -> bool:
-        """Fetch the AppImage at *url* over this one; ``downloaded`` says how it went."""
+        """Fetch the release at *url*; ``downloaded`` says how it went."""
         if self._busy:
             return False
         self._busy_text = "Downloading the update…"

@@ -45,6 +45,9 @@ from ..canvas_panes import CanvasPane
 
 class NotebookMixin:
     def _init_workspace(self) -> None:
+        # Read by the welcome (window/welcome.py), which only the first launch gets.
+        self._first_run = False
+        self._created_notebook_folder: str | None = None
         settings = QSettings("Penultimate", "NoteTaking")
         last = str(settings.value("last_workspace_path", "") or "")
         # A stale last path must not cost the notebooks on the switcher list:
@@ -62,6 +65,7 @@ class NotebookMixin:
             recent_notebooks.remember(path, name=self._notebook.title)
             return
 
+        fallback = platform_paths.documents_dir() / "penultimate_workspace"
         if last:
             glass_info(
                 self,
@@ -69,12 +73,17 @@ class NotebookMixin:
                 f"The last notebook was at {last}, and it is not there any more. "
                 "Please choose where your notebooks are.",
             )
-
-        selected_path = QFileDialog.getExistingDirectory(
-            None, "Where would you like to store your notebooks?"
-        )
-        fallback = platform_paths.documents_dir() / "penultimate_workspace"
-        selected_dir = Path(selected_path) if selected_path else fallback
+            selected_path = QFileDialog.getExistingDirectory(
+                None, "Where would you like to store your notebooks?"
+            )
+            selected_dir = Path(selected_path) if selected_path else fallback
+        else:
+            # The first launch opens straight into the default folder; the
+            # welcome then offers to put it somewhere else.
+            self._first_run = True
+            selected_dir = fallback
+            if not fallback.exists():
+                self._created_notebook_folder = str(fallback)
         selected_dir.mkdir(parents=True, exist_ok=True)
 
         if not self._load_or_init_workspace(selected_dir):
