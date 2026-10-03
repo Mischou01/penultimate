@@ -21,7 +21,15 @@ from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from .accent import accent as accent_color
-from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
+from .math_layout import (
+    BINARY,
+    OPENER_OF,
+    LBox,
+    SlotGeometry,
+    closer,
+    hit_test_slot,
+    slot_map,
+)
 from .math_model import (
     Accent,
     Atom,
@@ -204,6 +212,31 @@ def construct_slots(node: MathNode) -> list[Row]:
     return []
 
 
+def horizontal_slots(node: MathNode) -> list[Row]:
+    """The slots Left/Right walk through, in reading order.
+
+    Stacked slots get one stop — a fraction's numerator, a sum's lower limit
+    — and Up/Down reach the rest.
+    """
+    if isinstance(node, Script):
+        return [node.base, node.sup if node.sup is not None else node.sub]  # type: ignore[list-item]
+    if isinstance(node, Root):
+        return [slot for slot in (node.index, node.radicand) if slot is not None]
+    if isinstance(node, (Limit, Matrix, Wrap, Accent)):
+        return construct_slots(node)
+    if isinstance(node, Fraction):
+        return [node.num]
+    if isinstance(node, Stack):
+        return [node.base]
+    if isinstance(node, Brace):
+        return [node.body]
+    if isinstance(node, ExtArrow):
+        return [node.above]
+    if isinstance(node, BigOp):
+        return [slot for slot in (node.lower if node.lower is not None else node.upper,) if slot is not None]
+    return []
+
+
 def vertical_slots(node: MathNode) -> list[Row]:
     """A construct's slots top to bottom, which is the order Up/Down walk."""
     if isinstance(node, Fraction):
@@ -221,6 +254,51 @@ def vertical_slots(node: MathNode) -> list[Row]:
     else:
         order = []
     return [slot for slot in order if slot is not None]
+
+
+def _drop_slot(node: MathNode, slot: Row) -> tuple[list[MathNode], int] | None:
+    """Take the empty *slot* out of *node*, if *node* can do without it.
+
+    Returns what replaces *node* in its row and where the caret lands among
+    it: ``G_`` with nothing in the subscript is ``G`` again, caret after it;
+    ``a/`` with nothing under the bar is ``a``. ``None`` when the slot is one
+    the construct is made of, such as a matrix cell.
+    """
+    if isinstance(node, Fraction):
+        keep = node.num if slot is node.den else node.den
+        return list(keep.children), len(keep.children) if slot is node.den else 0
+    if isinstance(node, Script) and slot is not node.base:
+        if slot is node.sup:
+            node.sup = None
+        else:
+            node.sub = None
+        if node.sup is None and node.sub is None:
+            return list(node.base.children), len(node.base.children)
+        return [node], 1
+    if isinstance(node, Stack) and slot is not node.base:
+        if slot is node.over:
+            node.over = None
+        else:
+            node.under = None
+        if node.over is None and node.under is None:
+            return list(node.base.children), len(node.base.children)
+        return [node], 1
+    if isinstance(node, Root) and slot is node.index:
+        node.index = None
+        return [node], 0
+    if isinstance(node, BigOp):
+        if slot is node.lower:
+            node.lower = None
+        else:
+            node.upper = None
+        return [node], 1
+    if isinstance(node, Brace) and slot is node.label:
+        node.label = None
+        return [node], 1
+    if isinstance(node, ExtArrow) and slot is node.below:
+        node.below = None
+        return [node], 1
+    return None
 
 
 def first_slot(node: MathNode) -> Row | None:
@@ -688,13 +766,43 @@ class MathEditController:
             return self.cursor_row.children.pop(self.cursor_index)
         return None
 
+    def _pop_term(self) -> list[MathNode]:
+        """Take the term before the caret, for ``/`` to put over the bar.
+
+        A term runs back to the last operator, comma or opening bracket —
+        ``12``, ``2x``, ``\\sin x`` — and a closing bracket takes its whole
+        group, ``(a+b)``. Right after an operator there is no term at all.
+        """
+        row = self.cursor_row.children
+        start = self.cursor_index
+        depth: list[str] = []
+        while start > 0:
+            node = row[start - 1]
+            glyph = node.text if isinstance(node, Atom) else None
+            shut = closer(node)
+            if shut is not None and not (shut == "|" and depth and depth[-1] == "|"):
+                depth.append(shut)
+            elif glyph is not None and depth and glyph == OPENER_OF[depth[-1]]:
+                depth.pop()
+            elif not depth and glyph is not None and (
+                glyph in BINARY or glyph in ",;" or glyph in OPENER_OF.values()
+            ):
+                break
+            start -= 1
+        if depth:
+            # An unmatched bracket: take just what precedes the caret.
+            start = self.cursor_index - 1 if self.cursor_index else 0
+        term = row[start : self.cursor_index]
+        del row[start : self.cursor_index]
+        self.cursor_index = start
+        return term
+
     def _build_fraction(self) -> None:
         # A selection is what the operator applies to: select `x+1`, press `/`,
         # and the run you highlighted becomes the numerator.
         numerator = self._take_selection()
         if numerator is None:
-            prev = self._pop_preceding()
-            numerator = [prev] if prev is not None else []
+            numerator = self._pop_term()
         frac = Fraction(Row(numerator), Row())
         self.cursor_row.children.insert(self.cursor_index, frac)
         self.cursor_index += 1
@@ -783,20 +891,84 @@ class MathEditController:
                 self._cmd_anchor_row = None
                 self._cmd_trigger = False
         if self.cursor_index > 0:
+            prev = self.cursor_row.children[self.cursor_index - 1]
+            if not self._cmd_active and self._enter(prev, at_end=True):
+                return
             del self.cursor_row.children[self.cursor_index - 1]
             self.cursor_index -= 1
             if self._cmd_active:
                 self._refresh_command_highlight()
             self._changed()
             return
+        self._delete_at_slot_edge(forward=False)
+
+    def delete(self) -> None:
+        """Forward delete: the mirror of :meth:`backspace`."""
+        if self.delete_selection():
+            return
+        row = self.cursor_row
+        if self.cursor_index < len(row.children):
+            if self._enter(row.children[self.cursor_index], at_end=False):
+                return
+            del row.children[self.cursor_index]
+            self._changed()
+            return
+        self._delete_at_slot_edge(forward=True)
+
+    def _enter(self, node: MathNode, at_end: bool) -> bool:
+        """Step into a construct the caret is deleting towards.
+
+        Deleting goes a character at a time, so ``x²`` loses its 2 before its
+        exponent box, rather than vanishing whole with its base. A construct
+        with nothing in it is not entered: it goes in one keystroke.
+        """
+        slots = construct_slots(node)
+        if not slots or all(slot.is_empty() for slot in slots):
+            return False
+        if isinstance(node, Stack):
+            slot = node.base
+        elif at_end and isinstance(node, Root):
+            slot = node.radicand
+        else:
+            slot = slots[-1] if at_end else slots[0]
+        self.cursor_row = slot
+        self.cursor_index = len(slot.children) if at_end else 0
+        self._move_caret()
+        return True
+
+    def _delete_at_slot_edge(self, forward: bool) -> None:
         loc = owner_of_slot(self.root, self.cursor_row)
         if loc is None:
             return
         container, index, construct = loc
-        self.cursor_row = container
-        self.cursor_index = index
-        if all(slot.is_empty() for slot in construct_slots(construct)):
+        slot = self.cursor_row
+        slots = construct_slots(construct)
+        if all(s.is_empty() for s in slots):
             del container.children[index]
+            self._land(container, index)
+            return
+        if slot.is_empty():
+            dropped = _drop_slot(construct, slot)
+            if dropped is not None:
+                nodes, offset = dropped
+                container.children[index : index + 1] = nodes
+                self._land(container, index + offset)
+                return
+            # A box the construct can't do without: move on to its neighbour.
+            at = next(i for i, s in enumerate(slots) if s is slot)
+            step = at + (1 if forward else -1)
+            if 0 <= step < len(slots):
+                self.cursor_row = slots[step]
+                self.cursor_index = 0 if forward else len(slots[step].children)
+                self._move_caret()
+                return
+        self.cursor_row = container
+        self.cursor_index = index + (1 if forward else 0)
+        self._move_caret()
+
+    def _land(self, row: Row, index: int) -> None:
+        self.cursor_row = row
+        self.cursor_index = index
         self._changed()
 
     # -- navigation ------------------------------------------------------ #
@@ -821,29 +993,42 @@ class MathEditController:
             self.clear_selection()
             self._move_caret()
             return True
-        if right:
-            if self.cursor_index < len(self.cursor_row.children):
+        row = self.cursor_row
+        # Step into a construct rather than over it, so the keyboard reaches
+        # an exponent or a numerator as well as a click does.
+        if right and self.cursor_index < len(row.children):
+            slots = horizontal_slots(row.children[self.cursor_index])
+            if slots:
+                self.cursor_row, self.cursor_index = slots[0], 0
+            else:
                 self.cursor_index += 1
-                self._move_caret()
-                return True
-            loc = owner_of_slot(self.root, self.cursor_row)
-            if loc is None:
-                return False
-            container, index, _ = loc
-            self.cursor_row = container
-            self.cursor_index = index + 1
             self._move_caret()
             return True
-        if self.cursor_index > 0:
-            self.cursor_index -= 1
+        if not right and self.cursor_index > 0:
+            slots = horizontal_slots(row.children[self.cursor_index - 1])
+            if slots:
+                self.cursor_row = slots[-1]
+                self.cursor_index = len(slots[-1].children)
+            else:
+                self.cursor_index -= 1
             self._move_caret()
             return True
-        loc = owner_of_slot(self.root, self.cursor_row)
+        loc = owner_of_slot(self.root, row)
         if loc is None:
             return False
-        container, index, _ = loc
+        container, index, construct = loc
+        # On to the slot beside this one, or out of the construct.
+        order = [id(slot) for slot in horizontal_slots(construct)]
+        at = order.index(id(row)) if id(row) in order else -1
+        step = at + (1 if right else -1)
+        if at >= 0 and 0 <= step < len(order):
+            target = horizontal_slots(construct)[step]
+            self.cursor_row = target
+            self.cursor_index = 0 if right else len(target.children)
+            self._move_caret()
+            return True
         self.cursor_row = container
-        self.cursor_index = index
+        self.cursor_index = index + (1 if right else 0)
         self._move_caret()
         return True
 

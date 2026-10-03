@@ -83,6 +83,20 @@ the git history and are summaries rather than complete lists.
 - **Undoing the deletion of an equation brings back what it said.** It came
   back as an empty box, because writing inside an equation was never recorded
   as an undo step. Changes inside an equation are now a step of their own.
+- **Backspace in an empty subscript or superscript removes it.** It used to
+  jump in front of the letter and leave the empty box behind. The same goes for
+  any box a formula can do without: an empty exponent, a limit under a sum, an
+  nth-root index, a label on a brace. Backspace under an empty fraction bar
+  takes the fraction back out.
+- **Deleting inside an equation goes a character at a time.** Backspace just
+  after `x²` or a fraction deleted the whole thing; it now steps in and
+  deletes the last character. The Delete key, which did nothing in an equation,
+  now deletes forward.
+- **The arrow keys step into exponents, fractions and roots** instead of
+  jumping over them, so the keyboard reaches every part of a formula.
+- **`/` takes the whole term before it.** `12/` put only the 2 over the bar,
+  `a+/` put the + there, and `(a+b)/` took just the bracket. It now takes `12`,
+  nothing, and `(a+b)`.
 - **Equation spacing.** A leading sign hugs what it signs (`−x`, `e^{−x}`,
   `+∞`), and relations such as ∈, ⊂ and ≅ get the same room as = does.
 

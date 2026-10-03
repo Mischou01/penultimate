@@ -64,7 +64,7 @@ DISPLAY, TEXT, SCRIPT, SCRIPTSCRIPT = 0, 1, 2, 3
 _SHRINK = {DISPLAY: 1.0, TEXT: 1.0, SCRIPT: 0.72, SCRIPTSCRIPT: 0.55}
 
 # Atom glyphs that get a little air around them.
-_BINARY = (
+BINARY = (
     set("+-−=<>×÷±∓·∗⋆≈≠≤≥≡∼∝∪∩⊕⊗⊙")
     | {glyph for glyph in RELATIONS.values() if glyph not in "∣∥⊥"}
     | set(ARROWS.values())
@@ -86,7 +86,7 @@ _INK_PROBE_PX = 100
 # Brackets that pair up within a row and grow to fit, and nest, around what
 # they hold. Bars are left out: ``|a|b|`` cannot say which bar opens.
 _FENCES = {"(": ")", "[": "]", "{": "}", "⟨": "⟩", "⌊": "⌋", "⌈": "⌉"}
-_OPENER_OF = {close: open_ for open_, close in _FENCES.items()}
+OPENER_OF = {close: open_ for open_, close in _FENCES.items()}
 # How much taller a pair stands than the tallest pair inside it: about TeX's
 # step from one \big size to the next, so ((a+b)c) reads outer from inner.
 _FENCE_STEP = 1.3
@@ -259,7 +259,7 @@ def _is_binary(node: MathNode) -> bool:
     """An operator or relation, owed space on both sides — ``\\overset{!}{=}``
     and ``\\xrightarrow{f}`` included."""
     if isinstance(node, Atom):
-        return node.text in _BINARY
+        return node.text in BINARY
     if isinstance(node, ExtArrow):
         return True
     if isinstance(node, Stack):
@@ -401,12 +401,12 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
     )
 
 
-def _closer(node: MathNode) -> str | None:
+def closer(node: MathNode) -> str | None:
     """The closing bracket *node* is: an atom, or one carrying scripts —
     ``(x+1)^2`` parses with the exponent on the bracket."""
     if isinstance(node, Script) and len(node.base.children) == 1:
         node = node.base.children[0]
-    if isinstance(node, Atom) and node.pending is None and node.text in _OPENER_OF:
+    if isinstance(node, Atom) and node.pending is None and node.text in OPENER_OF:
         return node.text
     return None
 
@@ -435,10 +435,10 @@ def _size_fences(
         if isinstance(child, Atom) and child.pending is None and child.text in _FENCES:
             stack.append([index, 0.0])
             continue
-        closer = _closer(child)
-        if closer is None:
+        shut = closer(child)
+        if shut is None:
             continue
-        opener = _OPENER_OF[closer]
+        opener = OPENER_OF[shut]
         depth = next(
             (d for d in range(len(stack) - 1, -1, -1)
              if children[stack[d][0]].text == opener),  # type: ignore[attr-defined]
@@ -462,7 +462,7 @@ def _size_fences(
         boxes[start] = _fence_box(opener, half, m, children[start])
         if isinstance(child, Script):
             glyph = child.base.children[0]
-            fence = _fence_box(closer, half, m, glyph)
+            fence = _fence_box(shut, half, m, glyph)
             # Still the editable base slot it was, only taller.
             slot = LBox(fence.width, fence.ascent, fence.descent, None,
                         [(fence, 0.0, 0.0)], node=child.base, is_slot=True,
@@ -472,7 +472,7 @@ def _size_fences(
             sub = _layout_node(child.sub, base, base_em, script_style) if child.sub is not None else None
             boxes[index] = _attach_scripts(slot, sup, sub, m, node=child)
         else:
-            boxes[index] = _fence_box(closer, half, m, child)
+            boxes[index] = _fence_box(shut, half, m, child)
 
 
 def _fence_box(ch: str, half: float, m: _Metrics, node: MathNode) -> LBox:

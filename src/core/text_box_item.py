@@ -1299,8 +1299,8 @@ class TextBoxItem(QGraphicsTextItem):
             editor.extend_horizontal(right=key == Qt.Key.Key_Right)
             return True
         if key == Qt.Key.Key_Delete:
-            if editor.delete_selection():
-                self._discard_if_emptied()
+            editor.delete()
+            self._discard_if_emptied()
             return True
         if key == Qt.Key.Key_Escape:
             self._end_math_edit()
