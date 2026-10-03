@@ -238,6 +238,8 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_handle: QRectF | None = None
         self._table_btn_hovered = False
         self._table_btn_pressed = False
+        # (table, line index, edges at the press) while a column line is dragged.
+        self._column_drag: tuple[QTextTable, int, list[float]] | None = None
         self.text_box = text_box
         self._sync_in_progress = False
         # True while a selection resize/rotate drag is previewing on this item
@@ -2029,6 +2031,60 @@ class TextBoxItem(QGraphicsTextItem):
         ):
             self._sync_table_handle()
 
+    # ── Column resizing ──────────────────────────────────────────────
+    _COLUMN_GRAB_PX = 4.0  # either side of a line, on screen
+    _MIN_COLUMN = 24.0
+
+    def _view_scale(self) -> float:
+        scene = self.scene()
+        views = scene.views() if scene is not None else []
+        if not views:
+            return 1.0
+        t = views[0].transform()
+        return max(1e-6, (t.m11() ** 2 + t.m12() ** 2) ** 0.5)
+
+    def _column_line_at(self, pos: QPointF) -> tuple[QTextTable, int] | None:
+        """The table, and which of its inner column lines, is under *pos*."""
+        if not self.is_editing() or self._math_editor is not None:
+            return None
+        doc = cast(QTextDocument, self.document())
+        layout = doc.documentLayout()
+        hit = layout.hitTest(pos, Qt.HitTestAccuracy.FuzzyHit)
+        if hit < 0:
+            return None
+        cursor = QTextCursor(doc)
+        cursor.setPosition(hit)
+        table = cursor.currentTable()
+        if table is None or table.columns() < 2:
+            return None
+        frame = layout.frameBoundingRect(table)
+        if not frame.top() <= pos.y() <= frame.bottom():
+            return None
+        reach = self._COLUMN_GRAB_PX / self._view_scale()
+        edges = text_commands.table_column_edges(table)
+        for line in range(1, len(edges) - 1):
+            if abs(pos.x() - edges[line]) <= reach:
+                return table, line
+        return None
+
+    def _drag_column_line(self, x: float) -> None:
+        assert self._column_drag is not None
+        table, line, edges = self._column_drag
+        edges = list(edges)
+        low = edges[line - 1] + self._MIN_COLUMN
+        high = edges[line + 1] - self._MIN_COLUMN
+        edges[line] = min(max(x, low), high)
+        text_commands.set_table_column_edges(table, edges)
+
+    def chrome_cursor(self, pos: QPointF) -> Qt.CursorShape | None:
+        """The cursor the table controls want at *pos*, if they want one."""
+        if self._column_drag is not None or self._column_line_at(pos) is not None:
+            return Qt.CursorShape.SplitHCursor
+        handle = self._table_handle
+        if handle is not None and handle.contains(pos):
+            return Qt.CursorShape.PointingHandCursor
+        return None
+
     def _paint_table_handle(self, painter: QPainter) -> None:
         rect = self._table_handle
         if rect is None:
@@ -2106,7 +2162,10 @@ class TextBoxItem(QGraphicsTextItem):
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
         rect = self._table_handle
-        if rect is not None and rect.contains(event.pos()):
+        chrome = self.chrome_cursor(event.pos())
+        if chrome == Qt.CursorShape.SplitHCursor:
+            self.setCursor(chrome)
+        elif rect is not None and rect.contains(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             if not self._table_btn_hovered:
                 self._table_btn_hovered = True
@@ -2138,6 +2197,16 @@ class TextBoxItem(QGraphicsTextItem):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            grab = self._column_line_at(event.pos())
+            if grab is not None:
+                self.close_typing_run()
+                table, line = grab
+                self._column_drag = (
+                    table, line, text_commands.table_column_edges(table)
+                )
+                event.accept()
+                return
+
             rect = self._table_handle
             if rect is not None and rect.contains(event.pos()):
                 self._table_btn_pressed = True
@@ -2178,6 +2247,10 @@ class TextBoxItem(QGraphicsTextItem):
             self.update(self._table_handle)
 
     def mouseMoveEvent(self, event) -> None:
+        if self._column_drag is not None:
+            self._drag_column_line(event.pos().x())
+            event.accept()
+            return
         if self._math_dragging:
             target = self._math_local_point(event.pos())
             editor = self._math_editor
@@ -2190,6 +2263,15 @@ class TextBoxItem(QGraphicsTextItem):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._column_drag is not None:
+            self._drag_column_line(event.pos().x())
+            self._column_drag = None
+            self.sync_to_model()
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.checkpoint_text_edit(self, label="Resize column")
+            event.accept()
+            return
         self._math_dragging = False
         if self._table_btn_pressed:
             self._table_btn_pressed = False

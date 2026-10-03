@@ -406,6 +406,96 @@ def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> 
     return True
 
 
+def table_column_edges(table: QTextTable) -> list[float]:
+    """x of each vertical line of *table*, outer left to outer right."""
+    layout = table.document().documentLayout()
+    frame = layout.frameBoundingRect(table)
+    edges = [frame.left()]
+    for column in range(table.columns() - 1):
+        # Midway between one column's text and the next's: the line between
+        # them, whatever the padding and border widths.
+        row = next(
+            (
+                r
+                for r in range(table.rows())
+                if table.cellAt(r, column).columnSpan() == 1
+                and table.cellAt(r, column + 1).column() == column + 1
+            ),
+            0,
+        )
+        left, right = (
+            layout.blockBoundingRect(
+                table.cellAt(row, c).firstCursorPosition().block()
+            )
+            for c in (column, column + 1)
+        )
+        edges.append((left.right() + right.left()) / 2)
+    edges.append(frame.right())
+    return edges
+
+
+# Further off than this, Qt is refusing the width rather than rounding it.
+_CORRECTABLE_MISS = 20.0
+
+
+def _set_column_shares(table: QTextTable, inner: list[float]) -> None:
+    """Columns as percentages, from where each inner line falls (0-100)."""
+    cuts = [0.0, *inner, 100.0]
+    fmt = table.format()
+    fmt.setColumnWidthConstraints(
+        [
+            QTextLength(QTextLength.Type.PercentageLength, max(b - a, 0.1))
+            for a, b in zip(cuts, cuts[1:])
+        ]
+    )
+    table.setFormat(fmt)
+
+
+def _rescale_column_shares(table: QTextTable) -> None:
+    """Shares that add up to 100 again after a column came or went.
+
+    Qt gives an inserted column a copy of its neighbour's share, and the
+    table then claims more than its width: the last columns are squeezed.
+    """
+    shares = [
+        c.rawValue()
+        for c in table.format().columnWidthConstraints()
+        if c.type() == QTextLength.Type.PercentageLength
+    ]
+    total = sum(shares)
+    if len(shares) != table.columns() or total <= 0 or abs(total - 100.0) < 0.01:
+        return
+    cut, inner = 0.0, []
+    for share in shares[:-1]:
+        cut += share * 100.0 / total
+        inner.append(cut)
+    _set_column_shares(table, inner)
+
+
+def set_table_column_edges(table: QTextTable, edges: list[float]) -> None:
+    """Put the column lines at *edges*, as measured by table_column_edges.
+
+    Stored as percentages, so the columns keep their proportions when the box
+    is resized. Qt measures a percentage against a width a little narrower
+    than the table and rounds, so the first guess lands a few units off:
+    one measured correction puts every line where it was asked to be, the
+    ones not being dragged included.
+    """
+    if len(edges) != table.columns() + 1 or edges[-1] <= edges[0]:
+        return
+    scale = (edges[-1] - edges[0]) / 100.0
+    inner = [(x - edges[0]) / scale for x in edges[1:-1]]
+    _set_column_shares(table, inner)
+    landed = table_column_edges(table)[1:-1]
+    for i, (want, got) in enumerate(zip(edges[1:-1], landed)):
+        miss = want - got
+        # A big miss is a column Qt won't make narrower than its longest word;
+        # chasing it would only take the width from the next column.
+        if abs(miss) < _CORRECTABLE_MISS:
+            inner[i] += miss / scale
+    _set_column_shares(table, inner)
+
+
 def move_to_adjacent_table_cell(
     cursor: QTextCursor, forward: bool
 ) -> QTextCursor | None:
@@ -529,6 +619,7 @@ def _change_table(
     if cell is None:
         return False
     row, column = change(table, *cell)
+    _rescale_column_shares(table)
     anchored_cursor = _anchor_cursor_to_table_cell(item, table, row, column)
     if anchored_cursor is not None:
         item.setTextCursor(anchored_cursor)

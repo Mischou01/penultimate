@@ -769,6 +769,15 @@ class CanvasView(QGraphicsView):
                 cursor = Qt.CursorShape.PointingHandCursor
             elif self._tool.over_pdf_text(scene_pos):
                 cursor = Qt.CursorShape.IBeamCursor
+        if isinstance(self._tool, TextTool | SelectTool):
+            # The box being typed in has controls of its own (table column
+            # lines, the row handle), and the select tool's override would
+            # hide the cursor they set.
+            box = self._scene.active_text_item()
+            if box is not None and box.is_editing():
+                chrome = box.chrome_cursor(box.mapFromScene(scene_pos))
+                if chrome is not None:
+                    cursor = chrome
         if _CURSOR_DEBUG:
             _cdebug(
                 f"apply_tool_cursor: {type(self._tool).__name__} "

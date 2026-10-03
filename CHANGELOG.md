@@ -31,6 +31,10 @@ the git history and are summaries rather than complete lists.
 - **The AppImage can take its menu entry back off**, under *Settings ▸ Help &
   About*, so deleting the file doesn't leave an entry that opens nothing.
 
+- **Resize table columns by dragging the lines between them.** The pointer
+  turns into a ↔ over a line while you are typing in the box. Columns keep
+  their proportions when the box is resized, and an inserted column takes
+  its room from all the others rather than squeezing the last one.
 - **More table commands.** A table's menu can now insert a row above as well as
   below, a column left as well as right, and delete the whole table.
 
