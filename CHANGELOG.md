@@ -37,6 +37,21 @@ the git history and are summaries rather than complete lists.
   its room from all the others rather than squeezing the last one.
 - **More table commands.** A table's menu can now insert a row above as well as
   below, a column left as well as right, and delete the whole table.
+- **Limits in equations.** `\lim` sets "lim" with two boxes underneath, *x* → *a*,
+  which Tab moves between; `\liminf` and `\limsup` work the same. Pasted
+  `\lim_{x \to \infty}` comes in as one. Also in *Insert equation*.
+- **Marks over and under in equations.** `\overset{!}{=}` and `\underset`
+  set a small row over or under anything; `\overbrace` and `\underbrace` draw
+  a curly brace with a label at its tip; `\xrightarrow` and `\xleftarrow`
+  stretch under their label. Up and Down move between the rows.
+- **Boxes, strike-outs and letter styles in equations:** `\boxed`, `\cancel`
+  (also `\bcancel`, `\xcancel`), `\pmod` for (mod *n*), and `\mathcal`,
+  `\mathfrak`, `\mathbb`, `\mathbf` letters — 𝒜, 𝔄, 𝔼, **v**. *Insert equation*
+  has them under *Over & under*, *Box & strike* and *Letters*.
+- **More equation commands:** `\bigoplus` `\bigotimes` `\coprod` `\bigwedge`
+  `\bigvee` and other large operators, `\ddot`, `\binom`, `\Bmatrix`, `\bmod`,
+  and about forty symbols, among them `\nexists` `\models` `\vdash` `\lesssim`
+  `\subsetneq` `\hookrightarrow` `\rightleftharpoons` `\square` `\checkmark`.
 
 ### Changed
 - **Tables get a proper menu handle.** While the caret is in a table, a small
@@ -65,6 +80,11 @@ the git history and are summaries rather than complete lists.
 - **An equation in a table cell draws in the cell.** It was drawn at the top
   left of the box, over whatever text was there, with a blank gap where it
   belonged.
+- **Undoing the deletion of an equation brings back what it said.** It came
+  back as an empty box, because writing inside an equation was never recorded
+  as an undo step. Changes inside an equation are now a step of their own.
+- **Equation spacing.** A leading sign hugs what it signs (`−x`, `e^{−x}`,
+  `+∞`), and relations such as ∈, ⊂ and ≅ get the same room as = does.
 
 ## [0.18.0] — 2026-10-02
 

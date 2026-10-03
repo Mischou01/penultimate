@@ -25,19 +25,30 @@ from .math_layout import LBox, SlotGeometry, hit_test_slot, slot_map
 from .math_model import (
     Accent,
     Atom,
+    BIG_OPS,
     BigOp,
+    Brace,
+    ExtArrow,
     Fraction,
+    Limit,
     MathNode,
     Matrix,
     Root,
     Row,
     Script,
+    Stack,
     SYMBOL_GLYPHS,
+    WRAP_COMMANDS,
+    Wrap,
     new_accent,
     new_bigop,
+    new_brace,
     new_fraction,
+    new_limit,
     new_matrix,
     new_root,
+    new_stack,
+    new_wrap,
     symbol_atom,
 )
 
@@ -46,27 +57,35 @@ from .math_model import (
 _COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
     "frac": new_fraction,
     "sqrt": new_root,
-    "sum": lambda: new_bigop(r"\sum"),
-    "int": lambda: new_bigop(r"\int"),
-    "prod": lambda: new_bigop(r"\prod"),
-    "iint": lambda: new_bigop(r"\iint"),
-    "iiint": lambda: new_bigop(r"\iiint"),
-    "oint": lambda: new_bigop(r"\oint"),
-    "bigcup": lambda: new_bigop(r"\bigcup"),
-    "bigcap": lambda: new_bigop(r"\bigcap"),
+    "dfrac": new_fraction,
+    **{cmd[1:]: (lambda c=cmd: new_bigop(c)) for cmd in BIG_OPS},
+    "lim": new_limit,
+    "liminf": lambda: new_limit(r"\liminf"),
+    "limsup": lambda: new_limit(r"\limsup"),
     "hat": lambda: new_accent("hat"),
     "bar": lambda: new_accent("bar"),
     "vec": lambda: new_accent("vec"),
     "dot": lambda: new_accent("dot"),
+    "ddot": lambda: new_accent("ddot"),
     "tilde": lambda: new_accent("tilde"),
     "overline": lambda: new_accent("overline"),
     # Start a 2x2 matrix; add rows/cols from the right-click menu.
     "matrix": lambda: new_matrix(2, 2, "pmatrix"),
     "pmatrix": lambda: new_matrix(2, 2, "pmatrix"),
     "bmatrix": lambda: new_matrix(2, 2, "bmatrix"),
+    "Bmatrix": lambda: new_matrix(2, 2, "Bmatrix"),
+    "binom": lambda: new_matrix(2, 1, "pmatrix"),
     "vmatrix": lambda: new_matrix(2, 2, "vmatrix"),
     # Piecewise: two value/condition rows behind a single left brace.
     "cases": lambda: new_matrix(2, 2, "cases"),
+    "overset": new_stack,
+    "stackrel": new_stack,
+    "underset": lambda: new_stack(over=False),
+    "overbrace": new_brace,
+    "underbrace": lambda: new_brace(over=False),
+    "xrightarrow": ExtArrow,
+    "xleftarrow": lambda: ExtArrow(left=True),
+    **{name: (lambda n=name: new_wrap(n)) for name in WRAP_COMMANDS},
 }
 
 # Names that can still grow into a valid command (for green vs red feedback).
@@ -78,25 +97,40 @@ _COMMAND_NAMES = set(_COMMAND_BUILDERS) | {cmd[1:] for cmd in SYMBOL_GLYPHS}
 _CONSTRUCT_PREVIEWS: dict[str, str] = {
     "frac": "▢⁄▢",
     "sqrt": "√▢",
-    "sum": "∑",
-    "int": "∫",
-    "prod": "∏",
-    "iint": "∬",
-    "iiint": "∭",
-    "oint": "∮",
-    "bigcup": "⋃",
-    "bigcap": "⋂",
+    "dfrac": "▢⁄▢",
+    **{cmd[1:]: glyph for cmd, glyph in BIG_OPS.items()},
     "hat": "x̂",
     "bar": "x̄",
     "vec": "x⃗",
     "dot": "ẋ",
+    "ddot": "ẍ",
     "tilde": "x̃",
     "overline": "x̅",
     "matrix": "(▦)",
     "pmatrix": "(▦)",
     "bmatrix": "[▦]",
+    "Bmatrix": "{▦}",
+    "binom": "(⁝)",
     "vmatrix": "|▦|",
     "cases": "{▦",
+    "overset": "▢̇",
+    "stackrel": "▢̇",
+    "underset": "▢̣",
+    "overbrace": "⏞",
+    "underbrace": "⏟",
+    "xrightarrow": "⟶",
+    "xleftarrow": "⟵",
+    "boxed": "▭",
+    "cancel": "x̸",
+    "bcancel": "x⃥",
+    "xcancel": "x⃒",
+    "pmod": "(mod)",
+    "mathcal": "𝒜",
+    "mathscr": "𝒜",
+    "mathfrak": "𝔄",
+    "mathbb": "𝔸",
+    "mathbf": "𝐀",
+    "boldsymbol": "𝒙",
 }
 
 
@@ -155,11 +189,38 @@ def construct_slots(node: MathNode) -> list[Row]:
         if node.upper is not None:
             slots.append(node.upper)
         return slots
+    if isinstance(node, Limit):
+        return [node.var] if node.to is None else [node.var, node.to]
+    if isinstance(node, Brace):
+        return [node.body] if node.label is None else [node.body, node.label]
+    if isinstance(node, (Stack, ExtArrow)):
+        return vertical_slots(node)
+    if isinstance(node, Wrap):
+        return [node.body]
     if isinstance(node, Accent):
         return [node.nucleus]
     if isinstance(node, Matrix):
         return [cell for row in node.rows for cell in row]
     return []
+
+
+def vertical_slots(node: MathNode) -> list[Row]:
+    """A construct's slots top to bottom, which is the order Up/Down walk."""
+    if isinstance(node, Fraction):
+        order = [node.num, node.den]
+    elif isinstance(node, Script):
+        order = [node.sup, node.base, node.sub]
+    elif isinstance(node, Stack):
+        order = [node.over, node.base, node.under]
+    elif isinstance(node, Brace):
+        order = [node.label, node.body] if node.over else [node.body, node.label]
+    elif isinstance(node, ExtArrow):
+        order = [node.above, node.below]
+    elif isinstance(node, BigOp):
+        order = [node.upper, node.lower]
+    else:
+        order = []
+    return [slot for slot in order if slot is not None]
 
 
 def first_slot(node: MathNode) -> Row | None:
@@ -178,6 +239,10 @@ def first_slot(node: MathNode) -> Row | None:
     if isinstance(node, BigOp):
         slots = construct_slots(node)
         return slots[0] if slots else None
+    if isinstance(node, Limit):
+        return node.var
+    if isinstance(node, (Stack, Brace, ExtArrow, Wrap)):
+        return construct_slots(node)[0]
     if isinstance(node, Accent):
         return node.nucleus
     if isinstance(node, Matrix):
@@ -788,22 +853,13 @@ class MathEditController:
         if loc is None:
             return False
         _, _, construct = loc
-        target: Row | None = None
-        if isinstance(construct, Fraction):
-            if down and self.cursor_row is construct.num:
-                target = construct.den
-            elif not down and self.cursor_row is construct.den:
-                target = construct.num
-        elif isinstance(construct, Script):
-            order = [construct.sup, construct.base, construct.sub]
-            order = [s for s in order if s is not None]
-            if self.cursor_row in order:
-                i = order.index(self.cursor_row)
-                j = i + (1 if down else -1)
-                if 0 <= j < len(order):
-                    target = order[j]
-        if target is None:
+        order = [id(slot) for slot in vertical_slots(construct)]
+        if id(self.cursor_row) not in order:
             return False
+        j = order.index(id(self.cursor_row)) + (1 if down else -1)
+        if not 0 <= j < len(order):
+            return False
+        target = vertical_slots(construct)[j]
         self.cursor_row = target
         self.cursor_index = min(self.cursor_index, len(target.children))
         self._move_caret()

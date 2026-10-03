@@ -17,7 +17,9 @@ Everything round-trips three ways: ``to_latex`` / ``from_latex`` for interop and
 type-to-build, and ``to_dict`` / ``from_dict`` for the save file.
 
 Scope: Fraction, Root (incl. nth-root), Script (sup/sub), BigOp
-(sum/int/prod with limits), Accent (hat/bar/vec/dot/tilde/overline), Matrix
+(sum/int/prod with limits), Limit (lim with x → a underneath), Stack
+(over/underset), Brace (over/underbrace), ExtArrow (labelled arrows), Wrap
+(boxed, cancel, pmod, letter styles), Accent (hat/bar/vec/dot/tilde/overline), Matrix
 (p/b/v-matrix and the cases/piecewise environment), plus the Greek + symbol
 palette.
 """
@@ -97,6 +99,7 @@ OPERATORS: dict[str, str] = {
     r"\vee": "∨",
     r"\neg": "¬",
     r"\dagger": "†",
+    r"\odot": "⊙",
 }
 
 RELATIONS: dict[str, str] = {
@@ -123,6 +126,23 @@ RELATIONS: dict[str, str] = {
     r"\perp": "⊥",
     r"\parallel": "∥",
     r"\mid": "∣",
+    r"\nmid": "∤",
+    r"\leqslant": "⩽",
+    r"\geqslant": "⩾",
+    r"\lesssim": "≲",
+    r"\gtrsim": "≳",
+    r"\lll": "⋘",
+    r"\ggg": "⋙",
+    r"\doteq": "≐",
+    r"\asymp": "≍",
+    r"\triangleq": "≜",
+    r"\coloneqq": "≔",
+    r"\subsetneq": "⊊",
+    r"\supsetneq": "⊋",
+    r"\sqsubseteq": "⊑",
+    r"\models": "⊨",
+    r"\vdash": "⊢",
+    r"\dashv": "⊣",
 }
 
 ARROWS: dict[str, str] = {
@@ -139,6 +159,15 @@ ARROWS: dict[str, str] = {
     r"\iff": "⟺",
     r"\uparrow": "↑",
     r"\downarrow": "↓",
+    r"\updownarrow": "↕",
+    r"\nearrow": "↗",
+    r"\searrow": "↘",
+    r"\longleftarrow": "⟵",
+    r"\longmapsto": "⟼",
+    r"\impliedby": "⟸",
+    r"\hookrightarrow": "↪",
+    r"\rightleftharpoons": "⇌",
+    r"\leadsto": "⇝",
 }
 
 MISC: dict[str, str] = {
@@ -168,6 +197,21 @@ MISC: dict[str, str] = {
     r"\rceil": "⌉",
     r"\therefore": "∴",
     r"\because": "∵",
+    r"\nexists": "∄",
+    r"\complement": "∁",
+    r"\top": "⊤",
+    r"\wp": "℘",
+    r"\mho": "℧",
+    r"\imath": "ı",
+    r"\jmath": "ȷ",
+    r"\triangle": "△",
+    r"\square": "□",
+    r"\diamond": "⋄",
+    r"\checkmark": "✓",
+    r"\clubsuit": "♣",
+    r"\diamondsuit": "♢",
+    r"\heartsuit": "♡",
+    r"\spadesuit": "♠",
 }
 
 # Operator names, drawn upright as words with a thin space after them.
@@ -178,6 +222,13 @@ FUNCTIONS: dict[str, str] = {
         "log ln exp lim max min sup inf det gcd arg deg dim ker Pr"
     ).split()
 }
+
+FUNCTIONS[r"\bmod"] = "mod"
+FUNCTIONS[r"\mod"] = "mod"
+FUNCTIONS[r"\liminf"] = "lim inf"
+FUNCTIONS[r"\limsup"] = "lim sup"
+# The functions whose subscript is set underneath, as where the limit goes.
+LIMIT_OPS = (r"\lim", r"\liminf", r"\limsup")
 
 # Shorter spellings LaTeX accepts for symbols above. They type and parse, but
 # a formula written back out uses the full name.
@@ -192,6 +243,10 @@ ALIASES: dict[str, str] = {
     r"\dots": "…",
     r"\bot": "⊥",
     r"\varnothing": "∅",
+    r"\Longrightarrow": "⟹",
+    r"\Longleftarrow": "⟸",
+    r"\Longleftrightarrow": "⟺",
+    r"\Box": "□",
 }
 
 # Blackboard-bold number sets. Typed with the short \R-style command, rendered
@@ -216,6 +271,15 @@ BIG_OPS: dict[str, str] = {
     r"\oint": "∮",
     r"\bigcup": "⋃",
     r"\bigcap": "⋂",
+    r"\bigoplus": "⨁",
+    r"\bigotimes": "⨂",
+    r"\bigodot": "⨀",
+    r"\bigsqcup": "⨆",
+    r"\biguplus": "⨄",
+    r"\bigwedge": "⋀",
+    r"\bigvee": "⋁",
+    r"\coprod": "∐",
+    r"\oiint": "∯",
 }
 
 # Flat latex -> glyph map for inline (atom) symbols, used by the parser.
@@ -241,7 +305,8 @@ PALETTE: dict[str, list[str]] = {
     "Arrows": list(ARROWS),
     "Misc": list(MISC),
     "Sets": list(SETS),
-    "Functions": list(FUNCTIONS),
+    # Limits have an entry of their own; \mod is \bmod spelled differently.
+    "Functions": [f for f in FUNCTIONS if f not in LIMIT_OPS and f != r"\mod"],
 }
 
 
@@ -474,12 +539,209 @@ class BigOp(MathNode):
         )
 
 
+@_register("limit")
+@dataclass
+class Limit(MathNode):
+    """``\\lim`` with its approach set underneath: *var* → *to*.
+
+    ``to`` is None for a pasted ``\\lim_{n}`` that names no target, so it
+    comes back out as it went in.
+    """
+
+    var: Row = field(default_factory=Row)
+    to: Row | None = field(default_factory=Row)
+    op: str = r"\lim"
+
+    def name(self) -> str:
+        return FUNCTIONS.get(self.op, self.op.lstrip("\\"))
+
+    def to_latex(self) -> str:
+        under = self.var.to_latex()
+        if self.to is not None:
+            under = (under + r" \to " + self.to.to_latex()).strip()
+        return self.op + ("_{" + under + "}" if under else "")
+
+    def to_dict(self) -> dict:
+        out: dict = {"type": "limit", "op": self.op, "var": self.var.to_dict()}
+        if self.to is not None:
+            out["to"] = self.to.to_dict()
+        return out
+
+    @staticmethod
+    def from_dict(data: dict) -> "Limit":
+        to = data.get("to")
+        return Limit(
+            Row.from_dict(data.get("var", {})),
+            Row.from_dict(to) if to is not None else None,
+            data.get("op", r"\lim"),
+        )
+
+
+@_register("stack")
+@dataclass
+class Stack(MathNode):
+    """*base* with a small row set over and/or under it: ``\\overset{!}{=}``."""
+
+    base: Row = field(default_factory=Row)
+    over: Row | None = None
+    under: Row | None = None
+
+    def to_latex(self) -> str:
+        out = self.base.to_latex()
+        if self.over is not None:
+            out = r"\overset{" + self.over.to_latex() + "}{" + out + "}"
+        if self.under is not None:
+            out = r"\underset{" + self.under.to_latex() + "}{" + out + "}"
+        return out
+
+    def to_dict(self) -> dict:
+        out: dict = {"type": "stack", "base": self.base.to_dict()}
+        if self.over is not None:
+            out["over"] = self.over.to_dict()
+        if self.under is not None:
+            out["under"] = self.under.to_dict()
+        return out
+
+    @staticmethod
+    def from_dict(data: dict) -> "Stack":
+        over, under = data.get("over"), data.get("under")
+        return Stack(
+            Row.from_dict(data.get("base", {})),
+            Row.from_dict(over) if over is not None else None,
+            Row.from_dict(under) if under is not None else None,
+        )
+
+
+@_register("brace")
+@dataclass
+class Brace(MathNode):
+    """A horizontal curly brace over or under *body*, *label* at its tip."""
+
+    body: Row = field(default_factory=Row)
+    label: Row | None = None
+    over: bool = True
+
+    def to_latex(self) -> str:
+        cmd, script = (r"\overbrace", "^") if self.over else (r"\underbrace", "_")
+        out = cmd + "{" + self.body.to_latex() + "}"
+        if self.label is not None and not self.label.is_empty():
+            out += script + "{" + self.label.to_latex() + "}"
+        return out
+
+    def to_dict(self) -> dict:
+        out: dict = {"type": "brace", "body": self.body.to_dict(), "over": self.over}
+        if self.label is not None:
+            out["label"] = self.label.to_dict()
+        return out
+
+    @staticmethod
+    def from_dict(data: dict) -> "Brace":
+        label = data.get("label")
+        return Brace(
+            Row.from_dict(data.get("body", {})),
+            Row.from_dict(label) if label is not None else None,
+            bool(data.get("over", True)),
+        )
+
+
+@_register("xarrow")
+@dataclass
+class ExtArrow(MathNode):
+    """An arrow that stretches under its label: ``\\xrightarrow[below]{above}``."""
+
+    above: Row = field(default_factory=Row)
+    below: Row | None = None
+    left: bool = False
+
+    def to_latex(self) -> str:
+        out = r"\xleftarrow" if self.left else r"\xrightarrow"
+        if self.below is not None and not self.below.is_empty():
+            out += "[" + self.below.to_latex() + "]"
+        return out + "{" + self.above.to_latex() + "}"
+
+    def to_dict(self) -> dict:
+        out: dict = {"type": "xarrow", "above": self.above.to_dict(), "left": self.left}
+        if self.below is not None:
+            out["below"] = self.below.to_dict()
+        return out
+
+    @staticmethod
+    def from_dict(data: dict) -> "ExtArrow":
+        below = data.get("below")
+        return ExtArrow(
+            Row.from_dict(data.get("above", {})),
+            Row.from_dict(below) if below is not None else None,
+            bool(data.get("left", False)),
+        )
+
+
+# Commands that dress one argument, by what they do to it. ``mathscr`` shares
+# the script alphabet with ``mathcal``: unicode has only the one.
+WRAP_KINDS = {
+    "frame": ("boxed",),
+    "strike": ("cancel", "bcancel", "xcancel"),
+    "letters": ("mathcal", "mathscr", "mathfrak", "mathbb", "mathbf", "boldsymbol"),
+    "words": ("pmod",),
+}
+WRAP_COMMANDS = {name for names in WRAP_KINDS.values() for name in names}
+
+
+@_register("wrap")
+@dataclass
+class Wrap(MathNode):
+    """One argument dressed by a command: framed (``\\boxed``), struck
+    through (``\\cancel``), set in another alphabet (``\\mathcal``), or read
+    as ``(mod …)`` (``\\pmod``). *kind* is the command's name."""
+
+    body: Row = field(default_factory=Row)
+    kind: str = "boxed"
+
+    def to_latex(self) -> str:
+        return "\\" + self.kind + "{" + self.body.to_latex() + "}"
+
+    def to_dict(self) -> dict:
+        return {"type": "wrap", "kind": self.kind, "body": self.body.to_dict()}
+
+    @staticmethod
+    def from_dict(data: dict) -> "Wrap":
+        return Wrap(Row.from_dict(data.get("body", {})), data.get("kind", "boxed"))
+
+
+def _letter_table(capital: int, small: int, holes: dict[str, str]) -> dict[str, str]:
+    table = {chr(65 + i): chr(capital + i) for i in range(26)}
+    table.update({chr(97 + i): chr(small + i) for i in range(26)})
+    table.update(holes)
+    return table
+
+
+# Unicode's mathematical alphabets. Letters that predate the block live in
+# Letterlike Symbols, and the block leaves holes where they would be.
+_SCRIPT = _letter_table(0x1D49C, 0x1D4B6, {
+    "B": "ℬ", "E": "ℰ", "F": "ℱ", "H": "ℋ", "I": "ℐ", "L": "ℒ", "M": "ℳ",
+    "R": "ℛ", "e": "ℯ", "g": "ℊ", "o": "ℴ",
+})
+LETTER_STYLES: dict[str, dict[str, str]] = {
+    "mathcal": _SCRIPT,
+    "mathscr": _SCRIPT,
+    "mathfrak": _letter_table(0x1D504, 0x1D51E, {
+        "C": "ℭ", "H": "ℌ", "I": "ℑ", "R": "ℜ", "Z": "ℨ",
+    }),
+    "mathbb": {
+        **_letter_table(0x1D538, 0x1D552, {
+            "C": "ℂ", "H": "ℍ", "N": "ℕ", "P": "ℙ", "Q": "ℚ", "R": "ℝ", "Z": "ℤ",
+        }),
+        **{str(d): chr(0x1D7D8 + d) for d in range(10)},
+    },
+}
+
+
 # latex command per accent kind; the glyph/mark itself is drawn by the layout.
 ACCENT_LATEX: dict[str, str] = {
     "hat": r"\hat",
     "bar": r"\bar",
     "vec": r"\vec",
     "dot": r"\dot",
+    "ddot": r"\ddot",
     "tilde": r"\tilde",
     "overline": r"\overline",
 }
@@ -575,6 +837,22 @@ def new_bigop(op: str, limits: bool = True) -> BigOp:
     return BigOp(op, lower=Row() if limits else None, upper=Row() if limits else None)
 
 
+def new_limit(op: str = r"\lim") -> Limit:
+    return Limit(Row(), Row(), op)
+
+
+def new_stack(over: bool = True) -> Stack:
+    return Stack(Row(), Row() if over else None, None if over else Row())
+
+
+def new_brace(over: bool = True) -> Brace:
+    return Brace(Row(), Row(), over)
+
+
+def new_wrap(kind: str) -> Wrap:
+    return Wrap(Row(), kind)
+
+
 def new_accent(kind: str = "hat") -> Accent:
     return Accent(Row(), kind)
 
@@ -630,8 +908,7 @@ _SPACES = {
 _TEXT_COMMANDS = {
     "\\" + name
     for name in (
-        "text textrm textbf textit mathrm mathbf mathit mathsf mathcal "
-        "boldsymbol operatorname"
+        "text textrm textbf textit mathrm mathit mathsf operatorname"
     ).split()
 }
 
@@ -694,6 +971,14 @@ def _split_matrix_cells(row: str) -> list[str]:
         i += 1
     cells.append(row[last:])
     return cells
+
+
+def _limit_from(op: str, under: Row) -> Limit:
+    """``x \\to a`` split at its arrow into the two slots of a limit."""
+    for i, node in enumerate(under.children):
+        if isinstance(node, Atom) and node.text in ("→", "⟶"):
+            return Limit(Row(under.children[:i]), Row(under.children[i + 1 :]), op)
+    return Limit(under, None, op)
 
 
 def from_latex(source: str) -> Row:
@@ -793,7 +1078,7 @@ class _Parser:
         if cmd in _DELIMITERS:
             return Atom(_DELIMITERS[cmd])
 
-        if cmd in (r"\frac", r"\dfrac", r"\tfrac"):
+        if cmd in (r"\frac", r"\dfrac", r"\tfrac", r"\cfrac"):
             num_raw = self._read_braced_arg()
             den_raw = self._read_braced_arg()
             return Fraction(
@@ -814,6 +1099,33 @@ class _Parser:
             bottom = _Parser(self._read_braced_arg()).parse_row()
             return Matrix([[top], [bottom]], "pmatrix")
 
+        if cmd in (r"\overset", r"\stackrel", r"\underset"):
+            mark = self._read_arg_row()
+            base = self._read_arg_row()
+            inner = base.children[0] if len(base.children) == 1 else None
+            over = cmd != r"\underset"
+            # ``\underset{a}{\overset{b}{=}}`` is one stack with both.
+            if isinstance(inner, Stack) and (inner.over if over else inner.under) is None:
+                if over:
+                    inner.over = mark
+                else:
+                    inner.under = mark
+                return inner
+            return Stack(base, mark if over else None, None if over else mark)
+
+        if cmd in (r"\overbrace", r"\underbrace"):
+            return Brace(self._read_arg_row(), None, cmd == r"\overbrace")
+
+        if cmd in (r"\xrightarrow", r"\xleftarrow"):
+            below: Row | None = None
+            self._skip_ws()
+            if self.i < self.n and self.s[self.i] == "[":
+                below = _Parser(self._read_bracketed()).parse_row()
+            return ExtArrow(self._read_arg_row(), below, cmd == r"\xleftarrow")
+
+        if cmd[1:] in WRAP_COMMANDS and cmd != r"\mathbb":
+            return Wrap(self._read_arg_row(), cmd[1:])
+
         if cmd in _TEXT_COMMANDS:
             content = self._read_braced_arg()
             return Atom(content, latex=cmd + "{" + content + "}") if content else None
@@ -824,7 +1136,7 @@ class _Parser:
             set_cmd = "\\" + arg
             if set_cmd in SETS:
                 return symbol_atom(set_cmd)
-            return Atom(arg) if arg else None
+            return Wrap(_Parser(arg).parse_row(), "mathbb") if arg else None
 
         if cmd == r"\begin":
             env = self._read_braced() or ""
@@ -909,6 +1221,15 @@ class _Parser:
             else:
                 nucleus.lower = arg
             children.append(nucleus)
+            return
+
+        if isinstance(nucleus, Brace) and nucleus.label is None and is_sup == nucleus.over:
+            nucleus.label = arg
+            children.append(nucleus)
+            return
+
+        if not is_sup and isinstance(nucleus, Atom) and nucleus.latex in LIMIT_OPS:
+            children.append(_limit_from(nucleus.latex, arg))
             return
 
         if isinstance(nucleus, Script):

@@ -1108,9 +1108,12 @@ class CanvasScene(QGraphicsScene):
             return
         item.sync_to_model()
         box = item.text_box
-        if box.html == session.html:
+        # A formula edited in place keeps its marker, so the html alone misses it.
+        if box.html == session.html and box.equations == session.equations:
             return
         plain = item.toPlainText()
+        if label is None and box.html == session.html:
+            label = "Edit equation"
         label = label or _describe_typing(session.plain, plain)
         if session.new:
             index = next(
@@ -1976,7 +1979,7 @@ class CanvasScene(QGraphicsScene):
             item.set_color(obj.color)
             item.update_path()
         elif kind == TEXT:
-            if item.toHtml() != obj.html:
+            if item.toHtml() != obj.html or not item.shows_equations(obj.equations):
                 item.show_model_html()
             item.setPos(obj.x, obj.y)
             item.setRotation(obj.rotation)

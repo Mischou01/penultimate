@@ -48,6 +48,7 @@ from . import text_commands, text_markdown
 from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
+    ExtArrow,
     MathNode,
     PALETTE,
     Row,
@@ -55,10 +56,14 @@ from .math_model import (
     from_latex,
     new_accent,
     new_bigop,
+    new_brace,
+    new_limit,
     new_fraction,
     new_matrix,
     new_root,
     new_script,
+    new_stack,
+    new_wrap,
     symbol_atom,
 )
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
@@ -631,6 +636,9 @@ class TextBoxItem(QGraphicsTextItem):
             except Exception:
                 continue
             self._equations[eqid] = node if isinstance(node, Row) else Row([node])
+
+    def shows_equations(self, data: dict) -> bool:
+        return {k: m.to_dict() for k, m in self._equations.items()} == data
 
     # MathHost protocol used by the inline object renderer.
     def resolve_equation(self, eqid: str) -> Row | None:
@@ -1526,6 +1534,9 @@ class TextBoxItem(QGraphicsTextItem):
             menu.addAction(label).triggered.connect(
                 lambda _checked=False, o=op: self._insert_equation_node(new_bigop(o))
             )
+        menu.addAction("Limit   lim").triggered.connect(
+            lambda _checked=False: self._insert_equation_node(new_limit())
+        )
         menu.addSeparator()
         accents = add_glass_submenu(menu, "Accent")
         for label, kind in (
@@ -1533,6 +1544,7 @@ class TextBoxItem(QGraphicsTextItem):
             ("Bar   x̄", "bar"),
             ("Vector   x⃗", "vec"),
             ("Dot   ẋ", "dot"),
+            ("Double dot   ẍ", "ddot"),
             ("Tilde   x̃", "tilde"),
             ("Overline   x̅", "overline"),
         ):
@@ -1553,6 +1565,41 @@ class TextBoxItem(QGraphicsTextItem):
                     new_matrix(r, c, d)
                 )
             )
+        for title, entries in (
+            (
+                "Over && under",
+                (
+                    ("Mark over   ẋ", new_stack),
+                    ("Mark under   x̣", lambda: new_stack(over=False)),
+                    ("Brace over   ⏞", new_brace),
+                    ("Brace under   ⏟", lambda: new_brace(over=False)),
+                    ("Labelled arrow   ⟶", ExtArrow),
+                ),
+            ),
+            (
+                "Box && strike",
+                (
+                    ("Box   ▭", lambda: new_wrap("boxed")),
+                    ("Cancel   x̸", lambda: new_wrap("cancel")),
+                    ("Cross out   ✗", lambda: new_wrap("xcancel")),
+                    ("Modulo   (mod n)", lambda: new_wrap("pmod")),
+                ),
+            ),
+            (
+                "Letters",
+                (
+                    ("Calligraphic   𝒜", lambda: new_wrap("mathcal")),
+                    ("Fraktur   𝔄", lambda: new_wrap("mathfrak")),
+                    ("Blackboard   𝔸", lambda: new_wrap("mathbb")),
+                    ("Bold   𝐀", lambda: new_wrap("mathbf")),
+                ),
+            ),
+        ):
+            sub = add_glass_submenu(menu, title)
+            for label, factory in entries:
+                sub.addAction(label).triggered.connect(
+                    lambda _checked=False, f=factory: self._insert_equation_node(f())
+                )
         menu.addSeparator()
         # Symbol categories sit directly on this menu (no extra "Symbols" hop) so
         # the cascade is one level shallower and less likely to run off-screen.

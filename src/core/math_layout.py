@@ -32,17 +32,26 @@ from PySide6.QtGui import (
 )
 
 from .math_model import (
+    ARROWS,
     FUNCTIONS,
+    RELATIONS,
     Accent,
     Atom,
     BigOp,
+    Brace,
+    ExtArrow,
     Fraction,
+    LETTER_STYLES,
+    Limit,
     MATRIX_DELIMS,
     MathNode,
     Matrix,
     Root,
     Row,
     Script,
+    Stack,
+    Wrap,
+    WRAP_KINDS,
 )
 
 
@@ -55,7 +64,13 @@ DISPLAY, TEXT, SCRIPT, SCRIPTSCRIPT = 0, 1, 2, 3
 _SHRINK = {DISPLAY: 1.0, TEXT: 1.0, SCRIPT: 0.72, SCRIPTSCRIPT: 0.55}
 
 # Atom glyphs that get a little air around them.
-_BINARY = set("+-−=<>×÷±∓·∗⋆≈≠≤≥≡∼∝→←↔⇒⇐⇔↦∪∩⊕⊗")
+_BINARY = (
+    set("+-−=<>×÷±∓·∗⋆≈≠≤≥≡∼∝∪∩⊕⊗⊙")
+    | {glyph for glyph in RELATIONS.values() if glyph not in "∣∥⊥"}
+    | set(ARROWS.values())
+)
+
+_SIGNS = set("+-−±∓")
 
 # A typed hyphen is a minus sign in maths, and set as one: the hyphen is half
 # as wide and sits too low for ``a - b``.
@@ -65,7 +80,7 @@ _SHOWN_AS = {"-": "\u2212"}
 # integrals, which lean and reach further, taller than the rest.
 _OP_INK = 1.2
 _INTEGRAL_INK = 1.5
-_INTEGRALS = frozenset("∫∬∭∮")
+_INTEGRALS = frozenset("∫∬∭∮∯")
 _INK_PROBE_PX = 100
 
 # Brackets that pair up within a row and grow to fit, and nest, around what
@@ -223,11 +238,33 @@ def _layout_node(node: MathNode, base: QFont, base_em: float, style: int) -> LBo
         return _layout_script(node, base, base_em, style)
     if isinstance(node, BigOp):
         return _layout_bigop(node, base, base_em, style)
+    if isinstance(node, Limit):
+        return _layout_limit(node, base, base_em, style)
+    if isinstance(node, Stack):
+        return _layout_stack(node, base, base_em, style)
+    if isinstance(node, Brace):
+        return _layout_brace(node, base, base_em, style)
+    if isinstance(node, ExtArrow):
+        return _layout_xarrow(node, base, base_em, style)
+    if isinstance(node, Wrap):
+        return _layout_wrap(node, base, base_em, style)
     if isinstance(node, Accent):
         return _layout_accent(node, base, base_em, style)
     if isinstance(node, Matrix):
         return _layout_matrix(node, base, base_em, style)
     return LBox(0.0, 0.0, 0.0, node=node)
+
+
+def _is_binary(node: MathNode) -> bool:
+    """An operator or relation, owed space on both sides — ``\\overset{!}{=}``
+    and ``\\xrightarrow{f}`` included."""
+    if isinstance(node, Atom):
+        return node.text in _BINARY
+    if isinstance(node, ExtArrow):
+        return True
+    if isinstance(node, Stack):
+        return len(node.base.children) == 1 and _is_binary(node.base.children[0])
+    return False
 
 
 def _is_variable(node: MathNode | None) -> bool:
@@ -245,7 +282,7 @@ def _is_variable(node: MathNode | None) -> bool:
 
 def _is_function(node: MathNode | None) -> bool:
     """``\\sin``, ``\\log``, ``\\lim``…: set upright, apart from what follows."""
-    return isinstance(node, Atom) and node.latex in FUNCTIONS
+    return isinstance(node, Limit) or (isinstance(node, Atom) and node.latex in FUNCTIONS)
 
 
 def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
@@ -254,12 +291,19 @@ def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
     font = m.font
     fm = m.fm
     width = fm.horizontalAdvance(text)
-    if _is_variable(node):
+    pending = node.pending
+    letters = _letter_style if pending is None else None
+    table = LETTER_STYLES.get(letters or "")
+    if table is not None:
+        text = "".join(table.get(ch, ch) for ch in text)
+    italic = _is_variable(node) and letters in (None, "boldsymbol")
+    bold = letters in ("mathbf", "boldsymbol")
+    if italic or bold or table is not None:
         font = QFont(font)
-        font.setItalic(True)
+        font.setItalic(italic)
+        font.setBold(bold)
         fm = QFontMetricsF(font)
         width = fm.horizontalAdvance(text)
-    pending = node.pending
 
     def draw(painter: QPainter, x: float, y: float) -> None:
         painter.setFont(font)
@@ -313,8 +357,16 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
     for index, child in enumerate(node.children):
         box = boxes[index]
         gap = 0.0
+        is_binary = _is_binary(child)
+        if is_binary and isinstance(child, Atom) and child.text in _SIGNS and (
+            prev_child is None
+            or prev_binary
+            or (isinstance(prev_child, Atom) and prev_child.text in "([{⟨,;")
+        ):
+            # A sign with nothing to its left is unary, and hugs its operand:
+            # ``-x``, ``x^{-1}``, ``(+3)``.
+            is_binary = False
         if index > 0:
-            is_binary = isinstance(child, Atom) and child.text in _BINARY
             if is_binary or prev_binary:
                 gap = m.em * 0.16
             elif _is_function(child) or (
@@ -334,7 +386,7 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
         cursor_xs.append(cursor_x)
         ascent = max(ascent, box.ascent)
         descent = max(descent, box.descent)
-        prev_binary = isinstance(child, Atom) and child.text in _BINARY
+        prev_binary = is_binary
         prev_child = child
 
     return LBox(
@@ -640,6 +692,262 @@ def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
     return LBox(width + m.em * 0.08, ascent, descent, None, placements, node=node)
 
 
+def _layout_limit(node: Limit, base: QFont, base_em: float, style: int) -> LBox:
+    """``lim`` with *var* → *to* centred beneath it, as TeX sets display limits."""
+    m = _styled(base, base_em, style)
+    word = _layout_atom(Atom(node.name(), latex=node.op), base, base_em, style)
+    under_style = _smaller(style)
+    parts = [_layout_node(node.var, base, base_em, under_style)]
+    if node.to is not None:
+        parts.append(_layout_atom(Atom("→"), base, base_em, under_style))
+        parts.append(_layout_node(node.to, base, base_em, under_style))
+    gap = _styled(base, base_em, under_style).em * 0.12
+    row: list[tuple[LBox, float, float]] = []
+    x = 0.0
+    for part in parts:
+        row.append((part, x, 0.0))
+        x += part.width + gap
+    under = LBox(
+        x - gap,
+        max(p.ascent for p in parts),
+        max(p.descent for p in parts),
+        None,
+        row,
+    )
+    width = max(word.width, under.width)
+    # The word has no descender, so the limit can tuck up into its descent.
+    drop = word.descent * 0.5 + under.ascent
+    return LBox(
+        width,
+        word.ascent,
+        drop + under.descent,
+        None,
+        [(word, (width - word.width) / 2.0, 0.0), (under, (width - under.width) / 2.0, drop)],
+        node=node,
+    )
+
+
+def _pen(painter: QPainter, width: float) -> None:
+    pen = painter.pen()
+    pen.setWidthF(width)
+    pen.setStyle(Qt.PenStyle.SolidLine)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _layout_stack(node: Stack, base: QFont, base_em: float, style: int) -> LBox:
+    """*base* with small rows set centred over and under it."""
+    m = _styled(base, base_em, style)
+    body = _layout_node(node.base, base, base_em, style)
+    small = _smaller(style)
+    over = _layout_node(node.over, base, base_em, small) if node.over is not None else None
+    under = _layout_node(node.under, base, base_em, small) if node.under is not None else None
+    width = max(b.width for b in (body, over, under) if b is not None)
+    gap = m.em * 0.14
+    top, bottom = _ink_extent(node.base, body, m)
+    placements: list[tuple[LBox, float, float]] = [(body, (width - body.width) / 2.0, 0.0)]
+    ascent, descent = body.ascent, body.descent
+    sm = _styled(base, base_em, small)
+    if over is not None:
+        dy = -(top + gap + _ink_extent(node.over, over, sm)[1])
+        placements.append((over, (width - over.width) / 2.0, dy))
+        ascent = max(ascent, -dy + over.ascent)
+    if under is not None:
+        dy = bottom + gap + _ink_extent(node.under, under, sm)[0]
+        placements.append((under, (width - under.width) / 2.0, dy))
+        descent = max(descent, dy + under.descent)
+    return LBox(width, ascent, descent, None, placements, node=node)
+
+
+def _ink_extent(row: Row, box: LBox, m: _Metrics) -> tuple[float, float]:
+    """How far *row*'s ink reaches above and below the baseline.
+
+    Font boxes carry the line's leading, which leaves a mark set over ``=``
+    floating a line above it, so a run of glyphs is measured. Constructs
+    already size themselves by their ink.
+    """
+    if row.children and all(isinstance(c, Atom) for c in row.children):
+        text = "".join(_SHOWN_AS.get(c.text, c.text) for c in row.children)  # type: ignore[union-attr]
+        ink = m.fm.tightBoundingRect(text)
+        if not ink.isEmpty():
+            return -ink.top(), max(0.0, ink.bottom())
+    return box.ascent, box.descent
+
+
+def _hbrace(x0: float, x1: float, near: float, far: float) -> QPainterPath:
+    """A horizontal curly brace from *x0* to *x1*: ends at *near*, tip at *far*."""
+    mid = (near + far) / 2.0
+    cx = (x0 + x1) / 2.0
+    q = min((x1 - x0) / 4.0, abs(far - near))
+    path = QPainterPath()
+    path.moveTo(x0, near)
+    path.quadTo(x0, mid, x0 + q, mid)
+    path.lineTo(cx - q, mid)
+    path.quadTo(cx, mid, cx, far)
+    path.quadTo(cx, mid, cx + q, mid)
+    path.lineTo(x1 - q, mid)
+    path.quadTo(x1, mid, x1, near)
+    return path
+
+
+def _layout_brace(node: Brace, base: QFont, base_em: float, style: int) -> LBox:
+    m = _styled(base, base_em, style)
+    body = _layout_node(node.body, base, base_em, style)
+    label = (
+        _layout_node(node.label, base, base_em, _smaller(style))
+        if node.label is not None
+        else None
+    )
+    width = max(body.width, label.width if label is not None else 0.0)
+    body_dx = (width - body.width) / 2.0
+    rise = m.em * 0.32
+    gap = m.em * 0.08
+    rule = m.rule
+    if node.over:
+        near = -(min(body.ascent, m.fm.capHeight() + gap) + gap)
+        far = near - rise
+    else:
+        near = max(body.descent, m.fm.descent() * 0.6) + gap
+        far = near + rise
+    placements: list[tuple[LBox, float, float]] = [(body, body_dx, 0.0)]
+    ascent = max(body.ascent, -far + rule)
+    descent = max(body.descent, far + rule)
+    if label is not None:
+        if node.over:
+            dy = far - gap - label.descent
+            ascent = max(ascent, -dy + label.ascent)
+        else:
+            dy = far + gap + label.ascent
+            descent = max(descent, dy + label.descent)
+        placements.append((label, (width - label.width) / 2.0, dy))
+    span = body.width
+
+    def draw(painter: QPainter, x: float, y: float) -> None:
+        painter.save()
+        _pen(painter, rule)
+        left = x + body_dx + rule
+        painter.drawPath(_hbrace(left, left + span - 2 * rule, y + near, y + far))
+        painter.restore()
+
+    return LBox(width, ascent, descent, draw, placements, node=node)
+
+
+def _layout_xarrow(node: ExtArrow, base: QFont, base_em: float, style: int) -> LBox:
+    """An arrow on the maths axis, long enough for the labels over and under."""
+    m = _styled(base, base_em, style)
+    small = _smaller(style)
+    above = _layout_node(node.above, base, base_em, small)
+    below = _layout_node(node.below, base, base_em, small) if node.below is not None else None
+    pad = m.em * 0.3
+    width = max(above.width, below.width if below is not None else 0.0) + 2 * pad
+    width = max(width, m.em * 1.2)
+    rule = m.rule
+    head = m.em * 0.2
+    gap = m.em * 0.08
+    axis = -m.axis
+    above_y = axis - head * 0.55 - gap - above.descent
+    placements: list[tuple[LBox, float, float]] = [(above, (width - above.width) / 2.0, above_y)]
+    ascent = max(m.axis + head, -above_y + above.ascent)
+    descent = max(0.0, head * 0.55 - m.axis)
+    if below is not None:
+        below_y = axis + head * 0.55 + gap + below.ascent
+        placements.append((below, (width - below.width) / 2.0, below_y))
+        descent = max(descent, below_y + below.descent)
+    left = node.left
+
+    def draw(painter: QPainter, x: float, y: float) -> None:
+        painter.save()
+        _pen(painter, rule)
+        x0, x1 = x + rule, x + width - rule
+        ay = y + axis
+        painter.drawLine(QPointF(x0, ay), QPointF(x1, ay))
+        tip, back = (x0, x0 + head) if left else (x1, x1 - head)
+        path = QPainterPath()
+        path.moveTo(back, ay - head * 0.55)
+        path.lineTo(tip, ay)
+        path.lineTo(back, ay + head * 0.55)
+        painter.drawPath(path)
+        painter.restore()
+
+    return LBox(width, ascent, descent, draw, placements, node=node)
+
+
+# The alphabet atoms are set in while a ``\\mathcal``-style wrap lays its body out.
+_letter_style: str | None = None
+
+
+def _layout_wrap(node: Wrap, base: QFont, base_em: float, style: int) -> LBox:
+    global _letter_style
+    m = _styled(base, base_em, style)
+    kind = node.kind
+    if kind in WRAP_KINDS["letters"]:
+        outer, _letter_style = _letter_style, kind
+        try:
+            body = _layout_node(node.body, base, base_em, style)
+        finally:
+            _letter_style = outer
+        return LBox(body.width, body.ascent, body.descent, None, [(body, 0.0, 0.0)], node=node)
+
+    body = _layout_node(node.body, base, base_em, style)
+    rule = m.rule
+    if kind in WRAP_KINDS["words"]:
+        # ``\\pmod{n}``: (mod n), set a little apart from what it qualifies.
+        parts = [
+            (_layout_atom(Atom("("), base, base_em, style), m.em * 0.3),
+            (_layout_atom(Atom("mod", latex=r"\bmod"), base, base_em, style), 0.0),
+            (body, m.em * 0.25),
+            (_layout_atom(Atom(")"), base, base_em, style), 0.0),
+        ]
+        placements: list[tuple[LBox, float, float]] = []
+        x = 0.0
+        for box, before in parts:
+            x += before
+            placements.append((box, x, 0.0))
+            x += box.width
+        return LBox(
+            x,
+            max(b.ascent for b, _ in parts),
+            max(b.descent for b, _ in parts),
+            None,
+            placements,
+            node=node,
+        )
+
+    if kind in WRAP_KINDS["frame"]:
+        pad = m.em * 0.2
+        width = body.width + 2 * pad
+        ascent = body.ascent + pad * 0.5
+        descent = body.descent + pad * 0.5
+
+        def draw_frame(painter: QPainter, x: float, y: float) -> None:
+            painter.save()
+            _pen(painter, rule)
+            painter.drawRect(
+                QRectF(x + rule / 2, y - ascent + rule / 2, width - rule, ascent + descent - rule)
+            )
+            painter.restore()
+
+        return LBox(width, ascent, descent, draw_frame, [(body, pad, 0.0)], node=node)
+
+    # A strike through the body's ink, corner to corner.
+    top = min(body.ascent, m.fm.capHeight() + m.em * 0.1)
+    bottom = min(body.descent, m.fm.descent() * 0.5)
+    slashes = {"cancel": (1,), "bcancel": (-1,), "xcancel": (1, -1)}.get(kind, (1,))
+    width = body.width
+
+    def draw_strike(painter: QPainter, x: float, y: float) -> None:
+        painter.save()
+        _pen(painter, rule)
+        for slope in slashes:
+            low, high = (x, x + width) if slope > 0 else (x + width, x)
+            painter.drawLine(QPointF(low, y + bottom), QPointF(high, y - top))
+        painter.restore()
+
+    return LBox(width, body.ascent, body.descent, draw_strike, [(body, 0.0, 0.0)], node=node)
+
+
 def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBox:
     m = _styled(base, base_em, style)
     inner = _layout_node(node.nucleus, base, base_em, style)
@@ -683,10 +991,11 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
             path.lineTo(right, mid)
             path.lineTo(right - head, mid + head * 0.55)
             painter.drawPath(path)
-        elif kind == "dot":
+        elif kind in ("dot", "ddot"):
             r = max(rule, m.em * 0.045)
             painter.setBrush(pen.color())
-            painter.drawEllipse(QPointF(cx, mid), r, r)
+            for dx in (0.0,) if kind == "dot" else (-r * 2.2, r * 2.2):
+                painter.drawEllipse(QPointF(cx + dx, mid), r, r)
         elif kind == "tilde":
             w = right - left
             path = QPainterPath()
