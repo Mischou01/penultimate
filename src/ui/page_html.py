@@ -299,7 +299,7 @@ def _text_div(item: TextBoxItem, origin: QRectF) -> str:
     pos = item.scenePos()
     left = pos.x() - origin.x()
     top = pos.y() - origin.y()
-    width = item.boundingRect().width()
+    width = item.text_bounds().width()
 
     style = [
         f"left:{left:.1f}px",

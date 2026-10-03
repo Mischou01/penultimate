@@ -31,10 +31,36 @@ the git history and are summaries rather than complete lists.
 - **The AppImage can take its menu entry back off**, under *Settings ▸ Help &
   About*, so deleting the file doesn't leave an entry that opens nothing.
 
+- **More table commands.** A table's menu can now insert a row above as well as
+  below, a column left as well as right, and delete the whole table.
+
 ### Changed
+- **Tables get a proper menu handle.** While the caret is in a table, a small
+  grip beside its row opens the table menu. It replaces the grey arrow that
+  over the line above the table and that clicks often missed. The menu
+  entries read in full ("Insert Row Below" rather than "+ Row").
+- **Table lines are a warm grey** that reads on both light and dark pages,
+  instead of a dark slate that almost vanished in dark mode.
 - **One menu entry, however you install.** `install.sh`, the AppImage and its
   "Add to menu" offer now write the same Linux menu entry and icons, from one
   place in the app.
+
+### Fixed
+- **A table in a new text box is no longer squeezed to a letter a line.** It
+  took the width of whatever text the box held so far; it now gets the full
+  width a growing box would.
+- **Changing a table is one undo step.** Adding or deleting a row or column
+  used to merge into the typing around it, so undo took both back at once.
+- **Clicking into a table near the top of the page no longer nudges its box
+  down.**
+- **Ctrl+T inside a table no longer puts a second table in the cell.**
+- **Shift+Tab works in text boxes.** It never reached the box, so it neither
+  moved back a table cell nor outdented a list item.
+- **Tab and Shift+Tab land after a cell's text**, not in front of it, so typing
+  on adds to the cell instead of pushing its words along.
+- **An equation in a table cell draws in the cell.** It was drawn at the top
+  left of the box, over whatever text was there, with a blank gap where it
+  belonged.
 
 ## [0.18.0] — 2026-10-02
 

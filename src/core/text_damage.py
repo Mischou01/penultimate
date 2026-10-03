@@ -59,7 +59,7 @@ def _caret_rect(item, cursor: QTextCursor) -> QRectF:
         return doc_layout.blockBoundingRect(block)
     x = line.cursorToX(rel)
     x = float(x[0] if isinstance(x, (tuple, list)) else x)
-    origin = layout.position()
+    origin = doc_layout.blockBoundingRect(block).topLeft()
     return QRectF(
         origin.x() + x - _CARET_PAD,
         origin.y() + line.y() - _CARET_PAD,

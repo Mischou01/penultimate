@@ -6,7 +6,7 @@ import json
 import re
 import time
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QFont,
     QKeyEvent,
     QPainter,
+    QPainterPath,
     QPen,
     QTextBlock,
     QTextFormat,
@@ -233,6 +234,8 @@ class TextBoxItem(QGraphicsTextItem):
         # While auto-width changes the width; see _note_reflow.
         self._reflowing = False
         self.setAcceptHoverEvents(True)
+        # The row handle beside the caret's table row; see _sync_table_handle.
+        self._table_handle: QRectF | None = None
         self._table_btn_hovered = False
         self._table_btn_pressed = False
         self.text_box = text_box
@@ -520,7 +523,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._last_tab_keypress_monotonic = 0.0
         # Deferred: the caller places the caret right after begin_editing, and
         # the toolbar should reflect the format at that caret, not the old one.
-        QTimer.singleShot(0, self._notify_format_change)
+        QTimer.singleShot(0, self, self._notify_format_change)
 
     def end_editing(self) -> None:
         if self._math_editor is not None:
@@ -531,6 +534,7 @@ class TextBoxItem(QGraphicsTextItem):
             cursor.clearSelection()
             self.setTextCursor(cursor)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self._sync_table_handle()
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self._last_tab_keypress_monotonic = 0.0
@@ -1434,7 +1438,7 @@ class TextBoxItem(QGraphicsTextItem):
             pos_in_block = pos - block.position()
             line = layout.lineForTextPosition(pos_in_block)
             if line.isValid():
-                x = layout.position().x() + line.cursorToX(pos_in_block)[0]
+                x = block_rect.left() + line.cursorToX(pos_in_block)[0]
                 y = block_rect.top() + line.y() + line.height()
         view = scene_obj.views()[0]
         screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(QPointF(x, y))))
@@ -1615,10 +1619,9 @@ class TextBoxItem(QGraphicsTextItem):
             return True
         if event.type() == QEvent.Type.KeyPress:
             key_event = cast(QKeyEvent, event)
-            if (
-                key_event.key() == Qt.Key.Key_Tab
-                and key_event.modifiers() == Qt.KeyboardModifier.NoModifier
-            ):
+            # QGraphicsItem.sceneEvent spends Tab and Backtab on focus chaining
+            # and never delivers them, so Shift+Tab has to be passed on too.
+            if self._is_indent_event(key_event):
                 self.keyPressEvent(key_event)
                 if key_event.isAccepted():
                     return True
@@ -1905,7 +1908,7 @@ class TextBoxItem(QGraphicsTextItem):
         if text_layout:
             line = text_layout.lineForTextPosition(pos_in_block)
             if line.isValid():
-                x = text_layout.position().x() + line.cursorToX(pos_in_block)[0]
+                x = block_rect.left() + line.cursorToX(pos_in_block)[0]
                 y = block_rect.top() + line.y() + line.height()
 
         doc_point = QPointF(x, y)
@@ -1943,16 +1946,110 @@ class TextBoxItem(QGraphicsTextItem):
         self._hide_completer()
         self.setFocus()
 
-    def _get_table_dropdown_rect(self) -> QRectF | None:
-        if not self.is_editing():
+    # ── Table row handle ─────────────────────────────────────────────
+    #
+    # A grip in the gutter left of the box, level with the caret's row, that
+    # opens the table menu. It sits outside the text so it never covers any.
+    _TABLE_HANDLE_W = 12.0
+    _TABLE_HANDLE_H = 18.0
+    _TABLE_HANDLE_GAP = 5.0  # between the handle and the text's left edge
+
+    def _table_handle_for_caret(self) -> QRectF | None:
+        if not self.is_editing() or self._math_editor is not None:
             return None
         cursor = self.textCursor()
         table = cursor.currentTable()
-        if table is None:
+        cell = None if table is None else table.cellAt(cursor)
+        if cell is None or not cell.isValid():
             return None
-        doc_layout = self.document().documentLayout()
-        table_rect = doc_layout.frameBoundingRect(table)
-        return QRectF(table_rect.left(), table_rect.top() - 16, 16, 16)
+        block = cell.firstCursorPosition().block()
+        top = self.document().documentLayout().blockBoundingRect(block).top()
+        line = block.layout().lineAt(0) if block.layout() else None
+        middle = top + (line.height() / 2 if line and line.isValid() else 0.0)
+        return QRectF(
+            -self._TABLE_HANDLE_GAP - self._TABLE_HANDLE_W,
+            middle - self._TABLE_HANDLE_H / 2,
+            self._TABLE_HANDLE_W,
+            self._TABLE_HANDLE_H,
+        )
+
+    def _sync_table_handle(self) -> None:
+        """Put the handle beside the caret's row, or take it away.
+
+        boundingRect grows a gutter for the handle, so the change has to be
+        announced first: a rect that changes unannounced leaves the item in the
+        scene index where it no longer is (see FrameItem).
+        """
+        rect = self._table_handle_for_caret()
+        old = self._table_handle
+        if rect == old:
+            return
+        if rect is None or old is None:
+            self.prepareGeometryChange()
+        else:
+            self.update(old)
+        self._table_handle = rect
+        if rect is None:
+            self._table_btn_hovered = self._table_btn_pressed = False
+        else:
+            self.update(rect)
+
+    def _add_table_actions(self, menu: QMenu) -> None:
+        """The row, column and table commands for the caret's table."""
+        found = text_commands.table_at_caret(self)
+        if found is None:
+            return
+        table = found[1]
+        entries = (
+            ("Insert Row Above", text_commands.add_table_row_above, True),
+            ("Insert Row Below", text_commands.add_table_row, True),
+            None,
+            ("Insert Column Left", text_commands.add_table_column_left, True),
+            ("Insert Column Right", text_commands.add_table_column, True),
+            None,
+            ("Delete Row", text_commands.remove_table_row, table.rows() > 1),
+            ("Delete Column", text_commands.remove_table_column, table.columns() > 1),
+            ("Delete Table", text_commands.delete_table, True),
+        )
+        for entry in entries:
+            if entry is None:
+                menu.addSeparator()
+                continue
+            text, change, enabled = entry
+            action = menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(
+                lambda checked=False, c=change, t=text: self._change_table(c, t)
+            )
+
+    def _change_table(self, change: Callable, label: str) -> None:
+        canvas = canvas_of(self)
+        if canvas is not None and canvas.edit_table(
+            change, label=label.capitalize(), item=self
+        ):
+            self._sync_table_handle()
+
+    def _paint_table_handle(self, painter: QPainter) -> None:
+        rect = self._table_handle
+        if rect is None:
+            return
+        ink = QColor("#e8e5dc") if self._dark else QColor("#3d3929")
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self._table_btn_pressed or self._table_btn_hovered:
+            wash = QColor(ink)
+            wash.setAlphaF(0.18 if self._table_btn_pressed else 0.10)
+            painter.setBrush(wash)
+            painter.drawRoundedRect(rect, 3.0, 3.0)
+        dot = QColor(ink)
+        dot.setAlphaF(0.75 if self._table_btn_hovered else 0.5)
+        painter.setBrush(dot)
+        center = rect.center()
+        for dx in (-2.0, 2.0):
+            for dy in (-4.0, 0.0, 4.0):
+                painter.drawEllipse(QPointF(center.x() + dx, center.y() + dy), 1.1, 1.1)
+        painter.restore()
 
     def _checkbox_block_at(self, pos: QPointF) -> QTextBlock | None:
         """The checklist block whose leading ☐/☑ glyph sits under *pos*."""
@@ -2008,7 +2105,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
-        rect = self._get_table_dropdown_rect()
+        rect = self._table_handle
         if rect is not None and rect.contains(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             if not self._table_btn_hovered:
@@ -2036,51 +2133,19 @@ class TextBoxItem(QGraphicsTextItem):
         self.unsetCursor()
         if self._table_btn_hovered:
             self._table_btn_hovered = False
-            rect = self._get_table_dropdown_rect()
-            if rect is not None:
-                self.update(rect)
+            if self._table_handle is not None:
+                self.update(self._table_handle)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            rect = self._get_table_dropdown_rect()
+            rect = self._table_handle
             if rect is not None and rect.contains(event.pos()):
                 self._table_btn_pressed = True
                 self.update(rect)
-                
-                # Show menu
-                canvas = canvas_of(self)
-                if canvas is not None:
-                    menu = self._make_menu()
-                    add_row_action = menu.addAction("+ Row below")
-                    add_row_action.triggered.connect(
-                        lambda checked=False: canvas.add_table_row_after_cursor(
-                            item=self
-                        )
-                    )
-
-                    remove_row_action = menu.addAction("- Row")
-                    remove_row_action.triggered.connect(
-                        lambda checked=False: canvas.remove_table_row_at_cursor(
-                            item=self
-                        )
-                    )
-
-                    add_col_action = menu.addAction("+ Col right")
-                    add_col_action.triggered.connect(
-                        lambda checked=False: canvas.add_table_column_after_cursor(
-                            item=self
-                        )
-                    )
-
-                    remove_col_action = menu.addAction("- Col")
-                    remove_col_action.triggered.connect(
-                        lambda checked=False: canvas.remove_table_column_at_cursor(
-                            item=self
-                        )
-                    )
-                    
-                    menu.aboutToHide.connect(self._on_table_menu_hidden)
-                    self._exec_menu(menu, event.screenPos())
+                menu = self._make_menu()
+                self._add_table_actions(menu)
+                menu.aboutToHide.connect(self._on_table_menu_hidden)
+                self._exec_menu(menu, event.screenPos())
                 event.accept()
                 return
 
@@ -2109,9 +2174,8 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _on_table_menu_hidden(self) -> None:
         self._table_btn_pressed = False
-        rect = self._get_table_dropdown_rect()
-        if rect is not None:
-            self.update(rect)
+        if self._table_handle is not None:
+            self.update(self._table_handle)
 
     def mouseMoveEvent(self, event) -> None:
         if self._math_dragging:
@@ -2129,9 +2193,8 @@ class TextBoxItem(QGraphicsTextItem):
         self._math_dragging = False
         if self._table_btn_pressed:
             self._table_btn_pressed = False
-            rect = self._get_table_dropdown_rect()
-            if rect is not None:
-                self.update(rect)
+            if self._table_handle is not None:
+                self.update(self._table_handle)
         super().mouseReleaseEvent(event)
         self._notify_format_change()
         self.sync_to_model()
@@ -2152,6 +2215,9 @@ class TextBoxItem(QGraphicsTextItem):
         return probe.charFormat()
 
     def _notify_format_change(self) -> None:
+        # Every caret move ends up here (key and mouse release), so the table
+        # handle follows the caret from here too.
+        self._sync_table_handle()
         if not self.is_editing():
             return
         fmt = self._shown_char_format()
@@ -2256,8 +2322,15 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _auto_fit_width_inner(self) -> None:
         doc = cast(QTextDocument, self.document())
-        if doc.blockCount() > self._AUTO_MAX_BLOCKS or doc.rootFrame().childFrames():
-            # Long text, or a table that sizes itself: stop auto-fitting.
+        if doc.rootFrame().childFrames():
+            # A table fills whatever width it is given, so the width the text
+            # before it needed would crush it to a letter a line: it gets the
+            # cap, and keeps it.
+            self.text_box.auto_width = False
+            self.setTextWidth(max(doc.textWidth(), self._auto_width_cap()))
+            return
+        if doc.blockCount() > self._AUTO_MAX_BLOCKS:
+            # Long text: stop auto-fitting.
             self.text_box.auto_width = False
             return
 
@@ -2344,19 +2417,35 @@ class TextBoxItem(QGraphicsTextItem):
     # so the geometry doesn't change on selection (no prepareGeometryChange).
     _INDICATOR_PAD = 3.0
 
+    def text_bounds(self) -> QRectF:
+        """boundingRect without the table handle: the text and its outline pad."""
+        pad = self._INDICATOR_PAD
+        return super().boundingRect().adjusted(-pad, -pad, pad, pad)
+
     def boundingRect(self) -> QRectF:
-        rect = super().boundingRect()
-        if self.is_editing():
-            cursor = self.textCursor()
-            if cursor.currentTable() is not None:
-                # Expand top to include the dropdown icon
-                rect = rect.adjusted(0, -20, 0, 0)
-        return rect.adjusted(
-            -self._INDICATOR_PAD,
-            -self._INDICATOR_PAD,
-            self._INDICATOR_PAD,
-            self._INDICATOR_PAD,
+        rect = self.text_bounds()
+        if self._table_handle is not None:
+            reach = self._TABLE_HANDLE_GAP + self._TABLE_HANDLE_W
+            rect.setLeft(min(rect.left(), -reach))
+        return rect
+
+    # QGraphicsTextItem hit-tests against its own text rect, not boundingRect,
+    # so without these the handle is painted but no click or hover finds it.
+    def shape(self) -> QPainterPath:
+        path = super().shape()
+        if self._table_handle is not None:
+            path.addRect(self._table_handle)
+        return path
+
+    def contains(self, point: QPointF) -> bool:
+        handle = self._table_handle
+        return super().contains(point) or (
+            handle is not None and handle.contains(point)
         )
+
+    def placement_rect(self) -> QRectF:
+        """The scene rect kept on the page: the box, not the table handle."""
+        return self.mapRectToScene(self.text_bounds())
 
     def draws_own_outline(self) -> bool:
         """Whether this box marks its own bounds, rather than the overlay doing it.
@@ -2372,8 +2461,6 @@ class TextBoxItem(QGraphicsTextItem):
         """Draw a subtle rounded outline around the box so its bounds are
         visible while it's being edited or is selected."""
         inner = QGraphicsTextItem.boundingRect(self)
-        if self.is_editing() and self.textCursor().currentTable() is not None:
-            inner = inner.adjusted(0, -20, 0, 0)
         rect = inner.adjusted(-2.0, -2.0, 2.0, 2.0)
 
         color = QColor(150, 145, 134, 120) if self._dark else QColor(150, 140, 122, 130)
@@ -2408,8 +2495,8 @@ class TextBoxItem(QGraphicsTextItem):
             return None
         end_rel = min(rel + length, line.textStart() + line.textLength())
         block_rect = doc.documentLayout().blockBoundingRect(block)
-        x0 = layout.position().x() + line.cursorToX(rel)[0]
-        x1 = layout.position().x() + line.cursorToX(end_rel)[0]
+        x0 = block_rect.left() + line.cursorToX(rel)[0]
+        x1 = block_rect.left() + line.cursorToX(end_rel)[0]
         top = block_rect.top() + line.y()
         return QRectF(x0, top, max(2.0, x1 - x0), line.height())
 
@@ -2519,27 +2606,7 @@ class TextBoxItem(QGraphicsTextItem):
         if self.draws_own_outline():
             self._paint_active_indicator(painter)
 
-        rect = self._get_table_dropdown_rect()
-        if rect is not None:
-            painter.setPen(Qt.PenStyle.NoPen)
-            
-            if self._table_btn_pressed:
-                painter.setBrush(QColor(60, 60, 60, 220))
-            elif self._table_btn_hovered:
-                painter.setBrush(QColor(120, 120, 120, 220))
-            else:
-                painter.setBrush(QColor(100, 100, 100, 200))
-                
-            painter.drawRoundedRect(rect, 3, 3)
-            painter.setPen(QColor(255, 255, 255))
-            # Draw a small down arrow
-            center = rect.center()
-            painter.drawLine(
-                QLineF(center.x() - 3, center.y() - 2, center.x(), center.y() + 2)
-            )
-            painter.drawLine(
-                QLineF(center.x(), center.y() + 2, center.x() + 3, center.y() - 2)
-            )
+        self._paint_table_handle(painter)
 
     def _paint_equations(self, painter: QPainter, option) -> None:
         """Draw the inline formulae over the text Qt has just laid out.
@@ -2855,50 +2922,18 @@ class TextBoxItem(QGraphicsTextItem):
             paste_action.triggered.connect(lambda: self.paste())
 
         menu.addSeparator()
-        insert_table_2_action = menu.addAction("Insert Table (2 columns)")
-        insert_table_2_action.triggered.connect(
-            lambda checked=False: self._apply_list_or_table_action("table_2")
-        )
-        insert_table_3_action = menu.addAction("Insert Table (3 columns)")
-        insert_table_3_action.triggered.connect(
-            lambda checked=False: self._apply_list_or_table_action("table_3")
-        )
+        if clicked_cursor.currentTable() is not None:
+            self._add_table_actions(add_glass_submenu(menu, "Table"))
+        else:
+            for columns in (2, 3):
+                menu.addAction(f"Insert Table ({columns} columns)").triggered.connect(
+                    lambda checked=False, action=f"table_{columns}": (
+                        self._apply_list_or_table_action(action)
+                    )
+                )
 
         self.build_equation_menu(menu)
         self._add_matrix_edit_menu(menu)
-
-        scene_obj: Any = self.scene()
-        table = clicked_cursor.currentTable()
-        if table is not None and scene_obj is not None:
-            table_menu = add_glass_submenu(menu, "Table")
-
-            add_row_action = table_menu.addAction("+ Row below")
-            add_row_action.triggered.connect(
-                lambda checked=False: getattr(
-                    scene_obj, "add_table_row_after_cursor", lambda: False
-                )()
-            )
-
-            remove_row_action = table_menu.addAction("- Row")
-            remove_row_action.triggered.connect(
-                lambda checked=False: getattr(
-                    scene_obj, "remove_table_row_at_cursor", lambda: False
-                )()
-            )
-
-            add_col_action = table_menu.addAction("+ Col right")
-            add_col_action.triggered.connect(
-                lambda checked=False: getattr(
-                    scene_obj, "add_table_column_after_cursor", lambda: False
-                )()
-            )
-
-            remove_col_action = table_menu.addAction("- Col")
-            remove_col_action.triggered.connect(
-                lambda checked=False: getattr(
-                    scene_obj, "remove_table_column_at_cursor", lambda: False
-                )()
-            )
 
         # Show the menu at the event position
         self._exec_menu(menu, event.screenPos())

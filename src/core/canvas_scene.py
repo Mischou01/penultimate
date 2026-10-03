@@ -986,7 +986,11 @@ class CanvasScene(QGraphicsScene):
         is typed into or dragged would yank it out from under the user.
         """
         page = self.current_page
-        rect = item.sceneBoundingRect()
+        rect = (
+            item.placement_rect()
+            if isinstance(item, TextBoxItem)
+            else item.sceneBoundingRect()
+        )
         if page is not None and page.size_px is None:
             # Non-fixed layouts grow to fit their content; expand the scene rect
             # so inserted media (e.g. a multi-page PDF) stays scrollable instead
@@ -1090,7 +1094,9 @@ class CanvasScene(QGraphicsScene):
         item = self._session_item()
         return item is not None and item.document().isUndoAvailable()
 
-    def checkpoint_text_edit(self, item: TextBoxItem | None = None) -> None:
+    def checkpoint_text_edit(
+        self, item: TextBoxItem | None = None, *, label: str | None = None
+    ) -> None:
         """Record what was typed since the last step as an undo step."""
         session = self._text_session
         item = item or self._session_item()
@@ -1105,7 +1111,7 @@ class CanvasScene(QGraphicsScene):
         if box.html == session.html:
             return
         plain = item.toPlainText()
-        label = _describe_typing(session.plain, plain)
+        label = label or _describe_typing(session.plain, plain)
         if session.new:
             index = next(
                 (i for i, existing in enumerate(page.text_boxes) if existing is box),
@@ -1734,33 +1740,48 @@ class CanvasScene(QGraphicsScene):
     def insert_text_table(self, columns: int = 2) -> bool:
         return self._edit_active_text(text_commands.insert_table, columns)
 
-    def _edit_table(
+    def edit_table(
         self,
-        item: TextBoxItem | None,
         change: Callable[[TextBoxItem, text_commands.TableAtCaret], bool],
+        *,
+        label: str,
+        item: TextBoxItem | None = None,
     ) -> bool:
-        """Change the table at *item*'s caret, or the one in the box being edited."""
+        """Change the table at *item*'s caret, or the one in the box being edited.
+
+        The change is an undo step of its own, named *label*.
+        """
         if item is not None:
+            item.close_typing_run()
             found = text_commands.table_at_caret(item)
         else:
             item = self._active_text_item_for_editing()
             found = None if item is None else text_commands.table_to_edit(item)
         if found is None or not change(item, found):
             return False
+        self.checkpoint_text_edit(item, label=label)
         self._position_page_header_item()
         return True
 
     def add_table_row_after_cursor(self, item: TextBoxItem | None = None) -> bool:
-        return self._edit_table(item, text_commands.add_table_row)
+        return self.edit_table(
+            text_commands.add_table_row, label="Insert row", item=item
+        )
 
     def remove_table_row_at_cursor(self, item: TextBoxItem | None = None) -> bool:
-        return self._edit_table(item, text_commands.remove_table_row)
+        return self.edit_table(
+            text_commands.remove_table_row, label="Delete row", item=item
+        )
 
     def add_table_column_after_cursor(self, item: TextBoxItem | None = None) -> bool:
-        return self._edit_table(item, text_commands.add_table_column)
+        return self.edit_table(
+            text_commands.add_table_column, label="Insert column", item=item
+        )
 
     def remove_table_column_at_cursor(self, item: TextBoxItem | None = None) -> bool:
-        return self._edit_table(item, text_commands.remove_table_column)
+        return self.edit_table(
+            text_commands.remove_table_column, label="Delete column", item=item
+        )
 
     # ── Undo / Redo ──────────────────────────────────────────────────
     #

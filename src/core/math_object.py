@@ -255,7 +255,8 @@ def placement(doc: QTextDocument, pos: int) -> tuple[float, float] | None:
     line = layout.lineForTextPosition(rel)
     if not line.isValid():
         return None
-    origin = layout.position()
+    # Not layout.position(): inside a table cell that is relative to the cell.
+    origin = doc.documentLayout().blockBoundingRect(block).topLeft()
     # Leading edge by coordinate rather than by index: on a right-to-left line
     # the object sits to the *left* of the cursor position that follows it.
     left = min(_cursor_x(line, rel), _cursor_x(line, rel + 1))

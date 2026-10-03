@@ -383,14 +383,19 @@ def apply_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
 
 # ── Tables ───────────────────────────────────────────────────────────
 
+# The colour is baked into the saved html, so it has to read on the light page
+# and the dark one alike: a warm mid-grey does both.
+TABLE_BORDER = "#8a8678"
+
 
 def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> bool:
-    if cursor.isNull() or columns < 2:
+    # A table inside a cell is never what Ctrl+T in a table meant.
+    if cursor.isNull() or columns < 2 or cursor.currentTable() is not None:
         return False
     table_fmt = QTextTableFormat()
     table_fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
-    table_fmt.setBorderBrush(QBrush(QColor("#4b5563")))
-    table_fmt.setBorder(1.3)
+    table_fmt.setBorderBrush(QBrush(QColor(TABLE_BORDER)))
+    table_fmt.setBorder(1.0)
     table_fmt.setBorderCollapse(True)
     table_fmt.setCellPadding(6.0)
     table_fmt.setCellSpacing(0.0)
@@ -428,7 +433,9 @@ def move_to_adjacent_table_cell(
     target = table.cellAt(row, column)
     if not target.isValid():
         return None
-    return target.firstCursorPosition()
+    # The end of what is there, so typing on adds to the cell rather than
+    # pushing its text along from the front.
+    return target.lastCursorPosition()
 
 
 def _first_table_in_document(cursor: QTextCursor) -> QTextTable | None:
@@ -535,6 +542,11 @@ def _add_row(table: QTextTable, row: int, column: int) -> tuple[int, int]:
     return row + 1, column
 
 
+def _add_row_above(table: QTextTable, row: int, column: int) -> tuple[int, int]:
+    table.insertRows(row, 1)
+    return row, column
+
+
 def _remove_row(table: QTextTable, row: int, column: int) -> tuple[int, int]:
     table.removeRows(row, 1)
     return row, column
@@ -543,6 +555,11 @@ def _remove_row(table: QTextTable, row: int, column: int) -> tuple[int, int]:
 def _add_column(table: QTextTable, row: int, column: int) -> tuple[int, int]:
     table.insertColumns(column + 1, 1)
     return row, column + 1
+
+
+def _add_column_left(table: QTextTable, row: int, column: int) -> tuple[int, int]:
+    table.insertColumns(column, 1)
+    return row, column
 
 
 def _remove_column(table: QTextTable, row: int, column: int) -> tuple[int, int]:
@@ -554,6 +571,10 @@ def add_table_row(item: TextBoxItem, found: TableAtCaret) -> bool:
     return _change_table(item, found, _add_row)
 
 
+def add_table_row_above(item: TextBoxItem, found: TableAtCaret) -> bool:
+    return _change_table(item, found, _add_row_above)
+
+
 def remove_table_row(item: TextBoxItem, found: TableAtCaret) -> bool:
     return found[1].rows() > 1 and _change_table(item, found, _remove_row)
 
@@ -562,8 +583,23 @@ def add_table_column(item: TextBoxItem, found: TableAtCaret) -> bool:
     return _change_table(item, found, _add_column)
 
 
+def add_table_column_left(item: TextBoxItem, found: TableAtCaret) -> bool:
+    return _change_table(item, found, _add_column_left)
+
+
 def remove_table_column(item: TextBoxItem, found: TableAtCaret) -> bool:
     return found[1].columns() > 1 and _change_table(item, found, _remove_column)
+
+
+def delete_table(item: TextBoxItem, found: TableAtCaret) -> bool:
+    cursor, table = found
+    cursor = QTextCursor(cursor)
+    cursor.setPosition(table.firstPosition() - 1)
+    cursor.setPosition(table.lastPosition() + 1, QTextCursor.MoveMode.KeepAnchor)
+    cursor.removeSelectedText()
+    item.setTextCursor(cursor)
+    item.sync_to_model()
+    return True
 
 
 # ── At a box's caret ─────────────────────────────────────────────────
