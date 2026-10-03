@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-10-03
+
+Tested on Fedora 44 only.
+
 ### Added
 - **A Windows installer.** `Penultimate-Setup.exe` puts Penultimate in the Start
   menu (and on the desktop if you like) and in *Installed apps* to uninstall.
