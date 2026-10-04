@@ -85,6 +85,10 @@ class EmptyStateView(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
+        # The row sits still for 8-16 s between waves; nothing to draw then.
+        self._next_wave = QTimer(self)
+        self._next_wave.setSingleShot(True)
+        self._next_wave.timeout.connect(self._timer.start)
 
     # ── Theming ──────────────────────────────────────────────────────
 
@@ -103,9 +107,17 @@ class EmptyStateView(QWidget):
 
     def hideEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self._timer.stop()
+        self._next_wave.stop()
         super().hideEvent(a0)
 
     def _tick(self) -> None:
+        idle_for = self._next_wave_at - (
+            time.perf_counter() * 1000.0 - self._t0 - self._INTRO_MS
+        )
+        if idle_for > self._timer.interval() and self._next_wave_at > 0.0:
+            self._timer.stop()
+            self._next_wave.start(int(idle_for))
+            return
         self.update(self._logo_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
 
     # ── Geometry ─────────────────────────────────────────────────────

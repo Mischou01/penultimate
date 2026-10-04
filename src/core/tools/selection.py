@@ -77,12 +77,19 @@ class SelectTool(CanvasTool):
     # ── Lasso outline, painted by the view ───────────────────────────
 
     def requires_live_render(self) -> bool:
-        """Only a transform drag moves the page; drawing a lasso does not."""
-        return self._transforming
+        """Only a transform drag moves the page; drawing a lasso does not, and
+        nor does a move carried as a picture."""
+        if not self._transforming:
+            return False
+        overlay = self._overlay_alive()
+        return overlay is None or overlay.lifted is None
 
     _LASSO_PEN_MARGIN = 2.0  # scene units: half the pen, plus its antialiasing
 
     def paint_overlay(self, painter: QPainter, rect: QRectF) -> None:
+        overlay = self._overlay_alive()
+        if overlay is not None and overlay.lifted is not None:
+            overlay.lifted.paint(painter)
         self._paint_guides(painter)
         if not (self._lasso_active and self._lasso_points):
             return
@@ -510,8 +517,13 @@ class SelectTool(CanvasTool):
             return
         overlay = self._overlay_alive()
         if self._transforming and overlay is not None:
+            lifted = overlay.lifted
+            before = lifted.painted_rect() if lifted is not None else QRectF()
             overlay.update_interaction(pos, modifiers)
             self._repaint_guides(overlay)
+            lifted = overlay.lifted
+            if lifted is not None:
+                self._repaint_scene_rect(before.united(lifted.painted_rect()))
             return
         if not self._lasso_points:
             return

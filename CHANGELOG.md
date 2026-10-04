@@ -17,6 +17,14 @@ the git history and are summaries rather than complete lists.
   presentation commands on a page without frames, next/previous tab with one
   tab open, and the duplicate Redo. Toggles say which way they go: *Enter
   fullscreen* or *Leave fullscreen*, *Show* or *Hide the notebook sidebar*.
+- **Lighter on the processor, and so on the battery, with nothing taken
+  away.** Dragging a selection is about four times cheaper per frame on an
+  ordinary page and about six times on a dense one. Letting go of it costs
+  half what it did. Resizing handwriting is about five times cheaper per
+  frame, and the ink still keeps its width. On infinite pages, hovering, scrolling, erasing and the
+  blinking text cursor no longer check every stroke on the page each time.
+  A big page needs about half the background work after it opens. The logo
+  shown when no page is open stops redrawing between its animations.
 
 ## [0.19.0] — 2026-10-03
 

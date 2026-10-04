@@ -87,6 +87,12 @@ def _describe(entries: list[Entry], verb: str) -> str:
 
 
 _FIXED_PAGE_PADDING = 220.0
+# Side of one leaf of the hit-test index, in scene units. Qt's automatic depth
+# stays at 5 whatever the scene holds, which on an infinite page (10000 wide)
+# put every stroke in the same leaf: each hover, click, scroll step and region
+# redraw then asked every item for its bounds, in Python.
+_INDEX_LEAF_SIDE = 128.0
+_INDEX_DEPTH_RANGE = (5, 16)
 _NON_FIXED_INITIAL_HALF_SPAN = 5000.0
 _NON_FIXED_SCENE_MARGIN = 220.0
 # Someone else's writing landing in the open page — an assistant over MCP,
@@ -250,6 +256,12 @@ class CanvasScene(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.current_page: Page | None = None
+        self.sceneRectChanged.connect(self._fit_index_to_rect)
+        # The selected text box, if any — asked on every hover, and finding it
+        # meant walking selectedItems(), which is every stroke of a big lasso.
+        self._selected_box: TextBoxItem | None = None
+        self._selected_box_known = False
+        self.selectionChanged.connect(self._forget_selected_box)
         self._spell_check_enabled = False
         self._spell_check_language = resolve_language(get_pref("spell_language"))
         self._selection_outline_color = QColor(0, 120, 215, 220)
@@ -313,6 +325,18 @@ class CanvasScene(QGraphicsScene):
         self._simplify_timer = QTimer(self)
         self._simplify_timer.setSingleShot(True)
         self._simplify_timer.timeout.connect(self._simplify_stroke_batch)
+        # Strokes waiting for it. A queue rather than a sweep of items(): each
+        # batch used to re-walk every stroke from the top to find the next one.
+        self._simplify_pending: set[StrokeItem] = set()
+        self._cache_modes_stale = False
+
+    def _fit_index_to_rect(self, rect: QRectF) -> None:
+        area = max(rect.width() * rect.height(), 1.0)
+        depth = math.ceil(math.log2(area / (_INDEX_LEAF_SIDE * _INDEX_LEAF_SIDE)))
+        low, high = _INDEX_DEPTH_RANGE
+        depth = max(low, min(high, depth))
+        if depth != self.bspTreeDepth():
+            self.setBspTreeDepth(depth)
 
     # ── Deferred stroke simplification ───────────────────────────────
 
@@ -320,22 +344,58 @@ class CanvasScene(QGraphicsScene):
     _SIMPLIFY_BUDGET_S = 0.008
 
     def schedule_stroke_simplification(self) -> None:
-        """(Re)arm the idle simplify + cache-mode pass; called when settled stroke
-        paths (re)enter the scene or get rebuilt, and when the zoom settles (the
-        zoom changes the device size each stroke's cache would allocate)."""
+        """(Re)arm the idle pass after the zoom settles or a page loads: both
+        change the device size each stroke's cache would allocate, so every
+        stroke's cache mode is re-evaluated as well."""
+        self._cache_modes_stale = True
         self._simplify_timer.start(self._SIMPLIFY_DEBOUNCE_MS)
 
+    def queue_stroke_simplification(self, item: StrokeItem) -> None:
+        """A settled stroke path (re)entered the scene or was rebuilt."""
+        self._simplify_pending.add(item)
+        self._simplify_timer.start(self._SIMPLIFY_DEBOUNCE_MS)
+
+    def resume_stroke_simplification(self) -> None:
+        """The view moved: strokes it skipped as off-screen may be on it now."""
+        if self._simplify_pending and not self._simplify_timer.isActive():
+            self._simplify_timer.start(self._SIMPLIFY_DEBOUNCE_MS)
+
+    def _visible_scene_rect(self) -> QRectF:
+        rect = QRectF()
+        for view in self.views():
+            viewport = view.viewport()
+            if viewport is not None and view.isVisible():
+                rect = rect.united(view.mapToScene(viewport.rect()).boundingRect())
+        return rect
+
     def _simplify_stroke_batch(self) -> None:
+        if self._cache_modes_stale:
+            self._cache_modes_stale = False
+            views = self.views()
+            view_scale = view_device_scale(views[0]) if views else 1.0
+            for item in self.items():
+                if isinstance(item, StrokeItem):
+                    item.refresh_cache_mode(view_scale)
+        pending = self._simplify_pending
+        if not pending:
+            return
+        # Only what is on screen: a simplified path pays off when its cache is
+        # re-rasterised, which an off-screen stroke never is. The rest wait for
+        # the view to come to them (resume_stroke_simplification).
+        visible = self._visible_scene_rect()
+        if visible.isEmpty():
+            return
         deadline = time.perf_counter() + self._SIMPLIFY_BUDGET_S
-        views = self.views()
-        view_scale = view_device_scale(views[0]) if views else 1.0
-        for item in self.items():
-            if not isinstance(item, StrokeItem):
+        for item in self.items(visible, Qt.ItemSelectionMode.IntersectsItemBoundingRect):
+            if item not in pending:
                 continue
-            item.refresh_cache_mode(view_scale)
+            pending.discard(item)
             if item.ensure_simplified() and time.perf_counter() >= deadline:
                 self._simplify_timer.start(16)
                 return
+        pending.difference_update(
+            [item for item in pending if is_deleted(item) or item.scene() is not self]
+        )
 
     # ── Page loading ─────────────────────────────────────────────────
 
@@ -348,6 +408,7 @@ class CanvasScene(QGraphicsScene):
         if page.uid != self._arrival_page:
             self.clear_text_arrivals()
         self.clear()
+        self._simplify_pending.clear()
         self.current_page = page
         self._ruler_handles = ruler.Handles()
         self._use_undo_stack_for(page)
@@ -1265,10 +1326,21 @@ class CanvasScene(QGraphicsScene):
         focus_item = self.focusItem()
         if isinstance(focus_item, TextBoxItem):
             return focus_item
-        for item in self.selectedItems():
-            if isinstance(item, TextBoxItem):
-                return item
-        return None
+        box = self._selected_box
+        if self._selected_box_known and (
+            box is None
+            or (not is_deleted(box) and box.scene() is self and box.isSelected())
+        ):
+            return box
+        box = next(
+            (item for item in self.selectedItems() if isinstance(item, TextBoxItem)),
+            None,
+        )
+        self._selected_box, self._selected_box_known = box, True
+        return box
+
+    def _forget_selected_box(self) -> None:
+        self._selected_box, self._selected_box_known = None, False
 
     def is_text_editing_active(self) -> bool:
         item = self.active_text_item()

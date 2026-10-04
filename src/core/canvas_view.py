@@ -1337,9 +1337,10 @@ class CanvasView(QGraphicsView):
         QGraphicsView reaches for ``viewport()->scroll()`` unless the update mode
         is FullViewportUpdate, which is exactly the ``xcb_copy_area`` we are
         declining — so the mode set in __init__ is load-bearing, not a
-        performance knob.  Kept as an override only to document that.
+        performance knob.
         """
         super().scrollContentsBy(dx, dy)
+        self._scene.resume_stroke_simplification()
 
     def begin_render_bypass(self, key: str) -> None:
         """Render live, not from the buffer, until *key* is released.

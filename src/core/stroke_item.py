@@ -8,10 +8,11 @@ a filled polygon whose width varies with pressure, giving a natural
 from __future__ import annotations
 
 import math
+import struct
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QByteArray, QDataStream, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -252,9 +253,6 @@ def _build_stroke(
     if not spans:
         return QPainterPath(), QPainterPath()
 
-    p_eff = [_effective_pressure(p) for p in node_pressures]
-    p_eff = _smooth_series(p_eff, _WIDTH_SMOOTH_RADIUS)
-    widths = [max(base_width * pe, 0.4) for pe in p_eff]
     nodes = [start] + [s[2] for s in spans]
 
     center = QPainterPath()
@@ -264,23 +262,67 @@ def _build_stroke(
 
     poly = QPainterPath()
     poly.setFillRule(Qt.FillRule.WindingFill)
-    stroker = QPainterPathStroker()
-    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
-    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    nspans = len(spans)
-    advance = max(1, _STROKE_CHUNK - _STROKE_OVERLAP)
-    i = 0
-    while i < nspans:
-        j_end = min(i + _STROKE_CHUNK, nspans)  # spans [i, j_end); chunks overlap
+    stroker = _round_stroker()
+    for i, j_end, width in _chunk_plan(node_pressures, base_width):
         seg = QPainterPath()
         seg.moveTo(nodes[i])
         for b1, b2, end in spans[i:j_end]:
             seg.cubicTo(b1, b2, end)
-        stroker.setWidth(sum(widths[i : j_end + 1]) / (j_end + 1 - i))
+        stroker.setWidth(width)
         poly.addPath(stroker.createStroke(seg))
-        i += advance
 
     return poly, center
+
+
+def _round_stroker() -> QPainterPathStroker:
+    stroker = QPainterPathStroker()
+    stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+    stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    return stroker
+
+
+def _chunk_plan(
+    node_pressures: list[float], base_width: float
+) -> list[tuple[int, int, float]]:
+    """The overlapping chunks a stroke is stroked in: (first span, end span, width)."""
+    p_eff = [_effective_pressure(p) for p in node_pressures]
+    p_eff = _smooth_series(p_eff, _WIDTH_SMOOTH_RADIUS)
+    widths = [max(base_width * pe, 0.4) for pe in p_eff]
+    nspans = len(node_pressures) - 1
+    advance = max(1, _STROKE_CHUNK - _STROKE_OVERLAP)
+    plan = []
+    for i in range(0, nspans, advance):
+        j_end = min(i + _STROKE_CHUNK, nspans)  # spans [i, j_end); chunks overlap
+        plan.append((i, j_end, sum(widths[i : j_end + 1]) / (j_end + 1 - i)))
+    return plan
+
+
+def _center_chunks(
+    center: QPainterPath, node_pressures: list[float], base_width: float
+) -> list[tuple[QPainterPath, float]] | None:
+    """Cut a built center line back into the chunks _build_stroke stroked.
+
+    Read off the path rather than refitted from the points: the fit is the
+    expensive half of a rebuild. None if the path is not one span per point.
+    """
+    count = center.elementCount()
+    if count < 4 or count != 3 * (len(node_pressures) - 1) + 1:
+        return None
+    # One serialisation reads every element; elementAt is a binding call each.
+    # The stream holds a count, then (type, x, y) per element, big-endian.
+    data = QByteArray()
+    QDataStream(data, QIODevice.OpenModeFlag.WriteOnly) << center
+    flat = struct.unpack_from(">" + "idd" * count, data.data(), 4)
+    xs, ys = flat[1::3], flat[2::3]
+    chunks = []
+    for i, j_end, width in _chunk_plan(node_pressures, base_width):
+        seg = QPainterPath()
+        k = 3 * i
+        seg.moveTo(xs[k], ys[k])
+        for k in range(3 * i + 1, 3 * j_end + 1, 3):
+            seg.cubicTo(xs[k], ys[k], xs[k + 1], ys[k + 1], xs[k + 2], ys[k + 2])
+        chunks.append((seg, width))
+    return chunks
 
 
 def _stroke_paths(
@@ -383,6 +425,9 @@ class StrokeItem(QGraphicsItem):
         self._preview_active: bool = False
         # Selection rotate/scale drag (see begin_transform_preview).
         self._transform_preview: bool = False
+        # Selection resize drag (see begin_reshape): the chunks to re-stroke,
+        # the center line they came from, and the last transform shown.
+        self._reshape: tuple[list[tuple[QPainterPath, float]], QPainterPath, QTransform] | None = None
         self._fixed_bounds: QRectF | None = None
         self._prev_tail_rect: QRectF | None = None
         #: The region the last preview frame dirtied, for a tool drawing this
@@ -737,7 +782,76 @@ class StrokeItem(QGraphicsItem):
     def end_transform_preview(self) -> None:
         """Leave the drag; let the size guard decide about the cache again."""
         self._transform_preview = False
+        if self._reshape is not None:
+            # A resize that never reached end_reshape: the points never moved.
+            self._reshape = None
+            self.update_path()
         self.refresh_cache_mode()
+
+    def begin_reshape(self) -> bool:
+        """Get ready for a resize drag that keeps the ink's width.
+
+        The item transform can't carry a resize (it would scale the width too),
+        and refitting the curve from the points every frame cost ~0.3 ms a
+        stroke. Under the drag's affine map the fitted center line maps
+        exactly, so it is mapped and re-stroked at the widths it had. Freehand
+        only: shapes have a handful of points and rebuild cheaply.
+        """
+        if self.stroke.shape is not None or self._is_dot or self._center_path is None:
+            return False
+        chunks = _center_chunks(
+            self._center_path,
+            [p.pressure for p in self.stroke.points],
+            self.stroke.base_width,
+        )
+        if chunks is None:
+            return False
+        self._reshape = (chunks, self._center_path, QTransform())
+        return True
+
+    def reshape(self, t: QTransform) -> None:
+        """Show the ink as if its points were mapped by *t* (item-local)."""
+        if self._reshape is None:
+            return
+        chunks, center, _ = self._reshape
+        poly = QPainterPath()
+        poly.setFillRule(Qt.FillRule.WindingFill)
+        stroker = _round_stroker()
+        for seg, width in chunks:
+            stroker.setWidth(width)
+            poly.addPath(stroker.createStroke(t.map(seg)))
+        self.prepareGeometryChange()
+        self._path = poly
+        self._center_path = t.map(center)
+        self._shape_path = None
+        self._rect = poly.boundingRect().adjusted(-2, -2, 2, 2)
+        self._reshape = (chunks, center, t)
+        self.update()
+
+    def end_reshape(self) -> None:
+        """Move the points to where the drag left the ink.
+
+        Centripetal Catmull-Rom commutes with rotation and uniform scale, so
+        after a corner drag a refit would land on the outline already shown;
+        only a one-axis stretch needs the rebuild.
+        """
+        if self._reshape is None:
+            return
+        _chunks, _center, t = self._reshape
+        self._reshape = None
+        m11, m12, m21, m22 = t.m11(), t.m12(), t.m21(), t.m22()
+        dx, dy = t.dx(), t.dy()
+        for p in self.stroke.points:
+            x, y = p.x, p.y
+            p.x = m11 * x + m21 * y + dx
+            p.y = m12 * x + m22 * y + dy
+        size = max(abs(m11), abs(m12), 1e-9)
+        if abs(m11 - m22) > 1e-9 * size or abs(m12 + m21) > 1e-9 * size:
+            self.update_path()
+        else:
+            self._needs_simplify = self._line_style == "solid"
+            if self._needs_simplify:
+                self._request_scene_simplify()
 
     def _grow_fixed_bounds(self) -> None:
         if self._fixed_bounds is not None and self._fixed_bounds.contains(self._rect):
@@ -862,7 +976,7 @@ class StrokeItem(QGraphicsItem):
     def _request_scene_simplify(self) -> None:
         canvas = canvas_of(self)
         if canvas is not None:
-            canvas.schedule_stroke_simplification()
+            canvas.queue_stroke_simplification(self)
 
     def ensure_simplified(self) -> bool:
         """Resolve the chunk-union fill into a plain outline, once per rebuild.
@@ -896,7 +1010,7 @@ class StrokeItem(QGraphicsItem):
         ):
             canvas = as_canvas(value)
             if canvas is not None:
-                canvas.schedule_stroke_simplification()
+                canvas.queue_stroke_simplification(self)
         return super().itemChange(change, value)
 
     # ── QGraphicsItem interface ──────────────────────────────────────
@@ -1051,13 +1165,18 @@ class StrokeItem(QGraphicsItem):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(center)
 
-    def translate_by(self, dx: float, dy: float) -> None:
+    def translate_by(self, dx: float, dy: float, *, pos_compensates: bool = False) -> None:
         """Shift the stroke by (dx, dy) in item coordinates.
 
         Every step of path construction — the centripetal fit, the pressure
         profile, the chunked stroker — is translation-equivariant, so the built
         paths can simply be shifted.  A rebuild would re-run all of it to land
         on the identical geometry, which costs tens of ms on a long stroke.
+
+        *pos_compensates*: the caller has just moved the item by (-dx, -dy), so
+        on screen nothing changes and the device cache stays good — Qt reuses
+        it across a pure translation. Without this a moved selection re-drew
+        every stroke in it on release.
         """
         if abs(dx) < 1e-6 and abs(dy) < 1e-6:
             return
@@ -1076,7 +1195,8 @@ class StrokeItem(QGraphicsItem):
             self._shape_path = self._shape_path.translated(offset)
         if not self._rect.isNull():
             self._rect = self._rect.translated(offset)
-        self.update()
+        if not pos_compensates:
+            self.update()
 
     def replace_points(self, points: list[QPointF]) -> None:
         """Replace model points. Input points are in SCENE coordinates."""

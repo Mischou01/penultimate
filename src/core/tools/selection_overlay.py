@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import math
 import time
-from dataclasses import replace
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -21,12 +20,14 @@ from PySide6.QtWidgets import (
 from .. import align_guides
 from ..canvas_of import canvas_of
 from ..preferences import get_pref
+from ...model.stroke import Point
 from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import DIRECTIONAL_SHAPES
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem
 from ..undo import MEDIA, STROKE, TEXT, ChangeItems, Patch
 from .base import KeyboardModifiers, _bypass_render_buffer, _count_label, _wrap_180
+from .lifted_selection import LiftedSelection
 
 
 class SelectionOverlayItem(QGraphicsPathItem):
@@ -137,6 +138,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._current_scale: tuple[float, float] = (1.0, 1.0)
         # Strokes riding the drag on their own transform (see _apply_transform).
         self._native_preview: set[StrokeItem] = set()
+        # Freehand ink a resize re-strokes from its fitted curve (begin_reshape).
+        self._reshaping: set[StrokeItem] = set()
         # An endpoint drag: where the pointer holds the dragged end, and that
         # end's distance and direction from the anchored one when grabbed.
         self._grab_offset = QPointF()
@@ -149,6 +152,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._align_rects: list[QRectF] = []
         self._align_paper: tuple[list[align_guides.Line], list[align_guides.Line]] | None = None
         self.guides: list[align_guides.Guide] = []
+        # A move in flight, drawn as one picture (see lifted_selection). None
+        # until the first step of a move, and for selections it cannot carry.
+        self.lifted: LiftedSelection | None = None
+        self._lift_tried = False
 
     def _screen_scale(self) -> float:
         """Scene units per screen pixel, from the view this overlay is shown in."""
@@ -861,12 +868,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
         self._before = self._capture_geometry()
         want_points = self._mode != "move"
-        self._start_data = [
-            (item, self._snapshot_points(item, points=want_points))
-            for item in self._targets
-        ]
         self._current_scale = (1.0, 1.0)
         self._native_preview = set()
+        self._reshaping = set()
         if want_points:
             targets = set(self._targets)
             for item in self._targets:
@@ -884,7 +888,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 # Only a rotation can ride the item's transform.  A scale would
                 # take the ink's *width* with it and then pop back on release,
                 # since base_width is deliberately left alone when a stroke is
-                # resized — so scaling still rebuilds the path per frame.
+                # resized — so a resize re-strokes the ink per frame instead.
                 # Ink attached to a selected image is excluded either way: it
                 # follows that item's own size, not a transform.
                 parent = item.parentItem()
@@ -892,6 +896,15 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     parent is None or parent not in targets
                 ):
                     self._native_preview.add(item)
+                elif self._mode != "rotate" and item.begin_reshape():
+                    self._reshaping.add(item)
+        # After the loop: ink that reshapes never needs its points in the scene.
+        self._start_data = [
+            (item, self._snapshot_points(
+                item, points=want_points and item not in self._reshaping
+            ))
+            for item in self._targets
+        ]
         self._start_scene_pos = scene_pos
         self._group_base_angle = self._starting_angle()
         self._clear_snap_state()
@@ -906,8 +919,38 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._start_endpoint_drag(scene_pos)
         self._gather_align_targets()
         self._interacting = True
+        self._lift_tried = False
         _bypass_render_buffer(self.scene(), "selection-drag", True)
         return True
+
+    def _lift(self) -> None:
+        """Carry the selection as a picture for the rest of this move."""
+        self._lift_tried = True
+        scene = self.scene()
+        views = scene.views() if scene is not None else []
+        if not views or not hasattr(views[0], "begin_render_bypass"):
+            return
+        targets = set(self._targets)
+        roots: list[QGraphicsItem] = []
+        for item in self._targets:
+            # A media card renders itself on demand (PDF pages at the zoom it is
+            # seen at), and a box's child could be anything: both keep the live
+            # path rather than be painted somewhere they do not expect.
+            if isinstance(item, MediaGraphicsItem):
+                return
+            if any(not isinstance(child, StrokeItem) for child in item.childItems()):
+                return
+            parent = item.parentItem()
+            if parent is None or parent not in targets:
+                roots.append(item)
+        self.lifted = LiftedSelection.lift(views[0], [*roots, self])
+        if self.lifted is not None:
+            _bypass_render_buffer(scene, "selection-drag", False)
+
+    def _drop_lifted(self) -> None:
+        lifted, self.lifted = self.lifted, None
+        if lifted is not None:
+            lifted.drop()
 
     # ── Alignment guides ─────────────────────────────────────────────
 
@@ -1099,29 +1142,14 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 dx += nudge.x()
                 dy += nudge.y()
 
-            # A move is a rigid translation, so it is expressed purely as item
-            # positions: no ink is rebuilt and no model is touched while the
-            # drag runs.  Models catch up once, in _bake_move_offsets().
-            selected_set = set(self._targets)
-            for item, data in self._start_data:
-                parent = item.parentItem()
-                if parent is not None and parent in selected_set:
-                    continue
-
-                new_scene_pos = QPointF(
-                    data["scene_pos"].x() + dx, data["scene_pos"].y() + dy
-                )
-                if parent is not None:
-                    item.setPos(parent.mapFromScene(new_scene_pos))
-                else:
-                    item.setPos(new_scene_pos)
-
-            # Move overlay itself
-            self.setPos(
-                QPointF(
-                    self._overlay_start_pos.x() + dx, self._overlay_start_pos.y() + dy
-                )
-            )
+            if not self._lift_tried and (dx or dy):
+                self._lift()
+            if self.lifted is not None:
+                # Moving an item reports its old area to the scene even while it
+                # is transparent, so a lifted selection stays put until release.
+                self.lifted.offset = QPointF(dx, dy)
+                return
+            self._place_moved(dx, dy)
             return
 
         if self._mode == "rotate":
@@ -1141,6 +1169,29 @@ class SelectionOverlayItem(QGraphicsPathItem):
         sx, sy = self._scale_factors(local_pos_at_start)
         self._current_scale = (sx, sy)
         self._apply_transform(scale_x=sx, scale_y=sy)
+
+    def _place_moved(self, dx: float, dy: float) -> None:
+        # A move is a rigid translation, so it is expressed purely as item
+        # positions: no ink is rebuilt and no model is touched while the
+        # drag runs.  Models catch up once, in _bake_move_offsets().
+        selected_set = set(self._targets)
+        for item, data in self._start_data:
+            parent = item.parentItem()
+            if parent is not None and parent in selected_set:
+                continue
+
+            new_scene_pos = QPointF(
+                data["scene_pos"].x() + dx, data["scene_pos"].y() + dy
+            )
+            if parent is not None:
+                item.setPos(parent.mapFromScene(new_scene_pos))
+            else:
+                item.setPos(new_scene_pos)
+
+        # Move overlay itself
+        self.setPos(
+            QPointF(self._overlay_start_pos.x() + dx, self._overlay_start_pos.y() + dy)
+        )
 
     def _drag_endpoint(self, scene_pos: QPointF, shift: bool) -> None:
         """Swing and stretch the shape about its anchored end.
@@ -1177,7 +1228,26 @@ class SelectionOverlayItem(QGraphicsPathItem):
             if offset.isNull():
                 continue
             item.setPos(data["pos"])
-            item.translate_by(offset.x(), offset.y())
+            item.translate_by(
+                offset.x(), offset.y(), pos_compensates=self._cache_survives(offset)
+            )
+
+    def _cache_survives(self, offset: QPointF) -> bool:
+        """Whether a stroke's device cache is still exact after moving by *offset*.
+
+        Qt places a cached item on whole logical pixels, so a move by a whole
+        number of them (any pointer drag that no guide or edge nudged) lands the
+        cached pixels exactly where a fresh render would put them.
+        """
+        scene = self.scene()
+        views = scene.views() if scene is not None else []
+        if not views:
+            return False
+        t = views[0].transform()
+        if t.type().value > QTransform.TransformationType.TxScale.value:
+            return False
+        dx, dy = offset.x() * t.m11(), offset.y() * t.m22()
+        return abs(dx - round(dx)) < 1e-6 and abs(dy - round(dy)) < 1e-6
 
     def _bake_rotation(self) -> None:
         """Record the turn on the models a stroke's points don't carry.
@@ -1200,6 +1270,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
         (and any growth) is folded into the points, so exactly one path rebuild
         happens per stroke instead of one per frame.
         """
+        for item in self._reshaping:
+            item.end_reshape()
         total_t = self._build_total_transform(*self._current_scale)
         if total_t is None:
             return
@@ -1228,6 +1300,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
         _bypass_render_buffer(self.scene(), "selection-drag", False)
         for item, data in self._start_data:
             item.setPos(data["pos"])
+        self.setPos(self._overlay_start_pos)
+        self._drop_lifted()
+        for item, data in self._start_data:
             if isinstance(item, (StrokeItem, TextBoxItem)):
                 item.end_transform_preview()
         self.setPos(self._overlay_start_pos)
@@ -1236,6 +1311,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._mode = None
         self._start_data = []
         self._native_preview = set()
+        self._reshaping = set()
         self._current_scale = (1.0, 1.0)
         self._clear_snap_state()
         self._align_paper = None
@@ -1247,7 +1323,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._interacting = False
         _bypass_render_buffer(self.scene(), "selection-drag", False)
         if was == "move":
+            if self.lifted is not None:
+                offset = self.lifted.offset
+                self._place_moved(offset.x(), offset.y())
             self._bake_move_offsets()
+            self._drop_lifted()
         elif was is not None and was not in self._BUTTON_MODES:
             self._bake_stroke_geometry()
             if was in self._ANGLE_MODES:
@@ -1266,6 +1346,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._mode = None
         self._start_data = []
         self._native_preview = set()
+        self._reshaping = set()
         self._current_scale = (1.0, 1.0)
         self._clear_snap_state()
         self._align_paper = None
@@ -1293,7 +1374,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 STROKE,
                 item.stroke,
                 {
-                    "points": [replace(p) for p in item.stroke.points],
+                    # Not dataclasses.replace: ~5x slower, and a big selection
+                    # copies tens of thousands of points at each end of a drag.
+                    "points": [
+                        Point(p.x, p.y, p.pressure, p.timestamp)
+                        for p in item.stroke.points
+                    ],
                     "rotation": float(item.stroke.rotation),
                 },
             )
@@ -1478,6 +1564,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     # as text/media do below; the ink is folded back into points
                     # once on release, in _bake_stroke_geometry.
                     self._apply_native_transform(item, data, total_t, parent)
+                elif item in self._reshaping:
+                    to_local, _ = item.sceneTransform().inverted()
+                    item.reshape(data["scene_transform"] * total_t * to_local)
                 else:
                     item.replace_points([total_t.map(p) for p in data["points_scene"]])
             elif isinstance(item, (TextBoxItem, MediaGraphicsItem)):
