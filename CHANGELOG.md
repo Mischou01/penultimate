@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-10-04
+
+Tested on Fedora 44 only.
+
 ### Changed
 - **The command palette (Ctrl+K) only offers what would do something right
   now.** Bullet list, numbered list and checklist appear while you're typing in
