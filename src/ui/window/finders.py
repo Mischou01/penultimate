@@ -12,7 +12,22 @@ from typing import Callable
 
 from PySide6.QtCore import QRectF, QTimer
 
+from ...core.tools import ToolType
 from ..command_palette import Command, CommandPalette, key_note
+
+# Commands that act on the text box being typed in. The palette leaves that box
+# open behind it so these have something to work on; anything else picked
+# closes it first, as a click on the canvas would.
+_TEXT_COMMANDS = {"bullet_list", "numbered_list", "checklist", "highlight_text", "undo", "redo"}
+
+_TOOL_COMMANDS = {
+    "tool_pen": ToolType.PEN,
+    "tool_highlighter": ToolType.HIGHLIGHTER,
+    "tool_eraser": ToolType.ERASER,
+    "tool_select": ToolType.SELECT,
+    "tool_text": ToolType.TEXT,
+    "tool_laser": ToolType.LASER,
+}
 
 
 class FindersMixin:
@@ -35,6 +50,54 @@ class FindersMixin:
             "tour": ("Take the guided tour", "Help", lambda: self.start_tour_chapter("core")),
         }
 
+    def _palette_fits(self, action_id: str) -> bool:
+        """Whether a command would do anything from where the user is now.
+
+        A row that would be a silent no-op (a list with no box to put it in,
+        the tool already in hand, a next tab with one tab open) is noise here.
+        """
+        scene = self._scene
+        editing = scene.is_text_editing_active()
+        if action_id in ("bullet_list", "numbered_list", "checklist"):
+            return editing
+        if action_id in _TOOL_COMMANDS:
+            return self._current_tool_type != _TOOL_COMMANDS[action_id]
+        if action_id == "redo_alt":
+            return False  # the same as Redo, under a second key
+        if action_id == "undo":
+            return scene.can_undo()
+        if action_id == "redo":
+            return scene.can_redo()
+        if action_id == "highlight_text":
+            from ...core.restyle import text_boxes
+
+            return editing or bool(text_boxes(self._selection_held()))
+        if action_id == "copy_ink_as_text":
+            from ...core.stroke_item import StrokeItem
+
+            return any(isinstance(i, StrokeItem) for i in scene.selectedItems())
+        if action_id in ("studio_explain", "studio_flashcards"):
+            return bool(scene.selectedItems()) or bool(self._selected_pdf_passage())
+        if action_id == "studio_summarize":
+            return scene.current_page is not None
+        if action_id in ("next_page", "prev_page"):
+            return len(self._sidebar.open_pages_state()) > 1
+        if action_id == "close_tab":
+            return bool(self._sidebar.open_pages_state())
+        if action_id in ("present_start", "present_here", "present_rehearse"):
+            return self._presentation.can_present()
+        return True
+
+    def _palette_label(self, action_id: str, label: str) -> str:
+        """A toggle named for what it will do now, not for both directions."""
+        if action_id == "split_view" and self._is_split():
+            return "Back to one canvas"
+        if action_id == "toggle_sidebar":
+            return f"{'Hide' if self._sidebar.isVisible() else 'Show'} the notebook sidebar"
+        if action_id == "toggle_fullscreen":
+            return "Leave fullscreen" if self._is_fullscreen else "Enter fullscreen"
+        return label
+
     def _palette_commands(self) -> list[Command]:
         """Everything the palette can offer, in the order the registry spells it.
 
@@ -54,13 +117,17 @@ class FindersMixin:
                 continue  # you are looking at it
             if not self._shortcuts.is_available(definition.id):
                 continue  # the feature it belongs to is switched off
+            if not self._palette_fits(definition.id):
+                continue
+            label = self._palette_label(definition.id, definition.label)
             commands.append(
                 Command(
                     "command",
                     definition.id,
-                    definition.label,
+                    label,
                     key_note(self._shortcuts.binding(definition.id)),
-                    (definition.category,),
+                    # The registry's own wording still finds a renamed toggle.
+                    (definition.category,) + ((definition.label,) if label != definition.label else ()),
                     definition.id,
                     definition.category,
                 )
@@ -69,6 +136,7 @@ class FindersMixin:
         commands += [
             Command("action", uid, label, note, (), uid, note)
             for uid, (label, note, _run) in self._palette_extras().items()
+            if uid != "history" or self._scene.current_page is not None
         ]
         commands += [
             Command(
@@ -85,8 +153,6 @@ class FindersMixin:
         return commands
 
     def _open_command_palette(self) -> None:
-        if self._scene.is_text_editing_active():
-            self._scene.finalize_active_text_item()
         self._dismiss_settings()
         if self._command_palette is None:
             self._command_palette = CommandPalette(self)
@@ -95,6 +161,8 @@ class FindersMixin:
         self._command_palette.open_over(self, self._palette_commands())
 
     def _on_palette_chosen(self, kind: str, value: str) -> None:
+        if value not in _TEXT_COMMANDS and self._scene.is_text_editing_active():
+            self._scene.finalize_active_text_item()
         if kind == "settings":
             self._open_settings_window(value)
             return

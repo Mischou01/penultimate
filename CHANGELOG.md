@@ -9,6 +9,15 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+- **The command palette (Ctrl+K) only offers what would do something right
+  now.** Bullet list, numbered list and checklist appear while you're typing in
+  a text box, and the palette no longer closes that box, so they land in it. It
+  leaves out the tool you already hold, Redo with nothing to redo, the
+  presentation commands on a page without frames, next/previous tab with one
+  tab open, and the duplicate Redo. Toggles say which way they go: *Enter
+  fullscreen* or *Leave fullscreen*, *Show* or *Hide the notebook sidebar*.
+
 ## [0.19.0] — 2026-10-03
 
 Tested on Fedora 44 only.
