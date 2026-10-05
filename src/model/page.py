@@ -164,6 +164,11 @@ class Page:
     _disk_text: dict[str, str] = field(
         default_factory=dict, repr=False, compare=False
     )
+    # The same for media, {uid: disk_state()}, so a diagram an assistant
+    # added or redrew can be taken into an open page too.
+    _disk_media: dict[str, dict] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     # (key, rects) for sheet_rects(), keyed on its inputs so no writer has to
     # remember to clear it. init=False keeps it out of the constructor,
     # compare=False out of equality, and to_dict names its keys explicitly.
@@ -192,10 +197,17 @@ class Page:
         """Say this page has just been edited. The counterpart to Section.touch."""
         self.modified_at = time.time()
 
-    def note_disk_text(self, boxes: list | None = None) -> None:
-        """Record the text the file holds — *boxes* when it is not ours yet."""
+    def note_disk_text(self, boxes: list | None = None, media: list | None = None) -> None:
+        """Record the text and media the file holds — *boxes* and *media* when
+        they are not ours yet."""
         source = self.text_boxes if boxes is None else boxes
         self._disk_text = {box.uid: box.html for box in source}
+        held = self.media_items if media is None else media
+        self._disk_media = {m.uid: m.disk_state() for m in held}
+
+    def disk_media(self) -> dict[str, dict]:
+        """What the file held for each media item when we last agreed with it."""
+        return self._disk_media
 
     def disk_text(self) -> dict[str, str]:
         """What the file held for each text box when we last agreed with it."""
@@ -238,8 +250,8 @@ class Page:
 
         self.strokes = [Stroke.from_dict(sd) for sd in d.get("strokes", [])]
         self.text_boxes = [TextBox.from_dict(td) for td in d.get("text_boxes", [])]
-        self.note_disk_text()
         self.media_items = [MediaItem.from_dict(md) for md in d.get("media_items", [])]
+        self.note_disk_text()
         self.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         self.presentation_minutes = self._parse_minutes(d.get("presentation_minutes"))
 

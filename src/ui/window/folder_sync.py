@@ -26,13 +26,15 @@ def _same_text(one: str, other: str) -> bool:
 
 
 def _page_without_text(page: Page) -> dict:
-    """*page* as it would be written, minus its text boxes.
+    """*page* as it would be written, minus its text boxes and media.
 
     Everything an assistant cannot touch. Comparing this across two versions
-    of a page answers "is text the only thing that differs", which is the
-    whole question behind adopting one into the other.
+    of a page answers "are text and pictures the only things that differ",
+    which is the whole question behind adopting one into the other.
     """
-    return {k: v for k, v in page.to_dict().items() if k != "text_boxes"}
+    return {
+        k: v for k, v in page.to_dict().items() if k not in ("text_boxes", "media_items")
+    }
 
 
 class FolderSyncMixin:
@@ -97,6 +99,9 @@ class FolderSyncMixin:
         only ever appends, so there is nothing to reconcile: what it wrote is
         text nobody here was touching.
 
+        A diagram an assistant drew or redrew is taken the same way, by the
+        same three-way rule (:meth:`_mergeable_media`).
+
         Only additions are taken. Anything else on the page differing — a
         stroke drawn on the other device, a box removed, a title changed — is
         a real conflict and stays the guard's business, so someone who was
@@ -115,6 +120,11 @@ class FolderSyncMixin:
         additions = self._mergeable_text(pane, page, disk)
         if additions is None:
             return False
+        media = self._mergeable_media(page, disk)
+        if media is None:
+            return False
+        # Written before the page that shows it, so it is there to read.
+        disk.resolve_assets(self.current_workspace_path)
 
         for held, incoming in additions:
             if held is None:
@@ -123,6 +133,11 @@ class FolderSyncMixin:
                 held.html = incoming.html
                 held.equations = incoming.equations
                 pane.scene.refresh_text_box(held)
+        for held, incoming in media:
+            if held is None:
+                pane.scene.adopt_media_item(incoming)
+            else:
+                pane.scene.take_media_changes(held, incoming)
         # Their edit is the newer one; our next write must not carry an older stamp over it.
         page.modified_at = max(page.modified_at, disk.modified_at)
 
@@ -132,7 +147,7 @@ class FolderSyncMixin:
         # ahead of what is written there.
         page.disk_stamp = sync.file_stamp(path)
         page.disk_digest = sync.file_digest(path)
-        page.note_disk_text(disk.text_boxes)
+        page.note_disk_text(disk.text_boxes, disk.media_items)
         return True
 
     def _mergeable_text(
@@ -188,6 +203,36 @@ class FolderSyncMixin:
             # just made, or one deleted on another device. Nothing here can
             # tell those apart, and guessing wrong loses somebody's work.
             return None
+        return mergeable
+
+    def _mergeable_media(self, page: Page, disk: Page) -> list[tuple[Any, Any]] | None:
+        """The file's media we can take, or None if taking it would lose something.
+
+        Three-way against ``Page.disk_media``, like text. Unlike a text box, a
+        card the file lacks is not ambiguous: missing from the baseline too,
+        it is one we have added since, and it simply stays.
+        """
+        base = page.disk_media()
+        held = {m.uid: m for m in page.media_items}
+        mergeable: list[tuple[Any, Any]] = []
+        for incoming in disk.media_items:
+            theirs = incoming.disk_state()
+            origin = base.get(incoming.uid)
+            mine = held.pop(incoming.uid, None)
+            if mine is None:
+                if origin is None:
+                    mergeable.append((None, incoming))  # new over there
+                elif theirs != origin:
+                    return None  # we removed what they changed
+                continue
+            ours = mine.disk_state()
+            if ours == theirs or theirs == origin:
+                continue  # nothing new there; ours stands
+            if ours != origin:
+                return None  # both of us changed this one
+            mergeable.append((mine, incoming))
+        if any(uid in base for uid in held):
+            return None  # removed over there, kept here: whose call is it?
         return mergeable
 
     def _reload_open_page(self, pane: CanvasPane, page: Page) -> None:

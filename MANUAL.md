@@ -121,9 +121,16 @@ Where there is no app to switch anything on — a server, a container —
 | `edit_text_box` | change words already written, a quoted run at a time |
 | `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
 | `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
+| `add_tikz`, `edit_tikz` | draw a TikZ diagram below the text, or redraw one from new source |
 
-Nothing there deletes a page or a section, moves anything, or draws — a notebook is
-the one thing here you cannot re-derive. Only typed text is readable; handwriting is
+TikZ is compiled by the TeX on your machine (`pdflatex`, plus `pdftocairo` from
+poppler-utils). With bubblewrap installed, the compiler runs without your home
+folder or the network. A picture that tries to read or write files is refused either
+way, and so is a package not on the short list the tool describes. Plain black in a
+diagram turns light on a dark page.
+
+Nothing there deletes a page or a section, moves anything, or touches handwriting — a
+notebook is the one thing here you cannot re-derive. Only typed text is readable; handwriting is
 counted, never transcribed. Writes go through the same code the app saves with, so
 one lands like an edit from another device: merged into what you are typing rather
 than parked as a conflict copy, marked by a slim bar in the margin until you next

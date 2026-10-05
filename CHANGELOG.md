@@ -9,6 +9,25 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **Assistants can draw TikZ diagrams.** Two new MCP tools, `add_tikz` and
+  `edit_tikz`, compile TikZ with the TeX installation on your computer and
+  put the result on the page below what is already there. `read_page`
+  returns each diagram's source, so an assistant can revise a diagram rather
+  than add another. Needs `pdflatex` and `pdftocairo` (poppler-utils). The
+  compiler runs in a bubblewrap sandbox when one is installed, with no access
+  to your home folder or the network. Pictures that try to read or write
+  files are refused either way.
+
+### Changed
+- **SVG pictures stay sharp when you zoom in.** They used to be drawn once
+  at a fixed size and blurred when enlarged.
+- **Diagrams follow the theme:** black lines and labels turn light on a dark
+  page.
+- **A diagram an assistant adds while you are typing on the same page
+  appears straight away,** instead of being set aside as a conflict copy.
+  The same goes for one it redraws.
+
 ## [0.20.0] — 2026-10-04
 
 Tested on Fedora 44 only.

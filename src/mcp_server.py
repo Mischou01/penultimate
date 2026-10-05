@@ -18,6 +18,9 @@ back exactly, one place on the page, and never over an equation. Connections
 on: they are an index over notes rather than notes. Every one of those writes
 is snapshotted on both sides, so what a page said before is a Restore away.
 
+Diagrams go on as TikZ, compiled by the machine's own TeX in a sandbox (see
+core/tikz_render.py), and keep their source so they can be redrawn later.
+
 Kept free of Qt, like the model and io layers it sits on.
 """
 
@@ -37,10 +40,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .core import mcp_presence
+from .core import mcp_presence, tikz_render
 from .core.markdown_autoformat import HEADING_SCALE
 from .core.text_search import search_notebook
 from .io import file_io, history, templates
+from .model.media_item import MediaItem
 from .model.notebook import Notebook
 from .model.page import PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
 from .model.section import Section
@@ -653,12 +657,51 @@ def _bottom_box(page: Page) -> TextBox | None:
 
 
 def _next_y(page: Page) -> float:
-    """Below everything already written. Ink is not consulted — only text is."""
-    bottom = _bottom_box(page)
-    if bottom is None:
+    """Below everything written or pictured. Ink is not consulted."""
+    bottoms = [b.y + b.height for b in page.text_boxes]
+    bottoms += [m.y + m.height for m in page.media_items]
+    if not bottoms:
         # Nothing written yet: start below the page's own heading block.
         return page.content_top_y()
-    return bottom.y + bottom.height + 24.0
+    return max(bottoms) + 24.0
+
+
+def _tikz_scale() -> float:
+    """Canvas units per TeX point, so labels read at the page's text size.
+
+    TeX sets them at 10 pt; the app's text is _base_point_size() points at 96
+    dpi on the canvas.
+    """
+    return _base_point_size() / 10.0 * 96.0 / 72.0
+
+
+def _diagram(page: Page, uid: str) -> MediaItem:
+    for media in page.media_items:
+        if media.uid == uid and media.tikz_source:
+            return media
+    raise ValueError(f"No TikZ diagram on {page.title!r} has the uid {uid!r}.")
+
+
+def _diagram_summary(media: MediaItem) -> dict:
+    return {
+        "uid": media.uid,
+        "tikz_source": media.tikz_source,
+        "x": round(media.x, 1),
+        "y": round(media.y, 1),
+        "width": round(media.width, 1),
+        "height": round(media.height, 1),
+    }
+
+
+def _set_drawing(media: MediaItem, rendered: tikz_render.Rendered, source: str) -> None:
+    media.asset_bytes = rendered.svg
+    # A fresh picture: the stored file it named is the old one. The extension
+    # is all the save needs from asset_path; it names the file by its digest.
+    media.asset_sha256 = None
+    media.asset_path = "assets/tikz.svg"
+    media.source_path = None
+    media.tikz_source = source.strip()
+    media.modified_at = time.time()
 
 
 def _snapshot(workspace: Workspace, label: str) -> None:
@@ -710,8 +753,9 @@ boxes. Only the text is readable here — ink is not transcribed. Pages and
 sections can be made, written on and retitled, and a new page starts from its
 section's template as it would in the app; typed text can be rewritten a
 quoted run at a time, and the #tags and links under a page's title come off as
-readily as they go on. Nothing here deletes a page or a section, moves
-anything, or touches handwriting.
+readily as they go on. Diagrams can be drawn in TikZ, and redrawn from new
+source later. Nothing here deletes a page or a section, moves anything, or
+touches handwriting.
 """
 
 
@@ -785,6 +829,9 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
                 "text_boxes": len(found_page.text_boxes),
                 "strokes": len(found_page.strokes),
                 "media": len(found_page.media_items),
+                "diagrams": [
+                    _diagram_summary(m) for m in found_page.media_items if m.tikz_source
+                ],
                 "layout": found_page.layout.value,
             }
         )
@@ -1006,6 +1053,88 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             result = _save_page(workspace, found_section, found_page)
         result["box"] = target.uid
         result["text"] = _flatten(target.html).text
+        return result
+
+    @server.tool()
+    def add_tikz(
+        page: str,
+        source: str,
+        section: str | None = None,
+        width: float | None = None,
+    ) -> dict:
+        """Draw a TikZ diagram onto a page, below what is already there.
+
+        *source* is a ``tikzpicture`` environment, or only the commands that
+        go inside one; another environment (``tikzcd``, ``axis``) works when
+        its package is loaded. ``\\usetikzlibrary{…}`` and ``\\usepackage{…}``
+        lines may come first, each on a line of its own. amsmath and amssymb
+        are always loaded; the other packages offered are pgfplots, tikz-cd,
+        circuitikz, tikz-3dplot, chemfig, siunitx, mathtools, bm, amsfonts
+        and xcolor, when the machine's TeX has them. A picture may not read
+        or write files, so data goes inline (``coordinates {…}``).
+
+        Labels come out the size of the page's text. *width* (canvas units;
+        the text column is 520) scales the drawing instead. Plain black
+        follows the theme, so it stays readable on a dark page. Returns the
+        diagram's uid for ``edit_tikz``; a TeX error comes back with the line
+        it is on.
+        """
+        _check_access(write=True)
+        rendered = tikz_render.render(source)
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        scale = _tikz_scale()
+        w = width if width and width > 0 else min(rendered.width_pt * scale, _TEXT_WIDTH)
+        h = rendered.height_pt * w / rendered.width_pt
+        media = MediaItem(
+            kind="image",
+            x=_column_x(found_page, w),
+            y=_next_y(found_page),
+            width=w,
+            height=h,
+        )
+        _set_drawing(media, rendered, source)
+        found_page.media_items.append(media)
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, found_page)
+        result["diagram"] = _diagram_summary(media)
+        return result
+
+    @server.tool()
+    def edit_tikz(
+        page: str,
+        diagram: str,
+        source: str,
+        section: str | None = None,
+        width: float | None = None,
+    ) -> dict:
+        """Redraw a TikZ diagram from new source, where it already stands.
+
+        *diagram* is its uid, as ``add_tikz`` or ``read_page`` gives it, and
+        ``read_page`` returns the source it was last drawn from. The drawing
+        keeps the scale it is shown at — a diagram somebody enlarged stays
+        enlarged — unless *width* says otherwise. *source* takes the same form
+        as in ``add_tikz``.
+        """
+        _check_access(write=True)
+        rendered = tikz_render.render(source)
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        media = _diagram(found_page, diagram)
+        if width and width > 0:
+            w = width
+        else:
+            old = tikz_render.svg_size(media.asset_bytes or b"")
+            scale = media.width / old[0] if old else _tikz_scale()
+            w = rendered.width_pt * scale
+        media.width = w
+        media.height = rendered.height_pt * w / rendered.width_pt
+        _set_drawing(media, rendered, source)
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, found_page)
+        result["diagram"] = _diagram_summary(media)
         return result
 
     @server.tool()

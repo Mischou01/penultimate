@@ -1361,6 +1361,38 @@ class CanvasScene(QGraphicsScene):
             page.text_boxes.append(text_box)
         return self._build_item(TEXT, text_box)
 
+    def adopt_media_item(self, media_item: MediaItem) -> Any:
+        """Put a picture that arrived from outside onto the open page.
+
+        Shown where the file says, never clamped — the writer placed it.
+        """
+        page = self.current_page
+        if page is None:
+            return None
+        if not any(existing.uid == media_item.uid for existing in page.media_items):
+            page.media_items.append(media_item)
+        item = self._build_item(MEDIA, media_item)
+        self.media_changed.emit()
+        return item
+
+    def take_media_changes(self, media_item: MediaItem, incoming: MediaItem) -> Any:
+        """Copy *incoming* — the same card, redrawn elsewhere — onto ours.
+
+        Field by field rather than swapping the object, so undo entries that
+        hold this model still address it.
+        """
+        item = self.item_for(MEDIA, media_item)
+        if item is not None:
+            # Before the size changes: boundingRect reads the model.
+            item.prepareGeometryChange()
+        for key, value in vars(incoming).items():
+            if key != "uid":
+                setattr(media_item, key, value)
+        if item is not None:
+            item.reload_from_model()
+        self.media_changed.emit()
+        return item
+
     def refresh_text_box(self, text_box: TextBox) -> Any:
         """Re-read a box whose html changed under its item."""
         item = self.item_for(TEXT, text_box)

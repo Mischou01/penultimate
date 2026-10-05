@@ -23,6 +23,8 @@ class MediaItem:
     pdf_source_uid: str | None = None
     pdf_page_count: int = 1
     page_index: int = 0
+    # The TikZ a diagram was drawn from, so it can be read back and redrawn.
+    tikz_source: str | None = None
     created_at: float = field(default_factory=time.time)
     modified_at: float = field(default_factory=time.time)
     asset_bytes: bytes | None = field(default=None, repr=False, compare=False)
@@ -42,9 +44,20 @@ class MediaItem:
             "pdf_source_uid": self.pdf_source_uid,
             "pdf_page_count": self.pdf_page_count,
             "page_index": self.page_index,
+            "tikz_source": self.tikz_source,
             "created_at": self.created_at,
             "modified_at": self.modified_at,
         }
+
+    def disk_state(self) -> dict:
+        """What the file says about this item, minus the local path to its asset.
+
+        ``source_path`` is wherever this machine found the file, so two copies
+        of one unchanged item can disagree on it.
+        """
+        state = self.to_dict()
+        del state["source_path"]
+        return state
 
     @classmethod
     def from_dict(cls, data: dict) -> Self:
@@ -76,6 +89,7 @@ class MediaItem:
             pdf_source_uid=data.get("pdf_source_uid"),
             pdf_page_count=max(1, pdf_page_count),
             page_index=max(0, page_index),
+            tikz_source=data.get("tikz_source") or None,
             created_at=float(data.get("created_at", 0.0)),
             modified_at=float(data.get("modified_at", 0.0)),
         )

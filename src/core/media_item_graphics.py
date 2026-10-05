@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from .glass_dialog import glass_number
 from ..model.media_item import MediaItem
-from . import pdf_render
+from . import pdf_render, tikz_render
 from .spell_checker import normalize_url
 
 if TYPE_CHECKING:
@@ -64,6 +64,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self._rerender_timer.setSingleShot(True)
         self._rerender_timer.setInterval(_RERENDER_DEBOUNCE_MS)
         self._rerender_timer.timeout.connect(self._on_rerender_timeout)
+        # An SVG is re-rastered to fit what is shown, as a PDF page is, but
+        # synchronously: (px width, ink) of the raster up now, None until the
+        # first paint has sized it.
+        self._svg_data: bytes | None = None
+        self._svg_key: tuple[float, str | None] | None = None
 
         if media_item.kind == "pdf":
             self._base_pixmap = QPixmap()
@@ -161,15 +166,6 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         head = data[:64].lstrip()
         return head.startswith(b"<?xml") or head.startswith(b"<svg")
 
-    def _is_svg(self) -> bool:
-        path = self.media_item.source_path or self.media_item.asset_path or ""
-        if path.lower().endswith(".svg"):
-            return True
-        data = self.media_item.asset_bytes
-        if data:
-            return self._is_svg_data(data)
-        return False
-
     @staticmethod
     def _render_svg_to_pixmap(data: bytes, *, target_width: float = 0.0) -> QPixmap:
         renderer = QSvgRenderer(data)
@@ -201,10 +197,62 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             or m.uid
         )
 
+    def _svg_ink(self) -> str | None:
+        """What a diagram's plain black is drawn in: the theme's text ink on a
+        dark page. Other pictures keep the colours they came with."""
+        scene_obj = self._scene_typed()
+        if not self.media_item.tikz_source or scene_obj is None:
+            return None
+        if not getattr(scene_obj, "theme_is_dark", False):
+            return None
+        return getattr(scene_obj, "text_ink", None)
+
+    def _render_svg(self, px_width: float) -> None:
+        if self._svg_data is None:
+            return
+        ink = self._svg_ink()
+        data = tikz_render.recolor_black(self._svg_data, ink) if ink else self._svg_data
+        pix = self._render_svg_to_pixmap(data, target_width=px_width)
+        if not pix.isNull():
+            self._base_pixmap = pix
+        # Recorded even when it failed, so paint does not retry every frame.
+        self._svg_key = (px_width, ink)
+
+    def _consider_svg_render(
+        self, painter: QPainter, option: QStyleOptionGraphicsItem | None, rect: QRectF
+    ) -> None:
+        """Called from paint: keep the raster sized to what is shown."""
+        ink = self._svg_ink()
+        if self._svg_key is not None and getattr(
+            self._scene_typed(), "_is_offscreen_render_target", False
+        ):
+            # A thumbnail's scale says nothing about the canvas's; only the
+            # theme is worth matching.
+            if self._svg_key[1] != ink:
+                self._render_svg(self._svg_key[0])
+            return
+        lod = 1.0
+        if option is not None:
+            lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        target = rect.width() * lod * _RENDER_QUALITY
+        target = min(max(target, _MIN_TARGET_PX_W), _MAX_TARGET_PX_W)
+        if self._svg_key is None or self._svg_key[1] != ink:
+            # First sight, or the theme changed: now, not after a blurry beat.
+            self._render_svg(target)
+        elif (
+            target > self._svg_key[0] * _UPGRADE_RATIO
+            or target * _DOWNGRADE_RATIO < self._svg_key[0]
+        ):
+            self._deferred_px_width = target
+            self._rerender_timer.start()
+
     def _load_image_preview(self) -> QPixmap | None:
+        self._svg_data = None
+        self._svg_key = None
         data = self._resolve_source_bytes()
         if data:
             if self._is_svg_data(data):
+                self._svg_data = data
                 pix = self._render_svg_to_pixmap(data)
                 if not pix.isNull():
                     return pix
@@ -259,7 +307,13 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             self._rerender_timer.start()
 
     def _on_rerender_timeout(self) -> None:
-        if self._deferred_px_width > 0.0 and not is_deleted(self):
+        if self._deferred_px_width <= 0.0 or is_deleted(self):
+            return
+        if self._svg_data is not None:
+            self._render_svg(self._deferred_px_width)
+            self._deferred_px_width = 0.0
+            self.update()
+        else:
             self._request_pdf_render(self._deferred_px_width)
 
     def _request_pdf_render(self, target_px_width: float) -> None:
@@ -346,12 +400,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 self._rendered_px_width = float(self._base_pixmap.width())
                 if result.page_count > 0:
                     self.media_item.pdf_page_count = max(1, result.page_count)
-        elif self._is_svg():
-            data = self._resolve_source_bytes()
-            if data:
-                pix = self._render_svg_to_pixmap(data, target_width=_EXPORT_TARGET_PX_W)
-                if not pix.isNull():
-                    self._base_pixmap = pix
+        elif self._svg_data is not None:
+            self._render_svg(_EXPORT_TARGET_PX_W)
 
     def ensure_preview_render(self, target_px_width: float) -> None:
         """Raster a card that has never been painted, for a thumbnail of it.
@@ -467,6 +517,20 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             self._base_pixmap = self._load_base_pixmap()
             self._refresh_scaled_pixmap()
 
+    def reload_from_model(self) -> None:
+        """Show what the model now says after it was rewritten from outside.
+
+        The caller announces the geometry change before rewriting the size.
+        Leaves the model alone, like :meth:`take_arrived_asset`.
+        """
+        self._sync_in_progress = True
+        try:
+            self.setPos(self.media_item.x, self.media_item.y)
+            self.setRotation(self.media_item.rotation)
+        finally:
+            self._sync_in_progress = False
+        self.take_arrived_asset()
+
     def set_display_size(self, width: float, height: float) -> None:
         self.media_item.width = max(1.0, float(width))
         self.media_item.height = max(1.0, float(height))
@@ -478,13 +542,20 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             return
         self._sync_in_progress = True
         try:
-            self.media_item.x = self.pos().x()
-            self.media_item.y = self.pos().y()
-            self.media_item.rotation = self.rotation()
+            m = self.media_item
             rect = self.boundingRect()
-            self.media_item.width = max(1.0, float(rect.width()))
-            self.media_item.height = max(1.0, float(rect.height()))
-            self.media_item.modified_at = time.time()
+            state = (
+                self.pos().x(),
+                self.pos().y(),
+                self.rotation(),
+                max(1.0, float(rect.width())),
+                max(1.0, float(rect.height())),
+            )
+            # Stamped only when something moved: a sync that changed nothing
+            # would make an untouched card look edited to the sync merge.
+            if state != (m.x, m.y, m.rotation, m.width, m.height):
+                m.x, m.y, m.rotation, m.width, m.height = state
+                m.modified_at = time.time()
         finally:
             self._sync_in_progress = False
 
@@ -547,6 +618,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         if self.media_item.kind == "pdf":
             self._consider_pdf_render(painter, option, widget, rect)
+        elif self._svg_data is not None:
+            self._consider_svg_render(painter, option, rect)
         if not self._base_pixmap.isNull():
             # The real card is up; the stand-in is a full-size pixmap nobody
             # will ask for again.
