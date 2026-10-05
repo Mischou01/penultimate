@@ -9,6 +9,18 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- **Sums and products in calculations.** `\sum_{i=1}^{10} i^2 =` in an
+  equation answers 385, and `\prod` works the same way, nested ones
+  included.
+
+### Changed
+- **Answers are only as precise as the numbers you typed.** They follow the
+  significant-figure rule from school: `3,5 × 2,14 =` gives 7,5,
+  `2,0 × 3 =` gives 6,0, and a 5 rounds up. A sum keeps the fewest decimals,
+  so `12,5 + 0,123 =` gives 12,6. Calculations with only whole numbers stay
+  exact (`2^40`), and `1/3` shows six figures instead of twelve.
+
 ## [0.21.0] — 2026-10-05
 
 Tested on Fedora 44 only.
