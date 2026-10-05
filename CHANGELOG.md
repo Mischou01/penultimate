@@ -19,7 +19,8 @@ the git history and are summaries rather than complete lists.
   the notebook is open. Another computer gets it with Open a notebook from
   kDrive. A page changed on two devices keeps both versions in its History
   panel, and section renames and reorders made on different devices are
-  combined.
+  combined. The token stays in your system keyring until you choose Forget
+  token.
 
 ### Changed
 - **Answers are only as precise as the numbers you typed.** They follow the

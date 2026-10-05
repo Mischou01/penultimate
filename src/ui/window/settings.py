@@ -95,6 +95,7 @@ class SettingsMixin:
         window.cloud_sync_now_requested.connect(self._cloud.sync_now)
         window.cloud_disconnect_requested.connect(self._cloud_disconnect)
         window.cloud_open_requested.connect(self._cloud_open)
+        window.cloud_forget_requested.connect(self._cloud_forget)
         window.publish_requested.connect(self._publish_to_web)
         window.publish_preview_requested.connect(self._preview_site)
         window.unpublish_requested.connect(self._unpublish_site)

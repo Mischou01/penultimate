@@ -305,6 +305,7 @@ class SettingsWindow(OverlayPanel):
     cloud_sync_now_requested = Signal()
     cloud_disconnect_requested = Signal()
     cloud_open_requested = Signal()
+    cloud_forget_requested = Signal()
     publish_requested = Signal()
     publish_preview_requested = Signal()
     unpublish_requested = Signal()
@@ -1248,6 +1249,8 @@ class SettingsWindow(OverlayPanel):
         self._cloud_sync_btn.clicked.connect(self.cloud_sync_now_requested.emit)
         self._cloud_disconnect_btn = self._chip(None, "Stop syncing")
         self._cloud_disconnect_btn.clicked.connect(self.cloud_disconnect_requested.emit)
+        self._cloud_forget_btn = self._chip(None, "Forget token")
+        self._cloud_forget_btn.clicked.connect(self.cloud_forget_requested.emit)
         self._cloud_status = self._wrapping(self._hint(None, ""))
         self._row(
             syncing,
@@ -1260,6 +1263,7 @@ class SettingsWindow(OverlayPanel):
                     self._cloud_connect_btn,
                     self._cloud_sync_btn,
                     self._cloud_disconnect_btn,
+                    self._cloud_forget_btn,
                 ),
             ),
         )
@@ -1418,13 +1422,18 @@ class SettingsWindow(OverlayPanel):
         self._mcp_message.setText(text)
         self._mcp_message.setVisible(bool(text))
 
-    def set_cloud_state(self, status: str, *, configured: bool, running: bool) -> None:
+    def set_cloud_state(
+        self, status: str, *, configured: bool, running: bool, has_token: bool
+    ) -> None:
         """Push the sync's status; nothing here is remembered."""
         self._cloud_status.setText(status)
-        self._cloud_connect_btn.setVisible(not configured)
+        # Without a token a linked notebook can't sync either: Connect asks
+        # for one and picks the same folder up again.
+        self._cloud_connect_btn.setVisible(not configured or not has_token)
         self._cloud_sync_btn.setVisible(configured)
         self._cloud_sync_btn.setEnabled(not running)
         self._cloud_disconnect_btn.setVisible(configured)
+        self._cloud_forget_btn.setVisible(has_token)
 
     def set_publish_state(
         self,

@@ -42,7 +42,7 @@ def _ensure(path: Path) -> Path:
     return path
 
 
-def _on_android() -> bool:
+def on_android() -> bool:
     return QSysInfo.productType().lower() == "android"
 
 
@@ -71,7 +71,7 @@ def browse_root() -> Path:
     On Android, the phone's shared storage: the storage a sync app such as
     Syncthing reaches too. Anywhere else, the home folder.
     """
-    if not _on_android():
+    if not on_android():
         return Path.home()
     for candidate in ("/storage/emulated/0", os.environ.get("EXTERNAL_STORAGE", "")):
         if candidate and Path(candidate).is_dir():
@@ -86,7 +86,7 @@ def is_app_private(path: str | Path) -> bool:
     /data, and its folder under Android/data, which other apps lost access to
     in Android 11.
     """
-    if not _on_android():
+    if not on_android():
         return False
     text = str(path)
     return text.startswith("/data/") or "/Android/data/" in text
@@ -100,6 +100,18 @@ def cache_dir() -> Path:
 def app_data_dir() -> Path:
     """Durable app-private storage, backed up with the app on Android."""
     return _ensure(_standard(QStandardPaths.StandardLocation.AppDataLocation))
+
+
+def secrets_dir() -> Path:
+    """Where a saved token or key goes when there is no keyring.
+
+    App data, except on Android: its automatic backup copies the app's files
+    to the user's Google account, and ``no_backup`` beside them is the one
+    folder it never copies.
+    """
+    if on_android():
+        return _ensure(app_data_dir().parent / "no_backup")
+    return app_data_dir()
 
 
 def history_dir() -> Path:

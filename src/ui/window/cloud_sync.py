@@ -43,6 +43,7 @@ class CloudSyncMixin:
                 self._cloud.status(),
                 configured=self._cloud.configured,
                 running=self._cloud.running,
+                has_token=bool(cloud.saved_token()),
             )
 
     def _cloud_account(self) -> tuple[KDrive, dict] | None:
@@ -147,6 +148,21 @@ class CloudSyncMixin:
             destructive=False,
         ):
             self._cloud.unlink()
+
+    def _cloud_forget(self) -> None:
+        if glass_confirm(
+            self,
+            "Forget the kDrive token?",
+            "Notebooks stop syncing until you connect again. Nothing is deleted.",
+            detail=(
+                "This only removes it from this computer. To cut off every "
+                "device, revoke it in the Infomaniak Manager."
+            ),
+            confirm="Forget",
+            destructive=False,
+        ):
+            cloud.store_token("")
+            self._push_cloud_state()
 
     def _cloud_open(self) -> None:
         account = self._cloud_account()
