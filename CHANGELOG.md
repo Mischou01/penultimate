@@ -10,6 +10,11 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **Calculations answer themselves.** End a calculation with `=` in a text
+  box or an equation and the answer appears greyed out after it; Tab or a
+  tap keeps it. Plain text (`3 × 420 =`, `3,5 · 2 =`, `√2 =`, `sin 30° =`)
+  and equations (fractions, roots, powers) both work, and text before the
+  sum on the same line is left alone.
 - **Assistants can draw TikZ diagrams.** Two new MCP tools, `add_tikz` and
   `edit_tikz`, compile TikZ with the TeX installation on your computer and
   put the result on the page below what is already there. `read_page`

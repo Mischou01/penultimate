@@ -8,7 +8,7 @@ import time
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import uuid
 
@@ -28,6 +28,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QKeyEvent,
     QPainter,
     QPainterPath,
@@ -35,6 +36,7 @@ from PySide6.QtGui import (
     QTextBlock,
     QTextFormat,
     QTextImageFormat,
+    QTextLayout,
     QTextOption,
     QTextCursor,
     QTextCharFormat,
@@ -44,7 +46,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import text_commands, text_markdown
+from . import calc, text_commands, text_markdown
 from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
@@ -106,6 +108,17 @@ _CHECKBOX_HIT_PAD = 2.0
 # undo step.
 _RUN_PAUSE_S = 1.0
 _SENTENCE_END = re.compile(r"[.!?]\s+$")
+# How strongly an answer to a calculation shows before it is kept.
+_CALC_GHOST_ALPHA = 0.42
+
+
+class _Ghost(NamedTuple):
+    """An answer shown after a line's "=" until Tab or a tap keeps it."""
+
+    answer: calc.Answer
+    origin: QPointF  # where its text starts, on the line's baseline
+    rect: QRectF
+    font: QFont
 _MODIFIER_KEYS = frozenset(
     {
         Qt.Key.Key_Shift,
@@ -243,6 +256,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_handle: QRectF | None = None
         self._table_btn_hovered = False
         self._table_btn_pressed = False
+        self._calc_ghost: _Ghost | None = None
         # (table, line index, edges at the press) while a column line is dragged.
         self._column_drag: tuple[QTextTable, int, list[float]] | None = None
         self.text_box = text_box
@@ -335,6 +349,8 @@ class TextBoxItem(QGraphicsTextItem):
         )
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
+        # Also after the window's own Ctrl+Z, which never passes keyPressEvent.
+        doc.contentsChanged.connect(self._refresh_calc_ghost)
         self._auto_fit_width()
 
         # Initialize spell checker (disabled by default)
@@ -545,6 +561,7 @@ class TextBoxItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self._last_tab_keypress_monotonic = 0.0
+        self._refresh_calc_ghost()
 
     def is_editing(self) -> bool:
         return bool(
@@ -1705,10 +1722,21 @@ class TextBoxItem(QGraphicsTextItem):
             self.begin_editing()
         super().mouseDoubleClickEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: C901
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is None:
             return
+        if (
+            self._calc_ghost is not None
+            and event.key() == Qt.Key.Key_Tab
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            self._accept_calc_ghost()
+            event.accept()
+        else:
+            self._key_press(event)
+        self._refresh_calc_ghost()
 
+    def _key_press(self, event: QKeyEvent) -> None:  # noqa: C901
         # Normally the window's shortcut takes these (see sceneEvent); this is
         # for a canvas without one.
         history = history_key(event)
@@ -2244,6 +2272,12 @@ class TextBoxItem(QGraphicsTextItem):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            ghost = self._calc_ghost
+            if ghost is not None and ghost.rect.contains(event.pos()):
+                self._accept_calc_ghost()
+                self._refresh_calc_ghost()
+                event.accept()
+                return
             grab = self._column_line_at(event.pos())
             if grab is not None:
                 self.close_typing_run()
@@ -2327,6 +2361,7 @@ class TextBoxItem(QGraphicsTextItem):
         super().mouseReleaseEvent(event)
         self._notify_format_change()
         self.sync_to_model()
+        self._refresh_calc_ghost()
 
     def keyReleaseEvent(self, event) -> None:
         super().keyReleaseEvent(event)
@@ -2556,20 +2591,23 @@ class TextBoxItem(QGraphicsTextItem):
         if self._table_handle is not None:
             reach = self._TABLE_HANDLE_GAP + self._TABLE_HANDLE_W
             rect.setLeft(min(rect.left(), -reach))
+        if self._calc_ghost is not None:
+            rect = rect.united(self._calc_ghost.rect)
         return rect
 
     # QGraphicsTextItem hit-tests against its own text rect, not boundingRect,
     # so without these the handle is painted but no click or hover finds it.
     def shape(self) -> QPainterPath:
         path = super().shape()
-        if self._table_handle is not None:
-            path.addRect(self._table_handle)
+        for extra in (self._table_handle, self._calc_ghost and self._calc_ghost.rect):
+            if extra is not None:
+                path.addRect(extra)
         return path
 
     def contains(self, point: QPointF) -> bool:
-        handle = self._table_handle
-        return super().contains(point) or (
-            handle is not None and handle.contains(point)
+        return super().contains(point) or any(
+            extra is not None and extra.contains(point)
+            for extra in (self._table_handle, self._calc_ghost and self._calc_ghost.rect)
         )
 
     def placement_rect(self) -> QRectF:
@@ -2602,6 +2640,123 @@ class TextBoxItem(QGraphicsTextItem):
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 4.0, 4.0)
+        painter.restore()
+
+    # ── Calculation answers ──────────────────────────────────────────
+    def _calc_line(self) -> tuple[str, int] | None:
+        """The calculation at the caret, and the position its answer follows.
+
+        In text that is the caret's line up to the caret, equations written
+        out as LaTeX; inside an equation, the whole formula. Only at the very
+        end of a line, so an answer never sits on top of what follows it.
+        """
+        doc = cast(QTextDocument, self.document())
+        editor = self._math_editor
+        if editor is not None:
+            pos = self._math_edit_pos
+            if (
+                pos is None
+                or editor.command_active
+                or editor.has_selection
+                or editor.cursor_row is not editor.root
+                or editor.cursor_index != len(editor.root.children)
+            ):
+                return None
+            block = doc.findBlock(pos)
+            if block.text()[pos + 1 - block.position() :].strip():
+                return None
+            return editor.root.to_latex(), pos + 1
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return None
+        block = cursor.block()
+        rel = cursor.positionInBlock()
+        text = block.text()
+        if text[rel:].strip() or not text[:rel].rstrip().endswith("="):
+            return None
+        chars = list(text[:rel])
+        if "\ufffc" in text[:rel]:
+            start = block.position()
+            for eqid, pos, _fmt in iter_equations(doc):
+                model = self._equations.get(eqid)
+                if model is not None and start <= pos < start + rel:
+                    chars[pos - start] = "{" + model.to_latex() + "}"
+        return "".join(chars), cursor.position()
+
+    def _ghost_for(self, answer: calc.Answer, pos: int) -> _Ghost | None:
+        doc = cast(QTextDocument, self.document())
+        block = doc.findBlock(pos)
+        layout = block.layout()
+        rel = pos - block.position()
+        line = layout.lineForTextPosition(rel) if layout is not None else None
+        if line is None or not line.isValid():
+            return None
+        x = line.cursorToX(rel)
+        x = float(x[0] if isinstance(x, (tuple, list)) else x)
+        top = doc.documentLayout().blockBoundingRect(block).topLeft()
+        cursor = QTextCursor(doc)
+        cursor.setPosition(pos)
+        font = typing_format(cursor.charFormat()).font().resolve(doc.defaultFont())
+        metrics = QFontMetricsF(font)
+        if self._math_editor is not None:
+            x += metrics.horizontalAdvance(" ") * 0.5
+        origin = QPointF(top.x() + x, top.y() + line.y() + line.ascent())
+        rect = QRectF(
+            origin.x(),
+            origin.y() - metrics.ascent(),
+            metrics.horizontalAdvance(answer.text),
+            metrics.height(),
+        ).adjusted(-1.0, -1.0, 1.0, 1.0)
+        return _Ghost(answer, origin, rect, font)
+
+    def _refresh_calc_ghost(self) -> None:
+        """Show the answer to a calculation the caret has just ended with "="."""
+        ghost = None
+        found = self._calc_line() if self.is_editing() else None
+        if found is not None:
+            answer = calc.answer(found[0])
+            if answer is not None:
+                ghost = self._ghost_for(answer, found[1])
+        old = self._calc_ghost
+        if ghost == old:
+            return
+        bounds = self.text_bounds()
+        if any(g is not None and not bounds.contains(g.rect) for g in (old, ghost)):
+            self.prepareGeometryChange()
+        self._calc_ghost = ghost
+        for g in (old, ghost):
+            if g is not None:
+                self.update(g.rect)
+
+    def _accept_calc_ghost(self) -> None:
+        ghost = self._calc_ghost
+        if ghost is None:
+            return
+        editor = self._math_editor
+        if editor is not None:
+            editor.insert_nodes(from_latex(ghost.answer.latex).children)
+            return
+        self.close_typing_run()
+        cursor = self.textCursor()
+        cursor.insertText(ghost.answer.text, typing_format(cursor.charFormat()))
+        self.setTextCursor(cursor)
+
+    def _paint_calc_ghost(self, painter: QPainter) -> None:
+        ghost = self._calc_ghost
+        if ghost is None:
+            return
+        color = QColor(self.defaultTextColor())
+        color.setAlphaF(_CALC_GHOST_ALPHA)
+        # Laid out like the document's own text: drawText would size the
+        # points for the device painted on, and the render buffer's isn't the
+        # screen the document measured against.
+        layout = QTextLayout(ghost.answer.text, ghost.font)
+        layout.beginLayout()
+        line = layout.createLine()
+        layout.endLayout()
+        painter.save()
+        painter.setPen(color)
+        layout.draw(painter, QPointF(ghost.origin.x(), ghost.origin.y() - line.ascent()))
         painter.restore()
 
     # ── Search match highlight ───────────────────────────────────────
@@ -2729,6 +2884,7 @@ class TextBoxItem(QGraphicsTextItem):
         else:
             super().paint(painter, option, widget)
         self._paint_equations(painter, option)
+        self._paint_calc_ghost(painter)
 
         self._paint_search_flash(painter)
 
