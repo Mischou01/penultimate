@@ -40,6 +40,10 @@ _SMOOTH_ZOOM_PREVIEW = os.environ.get("PENULTIMATE_ZOOM_PREVIEW_SMOOTH") == "1"
 # whose fix this whole mechanism exists for. It buys back ~70% of the wander;
 # raising it gives the rest back.
 _BOUNDED_SLACK_FRACTION = 0.3
+# How long a zero-pressure pen press must go without pressure before it is
+# taken for the barrel button rather than a tip touch whose first sample read
+# none. A tip's pressure follows within a sample or two.
+_BARREL_CONFIRM_S = 0.08
 
 
 def _cdebug(msg: str) -> None:
@@ -267,6 +271,7 @@ class CanvasView(QGraphicsView):
         self._is_panning = False
         self._stylus_hold_channel: str | None = None
         self._phantom_left_hold = False
+        self._phantom_press_at: float | None = None
         self._last_pan_pos = QPointF()
         self._pan_residual = QPointF()
         self._zoom_factor = 1.0
@@ -1581,14 +1586,22 @@ class CanvasView(QGraphicsView):
             and event.pressure() == 0.0
         ):
             # This pen's barrel button reaches us as a *left* press while
-            # hovering (XWayland emulation); a real tip touch always carries
-            # pressure > 0, so a zero-pressure left press must be the button.
-            self._phantom_left_hold = True
+            # hovering (XWayland emulation). So, now and then, does a tip touch
+            # whose first sample reads no pressure; taking that for the button
+            # turned a stroke into a select drag that moved the ink under it.
+            self._phantom_press_at = time.monotonic()
         elif (
             etype == QEvent.Type.TabletRelease
             and event.button() == Qt.MouseButton.LeftButton
         ):
             self._phantom_left_hold = False
+            self._phantom_press_at = None
+        elif (
+            self._phantom_press_at is not None
+            and time.monotonic() - self._phantom_press_at >= _BARREL_CONFIRM_S
+        ):
+            self._phantom_press_at = None
+            self._phantom_left_hold = True
 
         if event.pointerType() == QPointingDevice.PointerType.Eraser:
             channel = "eraser"
@@ -1680,7 +1693,10 @@ class CanvasView(QGraphicsView):
         # That includes the barrel button's phantom zero-pressure left press.
         if etype in (QEvent.Type.TabletPress, QEvent.Type.TabletRelease) and (
             a0.button() != Qt.MouseButton.LeftButton
-            or (etype == QEvent.Type.TabletPress and self._phantom_left_hold)
+            or (
+                etype == QEvent.Type.TabletPress
+                and (self._phantom_left_hold or self._phantom_press_at is not None)
+            )
         ):
             a0.accept()
             return
@@ -1709,6 +1725,18 @@ class CanvasView(QGraphicsView):
                 else:
                     self._mark_tablet_activity(stroke_active=True)
                     self._update_ruler_drag(pos, a0.modifiers())
+                a0.accept()
+                return
+            if self._phantom_press_at is not None and pressure > 0.0:
+                # The tip after all: its pressure came before the button could
+                # be confirmed, so this is where the stroke begins.
+                self._phantom_press_at = None
+                self._end_zoom_preview()
+                self._set_pen_ring(a0.position(), False)
+                self._mark_tablet_activity(stroke_active=True)
+                if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
+                    self._is_drawing = True
+                    self._tool.on_press(pos, pressure, a0.modifiers())
                 a0.accept()
                 return
             # While the barrel button holds left at the X level, tip contact

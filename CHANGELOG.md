@@ -30,6 +30,21 @@ the git history and are summaries rather than complete lists.
   so `12,5 + 0,123 =` gives 12,6. Calculations with only whole numbers stay
   exact (`2^40`), and `1/3` shows six figures instead of twelve.
 
+### Fixed
+- **Equations no longer change size under your handwriting.** Picking a
+  size in the Text size menu, or opening the page on a device with a
+  different font, used to resize every equation in every text box the next
+  time the page was saved and opened. Underlines and highlighting drawn around
+  them then pointed at nothing. A text box now keeps the font it was saved
+  with, and the Text size menu only sets the size for new boxes.
+- **Text boxes with equations stay where you put them.** Opening a page could
+  throw every box that held an equation into the top-left corner of the page,
+  stretched to full width, and lose any rotation they had.
+- **A pen touch that starts without pressure writes.** Some pens report no
+  pressure for the first instant of a touch, which the app took for the side
+  button: the stroke became a selection drag and moved the ink under it, and
+  select stayed on for the strokes after.
+
 ## [0.21.0] — 2026-10-05
 
 Tested on Fedora 44 only.

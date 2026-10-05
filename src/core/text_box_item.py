@@ -40,6 +40,7 @@ from PySide6.QtGui import (
     QTextOption,
     QTextCursor,
     QTextCharFormat,
+    QTextTable,
 )
 from PySide6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
@@ -108,6 +109,10 @@ _CHECKBOX_HIT_PAD = 2.0
 # undo step.
 _RUN_PAUSE_S = 1.0
 _SENTENCE_END = re.compile(r"[.!?]\s+$")
+# The font a box was saved with, as Qt writes it on <body>.
+_BODY_STYLE = re.compile(r"<body\b[^>]*\bstyle=\"([^\"]*)\"")
+_BODY_FAMILIES = re.compile(r"font-family:([^;]*)")
+_BODY_SIZE = re.compile(r"font-size:\s*([\d.]+)pt")
 # How strongly an answer to a calculation shows before it is kept.
 _CALC_GHOST_ALPHA = 0.42
 
@@ -318,10 +323,15 @@ class TextBoxItem(QGraphicsTextItem):
         self._keyed_edit = False
         self._hydrate_equations(text_box.equations)
 
-        self.setHtml(text_box.html)
-        self.setPos(text_box.x, text_box.y)
-        self.setRotation(text_box.rotation)
-        self.setTextWidth(text_box.width)
+        # Read before setHtml: laying the box out can sync the model, writing
+        # Qt's default font and the unplaced item's (0, 0) over what was saved.
+        written = text_box.html
+        x, y, rotation, width = text_box.x, text_box.y, text_box.rotation, text_box.width
+        self.setHtml(written)
+        self.has_written_font = self._keep_written_font(written)
+        self.setPos(x, y)
+        self.setRotation(rotation)
+        self.setTextWidth(width)
         self.setTabChangesFocus(False)
         doc = cast(QTextDocument, self.document())
         # Drop the default 4px margin so the caret/text render at the item's
@@ -464,6 +474,31 @@ class TextBoxItem(QGraphicsTextItem):
         # A formula without a size of its own is set in the default font, so
         # the room it was given was measured in the old one.
         self._reserve_equation_space(force=True)
+
+    def _keep_written_font(self, html: str) -> bool:
+        """Lay a saved box out in the font it was saved with; False if it names none.
+
+        Formulas and words without a size of their own are set in the document
+        font, and that font is what the next save writes back. Taking it from
+        the "Text size" setting, or from another device's default, quietly
+        resized every formula in the box on the next open, and left the ink
+        drawn around them pointing at nothing.
+        """
+        body = _BODY_STYLE.search(html or "")
+        size = _BODY_SIZE.search(body.group(1)) if body else None
+        if size is None or float(size.group(1)) <= 0:
+            return False
+        doc = cast(QTextDocument, self.document())
+        font = doc.defaultFont()
+        families = _BODY_FAMILIES.search(body.group(1))
+        if families is not None:
+            names = [name.strip().strip("'\"") for name in families.group(1).split(",")]
+            if any(names):
+                font.setFamilies([name for name in names if name])
+        font.setPointSizeF(float(size.group(1)))
+        doc.setDefaultFont(font)
+        self._reserve_equation_space(force=True)
+        return True
 
     def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
         super().setHtml(text)
@@ -2486,7 +2521,8 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _auto_fit_width_inner(self) -> None:
         doc = cast(QTextDocument, self.document())
-        if doc.rootFrame().childFrames():
+        # Only a table: Qt's html import gives every <img> an empty frame too.
+        if any(isinstance(f, QTextTable) for f in doc.rootFrame().childFrames()):
             # A table fills whatever width it is given, so the width the text
             # before it needed would crush it to a letter a line: it gets the
             # cap, and keeps it.
