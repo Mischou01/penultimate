@@ -86,6 +86,7 @@ class CloudSync(QObject):
     # One round ended; the Report, or None when it failed (see status()).
     round_done = Signal(object)
     _finished = Signal(object, object, str)  # root, report, error — off-thread
+    _answered = Signal(object, object, object)  # then, result, error — off-thread
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
@@ -97,6 +98,7 @@ class CloudSync(QObject):
         self._last_poll = 0.0
         self._after: dict[Path, object] = {}
         self._finished.connect(self._on_finished)
+        self._answered.connect(lambda then, result, error: then(result, error))
         self._timer = QTimer(self)
         self._timer.setInterval(_TICK_MS)
         self._timer.timeout.connect(self._tick)
@@ -155,6 +157,28 @@ class CloudSync(QObject):
         threading.Thread(
             target=self._work, args=(root, state, False), name="cloud-clone", daemon=False
         ).start()
+
+    def ask(self, question, then) -> None:
+        """Run the blocking *question* off the GUI thread, then ``then(result, error)`` on it.
+
+        For the setting-up calls, on a phone, where a few seconds' wait on the
+        GUI thread is an "app isn't responding" dialog.
+        """
+
+        def work() -> None:
+            result, error = None, None
+            try:
+                result = question()
+            except KDriveError as exc:
+                error = exc
+            except Exception as exc:  # noqa: BLE001 - said, not raised
+                error = KDriveError(f"Something went wrong ({exc}).")
+            try:
+                self._answered.emit(then, result, error)
+            except RuntimeError:
+                pass  # the window went while we asked
+
+        threading.Thread(target=work, name="cloud-ask", daemon=True).start()
 
     # ── When ─────────────────────────────────────────────────────────
     def sync_now(self) -> None:
@@ -252,7 +276,6 @@ class CloudSync(QObject):
         return f"Syncing with {label}. Last synced at {when}."
 
 
-
 def connect_account(token: str, drive_id: int) -> tuple[KDrive, dict]:
     """Check *token* against *drive_id*; the drive and its "Penultimate" folder.
 
@@ -261,6 +284,61 @@ def connect_account(token: str, drive_id: int) -> tuple[KDrive, dict]:
     drive = KDrive(token, drive_id)
     space = kdrive.private_space(drive) or {"id": 1}
     return drive, kdrive.find_or_make_dir(drive, space["id"], "Penultimate")
+
+
+def notebook_folder(drive: KDrive, parent_id: int, name: str, uid: str | None) -> tuple[int, str]:
+    """The folder under *parent_id* for the notebook *uid*, and its name.
+
+    One named *name* that already holds this very notebook is where it synced
+    before; any other belongs to another notebook, so a new one is made beside
+    it as "name 2", "name 3"…
+    """
+    taken = {
+        item["name"]: item["id"] for item in drive.children(parent_id) if item.get("type") == "dir"
+    }
+    for n in range(1, 100):
+        label = name if n == 1 else f"{name} {n}"
+        if label not in taken:
+            return drive.make_dir(parent_id, label)["id"], label
+        if uid is not None and remote_notebook_uid(drive, taken[label]) == uid:
+            return taken[label], label
+    raise KDriveError(f"Too many folders called “{name}” on kDrive.")
+
+
+def local_copy(uid: str) -> str | None:
+    """Where this device already keeps the notebook *uid* in sync, if anywhere."""
+    path = SyncState.load(state_path(uid)).config.get("local_path")
+    return path if path and Path(path, "workspace.json").is_file() else None
+
+
+def prepare_clone(home: Path, drive_id: int, folder: dict, uid: str) -> tuple[Path, SyncState]:
+    """A new empty folder in *home* for the remote notebook *folder*, linked to it."""
+    target = home / folder["name"]
+    n = 2
+    while target.exists():
+        target = home / f"{folder['name']} {n}"
+        n += 1
+    target.mkdir(parents=True)
+    state = SyncState(
+        state_path(uid),
+        config={
+            "provider": "kdrive",
+            "drive_id": drive_id,
+            "folder_id": folder["id"],
+            "folder_label": f"Penultimate/{folder['name']}",
+            "local_path": str(target),
+        },
+    )
+    state.save()
+    return target, state
+
+
+def remote_notebooks(drive: KDrive, parent_id: int) -> list[dict]:
+    """The folders under *parent_id*, by name."""
+    return sorted(
+        (item for item in drive.children(parent_id) if item.get("type") == "dir"),
+        key=lambda item: item["name"].lower(),
+    )
 
 
 def remote_notebook_uid(drive: KDrive, folder_id: int) -> str | None:

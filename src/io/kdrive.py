@@ -12,9 +12,11 @@ notebook's relative paths are turned into ids and back, so the mirror in
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +31,22 @@ TOKEN_URL = "https://manager.infomaniak.com/v3/ng/accounts/token/list"
 MAX_UPLOAD = 1_000_000_000
 _TIMEOUT_S = 60
 _RETRIES = 4
+# Android's trusted roots, newest home first (an APEX since Android 14). They
+# are PEM files under a hash naming OpenSSL no longer reads, so Python's
+# default context there trusts nothing.
+_ANDROID_CA_DIRS = ("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
+
+
+@functools.cache
+def _tls() -> ssl.SSLContext | None:
+    for folder in map(Path, _ANDROID_CA_DIRS):
+        certs = sorted(folder.glob("*")) if folder.is_dir() else []
+        if certs:
+            context = ssl.create_default_context()
+            pem = "".join(cert.read_text(encoding="ascii", errors="ignore") for cert in certs)
+            context.load_verify_locations(cadata=pem)
+            return context
+    return None  # not Android: the default context finds the system's roots
 
 
 class KDriveError(Exception):
@@ -77,7 +95,7 @@ class KDrive:
             request.add_header("Content-Type", kind)
         for attempt in range(_RETRIES + 1):
             try:
-                return urllib.request.urlopen(request, timeout=_TIMEOUT_S)
+                return urllib.request.urlopen(request, timeout=_TIMEOUT_S, context=_tls())
             except urllib.error.HTTPError as exc:
                 if exc.code in (429, 502, 503, 504) and attempt < _RETRIES:
                     wait = exc.headers.get("Retry-After", "")

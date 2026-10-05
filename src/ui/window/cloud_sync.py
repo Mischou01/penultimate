@@ -125,26 +125,9 @@ class CloudSyncMixin:
         name = Path(self.current_workspace_path).name or "Notebook"
         try:
             with _busy():
-                taken = {
-                    item["name"]: item["id"]
-                    for item in drive.children(parent["id"])
-                    if item.get("type") == "dir"
-                }
-                folder_id, label = None, name
-                # A folder of this name holding this very notebook is where it
-                # synced before; any other is someone else's, so pick a new name.
-                for n in range(1, 100):
-                    label = name if n == 1 else f"{name} {n}"
-                    if label not in taken:
-                        folder_id = drive.make_dir(parent["id"], label)["id"]
-                        break
-                    if cloud.remote_notebook_uid(drive, taken[label]) == uid:
-                        folder_id = taken[label]
-                        break
+                folder_id, label = cloud.notebook_folder(drive, parent["id"], name, uid)
         except KDriveError as exc:
             glass_warn(self, "Couldn't set up the kDrive folder", str(exc))
-            return
-        if folder_id is None:
             return
         self._cloud.configure({
             "provider": "kdrive",
@@ -172,9 +155,7 @@ class CloudSyncMixin:
         drive, parent = account
         try:
             with _busy():
-                folders = [
-                    item for item in drive.children(parent["id"]) if item.get("type") == "dir"
-                ]
+                folders = cloud.remote_notebooks(drive, parent["id"])
         except KDriveError as exc:
             glass_warn(self, "Couldn't read kDrive", str(exc))
             return
@@ -190,7 +171,7 @@ class CloudSyncMixin:
             self,
             "Open from kDrive",
             "Which notebook?",
-            [(item["name"], item) for item in sorted(folders, key=lambda i: i["name"].lower())],
+            [(item["name"], item) for item in folders],
         )
         if folder is None:
             return
@@ -203,29 +184,12 @@ class CloudSyncMixin:
         if uid is None:
             glass_warn(self, "Not a notebook", f"“{folder['name']}” has no notebook in it.")
             return
-        existing = self._cloud_local_copy(uid)
+        existing = cloud.local_copy(uid)
         if existing is not None:
             self._switch_to_notebook(existing)
             return
-
         home = Path(self._notebook_dialog_dir(ensure_notebooks_dir=True))
-        target = home / folder["name"]
-        n = 2
-        while target.exists():
-            target = home / f"{folder['name']} {n}"
-            n += 1
-        target.mkdir(parents=True)
-        state = SyncState(
-            cloud.state_path(uid),
-            config={
-                "provider": "kdrive",
-                "drive_id": drive.drive_id,
-                "folder_id": folder["id"],
-                "folder_label": f"Penultimate/{folder['name']}",
-                "local_path": str(target),
-            },
-        )
-        state.save()
+        target, state = cloud.prepare_clone(home, drive.drive_id, folder, uid)
         glass_info(
             self,
             "Downloading",
@@ -244,9 +208,3 @@ class CloudSyncMixin:
                 )
 
         self._cloud.clone(target, state, arrived)
-
-    def _cloud_local_copy(self, uid: str) -> str | None:
-        """Where this device already keeps the notebook *uid* in sync, if anywhere."""
-        state = SyncState.load(cloud.state_path(uid))
-        path = state.config.get("local_path")
-        return path if path and Path(path, "workspace.json").is_file() else None
