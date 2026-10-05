@@ -213,6 +213,7 @@ class GlassDialog(QWidget):
         verify: str = "",
         verify_label: str = "",
         options: Sequence[tuple[str, bool]] = (),
+        secret: bool = False,
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -253,6 +254,8 @@ class GlassDialog(QWidget):
             title, message, detail, choices, buttons, spin, default_index, path,
             checks, verify_label, text, placeholder, options,
         )
+        if secret and self._text is not None:
+            self._text.setEchoMode(QLineEdit.EchoMode.Password)
         self._apply_theme(theme)
         self._fit_actions()
 
@@ -1004,8 +1007,12 @@ def glass_text(
     detail: str = "",
     placeholder: str = "",
     confirm: str = "Rename",
+    secret: bool = False,
 ) -> str | None:
-    """Ask for a line of text; ``None`` if backed out or left blank."""
+    """Ask for a line of text; ``None`` if backed out or left blank.
+
+    *secret* hides what is typed, for a token or a password.
+    """
     result = _run(
         parent,
         title=title,
@@ -1015,6 +1022,7 @@ def glass_text(
         placeholder=placeholder,
         cancel_value=None,
         confirm=confirm,
+        secret=secret,
     )
     return result if isinstance(result, str) else None
 

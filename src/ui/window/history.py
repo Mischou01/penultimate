@@ -189,6 +189,7 @@ class HistoryMixin:
         self._sidebar.set_workspace_path(self.current_workspace_path)
         self._purge_expired_trash()
         self._watcher.set_workspace(self.current_workspace_path or None)
+        self._cloud.set_workspace(self.current_workspace_path or None)
         self._refresh_conflicts()
         seed_starters(self.current_workspace_path)
         self._studio_workspace_changed()

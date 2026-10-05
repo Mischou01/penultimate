@@ -13,6 +13,13 @@ the git history and are summaries rather than complete lists.
 - **Sums and products in calculations.** `\sum_{i=1}^{10} i^2 =` in an
   equation answers 385, and `\prod` works the same way, nested ones
   included.
+- **Sync with Infomaniak kDrive.** Settings ▸ Saving & Sharing ▸ Sync connects
+  a notebook to a Penultimate folder on your kDrive with an API token. No other
+  app needed, and it works on plans without WebDAV. Changes go both ways while
+  the notebook is open. Another computer gets it with Open a notebook from
+  kDrive. A page changed on two devices keeps both versions in its History
+  panel, and section renames and reorders made on different devices are
+  combined.
 
 ### Changed
 - **Answers are only as precise as the numbers you typed.** They follow the

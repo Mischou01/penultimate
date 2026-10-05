@@ -301,6 +301,10 @@ class SettingsWindow(OverlayPanel):
     ai_provider_removed = Signal(str)  # provider id
     mcp_read_only_toggled = Signal(bool)
     mcp_add_to_claude_requested = Signal()
+    cloud_connect_requested = Signal()
+    cloud_sync_now_requested = Signal()
+    cloud_disconnect_requested = Signal()
+    cloud_open_requested = Signal()
     publish_requested = Signal()
     publish_preview_requested = Signal()
     unpublish_requested = Signal()
@@ -1232,6 +1236,42 @@ class SettingsWindow(OverlayPanel):
             button,
         )
 
+        syncing = self._group(
+            page,
+            layout,
+            "Sync",
+            "Keep this notebook the same on your other computers and your phone.",
+        )
+        self._cloud_connect_btn = self._chip(None, "Connect…")
+        self._cloud_connect_btn.clicked.connect(self.cloud_connect_requested.emit)
+        self._cloud_sync_btn = self._chip(None, "Sync now")
+        self._cloud_sync_btn.clicked.connect(self.cloud_sync_now_requested.emit)
+        self._cloud_disconnect_btn = self._chip(None, "Stop syncing")
+        self._cloud_disconnect_btn.clicked.connect(self.cloud_disconnect_requested.emit)
+        self._cloud_status = self._wrapping(self._hint(None, ""))
+        self._row(
+            syncing,
+            "Infomaniak kDrive",
+            "The notebook is copied to a Penultimate folder on your kDrive, and "
+            "changes go both ways while it is open.",
+            below=(
+                self._cloud_status,
+                self._buttons(
+                    self._cloud_connect_btn,
+                    self._cloud_sync_btn,
+                    self._cloud_disconnect_btn,
+                ),
+            ),
+        )
+        open_btn = self._chip(None, "Open…")
+        open_btn.clicked.connect(self.cloud_open_requested.emit)
+        self._row(
+            syncing,
+            "Open a notebook from kDrive",
+            "Download one that another device put there, and keep it in sync.",
+            open_btn,
+        )
+
         publishing = self._group(
             page,
             layout,
@@ -1377,6 +1417,14 @@ class SettingsWindow(OverlayPanel):
         """Say how the last setup attempt went, or what is still missing."""
         self._mcp_message.setText(text)
         self._mcp_message.setVisible(bool(text))
+
+    def set_cloud_state(self, status: str, *, configured: bool, running: bool) -> None:
+        """Push the sync's status; nothing here is remembered."""
+        self._cloud_status.setText(status)
+        self._cloud_connect_btn.setVisible(not configured)
+        self._cloud_sync_btn.setVisible(configured)
+        self._cloud_sync_btn.setEnabled(not running)
+        self._cloud_disconnect_btn.setVisible(configured)
 
     def set_publish_state(
         self,

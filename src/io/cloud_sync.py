@@ -1,0 +1,445 @@
+"""Mirroring a notebook folder to a cloud drive, the app being its own sync client.
+
+The folder stays the notebook. Everything the app already does about a synced
+folder — the write guard, conflict copies in the History panel, merged
+``workspace.json`` and ``section.json``, assets arriving after their page — is
+about files appearing on disk, and none of it cares who put them there. So this
+module is a sync client and nothing more: it brings the remote's changes into
+the folder and sends the folder's changes out, and the watcher takes it from
+there exactly as it would from Syncthing.
+
+What it adds is a memory of the last time both sides agreed — per file, the
+digest and stamp it had here and the revision it had there. That is what makes
+"changed" mean something on each side, and what tells a deletion from a file
+that has not arrived yet. With no memory (a first sync, or a lost state file)
+nothing is ever deleted: both sides' files are kept, and where they disagree
+the remote one is set aside as a conflict copy.
+
+No Qt here; :mod:`..core.cloud_sync_controller` runs this on a worker thread.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from . import sync
+from .history import HISTORY_DIR_NAME
+from .kdrive import RemoteFile
+
+STATE_VERSION = 1
+_WORKSPACE = "workspace.json"
+_SECTION = "section.json"
+_TEMP_SUFFIX = ".penultimate-dl"
+# Sync-client litter and this device's own past: nothing another device wants.
+_SKIP_NAMES = {".stfolder", ".stignore", ".stversions", ".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+class SyncError(Exception):
+    """Something that stops a sync before it touches anything."""
+
+
+class Remote(Protocol):
+    def listing(self) -> dict[str, RemoteFile]: ...
+    def fetch(self, entry: RemoteFile, target: Path) -> None: ...
+    def put(self, rel: str, source: Path) -> RemoteFile: ...
+    def remove(self, entry: RemoteFile) -> None: ...
+
+
+@dataclass
+class Report:
+    uploaded: int = 0
+    downloaded: int = 0
+    deleted_here: int = 0
+    deleted_there: int = 0
+    conflicts: int = 0
+    # Files left for the next round: changed under us mid-sync, or refused.
+    deferred: list[str] = field(default_factory=list)
+
+    @property
+    def moved(self) -> int:
+        return self.uploaded + self.downloaded + self.deleted_here + self.deleted_there
+
+
+def skipped(rel: str) -> bool:
+    parts = rel.split("/")
+    name = parts[-1]
+    return (
+        parts[0] == HISTORY_DIR_NAME
+        or name in _SKIP_NAMES
+        or name.endswith((".tmp", _TEMP_SUFFIX))
+    )
+
+
+def scan(root: Path) -> dict[str, tuple[int, int]]:
+    """Every file in the notebook folder worth sending: relative path → stamp."""
+    found: dict[str, tuple[int, int]] = {}
+    for directory, dirs, files in os.walk(root):
+        rel_dir = Path(directory).relative_to(root).as_posix()
+        if rel_dir == HISTORY_DIR_NAME:
+            dirs[:] = []
+            continue
+        for name in files:
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if skipped(rel):
+                continue
+            stamp = sync.file_stamp(Path(directory) / name)
+            if stamp is not None:
+                found[rel] = stamp
+    return found
+
+
+def digest(path: Path) -> str | None:
+    hasher = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                hasher.update(block)
+    except OSError:
+        return None
+    return hasher.hexdigest()
+
+
+# ── What both sides last agreed on ───────────────────────────────────
+
+
+@dataclass
+class SyncState:
+    """Where a notebook syncs to, and the last state both sides agreed on.
+
+    Per device, never in the notebook folder: it describes this copy of the
+    folder, and a copy of it on another device would be describing the wrong one.
+    """
+
+    path: Path
+    config: dict = field(default_factory=dict)
+    files: dict[str, dict] = field(default_factory=dict)
+    # The last agreed text of each workspace.json/section.json: the base the
+    # three-way merge needs when both sides changed one.
+    bases: dict[str, str] = field(default_factory=dict)
+    last_sync: float = 0.0
+    last_error: str = ""
+
+    @classmethod
+    def load(cls, path: Path) -> SyncState:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return cls(path)
+        if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+            return cls(path)
+        return cls(
+            path,
+            config=dict(data.get("config") or {}),
+            files=dict(data.get("files") or {}),
+            bases=dict(data.get("bases") or {}),
+            last_sync=float(data.get("last_sync") or 0.0),
+            last_error=str(data.get("last_error") or ""),
+        )
+
+    def save(self) -> None:
+        payload = {
+            "version": STATE_VERSION,
+            "config": self.config,
+            "files": self.files,
+            "bases": self.bases,
+            "last_sync": self.last_sync,
+            "last_error": self.last_error,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def forget_files(self) -> None:
+        self.files.clear()
+        self.bases.clear()
+
+
+# ── One round ────────────────────────────────────────────────────────
+
+
+def _is_metadata(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return rel == _WORKSPACE or (name == _SECTION and "/" in rel)
+
+
+def _is_page(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return name.endswith(".page") and not sync.is_conflict_name(name)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _conflict_name(rel: str) -> str:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = rel[: -len(".page")]
+    return f"{base}{sync.CONFLICT_MARKER}{stamp}.page"
+
+
+class _Round:
+    def __init__(self, root: Path, remote: Remote, state: SyncState):
+        self.root = root
+        self.remote = remote
+        self.state = state
+        self.report = Report()
+        self.local = scan(root)
+        self._digests: dict[str, str | None] = {}
+
+    # Local side helpers
+    def local_digest(self, rel: str) -> str | None:
+        if rel not in self._digests:
+            base = self.state.files.get(rel)
+            stamp = self.local.get(rel)
+            if base is not None and stamp is not None and [base.get("m"), base.get("s")] == list(stamp):
+                self._digests[rel] = base.get("d")
+            else:
+                self._digests[rel] = digest(self.root / rel)
+        return self._digests[rel]
+
+    def _unmoved(self, rel: str) -> bool:
+        """The local file is still as this round found it (or still absent)."""
+        return sync.file_stamp(self.root / rel) == self.local.get(rel)
+
+    def _temp(self, rel: str) -> Path:
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target.with_name(f".{target.name}{_TEMP_SUFFIX}")
+
+    def _record(self, rel: str, entry: RemoteFile, path: Path | None = None) -> None:
+        path = path or self.root / rel
+        stamp = sync.file_stamp(path)
+        if stamp is None:
+            return
+        self.state.files[rel] = {
+            "d": digest(path), "m": stamp[0], "s": stamp[1], "id": entry.id, "r": entry.rev,
+        }
+        if _is_metadata(rel):
+            try:
+                self.state.bases[rel] = path.read_text(encoding="utf-8")
+            except OSError:
+                self.state.bases.pop(rel, None)
+
+    def _forget(self, rel: str) -> None:
+        self.state.files.pop(rel, None)
+        self.state.bases.pop(rel, None)
+
+    # The moves
+    def upload(self, rel: str) -> RemoteFile | None:
+        before = self.local.get(rel)
+        entry = self.remote.put(rel, self.root / rel)
+        if sync.file_stamp(self.root / rel) != before:
+            # Saved again while it was on its way: the next round sends it.
+            self.report.deferred.append(rel)
+            return None
+        self._record(rel, entry)
+        self.report.uploaded += 1
+        return entry
+
+    def fetch_temp(self, rel: str, entry: RemoteFile) -> Path:
+        temp = self._temp(rel)
+        self.remote.fetch(entry, temp)
+        return temp
+
+    def land(self, rel: str, temp: Path, entry: RemoteFile) -> None:
+        """Put a fetched file in place, unless the app wrote it meanwhile."""
+        if not self._unmoved(rel):
+            temp.unlink(missing_ok=True)
+            self.report.deferred.append(rel)
+            return
+        os.replace(temp, self.root / rel)
+        self._record(rel, entry)
+        self.report.downloaded += 1
+
+    def download(self, rel: str, entry: RemoteFile) -> None:
+        temp = self.fetch_temp(rel, entry)
+        base = self.state.files.get(rel)
+        if base is not None and rel in self.local and digest(temp) == self.local_digest(rel):
+            # Only the remote's revision moved (our own upload, reported
+            # differently by the listing): nothing to write.
+            temp.unlink(missing_ok=True)
+            base["r"], base["id"] = entry.rev, entry.id
+            return
+        self.land(rel, temp, entry)
+
+    def delete_here(self, rel: str) -> None:
+        if not self._unmoved(rel):
+            self.report.deferred.append(rel)
+            return
+        path = self.root / rel
+        path.unlink(missing_ok=True)
+        parent = path.parent
+        while parent != self.root:
+            try:
+                parent.rmdir()  # only ever succeeds on an empty directory
+            except OSError:
+                break
+            parent = parent.parent
+        self._forget(rel)
+        self.report.deleted_here += 1
+
+    def delete_there(self, rel: str, entry: RemoteFile) -> None:
+        self.remote.remove(entry)
+        self._forget(rel)
+        self.report.deleted_there += 1
+
+    def both_changed(self, rel: str, entry: RemoteFile) -> None:
+        temp = self.fetch_temp(rel, entry)
+        if digest(temp) == self.local_digest(rel):
+            temp.unlink(missing_ok=True)
+            self._record(rel, entry)
+            return
+        if _is_metadata(rel):
+            base_text = self.state.bases.get(rel)
+            base = json.loads(base_text) if base_text else None
+            ours, theirs = _read_json(self.root / rel), _read_json(temp)
+            if ours is None or theirs is None:
+                # Unreadable on one side: the readable one stands.
+                if ours is None and theirs is not None:
+                    self.land(rel, temp, entry)
+                else:
+                    temp.unlink(missing_ok=True)
+                    self.upload(rel)
+                return
+            merged = sync.merge_metadata(base, ours, theirs)
+            temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+            if not self._unmoved(rel):
+                temp.unlink(missing_ok=True)
+                self.report.deferred.append(rel)
+                return
+            os.replace(temp, self.root / rel)
+            self.local[rel] = sync.file_stamp(self.root / rel)
+            self._digests.pop(rel, None)
+            self.upload(rel)
+            return
+        if _is_page(rel):
+            # Ours keeps the name; theirs becomes a conflict copy, decided in
+            # the page's History panel like any other.
+            copy = _conflict_name(rel)
+            os.replace(temp, self.root / copy)
+            self.local[copy] = sync.file_stamp(self.root / copy)
+            self.upload(copy)
+            self.upload(rel)
+            self.report.conflicts += 1
+            return
+        # Assets are named by their content, so two of one name agree; the
+        # rest (search index, trash records, templates) are ours to win.
+        temp.unlink(missing_ok=True)
+        if rel.startswith("assets/"):
+            self._record(rel, entry)
+        else:
+            self.upload(rel)
+
+
+def _check_identity(round_: _Round, remote_files: dict[str, RemoteFile]) -> None:
+    """Refuse to mix two different notebooks, or to read an outage as deletions."""
+    entry = remote_files.get(_WORKSPACE)
+    if _WORKSPACE not in round_.local:
+        if not round_.local and not round_.state.files and entry is not None:
+            return  # an empty folder being filled from the cloud
+        raise SyncError("The notebook folder has no workspace.json — is it still there?")
+    if entry is None:
+        if round_.state.files.get(_WORKSPACE):
+            raise SyncError("The notebook is gone from the cloud folder. Nothing was deleted here.")
+        return
+    if _WORKSPACE in round_.state.files:
+        _check_mass_deletion(round_, remote_files)
+        return
+    temp = round_.fetch_temp(_WORKSPACE, entry)
+    try:
+        theirs = (_read_json(temp) or {}).get("uid")
+    finally:
+        temp.unlink(missing_ok=True)
+    ours = (_read_json(round_.root / _WORKSPACE) or {}).get("uid")
+    if theirs and ours and theirs != ours:
+        raise SyncError("The cloud folder holds a different notebook.")
+
+
+def _check_mass_deletion(round_: _Round, remote_files: dict[str, RemoteFile]) -> None:
+    """Most of the notebook gone from one side at once is an outage or a
+    half-answered listing far more often than a person's doing."""
+    known = [rel for rel in round_.state.files if not skipped(rel)]
+    limit = max(10, len(known) // 2)
+    if sum(rel not in remote_files for rel in known) > limit:
+        raise SyncError(
+            "Most of the notebook seems to be missing from the cloud folder, so "
+            "nothing was deleted here. Check the folder on the drive."
+        )
+    if sum(rel not in round_.local for rel in known) > limit:
+        raise SyncError(
+            "Most of the notebook seems to be missing from this folder, so "
+            "nothing was deleted in the cloud."
+        )
+
+
+def sync_once(root: Path, remote: Remote, state: SyncState) -> Report:
+    """Bring *root* and *remote* level. Saves *state* as it goes."""
+    root = Path(root)
+    round_ = _Round(root, remote, state)
+    remote_files = remote.listing()
+    _check_identity(round_, remote_files)
+
+    # workspace.json and the section.json files first: a page should not land
+    # before the section that lists it.
+    order = sorted(
+        set(round_.local) | set(remote_files) | set(state.files),
+        key=lambda rel: (not _is_metadata(rel), rel),
+    )
+    try:
+        for count, rel in enumerate(order, 1):
+            if skipped(rel):
+                continue
+            _settle(round_, rel, remote_files.get(rel))
+            if count % 25 == 0:
+                state.save()
+    finally:
+        state.save()
+    state.last_sync = time.time()
+    state.last_error = ""
+    state.save()
+    return round_.report
+
+
+def _settle(r: _Round, rel: str, there: RemoteFile | None) -> None:
+    base = r.state.files.get(rel)
+    here = rel in r.local
+    if not here and there is None:
+        r._forget(rel)
+        return
+
+    local_changed = here and (base is None or r.local_digest(rel) != base.get("d"))
+    remote_changed = there is not None and (base is None or there.rev != base.get("r"))
+
+    if here and there is not None:
+        if local_changed and remote_changed:
+            r.both_changed(rel, there)
+        elif local_changed:
+            r.upload(rel)
+        elif remote_changed:
+            r.download(rel, there)
+        elif base is not None and [base.get("m"), base.get("s")] != list(r.local[rel]):
+            r._record(rel, there)  # touched, not changed
+        return
+
+    if here:
+        if base is None or local_changed:
+            r.upload(rel)  # new here, or edited here after being deleted there
+        else:
+            r.delete_here(rel)
+        return
+
+    if base is None or remote_changed:
+        r.download(rel, there)  # new there, or edited there after being deleted here
+    else:
+        r.delete_there(rel, there)

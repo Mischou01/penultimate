@@ -1,0 +1,276 @@
+"""Keeping the open notebook mirrored to the cloud: when, on which thread, and
+what to tell the user.
+
+Shared by the desktop and phone windows. A round runs on a plain thread — every
+call in it blocks on the network — and never more than one at a time; a request
+that arrives mid-round is folded into one more round after it. What the round
+writes into the folder, the WorkspaceWatcher picks up like any other device's
+edits.
+
+Rounds are cheap when nothing moved: every half minute the folder's stamps are
+compared with the last agreed ones (no network), and the drive is only asked
+for news every few minutes.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from ..io import kdrive
+from ..io.cloud_sync import Report, SyncError, SyncState, scan, sync_once
+from ..io.kdrive import KDrive, KDriveError, KDriveFolder
+from . import platform_paths
+
+_TICK_MS = 30_000
+_POLL_S = 180
+
+
+# ── The token ────────────────────────────────────────────────────────
+# Kept by the AI keys' store, under its own name. Imported only when wanted:
+# with the Studio off the window must not load anything of core.ai.
+
+
+def kdrive_provider():
+    """The keyring entry the token lives under, beside the AI keys."""
+    from .ai.providers import Provider
+
+    return Provider(
+        "kdrive", "Infomaniak kDrive", "kdrive", kdrive.API,
+        key_env="PENULTIMATE_KDRIVE_TOKEN", key_url=kdrive.TOKEN_URL,
+    )
+
+
+def saved_token() -> str:
+    from .ai import secrets
+
+    return secrets.get_key(kdrive_provider())
+
+
+def store_token(token: str, *, allow_file: bool = False) -> bool:
+    """False: no keyring, so ask before *allow_file*. An empty token forgets it."""
+    from .ai import secrets
+
+    return secrets.set_key(kdrive_provider(), token, allow_file=allow_file)
+
+
+def token_file() -> Path:
+    from .ai import secrets
+
+    return secrets.key_file()
+
+
+def state_path(uid: str) -> Path:
+    return platform_paths.app_data_dir() / "cloud-sync" / f"{uid}.json"
+
+
+def notebook_uid(path: Path | str) -> str | None:
+    try:
+        data = json.loads((Path(path) / "workspace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    uid = data.get("uid") if isinstance(data, dict) else None
+    return uid if isinstance(uid, str) and uid else None
+
+
+class CloudSync(QObject):
+    """The mirror for whichever notebook is open."""
+
+    # The status moved: ask status() / configured.
+    changed = Signal()
+    # One round ended; the Report, or None when it failed (see status()).
+    round_done = Signal(object)
+    _finished = Signal(object, object, str)  # root, report, error — off-thread
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._root: Path | None = None
+        self._state: SyncState | None = None
+        self._thread: threading.Thread | None = None
+        self._again = False
+        self._quitting = False
+        self._last_poll = 0.0
+        self._after: dict[Path, object] = {}
+        self._finished.connect(self._on_finished)
+        self._timer = QTimer(self)
+        self._timer.setInterval(_TICK_MS)
+        self._timer.timeout.connect(self._tick)
+
+    # ── Which notebook ───────────────────────────────────────────────
+    def set_workspace(self, path: Path | str | None) -> None:
+        self._root = Path(path) if path else None
+        self._state = None
+        uid = notebook_uid(path) if path else None
+        if uid is not None:
+            state = SyncState.load(state_path(uid))
+            if state.config.get("local_path") == str(self._root):
+                self._state = state
+        if self.configured:
+            self._timer.start()
+            self.sync_now()
+        else:
+            self._timer.stop()
+        self.changed.emit()
+
+    @property
+    def configured(self) -> bool:
+        return self._state is not None and bool(self._state.config.get("folder_id"))
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def config(self) -> dict:
+        return dict(self._state.config) if self._state is not None else {}
+
+    def configure(self, config: dict) -> None:
+        """Start mirroring the open notebook to the folder *config* names."""
+        uid = notebook_uid(self._root) if self._root else None
+        if uid is None:
+            return
+        state = SyncState(state_path(uid), config={**config, "local_path": str(self._root)})
+        state.save()
+        self._state = state
+        self._timer.start()
+        self.sync_now()
+        self.changed.emit()
+
+    def unlink(self) -> None:
+        """Stop mirroring the open notebook. Neither side's files are touched."""
+        if self._state is not None:
+            self._state.path.unlink(missing_ok=True)
+        self._state = None
+        self._timer.stop()
+        self.changed.emit()
+
+    def clone(self, root: Path, state: SyncState, then) -> None:
+        """Fill the empty *root* from the drive, then call ``then(ok)``."""
+        self._after[root] = then
+        threading.Thread(
+            target=self._work, args=(root, state, False), name="cloud-clone", daemon=False
+        ).start()
+
+    # ── When ─────────────────────────────────────────────────────────
+    def sync_now(self) -> None:
+        if not self.configured or self._root is None:
+            return
+        if self.running:
+            self._again = True
+            return
+        self._last_poll = time.time()
+        self._start(self._root, self._state)
+
+    def _tick(self) -> None:
+        if self.running or not self.configured or self._root is None:
+            return
+        if time.time() - self._last_poll >= _POLL_S or self._local_moved():
+            self.sync_now()
+
+    def _local_moved(self) -> bool:
+        known = self._state.files
+        found = scan(self._root)
+        return found.keys() != known.keys() or any(
+            [known[rel].get("m"), known[rel].get("s")] != list(stamp)
+            for rel, stamp in found.items()
+        )
+
+    def finish_on_quit(self) -> None:
+        """Send what the last save wrote. The thread outlives the window."""
+        self._quitting = True
+        self._timer.stop()
+        if not self.configured or self._root is None:
+            return
+        if self.running:
+            self._again = True
+        elif self._local_moved():
+            self._start(self._root, self._state)
+
+    # ── The round itself ─────────────────────────────────────────────
+    def _start(self, root: Path, state: SyncState) -> None:
+        # Not a daemon: a round still running at quit finishes its uploads
+        # rather than leaving half a notebook on the drive.
+        self._thread = threading.Thread(
+            target=self._work, args=(root, state, True), name="cloud-sync", daemon=False
+        )
+        self._thread.start()
+        self.changed.emit()
+
+    def _work(self, root: Path, state: SyncState, tracked: bool) -> None:
+        while True:
+            if tracked:
+                self._again = False
+            report, error = None, ""
+            try:
+                token = saved_token()
+                if not token:
+                    raise SyncError("No kDrive token saved. Connect again in Settings.")
+                drive = KDrive(token, int(state.config["drive_id"]))
+                report = sync_once(root, KDriveFolder(drive, int(state.config["folder_id"])), state)
+            except (SyncError, KDriveError) as exc:
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001 - the round must never take the app down
+                error = f"Sync stopped: {exc}"
+            if error:
+                state.last_error = error
+                try:
+                    state.save()
+                except OSError:
+                    pass
+            if not self._quitting:
+                try:
+                    self._finished.emit(root, report, error)
+                except RuntimeError:
+                    return  # the window went while we worked
+            if not (tracked and self._again):
+                return
+
+    def _on_finished(self, root: Path, report: Report | None, error: str) -> None:
+        then = self._after.pop(root, None)
+        if then is not None:
+            then(report is not None)
+        self.round_done.emit(report)
+        self.changed.emit()
+
+    # ── What to say ──────────────────────────────────────────────────
+    def status(self) -> str:
+        if not self.configured:
+            return "Not syncing."
+        label = self._state.config.get("folder_label") or "kDrive"
+        if self.running:
+            return f"Syncing with {label}…"
+        if self._state.last_error:
+            return f"Couldn't sync with {label}: {self._state.last_error}"
+        if not self._state.last_sync:
+            return f"Syncing with {label}."
+        when = time.strftime("%H:%M", time.localtime(self._state.last_sync))
+        return f"Syncing with {label}. Last synced at {when}."
+
+
+
+def connect_account(token: str, drive_id: int) -> tuple[KDrive, dict]:
+    """Check *token* against *drive_id*; the drive and its "Penultimate" folder.
+
+    Blocks on the network. Raises KDriveError with something sayable.
+    """
+    drive = KDrive(token, drive_id)
+    space = kdrive.private_space(drive) or {"id": 1}
+    return drive, kdrive.find_or_make_dir(drive, space["id"], "Penultimate")
+
+
+def remote_notebook_uid(drive: KDrive, folder_id: int) -> str | None:
+    """The uid in a remote notebook folder's workspace.json, or None."""
+    entry = next(
+        (item for item in drive.children(folder_id) if item.get("name") == "workspace.json"),
+        None,
+    )
+    if entry is None:
+        return None
+    with tempfile.TemporaryDirectory() as scratch:
+        drive.download(entry["id"], Path(scratch) / "workspace.json")
+        return notebook_uid(scratch)

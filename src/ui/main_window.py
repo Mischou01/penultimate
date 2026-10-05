@@ -55,6 +55,7 @@ from ..core.theme import build as build_theme
 from ..core.trash_controller import TrashController
 from ..core.workspace_controller import WorkspaceController
 from ..core.workspace_watcher import WorkspaceWatcher
+from ..core.cloud_sync_controller import CloudSync
 from ..core.tools import (
     ToolType,
 )
@@ -65,6 +66,7 @@ from ..model.page import (
 from ..core.presentation import PresentationController
 from ..ui.empty_state import EmptyStateView
 from .window.assistant import AssistantAccessMixin
+from .window.cloud_sync import CloudSyncMixin
 from .window.daily import DailyMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
@@ -225,6 +227,7 @@ class MainWindow(
     TemplatesMixin,
     DailyMixin,
     FolderSyncMixin,
+    CloudSyncMixin,
     HistoryMixin,
     ToolsMixin,
     MediaMixin,
@@ -624,6 +627,9 @@ class MainWindow(
         self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
         self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
         self._watcher.assets_arrived.connect(self._on_assets_arrived)
+        # ── The same folder, mirrored to a cloud drive by the app itself ──
+        self._cloud = CloudSync(self)
+        self._cloud.changed.connect(self._push_cloud_state)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -1635,6 +1641,7 @@ class MainWindow(
             # is itself gated on the save-state tokens, so a quit that really
             # has nothing to write still writes nothing.
             self._autosave()
+            self._cloud.finish_on_quit()
         except Exception:
             pass
         self._closing = False

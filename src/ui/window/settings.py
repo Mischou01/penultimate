@@ -91,6 +91,10 @@ class SettingsMixin:
         window.ai_studio_toggled.connect(self._on_ai_studio_switch)
         window.ai_setup_requested.connect(self._studio_setup_from_settings)
         window.ai_provider_removed.connect(self._studio_remove_provider)
+        window.cloud_connect_requested.connect(self._cloud_connect)
+        window.cloud_sync_now_requested.connect(self._cloud.sync_now)
+        window.cloud_disconnect_requested.connect(self._cloud_disconnect)
+        window.cloud_open_requested.connect(self._cloud_open)
         window.publish_requested.connect(self._publish_to_web)
         window.publish_preview_requested.connect(self._preview_site)
         window.unpublish_requested.connect(self._unpublish_site)
@@ -316,6 +320,7 @@ class SettingsMixin:
         self._push_mcp_state()
         self._push_ai_state()
         self._push_publish_state()
+        self._push_cloud_state()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
         self._push_update_status()
 

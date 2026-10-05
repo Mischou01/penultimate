@@ -166,6 +166,10 @@ _SPEC: dict[str, tuple[object, type]] = {
     # on a paid plan.
     "publish_private": (False, bool),
     "publish_last_url": ("", str),
+    # The kDrive a notebook was last connected to, offered again for the next
+    # one. Which notebook syncs where is per device and lives with the sync
+    # state (core/cloud_sync_controller); the token is in the keyring.
+    "kdrive_drive_id": (0, int),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window
