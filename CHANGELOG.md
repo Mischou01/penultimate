@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-10-05
+
+Tested on Fedora 44 only.
+
 ### Added
 - **Calculations answer themselves.** End a calculation with `=` in a text
   box or an equation and the answer appears greyed out after it; Tab or a
