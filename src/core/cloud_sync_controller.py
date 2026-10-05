@@ -7,9 +7,9 @@ that arrives mid-round is folded into one more round after it. What the round
 writes into the folder, the WorkspaceWatcher picks up like any other device's
 edits.
 
-Rounds are cheap when nothing moved: every half minute the folder's stamps are
-compared with the last agreed ones (no network), and the drive is only asked
-for news every few minutes.
+A round runs on opening the notebook, every ``cloud_sync_interval_s`` while it
+is open, on Sync now, and once more on the way out; the windows add their own
+moments (a phone leaving the screen, and coming back).
 """
 
 from __future__ import annotations
@@ -26,9 +26,8 @@ from ..io import kdrive
 from ..io.cloud_sync import Report, SyncError, SyncState, scan, sync_once
 from ..io.kdrive import KDrive, KDriveError, KDriveFolder
 from . import platform_paths
+from .preferences import get_pref
 
-_TICK_MS = 30_000
-_POLL_S = 180
 
 
 # ── The token ────────────────────────────────────────────────────────
@@ -95,12 +94,10 @@ class CloudSync(QObject):
         self._thread: threading.Thread | None = None
         self._again = False
         self._quitting = False
-        self._last_poll = 0.0
         self._after: dict[Path, object] = {}
         self._finished.connect(self._on_finished)
         self._answered.connect(lambda then, result, error: then(result, error))
         self._timer = QTimer(self)
-        self._timer.setInterval(_TICK_MS)
         self._timer.timeout.connect(self._tick)
 
     # ── Which notebook ───────────────────────────────────────────────
@@ -113,7 +110,7 @@ class CloudSync(QObject):
             if state.config.get("local_path") == str(self._root):
                 self._state = state
         if self.configured:
-            self._timer.start()
+            self.reschedule()
             self.sync_now()
         else:
             self._timer.stop()
@@ -139,7 +136,7 @@ class CloudSync(QObject):
         state = SyncState(state_path(uid), config={**config, "local_path": str(self._root)})
         state.save()
         self._state = state
-        self._timer.start()
+        self.reschedule()
         self.sync_now()
         self.changed.emit()
 
@@ -187,13 +184,15 @@ class CloudSync(QObject):
         if self.running:
             self._again = True
             return
-        self._last_poll = time.time()
         self._start(self._root, self._state)
 
+    def reschedule(self) -> None:
+        """Take up the "Sync every" preference, counting from now."""
+        if self.configured:
+            self._timer.start(max(30, int(get_pref("cloud_sync_interval_s"))) * 1000)
+
     def _tick(self) -> None:
-        if self.running or not self.configured or self._root is None:
-            return
-        if time.time() - self._last_poll >= _POLL_S or self._local_moved():
+        if not self.running:
             self.sync_now()
 
     def _local_moved(self) -> bool:

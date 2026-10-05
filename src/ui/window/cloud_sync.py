@@ -44,6 +44,7 @@ class CloudSyncMixin:
                 configured=self._cloud.configured,
                 running=self._cloud.running,
                 has_token=bool(cloud.saved_token()),
+                interval_s=int(get_pref("cloud_sync_interval_s")),
             )
 
     def _cloud_account(self) -> tuple[KDrive, dict] | None:
@@ -148,6 +149,10 @@ class CloudSyncMixin:
             destructive=False,
         ):
             self._cloud.unlink()
+
+    def _cloud_interval(self, seconds: int) -> None:
+        set_pref("cloud_sync_interval_s", seconds)
+        self._cloud.reschedule()
 
     def _cloud_forget(self) -> None:
         if glass_confirm(

@@ -170,6 +170,7 @@ _SPEC: dict[str, tuple[object, type]] = {
     # one. Which notebook syncs where is per device and lives with the sync
     # state (core/cloud_sync_controller); the token is in the keyring.
     "kdrive_drive_id": (0, int),
+    "cloud_sync_interval_s": (120, int),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window

@@ -20,7 +20,8 @@ the git history and are summaries rather than complete lists.
   kDrive. A page changed on two devices keeps both versions in its History
   panel, and section renames and reorders made on different devices are
   combined. The token stays in your system keyring until you choose Forget
-  token.
+  token. **Sync every** sets how often it syncs while a notebook is open, from
+  30 seconds to 30 minutes; opening and closing it always sync.
 
 ### Changed
 - **Answers are only as precise as the numbers you typed.** They follow the

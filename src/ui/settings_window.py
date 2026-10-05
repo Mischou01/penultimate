@@ -65,6 +65,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius
+from ..core.glass_slider import GlassSlider
 from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.preferences import set_pref
@@ -76,6 +77,23 @@ from .widgets import FlowLayout as _FlowLayout
 from .widgets import Switch as _Switch
 
 _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
+
+# "Sync every": (label, seconds).
+SYNC_STOPS = [
+    ("30 sec", 30),
+    ("1 min", 60),
+    ("2 min", 120),
+    ("5 min", 300),
+    ("10 min", 600),
+    ("15 min", 900),
+    ("30 min", 1800),
+]
+# Drives sync can reach later: (name, what it is). Rows only, for now.
+PLANNED_DRIVES = [
+    ("Google Drive", "Your Google account's Drive."),
+    ("Dropbox", "Your Dropbox."),
+    ("WebDAV", "Nextcloud, ownCloud, or a server of your own such as a Raspberry Pi."),
+]
 
 
 def _handwriting_message(state: str, done: int, total: int) -> str:
@@ -215,6 +233,49 @@ class _RailButton(QPushButton):
         painter.end()
 
 
+class _StopsSlider(QWidget):
+    """A slider that snaps to named stops, the current one named beside it.
+
+    Reports a stop when let go (or on a key), not on every step of a drag.
+    """
+
+    def __init__(self, stops: list[tuple[str, int]], on_commit) -> None:
+        super().__init__()
+        self._labels = [label for label, _ in stops]
+        self._values = [value for _, value in stops]
+        self._on_commit = on_commit
+        line = QHBoxLayout(self)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(10)
+        self._slider = GlassSlider(Qt.Orientation.Horizontal, self)
+        self._slider.setRange(0, len(stops) - 1)
+        self._slider.setPageStep(1)
+        self._slider.setFixedWidth(160)
+        self._slider.valueChanged.connect(self._moved)
+        self._slider.sliderReleased.connect(self._commit)
+        line.addWidget(self._slider)
+        self._label = QLabel(self._labels[0], self)
+        self._label.setMinimumWidth(QFontMetrics(self._label.font()).horizontalAdvance("30 min") + 8)
+        line.addWidget(self._label)
+
+    def set_theme(self, track: QColor, fill: QColor, dark: bool) -> None:
+        self._slider.set_theme(track, fill, dark)
+
+    def set_value(self, value: int) -> None:
+        index = min(range(len(self._values)), key=lambda i: abs(self._values[i] - value))
+        with QSignalBlocker(self._slider):
+            self._slider.setValue(index)
+        self._label.setText(self._labels[index])
+
+    def _moved(self, index: int) -> None:
+        self._label.setText(self._labels[index])
+        if not self._slider.isSliderDown():
+            self._commit()
+
+    def _commit(self) -> None:
+        self._on_commit(self._values[self._slider.value()])
+
+
 class _Row(QWidget):
     """One setting: its text on the left and its control on the right — or,
     when the card is narrow, a wide control under the text instead."""
@@ -306,6 +367,7 @@ class SettingsWindow(OverlayPanel):
     cloud_disconnect_requested = Signal()
     cloud_open_requested = Signal()
     cloud_forget_requested = Signal()
+    cloud_interval_changed = Signal(int)  # seconds
     publish_requested = Signal()
     publish_preview_requested = Signal()
     unpublish_requested = Signal()
@@ -334,6 +396,7 @@ class SettingsWindow(OverlayPanel):
 
         self._pills: list[SlidingPill] = []
         self._switches: list[_Switch] = []
+        self._sliders: list[_StopsSlider] = []
         self._rail_buttons: dict[str, QPushButton] = {}
         self._rail_pages: dict[str, int] = {}
         self._theme_mode_buttons: dict[str, QPushButton] = {}
@@ -696,6 +759,11 @@ class SettingsWindow(OverlayPanel):
             registry[value] = button
         self._attach_pill(tray, group)
         return tray
+
+    def _stops_slider(self, stops: list[tuple[str, int]], signal) -> _StopsSlider:
+        slider = _StopsSlider(stops, signal.emit)
+        self._sliders.append(slider)
+        return slider
 
     def _dropdown(
         self, options: list[tuple[str, object]], on_pick
@@ -1241,7 +1309,8 @@ class SettingsWindow(OverlayPanel):
             page,
             layout,
             "Sync",
-            "Keep this notebook the same on your other computers and your phone.",
+            "Keep this notebook the same on your other computers and your phone. "
+            "It syncs on opening and closing, on Sync now, and at the interval below.",
         )
         self._cloud_connect_btn = self._chip(None, "Connect…")
         self._cloud_connect_btn.clicked.connect(self.cloud_connect_requested.emit)
@@ -1251,29 +1320,36 @@ class SettingsWindow(OverlayPanel):
         self._cloud_disconnect_btn.clicked.connect(self.cloud_disconnect_requested.emit)
         self._cloud_forget_btn = self._chip(None, "Forget token")
         self._cloud_forget_btn.clicked.connect(self.cloud_forget_requested.emit)
+        open_btn = self._chip(None, "Open a notebook…")
+        open_btn.setToolTip("Download a notebook another device put on kDrive, and keep it in sync")
+        open_btn.clicked.connect(self.cloud_open_requested.emit)
         self._cloud_status = self._wrapping(self._hint(None, ""))
         self._row(
             syncing,
             "Infomaniak kDrive",
-            "The notebook is copied to a Penultimate folder on your kDrive, and "
-            "changes go both ways while it is open.",
+            "The notebook is copied to a Penultimate folder on your kDrive.",
             below=(
                 self._cloud_status,
                 self._buttons(
                     self._cloud_connect_btn,
                     self._cloud_sync_btn,
+                    open_btn,
                     self._cloud_disconnect_btn,
                     self._cloud_forget_btn,
                 ),
             ),
         )
-        open_btn = self._chip(None, "Open…")
-        open_btn.clicked.connect(self.cloud_open_requested.emit)
+        for name, what in PLANNED_DRIVES:
+            soon = self._chip(None, "Coming later")
+            soon.setEnabled(False)
+            self._row(syncing, name, what, soon)
+        self._cloud_interval = self._stops_slider(SYNC_STOPS, self.cloud_interval_changed)
         self._row(
             syncing,
-            "Open a notebook from kDrive",
-            "Download one that another device put there, and keep it in sync.",
-            open_btn,
+            "Sync every",
+            "How often your changes go up and other devices' come down while "
+            "the notebook is open.",
+            self._cloud_interval,
         )
 
         publishing = self._group(
@@ -1423,10 +1499,11 @@ class SettingsWindow(OverlayPanel):
         self._mcp_message.setVisible(bool(text))
 
     def set_cloud_state(
-        self, status: str, *, configured: bool, running: bool, has_token: bool
+        self, status: str, *, configured: bool, running: bool, has_token: bool, interval_s: int
     ) -> None:
         """Push the sync's status; nothing here is remembered."""
         self._cloud_status.setText(status)
+        self._cloud_interval.set_value(interval_s)
         # Without a token a linked notebook can't sync either: Connect asks
         # for one and picks the same folder up again.
         self._cloud_connect_btn.setVisible(not configured or not has_token)
@@ -2017,6 +2094,8 @@ class SettingsWindow(OverlayPanel):
             button.set_glyph_colors(QColor(t.muted), QColor(t.accent_text))
         for swatch in self._accent_buttons.values():
             swatch.set_ring_color(QColor(t.text))
+        for slider in self._sliders:
+            slider.set_theme(QColor(t.slider), QColor(t.accent), t.dark)
         for switch in self._switches:
             off = QColor(t.muted)
             off.setAlpha(110)
