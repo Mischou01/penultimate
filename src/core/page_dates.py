@@ -12,8 +12,9 @@ def format_when(when: float, *, now: float | None = None) -> str:
     """A moment at the precision that is actually useful.
 
     Today's moments are a time of day — that is how you tell this morning's
-    draft from the one after lunch. Older ones get the date instead, and the
-    year once it is not this one.
+    draft from the one after lunch. Older ones get the date, never a weekday
+    (you would have to count back to place it), and the year once it is not
+    this one.
     """
     now = time.time() if now is None else now
     stamp = datetime.fromtimestamp(when)
@@ -23,8 +24,6 @@ def format_when(when: float, *, now: float | None = None) -> str:
         return stamp.strftime("Today, %H:%M")
     if days == 1:
         return stamp.strftime("Yesterday, %H:%M")
-    if days < 7:
-        return stamp.strftime("%A, %H:%M")
     if stamp.year != today.year:
         return stamp.strftime("%d %b %Y, %H:%M")
     return stamp.strftime("%d %b, %H:%M")

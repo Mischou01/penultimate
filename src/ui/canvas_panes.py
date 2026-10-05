@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSplitter, QSplitterHandle, QVBoxLayout, QWidget
 
 from ..core.canvas_scene import CanvasScene
 from ..core.canvas_view import CanvasView
@@ -123,6 +123,31 @@ class PaneFrame(QWidget):
             QRectF(0, 0, self.width(), MARKER_H), self._accent
         )
         painter.end()
+
+
+class _SeamHandle(QSplitterHandle):
+    """A painted line, so two white sheets side by side still read as two."""
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), self.splitter().seam_color)
+        painter.end()
+
+
+class CanvasSplit(QSplitter):
+    """The splitter the panes sit in; its handle is the seam between them."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.seam_color = QColor("#8a8678")
+
+    def set_seam_color(self, color: QColor) -> None:
+        self.seam_color = QColor(color)
+        for index in range(1, self.count()):
+            self.handle(index).update()
+
+    def createHandle(self) -> QSplitterHandle:  # noqa: N802 (Qt override)
+        return _SeamHandle(self.orientation(), self)
 
 
 @dataclass

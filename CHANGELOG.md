@@ -32,6 +32,12 @@ the git history and are summaries rather than complete lists.
 - **A diagram an assistant adds while you are typing on the same page
   appears straight away,** instead of being set aside as a conflict copy.
   The same goes for one it redraws.
+- **Page dates show the date instead of a weekday.** Hovering a page title
+  used to say "Monday, 10:00" for anything from the past week, which made
+  pages hard to order at a glance. It now reads "28 Sep, 10:00". The
+  page history panel uses the same format. Today and Yesterday are unchanged.
+- **Split view draws a line between the two pages,** so two blank sheets side
+  by side no longer blend into one.
 
 ## [0.20.0] — 2026-10-04
 

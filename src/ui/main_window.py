@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QMainWindow,
-    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -89,7 +88,7 @@ from ..core.glass_dialog import (
     glass_confirm,
 )
 from ..ui.presentation_minimap import PresentationMinimap
-from ..ui.canvas_panes import CanvasPane, make_pane
+from ..ui.canvas_panes import CanvasPane, CanvasSplit, make_pane
 from ..ui.command_palette import CommandPalette
 from ..ui.connections_popup import ConnectionsPopup
 from ..ui.presentation_pacing import PacingBar
@@ -375,7 +374,7 @@ class MainWindow(
         # One pane fills it; a second joins it beside the first. A splitter
         # even at one pane keeps the widget the stack shows the same either
         # way, so nothing has to be swapped in and out to open a split.
-        self._canvas_split = QSplitter(Qt.Orientation.Horizontal)
+        self._canvas_split = CanvasSplit()
         self._canvas_split.setObjectName("canvasSplit")
         self._canvas_split.setChildrenCollapsible(False)
         self._canvas_split.setHandleWidth(2)
@@ -827,6 +826,7 @@ class MainWindow(
             guide=QColor(t.accent_fill),
         )
         pane.frame.set_accent(QColor(t.accent))
+        self._canvas_split.set_seam_color(QColor(t.faint))
 
     def _refresh_canvas_settings(self) -> None:
         for pane in self._panes:
