@@ -22,6 +22,11 @@ the git history and are summaries rather than complete lists.
   combined. The token stays in your system keyring until you choose Forget
   token. **Sync every** sets how often it syncs while a notebook is open, from
   30 seconds to 30 minutes; opening and closing it always sync.
+- **Sync keeps what it replaces.** When a sync is about to overwrite or remove
+  a page on this device with another device's version, it saves the notebook
+  to History first. The page's History panel lists it as "Before sync", so a
+  rename or edit made elsewhere can always be undone. This follows the
+  History setting, and does nothing when History is off.
 
 ### Changed
 - **Alignment guides prefer what's nearby.** A dragged selection lines up with
@@ -37,6 +42,10 @@ the git history and are summaries rather than complete lists.
   still runs, and its update check sends you to the download page.
 
 ### Fixed
+- **Restoring a page version asks "Restore", not "Delete".** The confirmation
+  had a red Delete button although nothing is deleted (the current page is
+  saved to History first). The card also now leaves as soon as you confirm,
+  instead of after the page has reloaded.
 - **Text boxes look the same on the phone as on the computer.** Android
   measures fonts differently, so on the phone typed text came out a quarter
   smaller while equations kept their size, and lines broke in other places.

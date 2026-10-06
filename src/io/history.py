@@ -40,6 +40,8 @@ HISTORY_DIR_NAME = ".history"
 # a change nobody at this machine made must not read as one they did.
 ASSISTANT_LABEL = "assistant"
 ASSISTANT_BEFORE_LABEL = "pre-assistant"
+# Taken just before a sync round replaces a local file with another device's.
+SYNC_LABEL = "before-sync"
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_MAX_BYTES = 500 * 1024 * 1024
 if sys.platform == "win32":

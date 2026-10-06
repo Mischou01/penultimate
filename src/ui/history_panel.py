@@ -35,7 +35,7 @@ from ..core.emoji_font import font_stack_css
 from ..core.page_dates import format_when
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.theme import SANS, Theme, build
-from ..io.history import ASSISTANT_LABEL
+from ..io.history import ASSISTANT_LABEL, SYNC_LABEL
 
 THUMB_W = 92
 THUMB_H = 64
@@ -248,7 +248,11 @@ class HistoryPanel(OverlayPanel):
                     self._build_row(
                         version["hash"],
                         format_when(version.get("created_at", 0.0)),
-                        f"❖ MCP · {size}" if by_assistant else size,
+                        f"❖ MCP · {size}"
+                        if by_assistant
+                        else f"⇄ Before sync · {size}"
+                        if version.get("label") == SYNC_LABEL
+                        else size,
                         kind="assistant" if by_assistant else "version",
                     )
                 )

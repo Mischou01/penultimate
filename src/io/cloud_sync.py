@@ -189,8 +189,15 @@ def _conflict_name(rel: str) -> str:
 
 
 class _Round:
-    def __init__(self, root: Path, remote: Remote, state: SyncState):
+    def __init__(
+        self,
+        root: Path,
+        remote: Remote,
+        state: SyncState,
+        before_overwrite: Callable[[], None] | None = None,
+    ):
         self.root = root
+        self._before_overwrite = before_overwrite
         self.remote = remote
         self.state = state
         self.report = Report()
@@ -207,6 +214,17 @@ class _Round:
             else:
                 self._digests[rel] = digest(self.root / rel)
         return self._digests[rel]
+
+    def _replacing(self, rel: str) -> None:
+        """Called before this round first replaces or removes a local file, so
+        what is about to go can be kept somewhere. Once per round: the hook
+        captures the whole notebook as it sits on disk."""
+        hook, self._before_overwrite = self._before_overwrite, None
+        if hook is not None and (self.root / rel).exists():
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - a failed backup must not stop the sync
+                pass
 
     def _unmoved(self, rel: str) -> bool:
         """The local file is still as this round found it (or still absent)."""
@@ -258,6 +276,7 @@ class _Round:
             temp.unlink(missing_ok=True)
             self.report.deferred.append(rel)
             return
+        self._replacing(rel)
         os.replace(temp, self.root / rel)
         self._record(rel, entry)
         self.report.downloaded += 1
@@ -278,6 +297,7 @@ class _Round:
             self.report.deferred.append(rel)
             return
         path = self.root / rel
+        self._replacing(rel)
         path.unlink(missing_ok=True)
         parent = path.parent
         while parent != self.root:
@@ -318,6 +338,7 @@ class _Round:
                 temp.unlink(missing_ok=True)
                 self.report.deferred.append(rel)
                 return
+            self._replacing(rel)
             os.replace(temp, self.root / rel)
             self.local[rel] = sync.file_stamp(self.root / rel)
             self._digests.pop(rel, None)
@@ -388,13 +409,15 @@ def sync_once(
     remote: Remote,
     state: SyncState,
     progress: Callable[[int, int], None] | None = None,
+    before_overwrite: Callable[[], None] | None = None,
 ) -> Report:
     """Bring *root* and *remote* level. Saves *state* as it goes.
 
-    *progress* hears ``(done, total)`` after each file.
+    *progress* hears ``(done, total)`` after each file. *before_overwrite* is
+    called once, just before the first local file is replaced or removed.
     """
     root = Path(root)
-    round_ = _Round(root, remote, state)
+    round_ = _Round(root, remote, state, before_overwrite)
     remote_files = remote.listing()
     _check_identity(round_, remote_files)
 

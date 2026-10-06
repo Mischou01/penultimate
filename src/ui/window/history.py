@@ -370,13 +370,20 @@ class HistoryMixin:
             glass_warn(self, "Restore", "That version is no longer available.")
             self._refresh_history_panel()
             return
-        if not glass_confirm(self, "Restore Version", prompt):
+        if not glass_confirm(
+            self, "Restore Version", prompt, confirm="Restore", destructive=False
+        ):
             return
 
         self._snapshot_before("pre-restore")
         if not self._history.apply_version(section_uid, page_uid, body, digest):
             glass_warn(self, "Restore", "That version could not be read.")
             return
+        # Away first: what follows rebuilds the sidebar and reloads the canvas,
+        # and none of it should be able to leave the card standing over a page
+        # that has already changed.
+        if self._history_panel is not None:
+            self._history_panel.close_animated()
         if conflict:
             self._refresh_conflicts()
         if (
@@ -387,8 +394,6 @@ class HistoryMixin:
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, page_uid)
         self._mark_clean()
-        if self._history_panel is not None:
-            self._history_panel.close_animated()
 
     def _discard_page_conflict(self, key: str) -> None:
         """Throw away one copy from another device, with a confirmation.

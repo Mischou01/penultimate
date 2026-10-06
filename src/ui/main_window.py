@@ -49,6 +49,7 @@ from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.shortcuts import ShortcutManager
 from ..core.history_controller import HistoryController
+from ..io.history import SYNC_LABEL
 from ..core.navigation_controller import Destination, NavigationController
 from ..core.search_controller import SearchController
 from ..core.theme import build as build_theme
@@ -630,6 +631,8 @@ class MainWindow(
         # ── The same folder, mirrored to a cloud drive by the app itself ──
         self._cloud = CloudSync(self)
         self._cloud.changed.connect(self._push_cloud_state)
+        # What another device is about to overwrite stays in this one's history.
+        self._cloud.before_overwrite = lambda: self._history.snapshot(SYNC_LABEL)
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
