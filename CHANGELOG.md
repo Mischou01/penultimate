@@ -24,6 +24,9 @@ the git history and are summaries rather than complete lists.
   30 seconds to 30 minutes; opening and closing it always sync.
 
 ### Changed
+- **Alignment guides prefer what's nearby.** A dragged selection lines up with
+  the neighbour beside it rather than something that happens to match from the
+  far side of the page, and the guides are a touch easier to see.
 - **Answers are only as precise as the numbers you typed.** They follow the
   significant-figure rule from school: `3,5 × 2,14 =` gives 7,5,
   `2,0 × 3 =` gives 6,0, and a 5 rounds up. A sum keeps the fewest decimals,

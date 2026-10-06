@@ -100,6 +100,7 @@ class SelectTool(CanvasTool):
         painter.drawPath(self._selection_path(self._select_style, self._lasso_points))
 
     _GUIDE_TICK_PX = 3.0
+    _GUIDE_WIDTH_PX = 1.5
     # Guides only say "lined up": they should sit behind the ink, not over it.
     _GUIDE_ALPHA = 0.45
 
@@ -113,10 +114,10 @@ class SelectTool(CanvasTool):
         colour.setAlphaF(colour.alphaF() * self._GUIDE_ALPHA)
         painter.save()
         for guide in overlay.guides:
-            pen = QPen(colour, 1.0)
+            pen = QPen(colour, self._GUIDE_WIDTH_PX)
             pen.setCosmetic(True)
             if guide.kind == "paper":
-                pen.setDashPattern([3.0, 5.0])
+                pen.setDashPattern([2.0, 10.0 / 3.0])  # 3 px on, 5 off, in pen widths
             painter.setPen(pen)
             line = guide.line
             painter.drawLine(line)

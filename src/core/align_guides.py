@@ -21,6 +21,11 @@ from . import page_bounds
 # deliberate placement a few pixels off is still possible.
 SNAP_PX = 6.0
 
+# How much a line's distance away across the axis counts against it, next to
+# how far off it is along the axis: a neighbour right beside the selection
+# beats a dead-on match from the far side of the page.
+ACROSS_WEIGHT = 1.0 / 30.0
+
 
 class Line(NamedTuple):
     """A line something can align to: where it is, and how far it runs across."""
@@ -141,16 +146,18 @@ def _spacing_fits(own: _Span, others: list[_Span]) -> list[tuple[float, list[Gap
 def _axis_shift(
     own: _Span, lines: list[Line], fits: list[tuple[float, list[Gap]]], reach: float
 ) -> float:
-    best, best_distance = 0.0, reach
+    best, best_cost = 0.0, float("inf")
     for line in lines:
+        away = max(0.0, line.lo - own.ohi, own.olo - line.hi)
         for value in _thirds(own):
             distance = abs(line.at - value)
-            if distance <= best_distance:
-                best, best_distance = line.at - value, distance
+            cost = distance + away * ACROSS_WEIGHT
+            if distance <= reach and cost <= best_cost:
+                best, best_cost = line.at - value, cost
     for start, _gaps in fits:
         distance = abs(start - own.lo)
-        if distance <= best_distance:
-            best, best_distance = start - own.lo, distance
+        if distance <= reach and distance <= best_cost:
+            best, best_cost = start - own.lo, distance
     return best
 
 
