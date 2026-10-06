@@ -32,7 +32,6 @@ from PySide6.QtGui import (
     QPixmap,
     QTextCursor,
     QTextListFormat,
-    QFontMetricsF,
 )
 from .qt_compat import hand_clipboard_back, is_deleted
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
@@ -57,7 +56,7 @@ from .page_metadata_item import PageMetadataItem
 from . import page_bounds, ruler
 from .paper_background import PaperBackground
 from .paste_ghost import PasteGhost, render_items
-from . import text_commands
+from . import text_commands, text_dpi
 from .preferences import get_pref
 from .spell_checker import resolve_language
 from .stroke_item import StrokeItem, view_device_scale
@@ -868,7 +867,7 @@ class CanvasScene(QGraphicsScene):
         # The I-beam cursor's hotspot is vertically centred, so a click lands at
         # the caret's middle; lift the box by half a line so the text sits at the
         # click point instead of a bit below it.
-        y_lift = QFontMetricsF(item.font()).height() / 2.0
+        y_lift = text_dpi.metrics(item.font()).height() / 2.0
         item.setPos(item.x(), item.y() - y_lift)
         if best_media is not None:
             item.setParentItem(best_media)

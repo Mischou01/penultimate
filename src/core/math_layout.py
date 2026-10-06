@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QPainterPath,
 )
 
+from . import text_dpi
 from .math_model import (
     ARROWS,
     FUNCTIONS,
@@ -130,7 +131,7 @@ def _em(font: QFont) -> float:
         return float(px)
     pt = font.pointSizeF()
     if pt > 0:
-        return pt * 96.0 / 72.0
+        return pt * text_dpi.DPI / 72.0
     return float(QFontMetricsF(font).height())
 
 

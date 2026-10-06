@@ -41,7 +41,6 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
-    QFontMetricsF,
     QImage,
     QPainter,
     QTextCharFormat,
@@ -49,6 +48,7 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 
+from . import text_dpi
 from .math_layout import LBox, paint_box
 
 EQN_SCHEME = "eqn:"
@@ -78,7 +78,7 @@ def alignment_for(box: LBox, font: QFont) -> QTextCharFormat.VerticalAlignment:
     below before it counts as deep, which keeps a plain subscript on the
     baseline too.
     """
-    fm = QFontMetricsF(font)
+    fm = text_dpi.metrics(font)
     slack = max(0.0, fm.ascent() - fm.capHeight()) / 2.0
     return _BASELINE if box.descent <= fm.descent() + slack else _MIDDLE
 
@@ -91,7 +91,7 @@ def _middle_offset(font: QFont) -> float:
     is a quarter of the rounded x-height, and the object's own metrics are what
     grow the line box around it.
     """
-    return QFontMetrics(font).xHeight() / 4.0
+    return QFontMetrics(font, text_dpi.layout_device()).xHeight() / 4.0
 
 
 def _reserved_height(box: LBox, font: QFont) -> float:
@@ -126,7 +126,7 @@ def spacer_size(
     if alignment == _MIDDLE:
         height = _reserved_height(box, font)
     elif alignment == _BASELINE:
-        height = box.ascent + QFontMetricsF(font).descent()
+        height = box.ascent + text_dpi.metrics(font).descent()
     else:
         # Anything else stands the object on the baseline with no depth.
         height = box.ascent
@@ -310,7 +310,7 @@ class MathPainter:
                 wanted = alignment_for(box, font)
                 if aligned != wanted:
                     misaligned.append((pos, wanted))
-                size = spacer_size(box, font, aligned)
+                size = text_dpi.image_size(*spacer_size(box, font, aligned))
             url = QUrl(equation_name(eqid))
             current = doc.resource(_IMAGE_RESOURCE, url)
             if isinstance(current, QImage) and (

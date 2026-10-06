@@ -34,6 +34,9 @@ the git history and are summaries rather than complete lists.
   exact (`2^40`), and `1/3` shows six figures instead of twelve.
 
 ### Fixed
+- **Text boxes look the same on the phone as on the computer.** Android
+  measures fonts differently, so on the phone typed text came out a quarter
+  smaller while equations kept their size, and lines broke in other places.
 - **Equations no longer change size under your handwriting.** Picking a
   size in the Text size menu, or opening the page on a device with a
   different font, used to resize every equation in every text box the next

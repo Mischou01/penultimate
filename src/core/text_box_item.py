@@ -28,7 +28,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QFontMetricsF,
     QKeyEvent,
     QPainter,
     QPainterPath,
@@ -47,7 +46,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, text_commands, text_markdown
+from . import calc, text_commands, text_dpi, text_markdown
 from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
@@ -326,6 +325,10 @@ class TextBoxItem(QGraphicsTextItem):
         # Read before setHtml: laying the box out can sync the model, writing
         # Qt's default font and the unplaced item's (0, 0) over what was saved.
         written = text_box.html
+        # The same size on every screen; see text_dpi.
+        cast(QTextDocument, self.document()).documentLayout().setPaintDevice(
+            text_dpi.layout_device()
+        )
         x, y, rotation, width = text_box.x, text_box.y, text_box.rotation, text_box.width
         self.setHtml(written)
         self.has_written_font = self._keep_written_font(written)
@@ -2733,7 +2736,7 @@ class TextBoxItem(QGraphicsTextItem):
         cursor = QTextCursor(doc)
         cursor.setPosition(pos)
         font = typing_format(cursor.charFormat()).font().resolve(doc.defaultFont())
-        metrics = QFontMetricsF(font)
+        metrics = text_dpi.metrics(font)
         if self._math_editor is not None:
             x += metrics.horizontalAdvance(" ") * 0.5
         origin = QPointF(top.x() + x, top.y() + line.y() + line.ascent())
@@ -2786,7 +2789,7 @@ class TextBoxItem(QGraphicsTextItem):
         # Laid out like the document's own text: drawText would size the
         # points for the device painted on, and the render buffer's isn't the
         # screen the document measured against.
-        layout = QTextLayout(ghost.answer.text, ghost.font)
+        layout = QTextLayout(ghost.answer.text, ghost.font, text_dpi.layout_device())
         layout.beginLayout()
         line = layout.createLine()
         layout.endLayout()
