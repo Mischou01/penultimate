@@ -95,6 +95,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: Penultimate-windows
+          # Only the release job below reads it; the release keeps the files.
+          retention-days: 1
           path: |
             Penultimate-windows.zip
             Penultimate-Setup.exe
@@ -154,6 +156,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: Penultimate-linux
+          retention-days: 1
           path: Penultimate-x86_64.AppImage
 
   # One job attaches both, so the two builds never race to create the release.
