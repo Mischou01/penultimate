@@ -26,7 +26,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from . import sync
 from .history import HISTORY_DIR_NAME
@@ -383,8 +383,16 @@ def _check_mass_deletion(round_: _Round, remote_files: dict[str, RemoteFile]) ->
         )
 
 
-def sync_once(root: Path, remote: Remote, state: SyncState) -> Report:
-    """Bring *root* and *remote* level. Saves *state* as it goes."""
+def sync_once(
+    root: Path,
+    remote: Remote,
+    state: SyncState,
+    progress: Callable[[int, int], None] | None = None,
+) -> Report:
+    """Bring *root* and *remote* level. Saves *state* as it goes.
+
+    *progress* hears ``(done, total)`` after each file.
+    """
     root = Path(root)
     round_ = _Round(root, remote, state)
     remote_files = remote.listing()
@@ -403,6 +411,8 @@ def sync_once(root: Path, remote: Remote, state: SyncState) -> Report:
             _settle(round_, rel, remote_files.get(rel))
             if count % 25 == 0:
                 state.save()
+            if progress is not None:
+                progress(count, len(order))
     finally:
         state.save()
     state.last_sync = time.time()

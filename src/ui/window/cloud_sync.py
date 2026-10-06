@@ -205,6 +205,14 @@ class CloudSyncMixin:
         if uid is None:
             glass_warn(self, "Not a notebook", f"“{folder['name']}” has no notebook in it.")
             return
+        if (
+            not self._cloud.configured
+            and self.current_workspace_path
+            and uid == cloud.notebook_uid(self.current_workspace_path)
+        ):
+            # Already open here, only not linked: sync this copy, don't fetch another.
+            self._cloud.link(drive.drive_id, folder)
+            return
         existing = cloud.local_copy(uid)
         if existing is not None:
             self._switch_to_notebook(existing)

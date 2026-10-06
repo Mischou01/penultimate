@@ -45,6 +45,11 @@ the git history and are summaries rather than complete lists.
   pages back at the bottom in a jumbled order. A notebook opened from kDrive
   also no longer opens before it has finished downloading, and a download
   that stopped part way carries on in the same folder.
+- **Opening the notebook you already have from kDrive syncs it instead of
+  downloading it again.** A copy that had lost its link to kDrive said "Not
+  syncing", and choosing it from kDrive started a whole new download beside
+  it. On the phone, a download now also shows how many files have come,
+  even after the sync sheet was closed and opened again.
 - **Equations no longer change size under your handwriting.** Picking a
   size in the Text size menu, or opening the page on a device with a
   different font, used to resize every equation in every text box the next

@@ -84,7 +84,10 @@ class CloudSync(QObject):
     changed = Signal()
     # One round ended; the Report, or None when it failed (see status()).
     round_done = Signal(object)
+    # A download into a new folder moved on: root, files done, files in all.
+    clone_progress = Signal(object, int, int)
     _finished = Signal(object, object, str)  # root, report, error — off-thread
+    _progress = Signal(object, int, int)  # root, done, total — off-thread
     _answered = Signal(object, object, object)  # then, result, error — off-thread
 
     def __init__(self, parent: QObject | None = None):
@@ -95,7 +98,9 @@ class CloudSync(QObject):
         self._again = False
         self._quitting = False
         self._after: dict[Path, object] = {}
+        self._cloning: dict[Path, tuple[int, int]] = {}
         self._finished.connect(self._on_finished)
+        self._progress.connect(self._on_progress)
         self._answered.connect(lambda then, result, error: then(result, error))
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -140,6 +145,19 @@ class CloudSync(QObject):
         self.sync_now()
         self.changed.emit()
 
+    def link(self, drive_id: int, folder: dict) -> None:
+        """Mirror the open notebook to *folder*, which already holds it.
+
+        For a copy of the notebook that lost its link: the first round settles
+        the two by content, so nothing is downloaded again that is already here.
+        """
+        self.configure({
+            "provider": "kdrive",
+            "drive_id": drive_id,
+            "folder_id": folder["id"],
+            "folder_label": f"Penultimate/{folder['name']}",
+        })
+
     def unlink(self) -> None:
         """Stop mirroring the open notebook. Neither side's files are touched."""
         if self._state is not None:
@@ -151,9 +169,16 @@ class CloudSync(QObject):
     def clone(self, root: Path, state: SyncState, then) -> None:
         """Fill the empty *root* from the drive, then call ``then(ok)``."""
         self._after[root] = then
+        self._cloning[root] = (0, 0)
         threading.Thread(
             target=self._work, args=(root, state, False), name="cloud-clone", daemon=False
         ).start()
+
+    def downloading(self) -> tuple[Path, int, int] | None:
+        """The download under way, if any: its folder, files done, files in all."""
+        for root, (done, total) in self._cloning.items():
+            return root, done, total
+        return None
 
     def ask(self, question, then) -> None:
         """Run the blocking *question* off the GUI thread, then ``then(result, error)`` on it.
@@ -234,7 +259,12 @@ class CloudSync(QObject):
                 if not token:
                     raise SyncError("No kDrive token saved. Connect again in Settings.")
                 drive = KDrive(token, int(state.config["drive_id"]))
-                report = sync_once(root, KDriveFolder(drive, int(state.config["folder_id"])), state)
+                report = sync_once(
+                    root,
+                    KDriveFolder(drive, int(state.config["folder_id"])),
+                    state,
+                    None if tracked else (lambda done, total: self._tell_progress(root, done, total)),
+                )
             except (SyncError, KDriveError) as exc:
                 error = str(exc)
             except Exception as exc:  # noqa: BLE001 - the round must never take the app down
@@ -253,7 +283,19 @@ class CloudSync(QObject):
             if not (tracked and self._again):
                 return
 
+    def _tell_progress(self, root: Path, done: int, total: int) -> None:
+        try:
+            self._progress.emit(root, done, total)
+        except RuntimeError:
+            pass  # the window went while we worked
+
+    def _on_progress(self, root: Path, done: int, total: int) -> None:
+        if root in self._cloning:
+            self._cloning[root] = (done, total)
+            self.clone_progress.emit(root, done, total)
+
     def _on_finished(self, root: Path, report: Report | None, error: str) -> None:
+        self._cloning.pop(root, None)
         then = self._after.pop(root, None)
         if then is not None:
             then(report is not None)
