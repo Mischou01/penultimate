@@ -46,7 +46,7 @@ from .core import processes
 PROJECT_URL = "https://github.com/Mischou01/penultimate"
 RELEASES_URL = f"{PROJECT_URL}/releases/latest"
 
-#: A PyInstaller build (the Windows zip): no checkout, no pip, and a running
+#: A PyInstaller build: no checkout, no pip, and a running
 #: .exe cannot replace itself, so updating means downloading the next release.
 FROZEN = bool(getattr(sys, "frozen", False))
 
@@ -57,9 +57,9 @@ FROZEN = bool(getattr(sys, "frozen", False))
 APPIMAGE = os.environ.get("APPIMAGE", "") if FROZEN else ""
 _APPIMAGE_ASSET = "Penultimate-x86_64.AppImage"
 
-#: The Windows build as the installer put it — told from the zip by the
-#: uninstaller Inno Setup leaves beside the program. It updates by running the
-#: next release's installer over itself once the app has quit.
+#: The Windows build as the installer put it, told apart by the uninstaller
+#: Inno Setup leaves beside the program. It updates by running the next
+#: release's installer over itself once the app has quit.
 INSTALLED = (
     FROZEN
     and sys.platform == "win32"
@@ -67,8 +67,9 @@ INSTALLED = (
 )
 _INSTALLER_ASSET = "Penultimate-Setup.exe"
 
-#: Whether this copy can fetch and apply a release by itself. The Windows zip
-#: cannot: it has nowhere it was installed to, so it is sent to the download.
+#: Whether this copy can fetch and apply a release by itself. A Windows copy
+#: unpacked from the old zip cannot: it has nowhere it was installed to, so it
+#: is sent to the download.
 SELF_UPDATING = bool(APPIMAGE or INSTALLED)
 
 USAGE = """\

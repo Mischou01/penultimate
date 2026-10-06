@@ -32,6 +32,9 @@ the git history and are summaries rather than complete lists.
   `2,0 × 3 =` gives 6,0, and a 5 rounds up. A sum keeps the fewest decimals,
   so `12,5 + 0,123 =` gives 12,6. Calculations with only whole numbers stay
   exact (`2^40`), and `1/3` shows six figures instead of twelve.
+- **One Windows download.** Releases offer just the installer,
+  `Penultimate-Setup.exe`; the zip is gone. A copy unpacked from an older zip
+  still runs, and its update check sends you to the download page.
 
 ### Fixed
 - **Text boxes look the same on the phone as on the computer.** Android

@@ -54,11 +54,7 @@ jobs:
           if ($check.ExitCode -ne 0) { throw "an optional package does not load in the build" }
           python packaging/check_mcp.py dist\Penultimate\Penultimate.exe "$env:RUNNER_TEMP\notebook"
 
-      - name: Zip
-        shell: pwsh
-        run: Compress-Archive dist\Penultimate Penultimate-windows.zip
-
-      # The installer wraps the same folder the zip holds. The version comes
+      # The installer wraps the folder PyInstaller built. The version comes
       # from pyproject.toml, which is what the app reports and the update check
       # compares against.
       - name: Installer
@@ -97,9 +93,7 @@ jobs:
           name: Penultimate-windows
           # Only the release job below reads it; the release keeps the files.
           retention-days: 1
-          path: |
-            Penultimate-windows.zip
-            Penultimate-Setup.exe
+          path: Penultimate-Setup.exe
 
   linux:
     # The oldest runner on purpose: an AppImage runs on distros at least as new
@@ -181,4 +175,4 @@ jobs:
         run: |
           awk -v v="${TAG#v}" '/^## \[/ { on = index($0, "[" v "]") > 0; next } on' CHANGELOG.md > notes.md
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
-          gh release upload "$TAG" Penultimate-Setup.exe Penultimate-windows.zip Penultimate-x86_64.AppImage --clobber
+          gh release upload "$TAG" Penultimate-Setup.exe Penultimate-x86_64.AppImage --clobber
