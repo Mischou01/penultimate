@@ -3019,6 +3019,13 @@ class TextBoxItem(QGraphicsTextItem):
             if canvas is not None:
                 canvas.clamp_item_to_page_bounds(self)
 
+            before = (
+                self.text_box.x,
+                self.text_box.y,
+                self.text_box.rotation,
+                self.text_box.equations,
+            )
+            old_html = self.text_box.html
             self.text_box.x = self.pos().x()
             self.text_box.y = self.pos().y()
             self.text_box.rotation = self.rotation()
@@ -3038,7 +3045,24 @@ class TextBoxItem(QGraphicsTextItem):
             if layout is not None:
                 size = layout.documentSize()
                 self.text_box.height = max(float(size.height()), 24.0)
-            self.text_box.modified_at = time.time()
+            # Only an edit stamps the box: this runs on every autosave tick and
+            # on opening, and a stamp from merely looking makes the page read
+            # as edited. The height is left out — it is re-measured, not typed.
+            after = (
+                self.text_box.x,
+                self.text_box.y,
+                self.text_box.rotation,
+                self.text_box.equations,
+            )
+            # The html can differ without an edit only on the first sync after
+            # a load, while the model still holds the file's dialect.
+            retyped = html != old_html and (
+                old_html == getattr(self, "_synced_html", None)
+                or canonical_html(html) != canonical_html(old_html)
+            )
+            self._synced_html = html
+            if after != before or retyped:
+                self.text_box.modified_at = time.time()
         finally:
             self._sync_in_progress = False
 

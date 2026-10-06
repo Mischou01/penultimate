@@ -37,6 +37,14 @@ the git history and are summaries rather than complete lists.
 - **Text boxes look the same on the phone as on the computer.** Android
   measures fonts differently, so on the phone typed text came out a quarter
   smaller while equations kept their size, and lines broke in other places.
+- **Opening a page no longer marks it as edited.** A page picked in the
+  sidebar showed as edited the moment it opened, and text boxes counted as
+  changed every few seconds whether or not anyone typed in them.
+- **Pages keep their order when a sync brings them in.** A section saved
+  while some of its pages were still arriving from another device put those
+  pages back at the bottom in a jumbled order. A notebook opened from kDrive
+  also no longer opens before it has finished downloading, and a download
+  that stopped part way carries on in the same folder.
 - **Equations no longer change size under your handwriting.** Picking a
   size in the Text size menu, or opening the page on a device with a
   different font, used to resize every equation in every text box the next

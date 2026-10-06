@@ -305,13 +305,35 @@ def notebook_folder(drive: KDrive, parent_id: int, name: str, uid: str | None) -
 
 
 def local_copy(uid: str) -> str | None:
-    """Where this device already keeps the notebook *uid* in sync, if anywhere."""
-    path = SyncState.load(state_path(uid)).config.get("local_path")
-    return path if path and Path(path, "workspace.json").is_file() else None
+    """Where this device already keeps the notebook *uid* in sync, if anywhere.
+
+    Only once one round has finished there: workspace.json is the first file a
+    download brings, so a copy whose download stopped part way would otherwise
+    open with most of its pages missing — and the first save then drops them
+    from every section's page order.
+    """
+    state = SyncState.load(state_path(uid))
+    path = state.config.get("local_path")
+    if not (path and state.last_sync and Path(path, "workspace.json").is_file()):
+        return None
+    return path
 
 
 def prepare_clone(home: Path, drive_id: int, folder: dict, uid: str) -> tuple[Path, SyncState]:
-    """A new empty folder in *home* for the remote notebook *folder*, linked to it."""
+    """A new empty folder in *home* for the remote notebook *folder*, linked to it.
+
+    A download of it that stopped part way is taken up where it stopped
+    rather than started again beside it.
+    """
+    state = SyncState.load(state_path(uid))
+    path = state.config.get("local_path")
+    if (
+        path
+        and not state.last_sync
+        and state.config.get("folder_id") == folder["id"]
+        and Path(path).is_dir()
+    ):
+        return Path(path), state
     target = home / folder["name"]
     n = 2
     while target.exists():

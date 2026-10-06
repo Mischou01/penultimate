@@ -350,6 +350,21 @@ def _section_payload(section: Section) -> dict:
     }
 
 
+def _held_baseline(meta: dict, section: Section) -> dict:
+    """*meta* as a baseline: its page order cut down to the pages held here.
+
+    The merge reads a page in the baseline but not in ours as one we deleted.
+    A page the file lists whose own file has not arrived yet was never held
+    here, so it must not be in the baseline — or our next write drops it, and
+    it comes back at the bottom in file-name order when it lands.
+    """
+    order = meta.get("page_order")
+    if not isinstance(order, list):
+        return meta
+    held = {page.uid for page in section.pages}
+    return {**meta, "page_order": [uid for uid in order if uid in held]}
+
+
 def _read_metadata_file(path: Path) -> dict | None:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -425,20 +440,31 @@ def _adopt_section_meta(section: Section, merged: dict) -> bool:
 
 
 def _reconcile_metadata_file(
-    notebook: Notebook, root: str, key: str, path: Path, ours: dict, *, write: bool
+    notebook: Notebook,
+    root: str,
+    key: str,
+    path: Path,
+    ours: dict,
+    *,
+    write: bool,
+    section: Section | None = None,
 ) -> dict:
     """Merge one metadata file with what we hold, optionally writing it back.
 
     Whether or not we write, what we remember afterwards is what the file says
-    as of now — the same rule the page stamps follow.
+    as of now — the same rule the page stamps follow — less, for a section,
+    the pages it lists that are not here yet.
     """
     theirs = _read_metadata_file(path)
     merged = sync.merge_metadata(notebook.metadata_baseline(root, key), ours, theirs)
-    if write and merged != theirs:
+    written = write and merged != theirs
+    if written:
         _atomic_write_json(path, merged, indent=2)
-        notebook.remember_metadata(root, key, merged)
-    elif theirs is not None:
-        notebook.remember_metadata(root, key, theirs)
+    remembered = merged if written else theirs
+    if remembered is not None:
+        if section is not None:
+            remembered = _held_baseline(remembered, section)
+        notebook.remember_metadata(root, key, remembered)
     return merged
 
 
@@ -472,6 +498,7 @@ def _reconcile_metadata(
             section_dir / "section.json",
             _section_payload(section),
             write=write,
+            section=section,
         )
         if _adopt_section_meta(section, merged):
             adopted = True
@@ -775,8 +802,6 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
             default_template=str(sec_dict.get("default_template") or ""),
         )
         section.pages = []
-        if group["dir"] is not None:
-            notebook.remember_metadata(meta_root, section.uid, sec_dict)
 
         pages = group["pages"]
         ordered_puids: list[str] = []
@@ -803,6 +828,10 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
             page.disk_digest = digest
             section.pages.append(page)
 
+        if group["dir"] is not None:
+            notebook.remember_metadata(
+                meta_root, section.uid, _held_baseline(sec_dict, section)
+            )
         notebook.sections.append(section)
 
     # Only now is the whole cast known, so only now can a parent pointer be

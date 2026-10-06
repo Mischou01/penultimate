@@ -69,10 +69,7 @@ class PageActionsMixin:
                 # them — and a page held unsaved is also a page another device
                 # cannot safely update underneath us.
                 self._autosave()
-                if not page.is_loaded and self.current_workspace_path:
-                    page.load_content(self.current_workspace_path)
-                self._scene.load_page(page)
-                self._frame_page(self._pane)
+                self._load_page_into_pane(self._pane, page)
             self._sync_background_controls_from_current_page()
             self._toolbar.set_ruler_style(page.ruler_style)
             self._sync_settings_window_from_state()
