@@ -11,8 +11,14 @@ what is already there, which is the only shape in which importing a folder of
 
 from __future__ import annotations
 
+import ctypes
+import os
+import re
+import struct
+import sys
 import uuid
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -60,21 +66,91 @@ def source_for(key: str) -> ImportSource | None:
 
 @dataclass
 class ImportResult:
-    sections: list[Section] = field(default_factory=list)
+    root: Path
+    notes: list[tuple[Path, Page]] = field(default_factory=list)  # (file, note)
     files: int = 0
     failures: list[tuple[str, str]] = field(default_factory=list)  # (name, reason)
+    # Every PDF a note drew a background from — already inside a note, so
+    # importing it again on its own would only say the same thing twice.
+    pdfs_used: set[Path] = field(default_factory=set)
 
     @property
     def pages(self) -> int:
-        return sum(len(section.pages) for section in self.sections)
+        return len(self.notes)
 
 
 def find_files(source: ImportSource, folder: Path) -> list[Path]:
     """Every file of this format under *folder*, deepest paths last."""
+    return _walk(folder, source.suffixes)
+
+
+def loose_pdfs(result: ImportResult) -> list[Path]:
+    """PDFs under the import's folder that no imported note was drawn on.
+
+    Not those sitting in a container — a folder that only holds the folders
+    that became sections. One there (a term's exam plan beside the course
+    folders) would turn the container into a section and push every course
+    one level down.
+    """
+    root = result.root.resolve()
+    used = {path.resolve() for path in result.pdfs_used}
+    note_dirs = {path.parent.resolve() for path, _ in result.notes}
+    containers = {
+        parent
+        for folder in note_dirs
+        for parent in folder.parents
+        if parent == root or root in parent.parents
+    } - note_dirs
+    return [
+        path
+        for path in _walk(root, (".pdf",))
+        if path.resolve() not in used and path.parent.resolve() not in containers
+    ]
+
+
+def _walk(folder: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """Files under *folder* ending in one of *suffixes*, any case.
+
+    Hidden files are left out, except an autosave whose note is gone, which
+    is then the only copy of it. Hidden folders and Python environments are not notes, and a notes folder
+    with a project in it can hold tens of thousands of files in them — a
+    matplotlib install alone ships a dozen PDFs.
+    """
     found: list[Path] = []
-    for pattern in source.glob:
-        found.extend(path for path in folder.rglob(pattern) if path.is_file())
-    return sorted(set(found))
+    for current, dirs, files in os.walk(folder):
+        dirs[:] = [
+            name
+            for name in dirs
+            if not name.startswith(".")
+            and name not in _NOT_NOTES
+            and not (Path(current) / name / "pyvenv.cfg").exists()
+        ]
+        found.extend(
+            Path(current) / name
+            for name in files
+            if name.lower().endswith(suffixes)
+            and (not name.startswith(".") or _orphaned_autosave(Path(current) / name))
+        )
+    return sorted(found)
+
+
+_NOT_NOTES = frozenset({"__pycache__", "node_modules", "site-packages"})
+_AUTOSAVE = ".autosave"
+
+
+def _orphaned_autosave(path: Path) -> bool:
+    """Xournal++ keeps ``.name.autosave.xopp`` beside ``name.xopp``."""
+    return path.stem.endswith(_AUTOSAVE) and not (
+        path.with_name(note_name(path) + path.suffix).exists()
+    )
+
+
+def note_name(path: Path) -> str:
+    """The name a note goes by: an autosave's is its original's."""
+    stem = path.stem
+    if stem.startswith(".") and stem.endswith(_AUTOSAVE):
+        return stem[1 : -len(_AUTOSAVE)]
+    return stem
 
 
 def common_root(paths: list[Path]) -> Path:
@@ -101,50 +177,82 @@ def read_files(
     *,
     root: Path,
     on_progress: Callable[[int, int, str], None] | None = None,
+    into: ImportResult | None = None,
 ) -> ImportResult:
-    """Read *paths* into sections, one per folder they came from.
-
-    A folder is the only grouping the source gives us that means anything —
-    it is how the notes were filed in the first place — so ``physics/`` becomes
-    a section called physics, and its files become that section's pages in
-    name order. One file's pages stay together and in order inside it.
+    """Read *paths* into notes — one per file — adding to *into* if given.
 
     A file that cannot be read is recorded and stepped over: half of a folder
     is worth having, and the report names what did not arrive.
     """
     paths = list(paths)
-    result = ImportResult(files=len(paths))
-    sections: dict[str, Section] = {}
-    shared = _shared_depth(paths, root)
+    result = into if into is not None else ImportResult(root=root)
+    result.files += len(paths)
 
     for index, path in enumerate(paths):
         if on_progress is not None:
             on_progress(index, len(paths), path.name)
         try:
-            pages = _read_one(source, path, root)
+            pages = _read_one(source, path, root, result.pdfs_used)
         except Exception as exc:  # a bad file must not take the folder with it
             result.failures.append((path.name, _reason(exc)))
             continue
-
-        title = _section_title(path.parent, root, shared)
-        section = sections.get(title)
-        if section is None:
-            section = Section(title=title)
-            sections[title] = section
-            result.sections.append(section)
-        for page in pages:
-            section.add_page(page)
-
-    result.sections = [section for section in result.sections if section.pages]
+        result.notes.extend((path, page) for page in pages)
     return result
 
 
-def _read_one(source: ImportSource, path: Path, root: Path) -> list[Page]:
-    if source.key == "xopp":
-        from .xopp_import import read_xopp_pages
+def build_sections(result: ImportResult) -> list[Section]:
+    """File the notes into sections shaped like the folders they came from.
 
-        pages = list(read_xopp_pages(path, media_root=root))
-        return _title_pages(pages, path.stem)
+    A folder holding notes is a section, and every folder below it with notes
+    somewhere inside is a subsection. A folder above all of that, holding only
+    other folders (``Q12/`` with a folder per course), is a container and not
+    a section itself: its folders stand at the top. Notes in a section run
+    oldest first; sections sit in name order. Depth-first, as
+    ``Notebook.sections`` keeps them.
+    """
+    root = result.root.resolve()
+    by_folder: dict[tuple[str, ...], list[Page]] = {}
+    for path, page in result.notes:
+        try:
+            key = path.parent.resolve().relative_to(root).parts
+        except ValueError:
+            key = (path.parent.name,)
+        by_folder.setdefault(key, []).append(page)
+
+    folders = {key[:depth] for key in by_folder for depth in range(len(key) + 1)}
+    sections: dict[tuple[str, ...], Section] = {}
+    ordered: list[Section] = []
+    for key in sorted(folders, key=lambda parts: [part.casefold() for part in parts]):
+        if not any(key[:depth] in by_folder for depth in range(len(key) + 1)):
+            continue  # a container: nothing filed at or above it
+        parent = sections.get(key[:-1]) if key else None
+        section = Section(
+            title=key[-1] if key else (root.name or "Imported"),
+            parent_uid=parent.uid if parent else None,
+        )
+        pages = by_folder.get(key, [])
+        pages.sort(key=lambda page: (page.created_at, page.title.casefold()))
+        for page in pages:
+            section.add_page(page)
+        sections[key] = section
+        ordered.append(section)
+    return ordered
+
+
+def _read_one(
+    source: ImportSource, path: Path, root: Path, pdfs_used: set[Path]
+) -> list[Page]:
+    if path.suffix.lower() == ".pdf":
+        from .pdf_import import read_pdf_note
+
+        return [_dated(read_pdf_note(path), path)]
+
+    if source.key == "xopp":
+        from .xopp_import import read_xopp_note
+
+        note = read_xopp_note(path, media_root=root, pdfs_used=pdfs_used)
+        note.title = note_name(path)
+        return [_dated(note, path)]
 
     if source.key == "note":
         from .file_io import load_notebook
@@ -155,63 +263,81 @@ def _read_one(source: ImportSource, path: Path, root: Path) -> list[Page]:
         # name for the ones that never were.
         for number, page in enumerate(pages, start=1):
             if not (page.title or "").strip():
-                page.title = _numbered(path.stem, number, len(pages))
+                page.title = path.stem if len(pages) <= 1 else f"{path.stem} — {number}"
         return pages
 
     raise ValueError(f"No reader for {source.key}")
 
 
-def _title_pages(pages: list[Page], stem: str) -> list[Page]:
-    for number, page in enumerate(pages, start=1):
-        page.title = _numbered(stem, number, len(pages))
-    return pages
+def _dated(page: Page, path: Path) -> Page:
+    """Stamp *page* with when its file was written, not when it was imported."""
+    page.created_at, page.modified_at = file_dates(path)
+    return page
 
 
-def _numbered(stem: str, number: int, total: int) -> str:
-    return stem if total <= 1 else f"{stem} — {number}"
+def file_dates(path: Path) -> tuple[float, float]:
+    """(created, modified) for *path*.
 
-
-def _shared_depth(paths: list[Path], root: Path) -> int:
-    """How many leading folders every file has in common.
-
-    Importing ``notes/`` when everything inside it lives under ``Q12/`` should
-    not name every section "Q12 · something" — the part they all share tells
-    the reader nothing. The last shared folder is always left standing, so
-    files sitting directly in it still have a name to land under.
+    A date written in the file name wins: it is the day the note was for,
+    and survives the copies and later edits that move the file's own times.
+    Otherwise created is the earlier of birth time and modified time. A copy —
+    off another disk, out of a sync client — is born the day it was copied,
+    but usually keeps the modified time it came with, and a file cannot have
+    been written before it existed. Where no birth time is to be had, modified
+    it is.
     """
-    root = root.resolve()
-    folders: list[tuple[str, ...]] = []
-    for path in paths:
+    stat = path.stat()
+    birth = getattr(stat, "st_birthtime", None) or _statx_birthtime(path)
+    created = min(birth, stat.st_mtime) if birth else stat.st_mtime
+    named = name_date(note_name(path))
+    if named is not None and date.fromtimestamp(created) != named:
+        created = datetime.combine(named, time()).timestamp()
+    return created, stat.st_mtime
+
+
+# 12.01.2026, 19.01.26, 2026-01-12 — never a chapter number like 05.3.1 or 4.12.
+_NAME_DATE = re.compile(
+    r"(?<![\d.])(?:(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})|(\d{4})-(\d{2})-(\d{2}))(?![\d.])"
+)
+
+
+def name_date(stem: str) -> date | None:
+    """The first real date written in a file name, if any."""
+    for match in _NAME_DATE.finditer(stem):
+        day, month, year, iso_year, iso_month, iso_day = match.groups()
+        if iso_year:
+            year, month, day = iso_year, iso_month, iso_day
+        elif len(year) == 2:
+            year = "20" + year
         try:
-            folders.append(path.parent.resolve().relative_to(root).parts)
+            return date(int(year), int(month), int(day))
         except ValueError:
-            return 0
-    if not folders:
-        return 0
-    shortest = min(len(parts) for parts in folders)
-    if shortest == 0:
-        return 0
-    depth = 0
-    while depth < shortest and len({parts[depth] for parts in folders}) == 1:
-        depth += 1
-    return min(depth, shortest - 1)
+            continue
+    return None
 
 
-def _section_title(folder: Path, root: Path, shared: int = 0) -> str:
-    """Name a section after the folder its pages were filed in.
-
-    Nested folders keep their parents in the name, because two subjects in two
-    years are otherwise both called "notes" and land in one heap.
-    """
+def _statx_birthtime(path: Path) -> float | None:
+    """Linux keeps birth times, but ``os.stat`` does not report them before
+    Python 3.15 — ``statx`` through libc does."""
+    if not sys.platform.startswith("linux"):
+        return None
     try:
-        parts = folder.resolve().relative_to(root.resolve()).parts[shared:]
-    except ValueError:
-        return folder.name or "Imported"
-    if not parts:
-        return folder.name or root.name or "Imported"
-    # A separator a directory name may not contain — section titles become
-    # directory names, and "/" is stripped out of those.
-    return " · ".join(parts)
+        libc = ctypes.CDLL(None, use_errno=True)
+        buffer = ctypes.create_string_buffer(256)  # sizeof(struct statx)
+        if libc.statx(_AT_FDCWD, os.fsencode(path), 0, _STATX_BTIME, buffer) != 0:
+            return None
+        mask = struct.unpack_from("I", buffer, 0)[0]
+        if not mask & _STATX_BTIME:
+            return None
+        seconds, nanoseconds = struct.unpack_from("qI", buffer, _STX_BTIME_OFFSET)
+        return seconds + nanoseconds / 1e9 if seconds > 0 else None
+    except (AttributeError, OSError):
+        return None
+
+
+_AT_FDCWD = -100
+_STATX_BTIME = 0x800
+_STX_BTIME_OFFSET = 80
 
 
 def merge_into(notebook: Notebook, sections: list[Section]) -> None:

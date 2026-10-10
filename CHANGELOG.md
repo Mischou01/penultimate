@@ -29,6 +29,16 @@ the git history and are summaries rather than complete lists.
   History setting, and does nothing when History is off.
 
 ### Changed
+- **Xournal++ import keeps each file as one note.** A file's pages are
+  stacked down a single note titled with the file's name, instead of one note
+  per page. Notes are sorted oldest first, by the date in the file's name
+  when it has one (12.01.2026, 19.01.26 or 2026-01-12), otherwise by when the
+  file was created. A note Xournal++ only kept as an autosave comes in under
+  its own name. Folders become sections, and folders inside them become
+  subsections. A folder that only holds other folders, like a year with one
+  folder per course, is skipped, so its folders become the sections. PDFs in
+  the folder that no Xournal++ note was written over can be imported as notes
+  too; you're asked first.
 - **Alignment guides prefer what's nearby.** A dragged selection lines up with
   the neighbour beside it rather than something that happens to match from the
   far side of the page, and the guides are a touch easier to see.

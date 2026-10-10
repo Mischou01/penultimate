@@ -18,15 +18,17 @@ from __future__ import annotations
 import base64
 import gzip
 import html
+import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
-from ..model.page import BackgroundStyle, Page
+from ..model.page import SHEET_GAP_PX, BackgroundStyle, Page
 from ..model.section import Section
 from ..model.stroke import Point, Stroke
 from ..model.text_box import TextBox
@@ -144,9 +146,53 @@ def read_xopp_pages(
     by path, and those paths are not always inside the document's own folder.
     Anything outside is still linked by path, just not ingested.
     """
+    for page, _height in _iter_pages(path, media_root, _PdfRun()):
+        _shift_content(page, page.content_top_y())
+        yield page
+
+
+def read_xopp_note(
+    path: str | Path,
+    *,
+    media_root: str | Path | None = None,
+    pdfs_used: set[Path] | None = None,
+) -> Page:
+    """Read a whole document into ONE page, its pages stacked top to bottom.
+
+    A ``.xopp`` is one note to the person who wrote it — a lecture, a sheet of
+    exercises — however many pages it ran to. They are laid down the infinite
+    canvas in order, each where the one before it ended, so nothing moves
+    relative to its own page and nothing is cropped (see ``_shift_content``
+    for why a bounded sheet would crop).
+
+    The page takes the paper most of the document's pages used: a page has one
+    background, a document can have one per page. *pdfs_used* collects every
+    PDF a background was read from, so a folder import can tell the PDFs that
+    are already inside a note from the ones that stand on their own.
+    """
+    pdfs = _PdfRun()
+    note = Page(title=Path(path).stem)
+    styles: Counter[BackgroundStyle] = Counter()
+    y = note.content_top_y()
+    for page, height in _iter_pages(path, media_root, pdfs):
+        _shift_content(page, y)
+        note.strokes.extend(page.strokes)
+        note.text_boxes.extend(page.text_boxes)
+        note.media_items.extend(page.media_items)
+        styles[page.background] += 1
+        y += height + SHEET_GAP_PX
+    note.background = styles.most_common(1)[0][0] if styles else BackgroundStyle.BLANK
+    if pdfs_used is not None:
+        pdfs_used.update(Path(key) for key in pdfs.documents)
+    return note
+
+
+def _iter_pages(
+    path: str | Path, media_root: str | Path | None, pdfs: _PdfRun
+) -> Iterator[tuple[Page, float]]:
+    """(page, its height in px) per page, content still at Xournal++'s y."""
     xopp_path = Path(path).expanduser().resolve()
     root = Path(media_root).expanduser().resolve() if media_root else xopp_path.parent
-    pdfs = _PdfRun()
 
     with _open_xml(xopp_path) as stream:
         events = ET.iterparse(stream, events=("start", "end"))
@@ -154,7 +200,8 @@ def read_xopp_pages(
         for event, element in events:
             if event != "end" or _local_name(element.tag) != "page":
                 continue
-            yield _parse_page(element, xopp_path, root, pdfs)
+            height = _safe_float(element.get("height"), 841.89) * PT_TO_PX
+            yield _parse_page(element, xopp_path, root, pdfs), height
             # Both: the page we just converted, and the document's <preview>,
             # which is a full base64 PNG sitting in the tree beside it.
             element.clear()
@@ -227,7 +274,6 @@ def _parse_page(
                 if media is not None:
                     page.media_items.append(media)
 
-    _shift_content(page, page.content_top_y())
     return page
 
 
@@ -366,7 +412,20 @@ def _resolve_asset(
     """
     if Path(filename).suffix.lower() != suffix:
         return None
-    for candidate in (base_dir / filename, Path(filename)):
+    # Xournal++ can write a name decomposed (u + combining diaeresis) while the
+    # disk holds it composed, or the other way round; they look identical and
+    # are different paths.
+    spellings = dict.fromkeys(
+        unicodedata.normalize(form, filename) for form in ("NFC", "NFD")
+    )
+    candidates = [base_dir / name for name in spellings] + [Path(name) for name in spellings]
+    # A note moved into a subfolder after it was written still names its PDF
+    # relative to where it used to be: look up the folders above it too.
+    for folder in base_dir.resolve().parents:
+        if folder != media_root and media_root not in folder.parents:
+            break
+        candidates += [folder / Path(name).name for name in spellings]
+    for candidate in candidates:
         try:
             resolved = candidate.expanduser().resolve()
             resolved.relative_to(media_root)

@@ -379,6 +379,25 @@ def page_count(key: str, source_bytes: bytes | None, source_path: str | None) ->
             return 0
 
 
+
+def page_sizes(
+    key: str, source_bytes: bytes | None, source_path: str | None
+) -> list[tuple[float, float]]:
+    """(width, height) in points of every page, or [] if it cannot be read."""
+    with _LOCK:
+        try:
+            doc = _document(key, source_bytes, source_path)
+            sizes = []
+            for index in range(len(doc)):
+                page = doc[index]
+                try:
+                    width, height = page.get_size()
+                finally:
+                    page.close()
+                sizes.append((max(1.0, float(width)), max(1.0, float(height))))
+            return sizes
+        except Exception:
+            return []
 def request_render(
     key: str,
     source_bytes: bytes | None,

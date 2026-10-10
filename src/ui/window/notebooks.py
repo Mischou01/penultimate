@@ -12,6 +12,7 @@ import json
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -34,13 +35,27 @@ from ...io.import_sources import (
     SOURCES,
     ImportResult,
     ImportSource,
+    build_sections,
     common_root,
     find_files,
+    loose_pdfs,
     merge_into,
     read_files,
     source_for,
 )
 from ..canvas_panes import CanvasPane
+
+
+
+@contextmanager
+def _busy_cursor():
+    # The override cursor is a stack: restoring more often than we set pops
+    # whatever the canvas had put there. Dialogs wait until after it is back.
+    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
 
 
 class NotebookMixin:
@@ -462,34 +477,51 @@ class NotebookMixin:
             # is what its assets are allowed to be read from.
             root = common_root(paths)
 
-        self._run_import(source, paths, root)
+        self._run_import(source, paths, root, offer_pdfs=scope == "folder")
 
     def _run_import(
-        self, source: ImportSource, paths: list[Path], root: Path
+        self,
+        source: ImportSource,
+        paths: list[Path],
+        root: Path,
+        *,
+        offer_pdfs: bool = False,
     ) -> None:
-        """Read *paths* in and save them, with the state to undo it first."""
-        self._snapshot_before("import")
+        """Read *paths* in and save them, with the state to undo it first.
 
-        # One set/restore pair around the whole of the slow part: the override
-        # cursor is a stack, and restoring more times than we set pops whatever
-        # the canvas had put there. Dialogs wait until after it is back.
+        With *offer_pdfs*, PDFs in the folder that no note was drawn on are
+        offered as notes of their own. Only those: a PDF a Xournal++ note was
+        written over is already in that note.
+        """
         result: ImportResult | None = None
-        failure: Exception | None = None
-        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
-            result = read_files(source, paths, root=root)
-            if result.sections:
-                merge_into(self._notebook, result.sections)
-                save_workspace(self.current_workspace_path, self._notebook)
+            with _busy_cursor():
+                result = read_files(source, paths, root=root)
+            loose = loose_pdfs(result) if offer_pdfs and source.key == "xopp" else []
+            if loose and glass_confirm(
+                self,
+                "Import PDFs Too?",
+                f"{len(loose)} PDF{'s' if len(loose) != 1 else ''} in that folder "
+                f"{'are' if len(loose) != 1 else 'is'} not part of any "
+                f"{source.label} note.",
+                detail="Each would arrive as a note of its own, beside the others. "
+                "PDFs a note was written over are already in that note.",
+                confirm="Import PDFs",
+                cancel="Skip",
+                destructive=False,
+            ):
+                with _busy_cursor():
+                    read_files(source, loose, root=root, into=result)
+            sections = build_sections(result)
+            if sections:
+                self._snapshot_before("import")
+                with _busy_cursor():
+                    merge_into(self._notebook, sections)
+                    save_workspace(self.current_workspace_path, self._notebook)
         except Exception as exc:
-            failure = exc
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        if failure is not None:
-            glass_warn(self, "Import", f"Could not read those notes:\n{failure}")
+            glass_warn(self, "Import", f"Could not read those notes:\n{exc}")
             return
-        if result is None or not result.sections:
+        if not sections:
             glass_warn(
                 self,
                 "Import",
@@ -501,20 +533,19 @@ class NotebookMixin:
         self._sidebar.load_notebook(self._notebook)
         self._attach_dirty_callback()
         self._mark_clean()
-        first = result.sections[0]
+        first = next((section for section in sections if section.pages), sections[0])
         self._sidebar.select_section(first.uid)
         if first.pages:
             self._sidebar.select_page(first.uid, first.pages[0].uid)
 
-        pages = result.pages
-        sections = len(result.sections)
+        notes = result.pages
+        read = result.files - len(result.failures)
         glass_info(
             self,
             "Import Complete",
-            f"{pages} page{'s' if pages != 1 else ''} in "
-            f"{sections} section{'s' if sections != 1 else ''}"
-            f" from {result.files - len(result.failures)} file"
-            f"{'s' if result.files - len(result.failures) != 1 else ''}.",
+            f"{notes} note{'s' if notes != 1 else ''} in "
+            f"{len(sections)} section{'s' if len(sections) != 1 else ''}"
+            f" from {read} file{'s' if read != 1 else ''}.",
             detail=self._import_failure_detail(result),
             tone="warning" if result.failures else "normal",
         )
