@@ -331,6 +331,7 @@ class SettingsWindow(OverlayPanel):
     antialiasing_toggled = Signal(bool)
     smooth_images_toggled = Signal(bool)
     alignment_guides_toggled = Signal(bool)
+    start_page_on_launch_toggled = Signal(bool)
     render_mode_changed = Signal(str)  # "buffered" | "compatibility"
     page_layout_changed = Signal(PageLayout)
     theme_mode_changed = Signal(str)
@@ -350,8 +351,6 @@ class SettingsWindow(OverlayPanel):
     shortcuts_requested = Signal()
     tour_requested = Signal(str)  # chapter uid
     math_suggestions_toggled = Signal(bool)
-    daily_pages_toggled = Signal(bool)
-    daily_template_changed = Signal(str)  # template uid, "" = the built-in page
     voice_assistant_toggled = Signal(bool)
     plots_3d_toggled = Signal(bool)
     handwriting_search_toggled = Signal(bool)
@@ -1032,28 +1031,17 @@ class SettingsWindow(OverlayPanel):
             self._alignment_guides_btn,
         )
 
-        launch = self._group(page, layout, "On launch")
-        self._daily_btn = self._switch(self.daily_pages_toggled)
+    def _build_features(self, page: QWidget, layout: QVBoxLayout) -> None:
+        start = self._group(page, layout, "Start page")
+        self._start_on_launch_btn = self._switch(self.start_page_on_launch_toggled)
         self._row(
-            launch,
-            "Open today's daily page",
-            "Start every session on today's page instead of where you left off.",
-            self._daily_btn,
-        )
-        # Filled by the host: the list is the open notebook's own templates.
-        self._daily_template_btn = self._chip(None, "")
-        self._daily_template_menu = GlassMenu(self._daily_template_btn)
-        self._daily_template_btn.clicked.connect(
-            lambda: popup_below(self._daily_template_menu, self._daily_template_btn)
-        )
-        self._row(
-            launch,
-            "Daily page template",
-            "What a new day's page starts with. Earlier days keep theirs.",
-            self._daily_template_btn,
+            start,
+            "Show Start on launch",
+            "After a few hours away, the app opens on the Start page. Off, it "
+            "opens the page you were last on.",
+            self._start_on_launch_btn,
         )
 
-    def _build_features(self, page: QWidget, layout: QVBoxLayout) -> None:
         experimental = self._group(
             page,
             layout,
@@ -1787,35 +1775,14 @@ class SettingsWindow(OverlayPanel):
         self._alignment_guides_btn.setChecked(enabled)
         del blocker
 
+    def set_start_page_on_launch(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._start_on_launch_btn)
+        self._start_on_launch_btn.setChecked(enabled)
+        del blocker
+
     def set_math_suggestions_enabled(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._math_suggest_btn)
         self._math_suggest_btn.setChecked(enabled)
-        del blocker
-
-    def set_daily_template_choices(
-        self, choices: list[tuple[str, str]], current: str
-    ) -> None:
-        menu = self._daily_template_menu
-        menu.clear()
-        group = QActionGroup(menu)
-        group.setExclusive(True)
-        actions: dict[object, QAction] = {}
-        for label, value in choices:
-            action = QAction(label.replace("&", "&&"), menu)
-            action.setCheckable(True)
-            action.triggered.connect(
-                lambda _checked=False, v=value: self.daily_template_changed.emit(v)
-            )
-            group.addAction(action)
-            menu.addAction(action)
-            actions[value] = action
-        # A template removed since it was picked: the page falls back to the
-        # built-in one, so that is what the chip says.
-        self._pick(self._daily_template_btn, actions, current if current in actions else "")
-
-    def set_daily_pages_enabled(self, enabled: bool) -> None:
-        blocker = QSignalBlocker(self._daily_btn)
-        self._daily_btn.setChecked(enabled)
         del blocker
 
     def set_ai_state(

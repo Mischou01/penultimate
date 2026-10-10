@@ -65,10 +65,8 @@ from ..model.page import (
     Page,
 )
 from ..core.presentation import PresentationController
-from ..ui.empty_state import EmptyStateView
 from .window.assistant import AssistantAccessMixin
 from .window.cloud_sync import CloudSyncMixin
-from .window.daily import DailyMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
 from .window.folder_sync import FolderSyncMixin
@@ -78,8 +76,10 @@ from .window.media import MediaMixin
 from .window.notebooks import NotebookMixin
 from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
+from .window.session import SessionMixin
 from .window.settings import SettingsMixin
 from .window.split_view import SplitViewMixin
+from .window.start import StartPageMixin
 from .window.studio import StudioMixin
 from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
@@ -120,7 +120,7 @@ if TYPE_CHECKING:
 
 
 
-# How often the open tabs are re-stamped as the current session (window/daily.py).
+# How often the open tabs are re-stamped as the current session (window/session.py).
 _SESSION_TICK_MS = 60_000
 
 
@@ -226,13 +226,14 @@ class MainWindow(
     NotebookMixin,
     PageActionsMixin,
     TemplatesMixin,
-    DailyMixin,
+    SessionMixin,
     FolderSyncMixin,
     CloudSyncMixin,
     HistoryMixin,
     ToolsMixin,
     MediaMixin,
     SplitViewMixin,
+    StartPageMixin,
     FindersMixin,
     ToolPagesMixin,
     PresentationMixin,
@@ -384,10 +385,9 @@ class MainWindow(
         self._canvas_split.setHandleWidth(2)
         self._canvas_split.addWidget(self._panes[0].frame)
         self._center_stack.addWidget(self._canvas_split)
-        # Stands in for the canvas while no page is open, so an empty section
-        # never shows a stale or half-painted canvas.
-        self._empty_state = EmptyStateView()
-        self._center_stack.addWidget(self._empty_state)
+        # Covers the canvas while no page is open, so an empty section never
+        # shows a stale or half-painted canvas.
+        self._build_start_page()
         self._plotter_page: QWidget | None = None
         self._graph_view_page: QWidget | None = None
 
@@ -594,10 +594,6 @@ class MainWindow(
         self._restyle_settled.setSingleShot(True)
         self._restyle_settled.timeout.connect(self._on_restyle_settled)
 
-        # ── Daily notes ──────────────────────────────────────────────
-        self._daily_pages_enabled = get_pref("daily_pages_enabled")
-        self._daily_schedule_start = get_pref("daily_schedule_start")
-        self._daily_schedule_end = get_pref("daily_schedule_end")
         self._math_suggestions_enabled = get_pref("math_suggestions")
 
         # ── Experimental opt-ins ─────────────────────────────────────
@@ -666,7 +662,7 @@ class MainWindow(
         self._apply_style()
 
         # Start clean: attach the dirty callback only after startup mutations
-        # (daily-note creation, etc.) have already been saved to disk.
+        # (an unhidden daily section, etc.) have already been saved to disk.
         self._attach_dirty_callback()
         self._mark_clean()
 
@@ -942,6 +938,9 @@ class MainWindow(
                 continue
             panel.setParent(viewport)
             panel.hide()
+        # Not a panel: it stays up across the move, over whichever half has no page.
+        if self._start_page.parent() is not viewport:
+            self._sync_start_page()
 
     # ── Unsaved changes ──────────────────────────────────────────────
     def _mark_dirty_for(self, pane: CanvasPane, *, edited: bool = True) -> None:
@@ -1019,7 +1018,7 @@ class MainWindow(
         reg("next_page", lambda: self._cycle_page(True))
         reg("prev_page", lambda: self._cycle_page(False))
         reg("close_tab", self._close_active_tab)
-        reg("daily_page", self._open_today_daily_page)
+        reg("start_page", self._go_to_start_page)
         reg("tool_pen", lambda: self._switch_tool(ToolType.PEN))
         reg("tool_highlighter", lambda: self._switch_tool(ToolType.HIGHLIGHTER))
         reg("tool_eraser", lambda: self._switch_tool(ToolType.ERASER))
@@ -1170,6 +1169,7 @@ class MainWindow(
         places to forget an overlay instead of one.
         """
         # Each of these returns at once for an overlay that is not showing.
+        self._position_start_page()
         self._position_search_panel()
         self._position_shortcuts_panel()
         # The orb is the exception: it hangs off the window, so a scroll leaves
@@ -1201,10 +1201,8 @@ class MainWindow(
         # The panels this opens sit over the canvas, which a full-window Studio hides.
         if not keep_studio:
             self._set_studio_expanded(False)
-        page = self._scene.current_page
-        self._center_stack.setCurrentWidget(
-            self._canvas_split if page is not None else self._empty_state
-        )
+        self._center_stack.setCurrentWidget(self._canvas_split)
+        self._sync_start_page()
         # Every panel opens through here, which is where a panel left on the
         # other half's viewport catches up — see _reseat_overlays.
         self._reseat_overlays(closed=True)
@@ -1464,10 +1462,7 @@ class MainWindow(
         # The canvas is the *splitter*, not the view: reading `self._view` here
         # named a widget the stack has never held since the split landed, so a
         # page closing while the canvas was up never reached the empty state.
-        if self._center_stack.currentWidget() in (
-            self._canvas_split,
-            self._empty_state,
-        ):
+        if self._center_stack.currentWidget() is self._canvas_split:
             self._show_canvas(keep_studio=True)
 
     def _on_sidebar_toggled(self) -> None:
@@ -1778,7 +1773,7 @@ class MainWindow(
             # what a theme switch looked like with the split open.
             self._refresh_canvas_settings()
             self._toolbar.set_theme_text_ink(self._scene.text_ink)
-            self._empty_state.set_theme(t)
+            self._start_page.set_theme(t)
             self._search_panel.set_theme(t)
             for surface in (
                 self._settings_popup,

@@ -66,9 +66,9 @@ COMMANDS: tuple[VoiceCommand, ...] = (
         ("previous page", "go to the previous page", "back a page"),
     ),
     VoiceCommand(
-        "daily_page",
-        "Today's page",
-        ("todays page", "daily page", "go to todays page"),
+        "start_page",
+        "Start page",
+        ("start page", "go to the start page", "go home", "todays page"),
     ),
     # These two make something rather than move somewhere, which still meets the
     # bar above: a page nobody wanted is an empty page, and it costs a delete.

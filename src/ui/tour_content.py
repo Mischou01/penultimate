@@ -277,17 +277,6 @@ RELEVANCE_TIPS = {
 
 SESSION_TIPS = (
     Tip(
-        uid="daily",
-        title="A page for today, every day",
-        body=(
-            "Daily pages open on a dated note with room for priorities and a "
-            "schedule — a running journal you don't have to file. Settings "
-            "turns them on or off."
-        ),
-        target="sidebar",
-        session=2,
-    ),
-    Tip(
         uid="plotter",
         title="There's a plotter in here",
         body=(

@@ -155,7 +155,11 @@ class EmptyStateView(QWidget):
         painter = QPainter(self)
         painter.fillRect(a0.rect() if a0 is not None else self.rect(), self._bg)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._paint_logo(painter)
+        painter.end()
 
+    def _paint_logo(self, painter: QPainter) -> None:
+        painter.save()
         rect = self._logo_rect()
         s = self._scale()
         painter.translate(rect.left(), rect.top())
@@ -169,7 +173,7 @@ class EmptyStateView(QWidget):
             self._paint_intro_dots(painter, t)
         else:
             self._paint_wave(painter, t - self._INTRO_MS)
-        painter.end()
+        painter.restore()
 
     def _paint_core(self, painter: QPainter, now: float, t: float) -> None:
         """Pulsing centre dot and orbit outline — both fade out at launch."""

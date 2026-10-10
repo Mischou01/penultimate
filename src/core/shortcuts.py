@@ -65,7 +65,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("prev_page", "Previous page", "Navigation", "Shift+Tab"),
     ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),
     ShortcutDef("split_view", "Split the canvas in two", "Navigation", "Ctrl+\\"),
-    ShortcutDef("daily_page", "Today's daily page", "Navigation", "Ctrl+D"),
+    ShortcutDef("start_page", "Start page", "Navigation", "Ctrl+D"),
     ShortcutDef("tool_pen", "Pen tool", "Tools", "Ctrl+Shift+1"),
     ShortcutDef("tool_highlighter", "Highlighter tool", "Tools", "Ctrl+Shift+2"),
     ShortcutDef("tool_eraser", "Eraser tool", "Tools", "Ctrl+Shift+3"),

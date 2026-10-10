@@ -10,6 +10,21 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- **Start page.** The app now opens on a Start page, and you're back on it
+  when you close your last tab or press Ctrl+D. It shows the page you last
+  edited, a New page button that says which section the page goes in, search,
+  and your most recently edited pages with previews. Click the notebook's name
+  there to switch notebooks. Settings, search and the other panels open over
+  it, which they couldn't over the old empty screen. A tab session from the
+  last 6 hours still comes back as you left it. To open on the page you were
+  last on instead, turn off Settings ▸ Features ▸ Show Start on launch.
+- **Today on the Start page.** A to-do list that carries over from day to day
+  (ticked items stay struck through until the next morning) and today's
+  schedule, which follows the clock and marks the time now. Click an empty
+  time to add an event, or type a time with it ("9-10:30 Gym", "Call at
+  3pm"); click an event to change it, and clear its text to remove it. Both
+  are saved in the notebook, so they sync with it, and edits made on two
+  devices are combined.
 - **Sums and products in calculations.** `\sum_{i=1}^{10} i^2 =` in an
   equation answers 385, and `\prod` works the same way, nested ones
   included.
@@ -85,6 +100,11 @@ the git history and are summaries rather than complete lists.
   pressure for the first instant of a touch, which the app took for the side
   button: the stroke became a selection drag and moved the ink under it, and
   select stayed on for the strokes after.
+
+### Removed
+- **Daily pages.** The Start page's to-do list and schedule replace them,
+  along with their setting and template. Daily pages you already have now show
+  as a normal "Daily" section in the sidebar.
 
 ## [0.21.0] — 2026-10-05
 

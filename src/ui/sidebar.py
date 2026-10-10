@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.island import MARGIN, paint_island
-from ..core.glass_menu import GlassMenu, add_glass_submenu, popup_below
+from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core import recent_notebooks
 from ..core.sliding_pill import (
     HoverPill,
@@ -548,7 +548,7 @@ class Sidebar(QWidget):
         self._title = _NotebookButton("Notebook", header)
         self._title.setObjectName("sidebarTitle")
         self._title.setToolTip("Switch notebook")
-        self._title.clicked.connect(self._open_notebook_menu)
+        self._title.clicked.connect(lambda: self.open_notebook_menu())
         title_layout.addWidget(self._title)
 
         # View toggle: notebook tree <-> open page tabs. The two buttons are
@@ -951,6 +951,15 @@ class Sidebar(QWidget):
         self._tree.blockSignals(False)
         self.no_page_selected.emit()
 
+    def show_no_page(self) -> None:
+        """Leave the current page with its tab still open: the Start page."""
+        self._active_open = None
+        self._refresh_open_list()
+        self._tree.blockSignals(True)
+        self._tree.setCurrentItem(None)
+        self._tree.blockSignals(False)
+        self.no_page_selected.emit()
+
     def _open_pages_context_menu(self, pos: QPoint) -> None:
         item = self._open_list.itemAt(pos)
         if item is None:
@@ -1002,7 +1011,7 @@ class Sidebar(QWidget):
         """Which folder is on screen — the one the switcher marks as current."""
         self._workspace_path = path or None
 
-    def _open_notebook_menu(self) -> None:
+    def open_notebook_menu(self, at: QPoint | None = None) -> None:
         """The notebooks you have been in, and the name of the one you are in.
 
         Opening and creating one live in the burger menu with the rest of the
@@ -1097,7 +1106,10 @@ class Sidebar(QWidget):
 
         # Built fresh every time, because the list is; so it goes with the close.
         menu.aboutToHide.connect(menu.deleteLater)
-        popup_below(menu, self._title)
+        if at is None:
+            popup_below(menu, self._title)
+        else:
+            menu.popup(at - QPoint(SHADOW_PAD, SHADOW_PAD))
 
     # ── Section collapse persistence ─────────────────────────────────
     _COLLAPSED_SECTIONS_KEY = "sidebar_collapsed_sections"

@@ -81,9 +81,8 @@ class PageActionsMixin:
                 self._set_sidebar_visible(False, persist=False)
 
     def _on_no_page_selected(self) -> None:
-        if self._daily_pages_enabled:
-            self._open_today_daily_page()
-            return
+        # Written first: the Start page draws its thumbnails from the files.
+        self._autosave()
         self._scene.clear_active_page()
         self._sync_background_controls_from_current_page()
         self._sync_settings_window_from_state()

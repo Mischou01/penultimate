@@ -345,7 +345,7 @@ def _split_view(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(8.6, 3.4, 5.8, 9.2), 1.3, 1.3)
 
 
-def _daily_page(path: QPainterPath) -> None:
+def _start_page(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(2.2, 3.4, 11.6, 10.4), 1.5, 1.5)
     path.moveTo(2.2, 6.4)
     path.lineTo(13.8, 6.4)
@@ -672,7 +672,7 @@ GLYPHS: dict[str, Glyph] = {
     "prev_page": _prev_page,
     "close_tab": _close_tab,
     "split_view": _split_view,
-    "daily_page": _daily_page,
+    "start_page": _start_page,
     # tools
     "tool_pen": _pen,
     "tool_highlighter": _highlighter,

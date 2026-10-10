@@ -1,5 +1,5 @@
 """MainWindow's page templates: saving one, starting a page from one, and the
-template a section (or the daily page) starts its new pages from.
+template a section starts its new pages from.
 
 The files themselves are ``io/templates.py``; this is only the doors to it.
 """
@@ -128,7 +128,6 @@ class TemplatesMixin:
             section.default_template = ""
         if orphaned:
             self._checkpoint_section_metadata()
-        self._push_daily_template_to_settings()
 
     def _on_rename_template_requested(self, template_uid: str) -> None:
         template = find_template(self.current_workspace_path, template_uid)
@@ -142,7 +141,6 @@ class TemplatesMixin:
         if not rename_template(self.current_workspace_path, template_uid, name):
             glass_warn(self, "Rename Template", "Could not rename the template.")
             return
-        self._push_daily_template_to_settings()
 
     def _on_section_template_requested(self, section_uid: str, template_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
@@ -154,26 +152,3 @@ class TemplatesMixin:
     def _checkpoint_section_metadata(self) -> None:
         if self.current_workspace_path:
             save_workspace_metadata_checkpoint(self.current_workspace_path, self._notebook)
-
-    # ── the daily page ───────────────────────────────────────────────
-    def _daily_template_choices(self) -> list[tuple[str, str]]:
-        return [("Priorities & schedule", "")] + [
-            (template.name, template.uid) for template in self._templates()
-        ]
-
-    def _on_daily_template_changed(self, template_uid: str) -> None:
-        section = self._find_or_create_daily_section()
-        if section.default_template != template_uid:
-            section.default_template = template_uid
-            self._checkpoint_section_metadata()
-        self._push_daily_template_to_settings()
-
-    def _push_daily_template_to_settings(self) -> None:
-        if self._settings_window is None:
-            return
-        current = next(
-            (s.default_template for s in self._notebook.sections if s.title == "Daily"), ""
-        )
-        self._settings_window.set_daily_template_choices(
-            self._daily_template_choices(), current
-        )

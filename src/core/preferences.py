@@ -79,6 +79,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     # A dragged selection lines up with the paper and with nearby boxes,
     # images and shapes, showing a guide where it does.
     "alignment_guides": (True, bool),
+    # A launch after a long break opens on the Start page; off, it opens the
+    # page you were last on.
+    "start_page_on_launch": (True, bool),
     # "freehand" draws translucent ink; "text" marks typed words instead.
     "highlighter_mode": ("freehand", str),
     # The order of the icons in the toolbar's tool group, comma-joined ToolType
@@ -100,9 +103,6 @@ _SPEC: dict[str, tuple[object, type]] = {
     # Comma-joined words the user added to their personal dictionary.
     "custom_dictionary": ("", str),
     # Notes
-    "daily_pages_enabled": (True, bool),
-    "daily_schedule_start": (8, int),
-    "daily_schedule_end": (18, int),
     "math_suggestions": (True, bool),
     # Onboarding. The two set-valued keys are comma-joined rather than real
     # QSettings lists: a one-element list reads back as a bare str (see

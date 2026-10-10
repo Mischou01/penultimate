@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
-from . import sync
+from . import agenda, sync
 from .history import HISTORY_DIR_NAME
 from .kdrive import RemoteFile
 
@@ -169,6 +169,11 @@ def _is_metadata(rel: str) -> bool:
     return rel == _WORKSPACE or (name == _SECTION and "/" in rel)
 
 
+def _is_merged(rel: str) -> bool:
+    """The JSON files whose edits on two devices are merged, not picked between."""
+    return _is_metadata(rel) or rel == agenda.FILE_NAME
+
+
 def _is_page(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     return name.endswith(".page") and not sync.is_conflict_name(name)
@@ -243,7 +248,7 @@ class _Round:
         self.state.files[rel] = {
             "d": digest(path), "m": stamp[0], "s": stamp[1], "id": entry.id, "r": entry.rev,
         }
-        if _is_metadata(rel):
+        if _is_merged(rel):
             try:
                 self.state.bases[rel] = path.read_text(encoding="utf-8")
             except OSError:
@@ -320,7 +325,7 @@ class _Round:
             temp.unlink(missing_ok=True)
             self._record(rel, entry)
             return
-        if _is_metadata(rel):
+        if _is_merged(rel):
             base_text = self.state.bases.get(rel)
             base = json.loads(base_text) if base_text else None
             ours, theirs = _read_json(self.root / rel), _read_json(temp)
@@ -332,7 +337,8 @@ class _Round:
                     temp.unlink(missing_ok=True)
                     self.upload(rel)
                 return
-            merged = sync.merge_metadata(base, ours, theirs)
+            merge = agenda.merge if rel == agenda.FILE_NAME else sync.merge_metadata
+            merged = merge(base, ours, theirs)
             temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
             if not self._unmoved(rel):
                 temp.unlink(missing_ok=True)
