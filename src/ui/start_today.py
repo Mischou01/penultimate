@@ -17,7 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QHBoxLayout,
@@ -47,6 +47,30 @@ def ink_on(theme: Theme, fill: QColor) -> QColor:
     """Whichever of the page's two inks reads on *fill*: the accent is dark
     in some colourways and light in others."""
     return QColor(theme.window if fill.lightness() > 150 else "#ffffff")
+
+
+class _Field(QLineEdit):
+    """A line edit that tells a phone's keyboard what its Enter key does.
+
+    Left to itself Qt asks Android for "Next" whenever another field follows,
+    and Next moves the focus on and closes the keyboard instead of entering.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None, *, enter: Qt.EnterKeyType) -> None:
+        super().__init__(text, parent)
+        self._enter = enter
+
+    def inputMethodQuery(self, query):  # noqa: N802 (Qt override)
+        if query == Qt.InputMethodQuery.ImEnterKeyType:
+            return self._enter
+        return super().inputMethodQuery(query)
+
+    def committed_text(self) -> str:
+        """The text, including the word a phone's keyboard is still composing,
+        which is not part of it until committed."""
+        if self.hasFocus():
+            QGuiApplication.inputMethod().commit()
+        return self.text().strip()
 
 
 def _font(widget: QWidget, px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
@@ -101,10 +125,14 @@ class TodayPanel(QWidget):
             self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self._scroll)
 
-        self._add = QLineEdit()
+        # Enter keeps the field and the keyboard for the next to-do.
+        self._add = _Field(enter=Qt.EnterKeyType.EnterKeyReturn)
         self._add.setObjectName("todayAdd")
         self._add.setPlaceholderText("+  Add a to-do")
         self._add.returnPressed.connect(self._on_add_todo)
+        if touch:
+            # Typed and tapped away from: kept, not left half-entered.
+            self._add.editingFinished.connect(self._on_add_todo)
         layout.addWidget(self._add)
 
         self._schedule_label = QLabel("SCHEDULE")
@@ -232,7 +260,7 @@ class TodayPanel(QWidget):
         self._todo_label.setText(f"TO-DO · {rows}" if rows else "TO-DO")
 
     def _on_add_todo(self) -> None:
-        text = self._add.text().strip()
+        text = self._add.committed_text()
         if not text:
             return
         self._agenda.add_todo(text)
@@ -365,14 +393,14 @@ class _TodoRow(QWidget):
         check = _Check(panel, bool(todo.done_at))
         check.toggled.connect(lambda done: panel._on_todo_toggled(self._uid, done))
         row.addWidget(check)
-        self._edit = QLineEdit(todo.text)
+        self._edit = _Field(todo.text, enter=Qt.EnterKeyType.EnterKeyDone)
         font = _font(panel, panel.text_px)
         font.setStrikeOut(bool(todo.done_at))
         self._edit.setFont(font)
         self._edit.setProperty("done", bool(todo.done_at))
         self._edit.setCursorPosition(0)
         self._edit.editingFinished.connect(
-            lambda: panel._on_todo_edited(self._uid, self._edit.text().strip())
+            lambda: panel._on_todo_edited(self._uid, self._edit.committed_text())
         )
         row.addWidget(self._edit, 1)
         self._remove = _Remove(panel)
@@ -417,7 +445,7 @@ class _Timeline(QWidget):
         self._press: tuple[QPointF, int, bool] | None = None
         self._hover_slot = -1
         self._event_rects: list[tuple[QRectF, Event]] = []
-        self._editor = QLineEdit(self)
+        self._editor = _Field(parent=self, enter=Qt.EnterKeyType.EnterKeyDone)
         self._editor.setObjectName("timelineEditor")
         self._editor.hide()
         self._editor.editingFinished.connect(self._finish_edit)
@@ -622,9 +650,11 @@ class _Timeline(QWidget):
     def _finish_edit(self) -> None:
         if self._editing is None:
             return
+        text = self._editor.committed_text()
+        if self._editing is None:
+            return  # committing the keyboard's word finished the edit already
         uid, start = self._editing
         self._editing = None
-        text = self._editor.text().strip()
         self._editor.hide()
         if uid or text:
             self._panel._commit_event(uid, text, start)
