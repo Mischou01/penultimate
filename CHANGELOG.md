@@ -18,6 +18,10 @@ the git history and are summaries rather than complete lists.
   it, which they couldn't over the old empty screen. A tab session from the
   last 6 hours still comes back as you left it. To open on the page you were
   last on instead, turn off Settings ▸ Features ▸ Show Start on launch.
+- **The Start page on the phone.** The phone reopens the page you were
+  on, and after more than six hours away opens on the Start page instead
+  (Settings ▸ After a few hours away). Back closes what's open, then goes to
+  the Start page; Back twice there leaves the app.
 - **Today on the Start page.** A to-do list that carries over from day to day
   (ticked items stay struck through until the next morning) and today's
   schedule, which follows the clock and marks the time now; scroll or drag
