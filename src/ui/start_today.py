@@ -133,6 +133,9 @@ class TodayPanel(QWidget):
         if touch:
             # Typed and tapped away from: kept, not left half-entered.
             self._add.editingFinished.connect(self._on_add_todo)
+            # Only a tap focuses it: taking the focus as the window comes up
+            # scrolled the page to it and raised the keyboard unasked.
+            self._add.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         layout.addWidget(self._add)
 
         self._schedule_label = QLabel("SCHEDULE")
@@ -394,6 +397,8 @@ class _TodoRow(QWidget):
         check.toggled.connect(lambda done: panel._on_todo_toggled(self._uid, done))
         row.addWidget(check)
         self._edit = _Field(todo.text, enter=Qt.EnterKeyType.EnterKeyDone)
+        if panel.touch:
+            self._edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         font = _font(panel, panel.text_px)
         font.setStrikeOut(bool(todo.done_at))
         self._edit.setFont(font)
