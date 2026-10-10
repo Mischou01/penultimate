@@ -212,6 +212,9 @@ class TodayPanel(QWidget):
         while self._rows.count() > 1:
             item = self._rows.takeAt(0)
             if item.widget() is not None:
+                # Hidden now: it is only deleted on a later turn of the loop,
+                # and until then it would be drawn under the new rows.
+                item.widget().hide()
                 item.widget().deleteLater()
         for todo in self._agenda.visible_todos():
             self._rows.insertWidget(self._rows.count() - 1, _TodoRow(todo, self))
