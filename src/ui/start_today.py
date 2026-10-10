@@ -43,6 +43,12 @@ def _hhmm(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def ink_on(theme: Theme, fill: QColor) -> QColor:
+    """Whichever of the page's two inks reads on *fill*: the accent is dark
+    in some colourways and light in others."""
+    return QColor(theme.window if fill.lightness() > 150 else "#ffffff")
+
+
 def _font(widget: QWidget, px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     font = QFont(widget.font())
     font.setPixelSize(round(px))
@@ -310,7 +316,7 @@ class _Check(QAbstractButton):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(t.accent))
             p.drawEllipse(r)
-            pen = QPen(QColor(t.accent_text), 1.8)
+            pen = QPen(ink_on(t, QColor(t.accent)), 1.8)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             p.setPen(pen)
@@ -527,7 +533,7 @@ class _Timeline(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(accent)
             p.drawRoundedRect(pill, 9, 9)
-            p.setPen(QColor(t.accent_text))
+            p.setPen(ink_on(t, accent))
             p.setFont(_font(self, 11, QFont.Weight.DemiBold))
             p.drawText(pill, Qt.AlignmentFlag.AlignCenter, now.strftime("%H:%M"))
 
