@@ -20,7 +20,8 @@ the git history and are summaries rather than complete lists.
   last on instead, turn off Settings ▸ Features ▸ Show Start on launch.
 - **Today on the Start page.** A to-do list that carries over from day to day
   (ticked items stay struck through until the next morning) and today's
-  schedule, which follows the clock and marks the time now. Click an empty
+  schedule, which follows the clock and marks the time now; scroll or drag
+  it to see the rest of the day. Click an empty
   time to add an event, or type a time with it ("9-10:30 Gym", "Call at
   3pm"); click an event to change it, and clear its text to remove it. Both
   are saved in the notebook, so they sync with it, and edits made on two

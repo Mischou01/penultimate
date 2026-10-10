@@ -3,7 +3,12 @@
 The schedule is a window of hours that follows the clock: it opens an hour
 before now and runs as far as the card has room, with whatever falls outside
 it counted at the edges. Click an empty slot to add an event there, click an
-event to change it; emptying an event's or a to-do's text removes it.
+event to change it, drag or scroll to move through the day; emptying an
+event's or a to-do's text removes it.
+
+With ``touch`` the card is sized for a finger: taller rows, the to-do list
+grows instead of scrolling inside the page that scrolls, and a to-do's remove
+button shows while you are editing it rather than on hover.
 """
 
 from __future__ import annotations
@@ -28,8 +33,9 @@ from ..core.theme import Theme
 from ..io import agenda as agenda_io
 from ..io.agenda import Agenda, Event, Todo
 
-_HOUR_H = 40.0
 _LABEL_W = 46.0
+# A drag shorter than this is a click, which is what a finger's tap wobbles by.
+_DRAG_SLOP = 8.0
 
 
 def _hhmm(minutes: int) -> str:
@@ -49,8 +55,11 @@ class TodayPanel(QWidget):
 
     changed = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, touch: bool = False) -> None:
         super().__init__(parent)
+        self.touch = touch
+        self.row_h = 44 if touch else 30
+        self.text_px = 15 if touch else 14
         self._theme: Theme | None = None
         self._workspace: Path | None = None
         self._agenda = Agenda()
@@ -82,6 +91,8 @@ class TodayPanel(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if touch:
+            self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self._scroll)
 
         self._add = QLineEdit()
@@ -138,7 +149,7 @@ class TodayPanel(QWidget):
         self._title.setFont(_font(self, 17, QFont.Weight.DemiBold))
         for label in (self._todo_label, self._schedule_label):
             label.setFont(_font(self, 11, QFont.Weight.DemiBold))
-        self._add.setFont(_font(self, 14))
+        self._add.setFont(_font(self, self.text_px))
         self._rebuild_rows()
         self._timeline.update()
 
@@ -154,6 +165,10 @@ class TodayPanel(QWidget):
 
     def agenda(self) -> Agenda:
         return self._agenda
+
+    def drag_area(self) -> QWidget:
+        """Where a drag moves the schedule, so a page scrolling by finger leaves it be."""
+        return self._timeline
 
     # ── The file ─────────────────────────────────────────────────────
 
@@ -201,8 +216,10 @@ class TodayPanel(QWidget):
         for todo in self._agenda.visible_todos():
             self._rows.insertWidget(self._rows.count() - 1, _TodoRow(todo, self))
         rows = self._rows.count() - 1
-        # As tall as its rows, up to five; past that it scrolls.
-        self._scroll.setFixedHeight(round(min(max(rows, 1), 5) * 30))
+        # As tall as its rows, up to five; past that it scrolls. On a phone the
+        # page around it scrolls, and a list scrolling inside that would fight it.
+        shown = rows if self.touch else min(max(rows, 1), 5)
+        self._scroll.setFixedHeight(shown * self.row_h)
         self._todo_label.setText(f"TO-DO · {rows}" if rows else "TO-DO")
 
     def _on_add_todo(self) -> None:
@@ -253,6 +270,19 @@ class TodayPanel(QWidget):
         self._timeline.update()
 
 
+def _touch_sized(button: QAbstractButton, panel: TodayPanel, size: int) -> None:
+    side = panel.row_h - 4 if panel.touch else size
+    button.setFixedSize(side, side)
+    if panel.touch:
+        # Tapping it must not take the focus from the field being edited.
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+
+def _centred(p: QPainter, widget: QWidget, size: int) -> None:
+    """Paint a *size* glyph in the middle of a button that may be bigger."""
+    p.translate((widget.width() - size) / 2, (widget.height() - size) / 2)
+
+
 class _Check(QAbstractButton):
     def __init__(self, panel: TodayPanel, done: bool) -> None:
         super().__init__()
@@ -260,10 +290,10 @@ class _Check(QAbstractButton):
         self.setCheckable(True)
         self.setChecked(done)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(22, 22)
+        _touch_sized(self, panel, 22)
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt override)
-        return QSize(22, 22)
+        return self.size()
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         t = self._panel._theme
@@ -271,6 +301,7 @@ class _Check(QAbstractButton):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        _centred(p, self, 22)
         r = QRectF(3.5, 3.5, 15, 15)
         if self.isChecked():
             p.setPen(Qt.PenStyle.NoPen)
@@ -294,11 +325,11 @@ class _Remove(QAbstractButton):
         super().__init__()
         self._panel = panel
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(20, 20)
+        _touch_sized(self, panel, 20)
         self.setToolTip("Remove")
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt override)
-        return QSize(20, 20)
+        return self.size()
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         t = self._panel._theme
@@ -306,6 +337,7 @@ class _Remove(QAbstractButton):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        _centred(p, self, 20)
         p.setPen(QPen(QColor(t.text if self.underMouse() else t.faint), 1.4))
         p.drawLine(QPointF(6.5, 6.5), QPointF(13.5, 13.5))
         p.drawLine(QPointF(13.5, 6.5), QPointF(6.5, 13.5))
@@ -316,7 +348,8 @@ class _TodoRow(QWidget):
     def __init__(self, todo: Todo, panel: TodayPanel) -> None:
         super().__init__()
         self._uid = todo.uid
-        self.setFixedHeight(30)
+        self._touch = panel.touch
+        self.setFixedHeight(panel.row_h)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
@@ -324,7 +357,7 @@ class _TodoRow(QWidget):
         check.toggled.connect(lambda done: panel._on_todo_toggled(self._uid, done))
         row.addWidget(check)
         self._edit = QLineEdit(todo.text)
-        font = _font(panel, 14)
+        font = _font(panel, panel.text_px)
         font.setStrikeOut(bool(todo.done_at))
         self._edit.setFont(font)
         self._edit.setProperty("done", bool(todo.done_at))
@@ -337,14 +370,25 @@ class _TodoRow(QWidget):
         self._remove.clicked.connect(lambda: panel._on_todo_removed(self._uid))
         self._remove.setVisible(False)
         row.addWidget(self._remove)
+        if self._touch:
+            self._edit.installEventFilter(self)
 
+    # A mouse shows the remove button on hover; a finger has none, so it
+    # shows on the to-do being edited.
     def enterEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        self._remove.setVisible(True)
+        if not self._touch:
+            self._remove.setVisible(True)
         super().enterEvent(a0)
 
     def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        self._remove.setVisible(False)
+        if not self._touch:
+            self._remove.setVisible(False)
         super().leaveEvent(a0)
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802 (Qt override)
+        if e.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
+            self._remove.setVisible(e.type() == QEvent.Type.FocusIn)
+        return super().eventFilter(obj, e)
 
 
 class _Timeline(QWidget):
@@ -353,9 +397,15 @@ class _Timeline(QWidget):
     def __init__(self, panel: TodayPanel) -> None:
         super().__init__(panel)
         self._panel = panel
+        self._hour_h = 48.0 if panel.touch else 40.0
         self.setMouseTracking(True)
-        self.setMinimumHeight(round(_HOUR_H * 3))
+        if panel.touch:
+            self.setFixedHeight(round(self._hour_h * 5 + 16))
+        else:
+            self.setMinimumHeight(round(self._hour_h * 3))
         self._first_hour = 0
+        # (where the press was, the first hour then, whether it became a drag)
+        self._press: tuple[QPointF, int, bool] | None = None
         self._hover_slot = -1
         self._event_rects: list[tuple[QRectF, Event]] = []
         self._editor = QLineEdit(self)
@@ -368,7 +418,12 @@ class _Timeline(QWidget):
     # ── The window of hours ──────────────────────────────────────────
 
     def _hours_shown(self) -> int:
-        return max(2, int(self.height() // _HOUR_H))
+        return max(2, int(self.height() // self._hour_h))
+
+    def _scroll_to(self, first_hour: int) -> None:
+        self._first_hour = max(0, min(24 - self._hours_shown(), first_hour))
+        self._hover_slot = -1
+        self.update()
 
     def follow_clock(self) -> None:
         now = datetime.now()
@@ -379,17 +434,14 @@ class _Timeline(QWidget):
         self.follow_clock()
 
     def wheelEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        steps = -1 if a0.angleDelta().y() > 0 else 1
-        self._first_hour = max(0, min(24 - self._hours_shown(), self._first_hour + steps))
-        self._hover_slot = -1
-        self.update()
+        self._scroll_to(self._first_hour + (-1 if a0.angleDelta().y() > 0 else 1))
         a0.accept()
 
     def _y_for(self, minutes: float) -> float:
-        return (minutes / 60.0 - self._first_hour) * _HOUR_H + 8.0
+        return (minutes / 60.0 - self._first_hour) * self._hour_h + 8.0
 
     def _minutes_at(self, y: float) -> int:
-        minutes = ((y - 8.0) / _HOUR_H + self._first_hour) * 60.0
+        minutes = ((y - 8.0) / self._hour_h + self._first_hour) * 60.0
         return max(0, min(23 * 60 + 30, int(minutes // 30) * 30))
 
     # ── Painting ─────────────────────────────────────────────────────
@@ -427,7 +479,7 @@ class _Timeline(QWidget):
 
         if self._hover_slot >= 0 and self._editing is None:
             y = self._y_for(self._hover_slot)
-            ghost = QRectF(lane_left + 4, y + 1, lane_w - 4, _HOUR_H / 2 - 2)
+            ghost = QRectF(lane_left + 4, y + 1, lane_w - 4, self._hour_h / 2 - 2)
             fill = t.hover_fill
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(fill)
@@ -499,6 +551,17 @@ class _Timeline(QWidget):
 
     def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         pos = a0.position()
+        if self._press is not None and a0.buttons() & Qt.MouseButton.LeftButton:
+            origin, hour0, dragged = self._press
+            dy = pos.y() - origin.y()
+            if dragged or abs(dy) > _DRAG_SLOP:
+                self._press = (origin, hour0, True)
+                self._scroll_to(hour0 - round(dy / self._hour_h))
+                a0.accept()
+                return
+        if self._panel.touch:
+            a0.accept()  # no hover under a finger
+            return
         over_event = self._event_at(pos) is not None
         slot = -1 if over_event or pos.x() < _LABEL_W else self._minutes_at(pos.y())
         self.setCursor(Qt.CursorShape.PointingHandCursor if over_event or slot >= 0 else Qt.CursorShape.ArrowCursor)
@@ -514,9 +577,15 @@ class _Timeline(QWidget):
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()
-        if a0.button() != Qt.MouseButton.LeftButton:
+        if a0.button() == Qt.MouseButton.LeftButton:
+            self._press = (a0.position(), self._first_hour, False)
+
+    def mouseReleaseEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        a0.accept()
+        press, self._press = self._press, None
+        if press is None or press[2] or a0.button() != Qt.MouseButton.LeftButton:
             return
-        pos = a0.position()
+        pos = press[0]
         event = self._event_at(pos)
         if event is not None:
             text = f"{_hhmm(event.start)}–{_hhmm(event.end)} {event.title}"
@@ -529,11 +598,12 @@ class _Timeline(QWidget):
         self._editing = (uid, start)
         self._hover_slot = -1
         editor = self._editor
-        editor.setFont(_font(self, 13))
+        editor.setFont(_font(self, 15 if self._panel.touch else 13))
+        editor_h = 36.0 if self._panel.touch else 26.0
         editor.setPlaceholderText(f"{_hhmm(start)}  What's happening?")
         editor.setText(text)
-        y = max(0.0, min(self.height() - 26.0, y))
-        editor.setGeometry(round(_LABEL_W + 4), round(y + 1), round(self.width() - _LABEL_W - 6), 26)
+        y = max(0.0, min(self.height() - editor_h, y))
+        editor.setGeometry(round(_LABEL_W + 4), round(y + 1), round(self.width() - _LABEL_W - 6), round(editor_h))
         editor.show()
         editor.raise_()
         editor.setFocus()
