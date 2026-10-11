@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-10-11
+
+Tested on Fedora 44 only.
+
 ### Added
 - **Start page.** The app now opens on a Start page, and you're back on it
   when you close your last tab or press Ctrl+D. It shows the page you last
