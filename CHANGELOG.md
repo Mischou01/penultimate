@@ -21,6 +21,9 @@ the git history and are summaries rather than complete lists.
   it, and a note in any other missing font falls back to an ordinary text font.
 - On the phone, tabs and indented lines in text boxes are no longer a third
   wider than on the desktop.
+- Page thumbnails on the Start page, in the link graph and in the year recap
+  appear several times faster for pages with a PDF in them, and are sharper.
+  Each one used to render every PDF page at print resolution.
 
 ## [0.22.0] — 2026-10-11
 

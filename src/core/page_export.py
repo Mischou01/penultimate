@@ -25,11 +25,13 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtSvg import QSvgGenerator
+from PySide6.QtWidgets import QGraphicsItem
 
 from ..model.media_item import MediaItem
 from ..model.page import COLUMN_LAYOUTS, MM_TO_PX, PAGE_SIZES_MM, Page, PageLayout
 from . import page_deck
 from .canvas_scene import CanvasScene
+from .media_item_graphics import MediaGraphicsItem
 from .preferences import get_pref
 
 # 2x keeps ink crisp when the PNG is zoomed or dropped into a document,
@@ -150,7 +152,11 @@ def page_thumbnail(
     page.file_path = file
     page.resolve_assets(workspace)
     scene.set_theme_mode(dark=dark)
-    sheet = load_into(scene, page, workspace)
+    # Not load_into: that renders every PDF card at print resolution, and a
+    # thumbnail shows the top of the page a few hundred pixels wide.
+    scene.load_page(page)
+    scene._is_offscreen_render_target = True
+    sheet = export_rect(scene, page)
     if page.layout == PageLayout.INFINITE:
         # Wherever the writing is, but never blown up past a readable scale
         # for a page with one line on it.
@@ -163,6 +169,11 @@ def page_thumbnail(
     # Cut to the thumbnail's shape from the top: a page is read from the top,
     # and Qt's render pins the source's top-left whatever the aspect mode.
     source = QRectF(sheet.left(), sheet.top(), sheet.width(), sheet.width() * size.height() / size.width())
+    px_per_unit = size.width() * dpr / max(source.width(), 1.0)
+    for item in scene.items(source):
+        item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        if isinstance(item, MediaGraphicsItem):
+            item.ensure_preview_render(item.sceneBoundingRect().width() * px_per_unit)
     pixmap = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
     pixmap.setDevicePixelRatio(dpr)
     pixmap.fill(Qt.GlobalColor.transparent)
