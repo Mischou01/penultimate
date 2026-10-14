@@ -14,6 +14,13 @@ the git history and are summaries rather than complete lists.
   dotted boxes beside it once you're done editing it, including in equations
   you wrote before. The boxes come back while you edit it, so you can still
   add limits.
+- Notes written on a GNOME desktop now look the same on the phone and on
+  Windows. Without the desktop's font, numbers came out twice as wide, spaces
+  were huge, the limits of integrals sat a line too low and boxes grew past
+  the ink drawn around them. The app now brings that font (Adwaita Sans) with
+  it, and a note in any other missing font falls back to an ordinary text font.
+- On the phone, tabs and indented lines in text boxes are no longer a third
+  wider than on the desktop.
 
 ## [0.22.0] — 2026-10-11
 

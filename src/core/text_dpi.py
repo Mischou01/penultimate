@@ -34,15 +34,46 @@ def metrics(font: QFont) -> QFontMetricsF:
     return QFontMetricsF(font, layout_device())
 
 
+
+def _print_scale() -> float:
+    """What Qt multiplies a layout's pixel lengths by: the layout device's dpi
+    over the screen's, meant for printing. 1 on a desktop, 4/3 on a phone."""
+    screen = QGuiApplication.primaryScreen()
+    return DPI / round(screen.logicalDotsPerInchY()) if screen is not None else 1.0
+
+
 def image_size(width: int, height: int) -> tuple[int, int]:
     """The size of image a layout gives *width* × *height* of room.
 
-    Qt scales an inline image by the layout device's dpi over the screen's —
-    meant for printing — and truncates to whole screen pixels on the way, so
-    the image is sized in screen pixels and rounded up.
+    Qt scales an inline image by :func:`_print_scale` and rounds to whole
+    pixels, so the image is the smallest whose rounded size is not short of
+    the room: exact on the phone for three widths in four, a pixel over for
+    the rest. Rounding up instead overshot by a pixel more often.
     """
-    screen = QGuiApplication.primaryScreen()
-    scale = DPI / screen.logicalDotsPerInchY() if screen is not None else 1.0
+    scale = _print_scale()
     if scale == 1.0:
         return width, height
-    return max(1, math.ceil(width / scale)), max(1, math.ceil(height / scale))
+    return _fit(width, scale), _fit(height, scale)
+
+
+def _fit(px: int, scale: float) -> int:
+    return max(1, math.ceil((px - 0.5) / scale))
+
+
+def length(px: float) -> float:
+    """The length to give a document setting so its layout comes out *px*.
+
+    Qt scales indents like images, which made every indent a third wider on
+    the phone.
+    """
+    return px / _print_scale()
+
+
+def tab_stop(px: float) -> float:
+    """The tab stop distance that spaces a layout's tabs *px* apart.
+
+    Scaled like an indent, but by the ratio held in 64ths (Qt's fixed point):
+    4/3 there is 85/64, and stops a hair short drifted across the line until a
+    tab after a formula jumped to the next one.
+    """
+    return px / (round(_print_scale() * 64) / 64)

@@ -10,7 +10,11 @@ requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 # The font is Noto Color Emoji with its family renamed, which the SIL Open Font
 # License requires of a modified copy; its licence has to travel with it.
-license-files = ["LICENSE", "src/assets/PenultimateEmoji.LICENSE.txt"]
+license-files = [
+    "LICENSE",
+    "src/assets/PenultimateEmoji.LICENSE.txt",
+    "src/assets/AdwaitaSans.LICENSE.txt",
+]
 # PySide6 rather than PyQt6: it is LGPL rather than PyQt6's GPL/commercial
 # split, so the terms this app goes out under are its own to pick — which is
 # what makes the GPL above a choice rather than something inherited from a

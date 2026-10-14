@@ -46,7 +46,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, text_commands, text_dpi, text_markdown
+from . import calc, note_font, text_commands, text_dpi, text_markdown
 from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
@@ -86,6 +86,8 @@ from . import paint_stats
 
 # Tab stop for the text document, in px. Half of Qt's 80px default.
 _TAB_STOP_PX = 40.0
+# Indent per level, in px: Qt's default.
+_INDENT_PX = 40.0
 
 # Clipboard payload carrying the models of copied inline equations. The document
 # only stores each equation as an ``eqn:<id>`` marker; the model itself lives in
@@ -344,13 +346,14 @@ class TextBoxItem(QGraphicsTextItem):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         # Tighter tab stop: Qt's 80px default felt oversized, so halve it.
-        text_option.setTabStopDistance(_TAB_STOP_PX)
+        text_option.setTabStopDistance(text_dpi.tab_stop(_TAB_STOP_PX))
         # Qt's default WordWrap needs a break opportunity, and a long run of
         # letters offers none, so it draws past the box instead: once auto-width
         # hit its cap (or the page edge capped it), such a word kept marching
         # sideways off the page rather than wrapping onto the next line.
         text_option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         doc.setDefaultTextOption(text_option)
+        doc.setIndentWidth(text_dpi.length(_INDENT_PX))
         doc.contentsChange.connect(self._on_contents_change)
         doc.undoCommandAdded.connect(self._on_doc_edit)
         # Formats that never touch the text (a highlight, spelling underlines)
@@ -487,7 +490,7 @@ class TextBoxItem(QGraphicsTextItem):
         resized every formula in the box on the next open, and left the ink
         drawn around them pointing at nothing.
         """
-        body = _BODY_STYLE.search(html or "")
+        body = _BODY_STYLE.search(note_font.led_by_installed(html or ""))
         size = _BODY_SIZE.search(body.group(1)) if body else None
         if size is None or float(size.group(1)) <= 0:
             return False
@@ -504,7 +507,7 @@ class TextBoxItem(QGraphicsTextItem):
         return True
 
     def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
-        super().setHtml(text)
+        super().setHtml(note_font.led_by_installed(text))
         self._keep_written_sizes()
         # Notes written before bullets followed their words keep a marker in
         # whatever size the line was made at.

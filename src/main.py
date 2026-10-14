@@ -123,9 +123,11 @@ def main() -> None:
     # Emoji: named on the application font before any widget or canvas item is
     # built, so everything that inherits it (page titles, notes, sidebar names)
     # can draw them. Must happen before the first layout — see core/emoji_font.
+    from .core import note_font
     from .core.emoji_font import with_emoji
 
     app.setFont(with_emoji(app.font()))
+    note_font.register()
 
     # Strokes use a per-item DeviceCoordinateCache; at moderate zoom (~150%+) a
     # dense page's cached pixmaps blow past Qt's 10 MB default, evicting and
