@@ -9,6 +9,12 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Fixed
+- An integral, sum or product with no limits no longer shows two empty
+  dotted boxes beside it once you're done editing it, including in equations
+  you wrote before. The boxes come back while you edit it, so you can still
+  add limits.
+
 ## [0.22.0] — 2026-10-11
 
 Tested on Fedora 44 only.

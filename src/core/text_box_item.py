@@ -712,7 +712,7 @@ class TextBoxItem(QGraphicsTextItem):
             return None
         editor = self._math_editor
         if editor is not None and editor.equation_id == eqid:
-            return layout_formula(model, font)
+            return layout_formula(model, font, editing=True)
         key = (eqid, font.key())
         box = self._equation_boxes.get(key)
         if box is None:
@@ -1186,6 +1186,8 @@ class TextBoxItem(QGraphicsTextItem):
                 editor.cursor_index = 0
         self._math_editor = editor
         editor.attach_blink(self._on_math_blink)
+        # Open, it shows the empty limits it hides when closed.
+        self._reserve_equation_space(at=self._math_edit_pos)
         self.update()
 
     def end_math_edit(self) -> None:
@@ -1210,6 +1212,7 @@ class TextBoxItem(QGraphicsTextItem):
             self._math_editor = None
             self._forget_equation_layout(editor.equation_id)
         if self._math_edit_pos is not None:
+            self._reserve_equation_space(at=self._math_edit_pos)
             self._math_edit_pos = None
             self.update()
             self.sync_to_model()

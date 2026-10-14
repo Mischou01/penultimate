@@ -671,8 +671,8 @@ def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
 
     op = LBox(ink.width(), ascent, descent, draw_op)
     limit_style = _smaller(style)
-    upper = _layout_node(node.upper, base, base_em, limit_style) if node.upper is not None else None
-    lower = _layout_node(node.lower, base, base_em, limit_style) if node.lower is not None else None
+    upper = _layout_limit_slot(node.upper, base, base_em, limit_style)
+    lower = _layout_limit_slot(node.lower, base, base_em, limit_style)
     # Each limit's middle on the operator's corner.
     half_cap = _styled(base, base_em, limit_style).fm.capHeight() / 2.0
     kern = m.em * 0.06
@@ -691,6 +691,14 @@ def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
         descent = max(descent, shift + lower.descent)
         width = max(width, dx + lower.width)
     return LBox(width + m.em * 0.08, ascent, descent, None, placements, node=node)
+
+
+def _layout_limit_slot(slot: Row | None, base: QFont, base_em: float, style: int) -> LBox | None:
+    # Limits are optional, so an empty one is only a box to type into while
+    # the formula is open; anywhere else it would print as a stray square.
+    if slot is None or (slot.is_empty() and not _editing):
+        return None
+    return _layout_node(slot, base, base_em, style)
 
 
 def _layout_limit(node: Limit, base: QFont, base_em: float, style: int) -> LBox:
@@ -1152,9 +1160,23 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
 # Public API
 # --------------------------------------------------------------------------- #
 
-def layout_formula(root: MathNode, base_font: QFont, style: int = TEXT) -> LBox:
-    """Lay out a formula tree against ``base_font``; returns the root box."""
-    return _layout_node(root, base_font, _em(base_font), style)
+_editing = False
+
+
+def layout_formula(
+    root: MathNode, base_font: QFont, style: int = TEXT, *, editing: bool = False
+) -> LBox:
+    """Lay out a formula tree against ``base_font``; returns the root box.
+
+    ``editing`` is for the formula open in the editor, which shows the empty
+    optional slots a finished one leaves out.
+    """
+    global _editing
+    _editing = editing
+    try:
+        return _layout_node(root, base_font, _em(base_font), style)
+    finally:
+        _editing = False
 
 
 def slot_map(box: LBox) -> dict[int, SlotGeometry]:
