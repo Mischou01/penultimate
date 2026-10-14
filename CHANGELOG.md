@@ -9,7 +9,13 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- While presenting, the Back and Forward keys (on presentation remotes and
+  some keyboards) go to the previous and next slide.
+
 ### Fixed
+- Pressing Enter with the slide overview (M) open now enters the slide you've
+  picked, instead of moving to the next one.
 - An integral, sum or product with no limits no longer shows two empty
   dotted boxes beside it once you're done editing it, including in equations
   you wrote before. The boxes come back while you edit it, so you can still

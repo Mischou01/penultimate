@@ -785,13 +785,18 @@ class PresentationController(QObject):
             return super().eventFilter(obj, event)
 
         key = event.key()
-        if key in (
+        if self._browsing and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # The arrows have already cut the canvas to the slide the map
+            # marks, so entering it is just putting the map away.
+            self.minimap_toggled.emit()
+        elif key in (
             Qt.Key.Key_Right,
             Qt.Key.Key_Down,
             Qt.Key.Key_Space,
             Qt.Key.Key_Return,
             Qt.Key.Key_Enter,
             Qt.Key.Key_PageDown,
+            Qt.Key.Key_Forward,
         ):
             self.next()
         elif key in (
@@ -799,6 +804,7 @@ class PresentationController(QObject):
             Qt.Key.Key_Up,
             Qt.Key.Key_Backspace,
             Qt.Key.Key_PageUp,
+            Qt.Key.Key_Back,
         ):
             self.previous()
         elif key in _NUMBER_KEYS:
