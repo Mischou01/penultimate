@@ -228,10 +228,20 @@ class CommandPalette(QWidget):
         self.show()
         # The backdrop is the window behind us, so it can only be grabbed once
         # this popup has a position — and before it paints its own glass.
-        self._backdrop = capture_backdrop(self, self._card_rect())
-        self._backdrop_mean = mean_color(self._backdrop)
+        self._take_backdrop()
         self._field.setFocus(Qt.FocusReason.PopupFocusReason)
         self.update()
+
+    def _take_backdrop(self) -> None:
+        self._backdrop = capture_backdrop(self, self._card_rect())
+        self._backdrop_mean = mean_color(self._backdrop)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        # Typing grows and shrinks the card, and a snapshot taken at another
+        # size would be stretched to fit it: the page behind comes out squashed.
+        if self.isVisible():
+            self._take_backdrop()
 
     # ── contents ─────────────────────────────────────────────────────
     def _refill(self) -> None:

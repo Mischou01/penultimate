@@ -132,7 +132,9 @@ def _owner_window(popup: QWidget) -> QWidget | None:
         window = widget.window()
         if window is None:
             break
-        if not (window.windowFlags() & Qt.WindowType.Popup):
+        # windowType(), not a flag test: Popup shares its Window bit with every
+        # top-level window, so `flags & Popup` is true of the main window too.
+        if window.windowType() != Qt.WindowType.Popup:
             return window
         widget = window.parentWidget()
     return QApplication.activeWindow()

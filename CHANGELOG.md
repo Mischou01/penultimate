@@ -22,6 +22,9 @@ the git history and are summaries rather than complete lists.
   below it. A line shows when it has snapped.
 
 ### Fixed
+- The frosted background of the command palette (Ctrl+K) and the tag and
+  link picker no longer squashes the page behind it when the list gets
+  shorter as you type.
 - Pasting now selects what you pasted instead of leaving the original
   selected. Tapping Paste lets go of the old selection straight away.
 - An image or PDF placed over the page title now goes just below the title,
