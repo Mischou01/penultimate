@@ -62,6 +62,7 @@ from PySide6.QtCore import (
     QChildEvent,
     QEasingCurve,
     QEvent,
+    QLineF,
     QObject,
     QPoint,
     QPointF,
@@ -280,7 +281,9 @@ class CanvasView(QGraphicsView):
         self._paste_anchor: tuple[str | None, QPointF] | None = None
         # The copy being aimed by the pointer; the next tap puts it down.
         self._placing: PasteGhost | None = None
+        self._place_drop: Callable[[QPointF], None] | None = None
         self._ghost_rect = QRectF()
+        self._ghost_guides: list[QLineF] = []
         # Where a finger came down while placing: lifted near there, it's a tap.
         self._place_touch_start: QPointF | None = None
         self._paste_cascade = 0
@@ -847,7 +850,10 @@ class CanvasView(QGraphicsView):
             painter.save()
             painter.resetTransform()
             self._placing.paint(
-                painter, self._ghost_rect, self._scene.selection_outline_color
+                painter,
+                self._ghost_rect,
+                self._scene.selection_outline_color,
+                self._ghost_guides,
             )
             painter.restore()
         if not (self._pen_ring_enabled and self._pen_ring_visible):
@@ -2236,18 +2242,31 @@ class CanvasView(QGraphicsView):
         ghost = self._clipboard_ghost()
         if ghost is None:
             return False
-        self._placing = ghost
-        self._ghost_rect = QRectF()
-        self._move_ghost()
+        self.start_placement(ghost, self._paste)
         self.paste_placement_changed.emit(True)
         return True
+
+    def start_placement(
+        self, ghost: PasteGhost, drop: Callable[[QPointF], None]
+    ) -> None:
+        """Hang *ghost* under the pointer; the next tap calls *drop* with where."""
+        # What is about to be put down takes over from whatever was selected:
+        # the old selection still wearing handles reads as the thing to place.
+        self._scene.clearSelection()
+        self.refresh_selection_overlay()
+        self._placing = ghost
+        self._place_drop = drop
+        self._ghost_rect = QRectF()
+        self._move_ghost()
 
     def cancel_paste_placement(self) -> None:
         if self._placing is None:
             return
         self._placing = None
+        self._place_drop = None
         self._place_touch_start = None
-        self.viewport().update(self._ghost_rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+        self._ghost_guides = []
+        self.viewport().update(self._ghost_footprint(self._ghost_rect))
         self.paste_placement_changed.emit(False)
 
     def is_placing_paste(self) -> bool:
@@ -2264,15 +2283,40 @@ class CanvasView(QGraphicsView):
             else QPointF(viewport.rect().center())
         )
         zoom = math.hypot(self.transform().m11(), self.transform().m12())
+        at, guides = self._placement_at(centre)
+        to_view = self.viewportTransform()
         old = self._ghost_rect
-        self._ghost_rect = self._placing.view_rect(centre, zoom)
+        self._ghost_rect = self._placing.view_rect(to_view.map(at), zoom)
+        self._ghost_guides = [to_view.map(line) for line in guides]
         for rect in (old, self._ghost_rect):
             if not rect.isNull():
-                viewport.update(rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+                viewport.update(self._ghost_footprint(rect))
+
+    # Close enough to the title's axis (or just under it) to be meant there.
+    _PLACE_SNAP_PX = 18.0
+
+    def _placement_at(self, view_pos: QPointF) -> tuple[QPointF, list[QLineF]]:
+        """Where a placement aimed at *view_pos* lands, and the guides saying why."""
+        zoom = math.hypot(self.transform().m11(), self.transform().m12()) or 1.0
+        return self._scene.placement_snap(
+            self._scene_pos(view_pos),
+            self._placing.size,
+            self._PLACE_SNAP_PX / zoom,
+        )
+
+    def _ghost_footprint(self, rect: QRectF) -> QRect:
+        # The guides overshoot the card by the snap reach.
+        margin = int(self._PLACE_SNAP_PX) + 4
+        return rect.toAlignedRect().adjusted(-margin, -margin, margin, margin)
 
     def _drop_placed_paste(self, view_pos: QPointF) -> None:
+        drop = self._place_drop
+        if self._placing is None or drop is None:
+            return
+        at, _ = self._placement_at(view_pos)
         self.cancel_paste_placement()
-        self._paste(self._scene_pos(view_pos))
+        drop(at)
+        self.refresh_selection_overlay()
 
     def _track_placing_tap(self, event: QTouchEvent) -> None:
         """A finger has no hover: a tap is both the aim and the drop."""
@@ -2599,6 +2643,7 @@ class CanvasView(QGraphicsView):
 
         if event.matches(QKeySequence.StandardKey.Paste):
             self._paste()
+            self.refresh_selection_overlay()
             event.accept()
             return
 

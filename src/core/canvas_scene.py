@@ -20,6 +20,7 @@ from PySide6.QtCore import (
     QMimeData,
     QPointF,
     QRectF,
+    QSizeF,
     Qt,
     QTimer,
     QVariantAnimation,
@@ -649,6 +650,48 @@ class CanvasScene(QGraphicsScene):
             return None
         x_anchor, _ = self._header_anchor_x_for_page(page)
         return QPointF(x_anchor, _HEADER_TOP_MARGIN)
+
+    def placement_snap(
+        self, centre: QPointF, size: QSizeF, reach: float
+    ) -> tuple[QPointF, list[QLineF]]:
+        """Where a card of *size* aimed at *centre* should land.
+
+        Within *reach* its middle snaps onto a centred title's axis (its left
+        edge under a left-aligned title, on Semi-Infinite) and its top to just
+        under the title band; anywhere else it lands exactly where it is aimed,
+        except that it never covers the title. Returns that point and the
+        guide lines that show a snap.
+        """
+        page = self.current_page
+        if page is None:
+            return centre, []
+        half_w, half_h = size.width() / 2.0, size.height() / 2.0
+        x, y = centre.x(), centre.y()
+        anchor, centred = self._header_anchor_x_for_page(page)
+        target_x = anchor if centred else anchor + half_w
+        snapped_x = abs(x - target_x) <= reach
+        if snapped_x:
+            x = target_x
+        top = self.content_safe_top_y()
+        card = QRectF(x - half_w, y - half_h, size.width(), size.height())
+        band = QRectF()
+        for item in (self._page_header_item, self._page_metadata_item):
+            if item is not None:
+                band = band.united(item.sceneBoundingRect())
+        band.setBottom(top)
+        snapped_y = abs(card.top() - top) <= reach or (
+            not band.isEmpty() and card.intersects(band)
+        )
+        if snapped_y:
+            y = top + half_h
+        guides = []
+        if snapped_x:
+            guides.append(
+                QLineF(anchor, y - half_h - reach, anchor, y + half_h + reach)
+            )
+        if snapped_y:
+            guides.append(QLineF(x - half_w - reach, top, x + half_w + reach, top))
+        return QPointF(x, y), guides
 
     def content_safe_top_y(self) -> float:
         """Y just below the page title/tag band.

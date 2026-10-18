@@ -12,8 +12,22 @@ the git history and are summaries rather than complete lists.
 ### Added
 - While presenting, the Back and Forward keys (on presentation remotes and
   some keyboards) go to the previous and next slide.
+- Hold Shift or Ctrl with the select tool to add to the selection: click an
+  item to add it (or click a selected one to take it out), or draw around
+  more items to add them.
+- Insert Image and Insert PDF no longer drop the file in the middle of the
+  view. A preview follows the pointer and you click or tap where it should
+  go (Esc cancels). Bring it near the page's middle and it snaps to the
+  middle, under the title; bring its top near the title and it snaps to just
+  below it. A line shows when it has snapped.
 
 ### Fixed
+- Pasting now selects what you pasted instead of leaving the original
+  selected. Tapping Paste lets go of the old selection straight away.
+- An image or PDF placed over the page title now goes just below the title,
+  on every page format, instead of covering it.
+- When you insert every page of a PDF, the whole stack is selected, so you
+  can move all the pages at once.
 - Pressing Enter with the slide overview (M) open now enters the slide you've
   picked, instead of moving to the next one.
 - An integral, sum or product with no limits no longer shows two empty

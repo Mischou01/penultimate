@@ -784,12 +784,14 @@ class SelectionOverlayItem(QGraphicsPathItem):
         return self.rotation() % 360.0
 
     def start_interaction(  # noqa: C901
-        self, scene_pos: QPointF, *, grab_handles: bool = True
+        self, scene_pos: QPointF, *, grab_handles: bool = True, grab_body: bool = True
     ) -> bool:
         """Begin the drag *scene_pos* grabs.
 
         *grab_handles* False takes only the body: the press that selects
         something was aimed at the item, not at handles it could not yet see.
+        *grab_body* False takes only the handles: a Shift/Ctrl press inside the
+        frame is adding to or taking from the selection, not moving it.
         """
         pos = self.mapFromScene(scene_pos)
         self._mode = None
@@ -822,7 +824,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     break
         if self._mode is None and self._rotation_handle.contains(pos):
             self._mode = "rotate"
-        if self._mode is None and self._frame.contains(pos):
+        if self._mode is None and grab_body and self._frame.contains(pos):
             self._mode = "move"
         if self._mode is None:
             return False

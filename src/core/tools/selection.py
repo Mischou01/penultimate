@@ -70,6 +70,9 @@ class SelectTool(CanvasTool):
         self._transforming = False
         self._click_tolerance_px = 9.0
         self._clicked_media_candidate: MediaGraphicsItem | None = None
+        # Shift or Ctrl held at the press: add to the selection, or take a
+        # clicked item out of it, instead of starting over.
+        self._additive = False
 
     def get_cursor(self) -> QCursor | Qt.CursorShape | None:
         return Qt.CursorShape.ArrowCursor
@@ -383,16 +386,27 @@ class SelectTool(CanvasTool):
         if self._press_pdf_text(pos):
             return
         self._clear_pdf_text()
+        self._additive = bool(
+            modifiers
+            & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)
+        )
 
         overlay = self._overlay_alive()
         if (
             overlay is not None
             and overlay.isVisible()
-            and overlay.start_interaction(pos)
+            and overlay.start_interaction(pos, grab_body=not self._additive)
         ):
             self._transforming = True
             self._lasso_points.clear()
             self._remove_lasso_visual()
+            return
+
+        if self._additive:
+            # Whether this is a click (toggle one item) or a lasso (add what
+            # it encloses) is only known on release.
+            self._clicked_media_candidate = None
+            self._begin_lasso(pos)
             return
 
         hit = self._best_click_item(pos, self._scene_click_tolerance())
@@ -559,13 +573,18 @@ class SelectTool(CanvasTool):
         self._extend_lasso(pos)
         tolerance = self._scene_click_tolerance()
         if self._is_click_like(self._lasso_points, tolerance):
-            self._clear_selection_visuals()
             # Use candidate from on_press if it was a pure click
             hit = self._clicked_media_candidate or self._nearest_item_for_click(
                 pos, tolerance
             )
-            if isinstance(hit, (StrokeItem, TextBoxItem, MediaGraphicsItem)):
-                hit.setSelected(True)
+            pickable = isinstance(hit, (StrokeItem, TextBoxItem, MediaGraphicsItem))
+            if self._additive:
+                if pickable:
+                    hit.setSelected(not hit.isSelected())
+            else:
+                self._clear_selection_visuals()
+                if pickable:
+                    hit.setSelected(True)
             self._remove_lasso_visual()
             self._lasso_points.clear()
             self._sync_overlay()

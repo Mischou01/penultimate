@@ -10,8 +10,8 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QSize, QSizeF, Qt
+from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (
 from ...core.canvas_view import CanvasView
 from ...core.glass_dialog import glass_choose, glass_info, glass_warn
 from ...core.glass_popup import css_radius
-from ...core.paste_ghost import fit_image_size
+from ...core.paste_ghost import PasteGhost, fit_image_size
+from ...core.undo import MEDIA
 from ...core.preferences import get_pref, set_pref
 from ...model.media_item import MediaItem
 from ..canvas_panes import CanvasPane
@@ -65,7 +66,11 @@ class MediaMixin:
         )
         if not path:
             return
-        self._insert_media_file("image", path, page_index=0)
+        self._place_by_pointing(
+            "image",
+            path,
+            lambda at: self._insert_media_file("image", path, page_index=0, at=at),
+        )
 
     def _on_insert_pdf_requested(self) -> None:
         if self._scene.current_page is None:
@@ -74,9 +79,36 @@ class MediaMixin:
         path = self._pick_media_file("Insert PDF", "PDF Files (*.pdf)")
         if not path:
             return
-        # How much to bring in is only worth asking once the page count is
-        # known — and only when there is more than one page to choose between.
-        self._insert_pdf_file(path)
+        page_count, _ = self._pdf_page_info(path)
+        insert_all = self._ask_insert_all_pages(page_count)
+        if insert_all is None:
+            return
+        self._place_by_pointing(
+            "pdf",
+            path,
+            lambda at: self._insert_pdf_file(
+                path, insert_all_pages=insert_all, at=at
+            ),
+            label=f"{page_count} pages, stacked downwards" if insert_all else "",
+        )
+
+    def _place_by_pointing(
+        self, kind: str, path: str, insert, *, label: str = ""
+    ) -> None:
+        """Hang a preview of *path* under the pointer; a tap inserts it there.
+
+        A picked file used to land mid-view, which was never quite where it was
+        wanted. The preview snaps onto the title's axis when brought near it.
+        """
+        width, height = self._default_media_size(kind, path)
+        preview = _media_preview(kind, path, width, height)
+        if preview is None and not label:
+            label = Path(path).name
+        ghost = PasteGhost(QSizeF(width, height), preview, label)
+        for pane in self._panes:
+            pane.view.cancel_paste_placement()
+        self._view.start_placement(ghost, insert)
+        self._view.setFocus()  # so Escape reaches it
 
     # Extensions the canvas knows how to place. Kept next to the file-dialog
     # filters they mirror: a format droppable but not insertable (or the other
@@ -230,6 +262,7 @@ class MediaMixin:
             else self._view.mapToScene(self._view.viewport().rect().center())
         )
         center = self._scene.clamp_point_to_page_bounds(center)
+        center, _ = self._scene.placement_snap(center, QSizeF(width, height), 0.0)
 
         media_item = MediaItem(
             kind=kind,
@@ -265,35 +298,11 @@ class MediaMixin:
             glass_warn(self, "Insert PDF", f"Failed to read file:\n{exc}")
             return
 
-        page_count = 1
-        page_size_pt: tuple[float, float] | None = None
-        qpdf_document = _get_qpdf_document_class()
-        if qpdf_document is not None:
-            doc = qpdf_document(None)
-            doc.load(path)
-            if doc.status() == qpdf_document.Status.Ready and doc.pageCount() > 0:
-                page_count = doc.pageCount()
-                size_pt = doc.pagePointSize(0)
-                page_size_pt = (float(size_pt.width()), float(size_pt.height()))
-
+        page_count, page_size_pt = self._pdf_page_info(path)
         if insert_all_pages is None:
-            insert_all_pages = False
-            if page_count > 1:
-                answer = glass_choose(
-                    self,
-                    "Insert PDF",
-                    f"This PDF has {page_count} pages. "
-                    "Insert all pages as linked cards?",
-                    [("Only first page", False), ("Insert all pages", True)],
-                    detail=(
-                        "Linked cards can be navigated quickly and deleted "
-                        "individually or as a whole group."
-                    ),
-                    default=1,
-                )
-                if answer is None:
-                    return
-                insert_all_pages = answer
+            insert_all_pages = self._ask_insert_all_pages(page_count)
+            if insert_all_pages is None:
+                return
 
         if not insert_all_pages:
             self._insert_media_file("pdf", path, page_index=0, at=at)
@@ -316,16 +325,16 @@ class MediaMixin:
             width, height = (420.0, 560.0)
 
         spacing = 38.0
+        viewport_center, _ = self._scene.placement_snap(
+            viewport_center, QSizeF(width, height), 0.0
+        )
         start_y = viewport_center.y() - (height / 2.0)
-        # On infinite canvases the title/tag band lives at the very top; keep the
-        # first card from landing on it when inserting near the top of the page.
-        if page.size_px is None:
-            start_y = max(start_y, self._scene.content_safe_top_y())
 
         source_uid = uuid.uuid4().hex[:12]
         suffix = source.suffix.lower() or ".pdf"
         shared_asset_path = f"assets/{source_uid}{suffix}"
 
+        cards: list[MediaItem] = []
         for index in range(page_count):
             y = start_y + index * (height + spacing)
             x = viewport_center.x() - (width / 2.0)
@@ -343,10 +352,47 @@ class MediaMixin:
                 asset_bytes=data,
             )
             self._scene.add_media_item(media_item)
+            cards.append(media_item)
+        # Each card selects itself alone on arrival; the stack moves as one.
+        for media_item in cards:
+            item = self._scene.item_for(MEDIA, media_item)
+            if item is not None:
+                item.setSelected(True)
 
         # Make sure the whole stack is reachable by scrolling on infinite layouts.
         self._scene.ensure_scene_rect_covers_non_fixed_content()
         self._notebook.touch()
+
+    @staticmethod
+    def _pdf_page_info(path: str) -> tuple[int, tuple[float, float] | None]:
+        """(page count, first page's size in points), as far as QtPdf can tell."""
+        qpdf_document = _get_qpdf_document_class()
+        if qpdf_document is not None:
+            doc = qpdf_document(None)
+            doc.load(path)
+            if doc.status() == qpdf_document.Status.Ready and doc.pageCount() > 0:
+                size_pt = doc.pagePointSize(0)
+                return doc.pageCount(), (float(size_pt.width()), float(size_pt.height()))
+        return 1, None
+
+    def _ask_insert_all_pages(self, page_count: int) -> bool | None:
+        """All pages or just the first; None if the question was dismissed.
+
+        Only worth asking when there is more than one page to choose between.
+        """
+        if page_count <= 1:
+            return False
+        return glass_choose(
+            self,
+            "Insert PDF",
+            f"This PDF has {page_count} pages. Insert all pages as linked cards?",
+            [("Only first page", False), ("Insert all pages", True)],
+            detail=(
+                "Linked cards can be navigated quickly and deleted "
+                "individually or as a whole group."
+            ),
+            default=1,
+        )
 
     def _open_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
         if not text:
@@ -439,3 +485,35 @@ class MediaMixin:
                 scale = min(560.0 / width, 760.0 / height, 1.0)
                 return max(120.0, width * scale), max(120.0, height * scale)
         return (420.0, 560.0)
+
+
+def _media_preview(kind: str, path: str, width: float, height: float) -> QPixmap | None:
+    """A small picture of the file's first page or image, for the placing ghost."""
+    scale = min(1.0, 480.0 / max(width, height))
+    size = QSize(max(1, round(width * scale)), max(1, round(height * scale)))
+    image: QImage | None = None
+    if kind == "pdf":
+        qpdf_document = _get_qpdf_document_class()
+        if qpdf_document is not None:
+            doc = qpdf_document(None)
+            doc.load(path)
+            if doc.status() == qpdf_document.Status.Ready and doc.pageCount() > 0:
+                image = doc.render(0, size)
+    elif path.lower().endswith(".svg"):
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(path)
+        if renderer.isValid():
+            image = QImage(size, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            renderer.render(painter)
+            painter.end()
+    else:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        reader.setScaledSize(size)
+        image = reader.read()
+    if image is None or image.isNull():
+        return None
+    return QPixmap.fromImage(image)

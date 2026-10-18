@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem
 
@@ -49,7 +49,13 @@ class PasteGhost:
         w, h = self.size.width() * zoom, self.size.height() * zoom
         return QRectF(centre.x() - w / 2, centre.y() - h / 2, w, h)
 
-    def paint(self, painter: QPainter, rect: QRectF, accent: QColor) -> None:
+    def paint(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        accent: QColor,
+        guides: list[QLineF] | None = None,
+    ) -> None:
         """Draw in viewport pixels — the caller has reset the transform."""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -78,6 +84,11 @@ class PasteGhost:
         painter.setPen(outline)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 6.0, 6.0)
+        if guides:
+            guide = QPen(accent, 1.2)
+            guide.setCosmetic(True)
+            painter.setPen(guide)
+            painter.drawLines(guides)
         painter.restore()
 
 
