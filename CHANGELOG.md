@@ -22,6 +22,9 @@ the git history and are summaries rather than complete lists.
   below it. A line shows when it has snapped.
 
 ### Fixed
+- Right-clicking a section in the sidebar no longer unfolds the section of
+  the page you have open and shows the menu for whatever row moved under the
+  pointer.
 - The frosted background of the command palette (Ctrl+K) and the tag and
   link picker no longer squashes the page behind it when the list gets
   shorter as you type.

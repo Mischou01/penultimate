@@ -299,12 +299,16 @@ class _PillTreeWidget(QTreeWidget):
         # current row there — so right-clicking a row to rename or delete it
         # opened it first. Swallowing the press would also lose the context-menu
         # event Qt synthesises from it, so let the view have the press and put
-        # the selection back before anyone hears about it.
+        # the selection back before anyone hears about it. Auto-scroll is off
+        # for the put-back: scrolling to an open page in a folded section
+        # unfolds it, shifting the rows so the menu lands on a different one.
         if e.button() == Qt.MouseButton.RightButton:
             current = self.currentItem()
             blocker = QSignalBlocker(self)
             super().mousePressEvent(e)
+            self.setAutoScroll(False)
             self.setCurrentItem(current)
+            self.setAutoScroll(True)
             del blocker
             return
         # Middle-click means "over there" — the second half of a split, opened
