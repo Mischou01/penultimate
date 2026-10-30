@@ -82,6 +82,7 @@ def handle_auto_list_trigger_space(item: TextBoxItem) -> bool:
     if trigger is None:
         return False
     action, prefix_len = trigger
+    start = int(cursor.block().text()[: prefix_len - 1]) if action == "numbered" else 1
     cursor.beginEditBlock()
     cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
     cursor.movePosition(
@@ -92,6 +93,11 @@ def handle_auto_list_trigger_space(item: TextBoxItem) -> bool:
     cursor.removeSelectedText()
     item.setTextCursor(cursor)
     changed = apply_list_or_table_action(item, action)
+    text_list = item.textCursor().currentList()
+    if changed and start != 1 and text_list is not None:
+        fmt = text_list.format()
+        fmt.setStart(start)
+        text_list.setFormat(fmt)
     cursor.endEditBlock()
     if changed:
         item.sync_to_model()

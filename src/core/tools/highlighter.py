@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QTextCursor
+from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 
 from ..restyle import highlight_color, highlight_range
 from ..text_box_item import TextBoxItem, text_box_at
@@ -172,20 +172,33 @@ class HighlighterTool(PenTool):
             self._repaint_text_mark()
         super().deactivate()
 
+    def _cursor_key(self, dpr: float) -> tuple | None:
+        key = super()._cursor_key(dpr)
+        return None if key is None else (*key, self.scene.theme_is_dark)
+
     def _build_cursor(self, dpr: float) -> QCursor:
         from PySide6.QtGui import QCursor, QPixmap
 
-        size = max(4, min(int(self.width), 24))
+        size = max(6, min(int(self.width), 24))
+        pm_size = size + 2
 
-        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm = QPixmap(round(pm_size * dpr), round(pm_size * dpr))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        c = QColor(self._ink_color())
-        c.setAlpha(150)
-        painter.setBrush(c)
-        painter.drawRect(0, 0, size, size)
+        ink = QColor(self._ink_color())
+        fill = QColor(ink)
+        # The alpha the stroke lands at, so the dot previews the mark itself.
+        fill.setAlpha(90)
+        # Pale ink like yellow vanishes on white paper without a firmer edge;
+        # on dark paper the ink at full strength already stands out.
+        dark = self.scene.theme_is_dark
+        rim = QColor(ink) if dark else ink.darker(150)
+        rim.setAlpha(220)
+        painter.setPen(QPen(rim, 1.0))
+        painter.setBrush(fill)
+        painter.drawEllipse(QRectF(1, 1, size, size))
         painter.end()
-        return QCursor(pm, size // 2, size // 2)
+        hot = pm_size // 2
+        return QCursor(pm, hot, hot)

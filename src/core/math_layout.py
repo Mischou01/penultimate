@@ -175,6 +175,8 @@ class LBox:
     node: MathNode | None = None
     is_slot: bool = False
     cursor_xs: list[float] = field(default_factory=list)
+    # The (font, text) an atom drew, so an accent over it can measure the ink.
+    glyph: tuple[QFont, str] | None = None
 
     @property
     def height(self) -> float:
@@ -318,7 +320,7 @@ def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
             return
         painter.drawText(QPointF(x, y), text)
 
-    return LBox(width, fm.ascent(), fm.descent(), draw, node=node)
+    return LBox(width, fm.ascent(), fm.descent(), draw, node=node, glyph=(font, text))
 
 
 def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
@@ -957,6 +959,31 @@ def _layout_wrap(node: Wrap, base: QFont, base_em: float, style: int) -> LBox:
     return LBox(width, body.ascent, body.descent, draw_strike, [(body, 0.0, 0.0)], node=node)
 
 
+def _lone_glyph(box: LBox) -> tuple[LBox, float] | None:
+    """The one atom *box* consists of, and its x offset, or None."""
+    dx = 0.0
+    while box.glyph is None:
+        if box.draw_self is not None or len(box.placements) != 1:
+            return None
+        child, child_dx, child_dy = box.placements[0]
+        if child_dy:
+            return None
+        box, dx = child, dx + child_dx
+    return box, dx
+
+
+def _slant(font: QFont) -> float:
+    """How far *font* leans: horizontal run per unit of height."""
+    if not font.italic():
+        return 0.0
+    upright = QFont(font)
+    upright.setItalic(False)
+    leaning, straight = _ink(font, "l"), _ink(upright, "l")
+    if leaning.height() <= 0:
+        return 0.0
+    return max(0.0, (leaning.width() - straight.width()) / leaning.height())
+
+
 def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBox:
     m = _styled(base, base_em, style)
     inner = _layout_node(node.nucleus, base, base_em, style)
@@ -965,9 +992,24 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
     mark_h = m.em * 0.16
     kind = node.kind
     width = inner.width
-    ascent = inner.ascent + gap + mark_h
-    descent = inner.descent
     full = kind == "overline"
+    # Over a single letter the mark sits on the letter's ink, not on the
+    # font's ascent, and leans with an italic: the ascent is room for capitals
+    # and accents, so a dot over x floated high and to the left of it.
+    top, shift = inner.ascent, 0.0
+    lone = None if full else _lone_glyph(inner)
+    if lone is not None:
+        glyph_box, dx = lone
+        font, text = glyph_box.glyph
+        ink = _ink(font, text)
+        scale = _em(font) / _INK_PROBE_PX
+        if ink.height() > 0:
+            top = -ink.top() * scale
+            centre = dx + (ink.center().x() + _slant(font) * ink.height() / 2.0) * scale
+            shift = centre - width / 2.0
+            gap = m.em * 0.1
+    ascent = max(inner.ascent, top + gap + mark_h)
+    descent = inner.descent
 
     def draw_mark(painter: QPainter, x: float, y: float) -> None:
         painter.save()
@@ -978,14 +1020,16 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         inset = 0.0 if full else min(m.em * 0.1, width * 0.2)
-        left = x + inset
-        right = x + width - inset
-        cx = x + width / 2.0
-        mark_bot = y - inner.ascent - gap
+        left = x + inset + shift
+        right = x + width - inset + shift
+        cx = x + width / 2.0 + shift
+        mark_bot = y - top - gap
         mark_top = mark_bot - mark_h
         mid = (mark_top + mark_bot) / 2.0
         if kind in ("bar", "overline"):
-            painter.drawLine(QPointF(left, mark_bot), QPointF(right, mark_bot))
+            # Raised off a letter's flat top, or bar-over-z reads as =.
+            level = mid if lone is not None else mark_bot
+            painter.drawLine(QPointF(left, level), QPointF(right, level))
         elif kind == "hat":
             path = QPainterPath()
             path.moveTo(left, mark_bot)
