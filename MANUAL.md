@@ -1,14 +1,71 @@
 # Penultimate — manual
 
-The parts that do not fit on the [README](README.md): where your notes live, how
-printing and publishing lay a page out, how two devices share a notebook, and what
-an assistant can do with one.
+The parts that do not fit on the [README](README.md).
 
+[Installing from source](#installing-from-source) ·
+[Troubleshooting](#troubleshooting) ·
 [Your notes on disk](#your-notes-on-disk) ·
 [Printing, export and publishing](#printing-export-and-publishing) ·
 [Syncing between devices](#syncing-between-devices) ·
 [Notes in an assistant](#notes-in-an-assistant-mcp) ·
 [Project structure](#project-structure)
+
+---
+
+## Installing from source
+
+Needs Linux, Python 3.12+, x86-64 or arm64.
+
+```bash
+git clone https://github.com/Mischou01/penultimate.git
+cd penultimate
+./install.sh
+source .venv/bin/activate
+penultimate          # or: python -m src.main
+```
+
+`install.sh` installs the Qt system packages on Fedora/RHEL, Debian/Ubuntu and
+Arch (and distros based on them) and asks before each step. On anything else it
+stops; you need Qt 6 base and GUI libraries, GLib, libxkbcommon-x11 and GTK 3.
+`--dry-run` prints what it would do, `--yes` skips the questions, `--latest`
+installs current dependency versions instead of `requirements.lock`, and
+`--uninstall` removes the app. Without the script: make a virtualenv, then
+`pip install -r requirements.lock` and `pip install -e . --no-deps`.
+
+**Optional extras.** Turn each on afterwards under *Settings ▸ Features*. Each
+asks before it downloads its model, and the models run locally.
+
+- `pip install -e ".[voice]"`: dictation and spoken commands (~670 MB model)
+- `pip install -e ".[ocr]"`: handwriting search (~77 MB model). The index is
+  kept in the notebook folder, so it syncs with it.
+- `pip install -e ".[mcp]"`: the [assistant server](#notes-in-an-assistant-mcp)
+
+The Windows and AppImage downloads already include all three.
+
+**Updating.** The app checks once a day and offers updates under *Settings ▸
+Help & About*; it never installs one without asking, and the check can be turned
+off. From a terminal: `penultimate update` (`--check`, `--yes`). It refuses to
+update a checkout with uncommitted changes.
+
+## Troubleshooting
+
+- **`penultimate: command not found`**: run `source .venv/bin/activate`.
+- **`Could not load the Qt platform plugin "xcb"`**: Qt's system libraries are
+  missing; `./install.sh --dry-run` prints the command to install them. On
+  Debian/Ubuntu check `libxcb-cursor0`. `QT_DEBUG_PLUGINS=1` shows what is
+  missing.
+- **Blank or black window**: the app uses X11 (XWayland) even on Wayland,
+  because pen pressure, side buttons and cursors work better there. Some Qt
+  updates have broken this; start it with
+  `PENULTIMATE_QT_PLATFORM=wayland penultimate`.
+- **The pen draws in the wrong place or ignores pressure**: the opposite case;
+  force `PENULTIMATE_QT_PLATFORM=xcb`. Pen button actions are under *Settings ▸
+  Writing ▸ Pen buttons*. Some tablets report the barrel button as an eraser,
+  so set it in the Eraser button row.
+- **Drawing glitches**: try `PENULTIMATE_RENDER_BUFFER=0`, which draws every
+  frame directly. `PENULTIMATE_PAINT_STATS=1` prints paint timings.
+- **Reset the settings**: delete `~/.config/Penultimate/NoteTaking.conf`. Your
+  notes are not touched.
 
 ---
 
