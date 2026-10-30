@@ -16,6 +16,7 @@ from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSlider
 
+from . import motion
 from .glass_popup import is_plain, plain_edge, radius_for
 from .sliding_pill import spring_curve
 
@@ -88,10 +89,10 @@ class GlassSlider(QSlider):
         anim.setStartValue(self._press)
         anim.setEndValue(to)
         if to > self._press:  # press: quick and direct
-            anim.setDuration(_PRESS_MS)
+            motion.timed(anim, _PRESS_MS)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         else:  # release: settle back with the shared spring
-            anim.setDuration(_RELEASE_MS)
+            motion.timed(anim, _RELEASE_MS)
             anim.setEasingCurve(spring_curve())
         anim.start()
 

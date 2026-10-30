@@ -26,6 +26,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QGuiApplication
 
+from . import motion
 from ..model.frame import REVEAL_REPLAY, Frame
 from .frame_item import FrameItem, SpotlightItem
 from .frame_tool import FrameTool
@@ -116,7 +117,7 @@ class PresentationController(QObject):
         self._pending_replay: int | None = None
 
         self._dim_anim = QVariantAnimation(self)
-        self._dim_anim.setDuration(_DIM_FADE_MS)
+        motion.timed(self._dim_anim, _DIM_FADE_MS)
         self._dim_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._dim_anim.valueChanged.connect(self._on_dim_tick)
 

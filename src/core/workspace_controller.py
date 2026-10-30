@@ -30,7 +30,7 @@ from .workspace_watcher import read_metadata
 from ..io import sync
 from ..io.file_io import load_workspace, refresh_workspace_metadata, save_workspace
 from ..model.notebook import Notebook
-from ..model.page import Page
+from ..model.page import NEW_PAGE_LAYOUT, Page
 from ..model.section import Section
 
 # Files a folder can contain and still count as empty enough to become a new
@@ -326,5 +326,5 @@ def default_notebook(title: str) -> Notebook:
     """A notebook with somewhere to write in it — one section, one page."""
     notebook = Notebook(title=title)
     section = notebook.add_section(Section(title="Section 1"))
-    notebook.add_page(Page(title="Page 1"), section_uid=section.uid)
+    notebook.add_page(Page(title="Page 1", layout=NEW_PAGE_LAYOUT), section_uid=section.uid)
     return notebook

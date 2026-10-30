@@ -22,7 +22,7 @@ from ...io.file_io import (
     save_workspace_metadata_checkpoint,
     section_dir_name,
 )
-from ...model.page import BackgroundStyle, Page, PageLayout
+from ...model.page import NEW_PAGE_LAYOUT, BackgroundStyle, Page, PageLayout
 from ...model.section import Section
 
 
@@ -112,15 +112,27 @@ class PageActionsMixin:
         self._sidebar.refresh()
         self._sidebar.select_section(section.uid)
 
-    def _on_move_section_requested(self, section_uid: str, parent_uid: str) -> None:
-        if not self._notebook.set_section_parent(section_uid, parent_uid or None):
+    def _on_move_section_requested(
+        self, section_uid: str, parent_uid: str, before_uid: str = ""
+    ) -> None:
+        if not self._notebook.move_section(
+            section_uid, parent_uid or None, before_uid or None
+        ):
             return
         if self.current_workspace_path:
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
             )
         self._sidebar.refresh()
-        self._sidebar.select_section(section_uid)
+        # Moving a section is not a request to read it: the open page stays
+        # open, and the section is only unfolded into view where it landed.
+        current = self._scene.current_page
+        location = self._workspace.locate_page(current.uid) if current else None
+        if location is None:
+            self._sidebar.select_section(section_uid)
+            return
+        self._sidebar.select_page(*location)
+        self._sidebar.reveal_section(section_uid)
 
     def _on_new_page(self, section_uid: str) -> None:
         section = self._notebook.find_section(section_uid)
@@ -129,7 +141,8 @@ class PageActionsMixin:
 
         title = f"Page {len(section.pages) + 1}"
         page = self._notebook.add_page(
-            self._page_from_section_template(section, title) or Page(title=title),
+            self._page_from_section_template(section, title)
+            or Page(title=title, layout=NEW_PAGE_LAYOUT),
             section_uid=section_uid,
         )
         if self.current_workspace_path:
@@ -376,7 +389,9 @@ class PageActionsMixin:
         self._sidebar.refresh()
         self._sidebar.select_page(section_uid, duplicate.uid)
 
-    def _on_move_page_requested(self, page_uid: str, target_section_uid: str) -> None:
+    def _on_move_page_requested(
+        self, page_uid: str, target_section_uid: str, index: int = -1
+    ) -> None:
         current_page_uid = (
             self._scene.current_page.uid
             if self._scene.current_page is not None
@@ -384,12 +399,16 @@ class PageActionsMixin:
         )
         old_location = self._workspace.locate_page(page_uid)
         moved_location = self._notebook.move_page_to_section(
-            page_uid, target_section_uid
+            page_uid, target_section_uid, index
         )
         if moved_location is None:
             return
 
-        if old_location is not None and self.current_workspace_path:
+        if (
+            old_location is not None
+            and old_location[0] != target_section_uid
+            and self.current_workspace_path
+        ):
             old_section = self._notebook.find_section(old_location[0])
             target_section = self._notebook.find_section(target_section_uid)
             if old_section is not None and target_section is not None:

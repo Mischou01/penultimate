@@ -10,6 +10,30 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- A page map shows where you are on the page: a small picture of the page
+  with the part you're looking at marked on it. It sits at the bottom of the
+  sidebar, and with the sidebar folded it rises into a corner of the canvas
+  while you scroll or zoom, then fades away. Click or drag on it to move
+  around. Settings ▸ Layout ▸ Page map can keep it in the sidebar only, pin
+  it in the corner, or turn it off.
+  It moves on springs: the floating map grows out of its corner and settles,
+  lifts a little under the pointer, takes the shape of the page, and fades
+  from one page's picture to the next when you switch.
+- Dragging a page or section in the sidebar and resting on a folded section
+  opens it after a moment (the section fills up as it gets ready to open).
+  Sections opened this way fold again if you drop somewhere else, and the row
+  you dropped glows briefly where it landed. Sections now slide open and
+  closed instead of jumping.
+- Dragging a page or section near the top or bottom of the sidebar's list
+  scrolls it, faster the closer you go to the edge, so you can reach rows
+  that are out of view.
+- Settings ▸ Appearance ▸ Motion sets how fast panels, menus, the sidebar
+  and the page map move: Quick, Normal, Relaxed, or Off to have them appear
+  straight away.
+- Settings ▸ Canvas ▸ Grid lines makes the grid, dots and lines on the paper
+  fainter or stronger, on screen and in print.
+- Settings ▸ Writing ▸ Font picks the font new text boxes are written in,
+  from the fonts on your computer. Boxes you already wrote keep theirs.
 - While presenting, the Back and Forward keys (on presentation remotes and
   some keyboards) go to the previous and next slide.
 - Hold Shift or Ctrl with the select tool to add to the selection: click an
@@ -20,11 +44,40 @@ the git history and are summaries rather than complete lists.
   go (Esc cancels). Bring it near the page's middle and it snaps to the
   middle, under the title; bring its top near the title and it snaps to just
   below it. A line shows when it has snapped.
+- The guided tour covers more of the app: new parts on organising notes
+  (notebooks, templates, links, search, split view), presenting, and saving
+  and sharing, plus steps on the command palette, calculations, spell check,
+  selecting and the graph plotter. The wording is plainer throughout.
+
+### Changed
+- New pages are A4 Infinite (A4 wide, growing downwards) instead of an
+  unlimited canvas. Pages made from a template keep the template's paper.
+- The guided tour opens your last page instead of running over the Start
+  page.
+- The highlighter goes much wider than the pen (up to 48 instead of 15), so
+  one stroke can cover a line of writing.
+- With the Presentation card open, the canvas stays still, like it does under
+  the other cards: scrolling and zooming behind it lagged and left copies of
+  the card on screen. Clicking the canvas still draws frames; close the card
+  to move around.
 
 ### Fixed
+- Dragging in the sidebar moves what you grabbed to where the marker shows.
+  Dragging a section used to carry off its first page instead, and a page
+  let go between two sections or below the list ended up in the notebook's
+  first section. A page dropped on a section's row now goes into that
+  section, and a page between two pages lands between them. Moving a section
+  keeps the page you have open.
+- A page listed by two sections opens in the one whose folder holds it,
+  instead of jumping to whichever section comes first alphabetically when
+  the app starts.
 - Right-clicking a section in the sidebar no longer unfolds the section of
   the page you have open and shows the menu for whatever row moved under the
   pointer.
+- The highlighter's cursor is a round, see-through dot in the colour of the
+  mark it leaves, instead of a solid square.
+- Typing `3. ` (or any other number) at the start of a line starts a
+  numbered list at that number instead of at 1.
 - The frosted background of the command palette (Ctrl+K) and the tag and
   link picker no longer squashes the page behind it when the list gets
   shorter as you type.
@@ -40,6 +93,10 @@ the git history and are summaries rather than complete lists.
   dotted boxes beside it once you're done editing it, including in equations
   you wrote before. The boxes come back while you edit it, so you can still
   add limits.
+- Dots, hats, bars and arrows over a single letter in an equation (`\dot{x}`,
+  `\hat{A}`) now sit just above the letter and lean with it when it's in
+  italics, instead of floating high and to the left. A bar over a letter
+  with a flat top, such as z, no longer reads as an equals sign.
 - Notes written on a GNOME desktop now look the same on the phone and on
   Windows. Without the desktop's font, numbers came out twice as wide, spaces
   were huge, the limits of integrals sat a line too low and boxes grew past

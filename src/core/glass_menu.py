@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import weakref
 
+from . import motion
 from .qt_compat import is_deleted
 from PySide6.QtCore import (
     QEasingCurve,
@@ -290,7 +291,7 @@ class GlassMenu(QMenu):
         effect = RevealEffect(self)
         self.setGraphicsEffect(effect)
         reveal = QVariantAnimation(self)
-        reveal.setDuration(_REVEAL_MS)
+        motion.timed(reveal, _REVEAL_MS)
         reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
         reveal.setStartValue(0.0)
         reveal.setEndValue(1.0)

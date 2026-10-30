@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import (
@@ -462,9 +463,9 @@ class PrintDialog(QWidget):
         self._fade_effect.setEnabled(False)
         self.setGraphicsEffect(self._fade_effect)
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(_FADE_MS)
+        motion.timed(self._fade, _FADE_MS)
         self._slide = QPropertyAnimation(self._card, b"pos", self)
-        self._slide.setDuration(_FADE_MS)
+        motion.timed(self._slide, _FADE_MS)
         self._open_anim = QParallelAnimationGroup(self)
         self._open_anim.addAnimation(self._fade)
         self._open_anim.addAnimation(self._slide)

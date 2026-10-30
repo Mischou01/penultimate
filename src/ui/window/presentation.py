@@ -83,7 +83,10 @@ class PresentationMixin:
         x = max(12, viewport.width() - panel.CARD_W - 14)
         y = max(12, (viewport.height() - panel.height()) // 2)
         panel.move_card(x, y)
-        self._refresh_overlay_backdrop(panel)
+        # A frame picked in the list flies the canvas there; one blur when it
+        # lands (_on_flight_finished), not one per tick of the flight.
+        if not self._view.is_flying():
+            self._refresh_overlay_backdrop(panel)
 
     def _refresh_presentation_panel(self) -> None:
         panel = self._presentation_panel
@@ -270,6 +273,8 @@ class PresentationMixin:
         # (Walking the deck from here is a cut, so "arrival" is the keypress.)
         if self._presentation_minimap is not None and self._presentation_minimap.is_open():
             self._refresh_overlay_backdrop(self._presentation_minimap)
+        if self._presentation_panel is not None and self._presentation_panel.is_open():
+            self._refresh_overlay_backdrop(self._presentation_panel)
 
     # ── second screen ────────────────────────────────────────────────
     def _open_presenter_view(self) -> None:

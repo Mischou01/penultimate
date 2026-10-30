@@ -5,8 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import (
+    QEasingCurve,
+    QElapsedTimer,
     QEvent,
+    QMimeData,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSettings,
@@ -16,7 +20,16 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QDrag,
+    QFontMetrics,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -34,6 +47,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
+from ..core.accent import accent
 from ..core.island import MARGIN, paint_island
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core import recent_notebooks
@@ -46,7 +61,6 @@ from ..core.sliding_pill import (
 )
 from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.notebook import Notebook
-from ..model.page import Page
 from ..model.section import Section
 from ..io.templates import NO_TEMPLATE, PageTemplate
 
@@ -64,6 +78,12 @@ _INNER_PAD = 8  # breathing room between the island's edge and its contents
 _ROW_RADIUS = 10.0
 _TREE_INDENT = 14  # one nesting step; the panel is 232px wide and pays for each
 _PROXY_ALPHA = 0.5  # how much of the pill is left when it stands in for a row
+_MAP_HEIGHT = 128  # the page map under the tree
+_DRAG_MIME = "application/x-penultimate-sidebar-row"
+_EDGE_ZONE_PX = 44  # how near the tree's top or bottom a drag starts scrolling
+_EDGE_MAX_PX_S = 900.0
+_SPRING_MS = 650  # how long a drag rests on a folded section before it opens
+_FLASH_MS = 900  # the glow on a row that a drop just landed on
 
 
 def _faded(color: QColor) -> QColor:
@@ -161,8 +181,10 @@ class _PillTreeWidget(QTreeWidget):
 
     # A row asked for in the other half of a split, rather than in this one.
     open_beside_clicked = Signal(QTreeWidgetItem)
-    # A drag landed and the rows are where it put them.
-    dropped = Signal()
+    # A row was dropped somewhere it can go; the plan is one of
+    #   ("page", page_uid, section_uid, index)          index -1 = last
+    #   ("section", section_uid, parent_uid, before_uid)  "" = top / last
+    drop_requested = Signal(tuple)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -173,20 +195,63 @@ class _PillTreeWidget(QTreeWidget):
         self._pill: QRectF | None = None
         self._pill_proxy = False  # the pill is on an ancestor, not on the row
         self._menu_row: QRectF | None = None  # the row a context menu is acting on
+        self._press_item: QTreeWidgetItem | None = None
+        self._press_pos = QPoint()
+        self._drag_item: QTreeWidgetItem | None = None
+        self._drop_hint: tuple[str, QTreeWidgetItem | None] | None = None
+        self._pending_drop: tuple | None = None
+        # Spring-loading: a folded section held under a drag fills up, then
+        # opens; the ones opened that way and not dropped into close again.
+        self._spring_item: QTreeWidgetItem | None = None
+        self._spring_progress = 0.0
+        self._spring_opened: list[QTreeWidgetItem] = []
+        self._spring = QVariantAnimation(self)
+        self._spring.setDuration(_SPRING_MS)
+        self._spring.setStartValue(0.0)
+        self._spring.setEndValue(1.0)
+        self._spring.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._spring.valueChanged.connect(self._on_spring_tick)
+        self._spring.finished.connect(self._spring_open)
+        # The row a drop just landed on glows and fades, so the eye finds it.
+        self._flash_item: QTreeWidgetItem | None = None
+        self._flash_level = 0.0
+        self._flash = QVariantAnimation(self)
+        self._flash.setDuration(_FLASH_MS)
+        self._flash.setStartValue(1.0)
+        self._flash.setEndValue(0.0)
+        self._flash.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._flash.valueChanged.connect(self._on_flash_tick)
+        # Edge scrolling while dragging: Qt's own asks QCursor (stale under a
+        # Wayland drag), wakes only 16px from the edge and steps a row at a
+        # time. This one runs off the last drag position, on a clock.
+        self._edge_pos: QPoint | None = None
+        self._edge_carry = 0.0
+        self._edge_clock = QElapsedTimer()
+        self._edge_timer = QTimer(self)
+        self._edge_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._edge_timer.setInterval(16)
+        self._edge_timer.timeout.connect(self._edge_tick)
         self._hover = HoverPill(self, lambda r: self.viewport().update(r))
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(self._DURATION_MS)
+        motion.timed(self._anim, self._DURATION_MS)
         self._anim.setEasingCurve(spring_curve())
         self._anim.valueChanged.connect(self._on_anim_tick)
         self.itemSelectionChanged.connect(lambda: self.sync_pill())
-        self.itemExpanded.connect(lambda _: self.sync_pill(animate=False))
-        self.itemCollapsed.connect(lambda _: self.sync_pill(animate=False))
+        # The rows slide open (setAnimated), so the pill slides with them.
+        self.setAnimated(True)
+        self.itemExpanded.connect(lambda _: self.sync_pill())
+        self.itemCollapsed.connect(lambda _: self.sync_pill())
         self.verticalScrollBar().valueChanged.connect(
             lambda _: self.sync_pill(animate=False)
         )
 
     def clear(self) -> None:
         self._hover.clear()
+        self._spring.stop()
+        self._spring_item = None
+        self._spring_opened = []
+        self._flash.stop()
+        self._flash_item = None
         super().clear()
 
     def set_pill_colors(
@@ -260,39 +325,363 @@ class _PillTreeWidget(QTreeWidget):
             cursor = cursor.parent()
         return False
 
-    def dragMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
-        """Refuse the drop that would swallow the thing being dropped.
+    # ── Drag and drop ─────────────────────────────────────────────────
+    # Qt's own internal move rearranged the rows and left the model to be read
+    # back out of whatever shape they ended up in: a page let go between two
+    # sections had no section, and was handed to the first one in the notebook
+    # without its file moving. Every drop is now planned up front as one
+    # model move, the tree is rebuilt from the model, and the indicator shows
+    # the plan rather than Qt's guess.
 
-        Dragging a section into one of its own subsections has no answer — the
-        branch would become its own parent — and Qt will happily do it. Saying
-        no with the cursor is the only warning there is room for.
-
-        Anywhere in the subtree counts, not just onto a row in it: dropped
-        *between* two of its own subsections a section lands inside itself just
-        the same.
-        """
-        super().dragMoveEvent(e)
-        dragged = self.currentItem()
-        target = self.itemAt(e.position().toPoint())
-        if (
-            dragged is None
-            or target is None
-            or dragged.data(0, _ROLE_KIND) != _KIND_SECTION
-        ):
+    def startDrag(self, supportedActions) -> None:  # noqa: N802 (Qt override)
+        # Qt drags the *selection*, and pressing a section selects its first
+        # page (that is what opens it) — so grabbing a section's row carried
+        # off one of its pages instead. Drag the row that was pressed.
+        item = self._press_item
+        if item is None or not item.flags() & Qt.ItemFlag.ItemIsDragEnabled:
             return
-        onto = (
-            self.dropIndicatorPosition()
-            == QTreeWidget.DropIndicatorPosition.OnItem
-        )
-        if self._is_descendant(target, dragged) or (target is dragged and onto):
+        rect = self.visualItemRect(item)
+        mime = QMimeData()
+        mime.setData(_DRAG_MIME, b"")
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.setPixmap(self._drag_pixmap(item, rect))
+        drag.setHotSpot(self._press_pos - rect.topLeft())
+        self._drag_item = item
+        self._pending_drop = None
+        self._spring_opened = []
+        self.setAutoScroll(False)  # ours: see _edge_tick
+        try:
+            drag.exec(Qt.DropAction.MoveAction)
+        finally:
+            self._drag_item = None
+            self._stop_edge_scroll()
+            self.setAutoScroll(True)
+            self._set_drop_hint(None)
+        plan, self._pending_drop = self._pending_drop, None
+        self._close_sprung(plan[2] if plan else "")
+        if plan is not None:
+            # After the drag has wound down: applying it rebuilds every row,
+            # the dragged one included.
+            QTimer.singleShot(0, lambda: self.drop_requested.emit(plan))
+
+    def dragEnterEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().dragEnterEvent(e)
+        if e.source() is self and self._drag_item is not None:
+            e.acceptProposedAction()
+        else:
             e.ignore()
 
+    def dragMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().dragMoveEvent(e)
+        pos = e.position().toPoint()
+        planned = self._plan_drop(pos)
+        self._set_drop_hint(planned[1] if planned else None)
+        self._edge_pos = pos
+        if self._edge_speed(pos) and not self._edge_timer.isActive():
+            self._edge_carry = 0.0
+            self._edge_clock.start()
+            self._edge_timer.start()
+        if planned is None:
+            e.ignore()
+        else:
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        super().dragLeaveEvent(e)
+        self._stop_edge_scroll()
+        self._set_drop_hint(None)
+
     def dropEvent(self, e) -> None:  # noqa: N802 (Qt override)
-        # Qt carries out an internal move as take + insert, which the model
-        # reports as rows removed and inserted — never rowsMoved — so the drop
-        # itself is the only reliable cue that the tree was rearranged.
-        super().dropEvent(e)
-        self.dropped.emit()
+        self._stop_edge_scroll()
+        planned = self._plan_drop(e.position().toPoint())
+        self._set_drop_hint(None)
+        self._pending_drop = planned[0] if planned else None
+        # Ignored, so Qt neither moves the rows nor removes the dragged one.
+        e.ignore()
+
+    def _edge_speed(self, pos: QPoint) -> float:
+        """Rows per second, as px/s: negative up, positive down, 0 in between.
+
+        Gentle at the zone's inner edge so a pass through it barely nudges,
+        quick at the very edge so a long branch is crossed in a second.
+        """
+        height = self.viewport().height()
+        zone = min(_EDGE_ZONE_PX, height / 4)
+        if zone <= 0:
+            return 0.0
+        if pos.y() < zone:
+            depth = (zone - max(pos.y(), 0)) / zone
+            return -_EDGE_MAX_PX_S * (0.12 + 0.88 * depth * depth)
+        if pos.y() > height - zone:
+            depth = (min(pos.y(), height) - (height - zone)) / zone
+            return _EDGE_MAX_PX_S * (0.12 + 0.88 * depth * depth)
+        return 0.0
+
+    def _edge_tick(self) -> None:
+        pos = self._edge_pos
+        speed = self._edge_speed(pos) if pos is not None else 0.0
+        if not speed or self._drag_item is None:
+            self._stop_edge_scroll()
+            return
+        dt = min(self._edge_clock.restart(), 50) / 1000.0
+        bar = self.verticalScrollBar()
+        travel = speed * dt + self._edge_carry
+        step = int(travel)
+        self._edge_carry = travel - step
+        if not step:
+            return
+        before = bar.value()
+        bar.setValue(before + step)
+        if bar.value() != before:
+            # The rows moved under a still pointer: so did what it is over.
+            planned = self._plan_drop(pos)
+            self._set_drop_hint(planned[1] if planned else None)
+
+    def _stop_edge_scroll(self) -> None:
+        self._edge_timer.stop()
+        self._edge_pos = None
+
+    def _set_drop_hint(self, hint) -> None:
+        if hint == self._drop_hint:
+            return
+        self._drop_hint = hint
+        self.viewport().update()
+        where, item = hint if hint else (None, None)
+        folded = (
+            where == "into"
+            and item is not None
+            and not item.isExpanded()
+            and item.childCount() > 0
+        )
+        if not folded:
+            self._spring.stop()
+            self._spring_item = None
+            self._spring_progress = 0.0
+        elif item is not self._spring_item:
+            self._spring.stop()
+            self._spring_item = item
+            self._spring_progress = 0.0
+            self._spring.start()
+
+    def _on_spring_tick(self, value) -> None:
+        self._spring_progress = float(value)
+        self.viewport().update()
+
+    def _spring_open(self) -> None:
+        item = self._spring_item
+        if item is None or self._drag_item is None:
+            return
+        self._spring_item = None
+        self._spring_progress = 0.0
+        self._spring_opened.append(item)
+        item.setExpanded(True)
+
+    def _close_sprung(self, kept_uid: str) -> None:
+        """Fold back what the drag opened, except the way to where it landed."""
+        opened, self._spring_opened = self._spring_opened, []
+        kept = next(
+            (i for i in self._section_items() if i.data(0, _ROLE_SECTION_UID) == kept_uid),
+            None,
+        )
+        for item in reversed(opened):
+            if kept is not None and (kept is item or self._is_descendant(kept, item)):
+                continue
+            item.setExpanded(False)
+
+    def _section_items(self) -> list[QTreeWidgetItem]:
+        out: list[QTreeWidgetItem] = []
+
+        def walk(item: QTreeWidgetItem) -> None:
+            if item.data(0, _ROLE_KIND) == _KIND_SECTION:
+                out.append(item)
+                for i in range(item.childCount()):
+                    walk(item.child(i))
+
+        for i in range(self.topLevelItemCount()):
+            walk(self.topLevelItem(i))
+        return out
+
+    def flash(self, item: QTreeWidgetItem) -> None:
+        self._flash_item = item
+        self._flash.stop()
+        self._flash.start()
+
+    def _on_flash_tick(self, value) -> None:
+        self._flash_level = float(value)
+        if self._flash_level <= 0.0:
+            self._flash_item = None
+        self.viewport().update()
+
+    def _drag_pixmap(self, item: QTreeWidgetItem, rect: QRect) -> QPixmap:
+        """The row as a small floating card, rather than a grab of the view."""
+        dpr = self.devicePixelRatioF()
+        width = max(60, self.viewport().width() - rect.left() - 4)
+        card = QPixmap(round(width * dpr), round(rect.height() * dpr))
+        card.setDevicePixelRatio(dpr)
+        card.fill(Qt.GlobalColor.transparent)
+        p = QPainter(card)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        palette = self.palette()
+        base = QColor(palette.color(palette.ColorRole.Base))
+        base.setAlphaF(0.92)
+        p.setPen(QPen(QColor(accent("border")), 1.2))
+        p.setBrush(base)
+        p.drawRoundedRect(
+            QRectF(0.6, 0.6, width - 1.2, rect.height() - 1.2),
+            _ROW_RADIUS,
+            _ROW_RADIUS,
+        )
+        p.setPen(palette.color(palette.ColorRole.Text))
+        p.setFont(self.font())
+        text_rect = QRect(10, 0, width - 18, rect.height())
+        p.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            QFontMetrics(self.font()).elidedText(
+                item.text(0), Qt.TextElideMode.ElideRight, text_rect.width()
+            ),
+        )
+        p.end()
+        return card
+
+    def _plan_drop(self, pos: QPoint):
+        if self._drag_item is None:
+            return None
+        target = self.itemAt(pos)
+        if target is None:
+            return self.plan_for(self._drag_item, None, 0.0)
+        rect = self.visualItemRect(target)
+        frac = (pos.y() - rect.top()) / max(1, rect.height())
+        return self.plan_for(self._drag_item, target, frac)
+
+    def plan_for(
+        self,
+        dragged: QTreeWidgetItem,
+        target: QTreeWidgetItem | None,
+        frac: float,
+    ) -> tuple[tuple, tuple[str, QTreeWidgetItem | None]] | None:
+        """What dropping *dragged* at *frac* down *target*'s row would do.
+
+        Returns ``(plan, hint)`` — see ``drop_requested`` for the plan, and the
+        hint is how the indicator draws it — or None where there is no answer.
+        """
+        if dragged.data(0, _ROLE_KIND) == _KIND_PAGE:
+            return self._plan_page(dragged, target, frac)
+        return self._plan_section(dragged, target, frac)
+
+    @staticmethod
+    def _plan_page(dragged, target, frac):
+        if target is None or target is dragged:
+            return None
+        page_uid = dragged.data(0, _ROLE_PAGE_UID)
+        section_uid = target.data(0, _ROLE_SECTION_UID)
+        if target.data(0, _ROLE_KIND) == _KIND_PAGE:
+            holder = target.parent()
+            if holder is None:
+                return None
+            # Pages are listed ahead of subsections, so a page row's place
+            # among its siblings is its place in section.pages.
+            index = holder.indexOfChild(target)
+            if frac >= 0.5:
+                return ("page", page_uid, section_uid, index + 1), ("after", target)
+            return ("page", page_uid, section_uid, index), ("before", target)
+        # Anywhere on a section's row means into it: a page cannot sit between
+        # two sections, which is how one used to end up in the wrong one.
+        return ("page", page_uid, section_uid, -1), ("into", target)
+
+    def _plan_section(self, dragged, target, frac):
+        uid = dragged.data(0, _ROLE_SECTION_UID)
+        if target is None:
+            return ("section", uid, "", ""), ("end", None)
+        if target is dragged or self._is_descendant(target, dragged):
+            return None  # a branch cannot become its own parent
+        if target.data(0, _ROLE_KIND) == _KIND_PAGE:
+            holder = target.parent()
+            if holder is None or holder is dragged:
+                return None
+            holder_uid = holder.data(0, _ROLE_SECTION_UID)
+            return ("section", uid, holder_uid, ""), ("into", holder)
+
+        target_uid = target.data(0, _ROLE_SECTION_UID)
+        parent = target.parent()
+        parent_uid = parent.data(0, _ROLE_SECTION_UID) if parent is not None else ""
+        if frac < 0.25:
+            return ("section", uid, parent_uid, target_uid), ("before", target)
+        # The bottom edge of an open section with rows under it is the top of
+        # its contents, so it reads as "into" rather than "after all of that".
+        open_below = target.isExpanded() and target.childCount() > 0
+        if frac > 0.75 and not open_below:
+            before = self._next_section_sibling(target, skip=dragged)
+            return ("section", uid, parent_uid, before), ("after", target)
+        return ("section", uid, target_uid, ""), ("into", target)
+
+    def _next_section_sibling(
+        self, item: QTreeWidgetItem, skip: QTreeWidgetItem
+    ) -> str:
+        parent = item.parent()
+        if parent is not None:
+            siblings = [parent.child(i) for i in range(parent.childCount())]
+        else:
+            siblings = [
+                self.topLevelItem(i) for i in range(self.topLevelItemCount())
+            ]
+        for sibling in siblings[siblings.index(item) + 1 :]:
+            if sibling is not skip and sibling.data(0, _ROLE_KIND) == _KIND_SECTION:
+                return sibling.data(0, _ROLE_SECTION_UID)
+        return ""
+
+    def _last_visible_row(self, item: QTreeWidgetItem) -> QTreeWidgetItem:
+        while item.isExpanded() and item.childCount() > 0:
+            item = item.child(item.childCount() - 1)
+        return item
+
+    def _paint_drop_hint(self, p: QPainter) -> None:
+        where, item = self._drop_hint
+        colour = QColor(accent("border"))
+        right = self.viewport().width() - 4
+        if where == "into":
+            top = self.visualItemRect(item)
+            bottom = self.visualItemRect(self._last_visible_row(item))
+            if not top.isValid():
+                return
+            block = QRectF(1.5, top.top() + 0.5, self.viewport().width() - 3, 0)
+            block.setBottom((bottom if bottom.isValid() else top).bottom() - 0.5)
+            fill = QColor(colour)
+            fill.setAlphaF(0.12)
+            p.setPen(QPen(colour, 1.5))
+            p.setBrush(fill)
+            p.drawRoundedRect(block, _ROW_RADIUS, _ROW_RADIUS)
+            if item is self._spring_item and self._spring_progress > 0.0:
+                # The fill sweeping across is the countdown to it opening.
+                path = QPainterPath()
+                path.addRoundedRect(block, _ROW_RADIUS, _ROW_RADIUS)
+                p.save()
+                p.setClipPath(path)
+                fill.setAlphaF(0.22)
+                sweep = QRectF(block)
+                sweep.setWidth(block.width() * self._spring_progress)
+                p.fillRect(sweep, fill)
+                p.restore()
+            return
+        if where == "end":
+            last = self.topLevelItem(self.topLevelItemCount() - 1)
+            rect = self.visualItemRect(self._last_visible_row(last)) if last else None
+            y, left = (rect.bottom() if rect and rect.isValid() else 2), 4
+        else:
+            rect = self.visualItemRect(item)
+            if not rect.isValid():
+                return
+            if where == "after" and item.data(0, _ROLE_KIND) == _KIND_SECTION:
+                rect = self.visualItemRect(self._last_visible_row(item))
+            y = rect.top() if where == "before" else rect.bottom()
+            left = self.visualItemRect(item).left()
+        pen = QPen(colour, 2.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(left + 2, y), QPointF(right, y))
+        p.setBrush(colour)
+        p.drawEllipse(QPointF(left + 2, y), 3.0, 3.0)
 
     def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         # Selection is what opens a page, and Qt's default right-press moves the
@@ -302,6 +691,9 @@ class _PillTreeWidget(QTreeWidget):
         # the selection back before anyone hears about it. Auto-scroll is off
         # for the put-back: scrolling to an open page in a folded section
         # unfolds it, shifting the rows so the menu lands on a different one.
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = e.position().toPoint()
+            self._press_item = self.itemAt(self._press_pos)
         if e.button() == Qt.MouseButton.RightButton:
             current = self.currentItem()
             blocker = QSignalBlocker(self)
@@ -378,8 +770,23 @@ class _PillTreeWidget(QTreeWidget):
                 fill,
                 edge,
             )
+        if self._flash_item is not None:
+            rect = self._row_rect(self._flash_item)
+            if rect is not None:
+                glow = QColor(accent("border"))
+                edge = QColor(glow)
+                glow.setAlphaF(0.30 * self._flash_level)
+                edge.setAlphaF(0.85 * self._flash_level)
+                paint_pill(
+                    p, rect.adjusted(0.5, 0.5, -0.5, -0.5), _ROW_RADIUS, glow, edge
+                )
         p.end()
         super().paintEvent(e)
+        if self._drop_hint is not None:
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_drop_hint(p)
+            p.end()
 
 
 class _HoverListWidget(QListWidget):
@@ -486,11 +893,13 @@ class Sidebar(QWidget):
     new_page_requested = Signal(str)  # section_uid
     new_section_requested = Signal()
     new_subsection_requested = Signal(str)  # parent section_uid
-    move_section_requested = Signal(str, str)  # section_uid, parent_uid ("" = top)
+    # section_uid, parent_uid ("" = top), sibling to go ahead of ("" = last)
+    move_section_requested = Signal(str, str, str)
     delete_page_requested = Signal(str, str)  # section_uid, page_uid
     delete_section_requested = Signal(str)  # section_uid
     duplicate_page_requested = Signal(str, str)  # section_uid, page_uid
-    move_page_requested = Signal(str, str)  # page_uid, target_section_uid
+    # page_uid, target section_uid, index among its pages (-1 = last)
+    move_page_requested = Signal(str, str, int)
     print_page_requested = Signal(str, str)  # section_uid, page_uid
     print_section_requested = Signal(str)  # section_uid
     delete_empty_sections_requested = Signal()
@@ -590,6 +999,10 @@ class Sidebar(QWidget):
         # Swappable body: notebook tree view vs open-pages list view
         self._stack = QStackedWidget(self)
         layout.addWidget(self._stack, stretch=1)
+        # Under both views: the page map, once the window hands one over.
+        self._map_slot = QVBoxLayout()
+        self._map_slot.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(self._map_slot)
 
         self._tree_view = QWidget()
         tree_view_layout = QVBoxLayout(self._tree_view)
@@ -647,6 +1060,7 @@ class Sidebar(QWidget):
         attach_smooth_scrolling(self._tree, px_per_notch=55.0, smoothing=0.25)
         self._tree.setDragDropMode(QTreeWidget.DragDropMode.InternalMove)
         self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self._tree.setDropIndicatorShown(False)  # the tree paints its own
         self._tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self._tree.setEditTriggers(
             QTreeWidget.EditTrigger.DoubleClicked
@@ -663,7 +1077,7 @@ class Sidebar(QWidget):
         )
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._open_context_menu)
-        self._tree.dropped.connect(self._on_tree_dropped)
+        self._tree.drop_requested.connect(self._on_drop_requested)
         tree_view_layout.addWidget(self._tree)
 
         buttons = QWidget(self)
@@ -707,6 +1121,14 @@ class Sidebar(QWidget):
         self._conflicts_btn.clicked.connect(self.open_conflicts_requested.emit)
         self._conflicts_btn.hide()
         tree_view_layout.addWidget(self._conflicts_btn)
+
+    def set_animated(self, animated: bool) -> None:
+        """Whether sections slide open (off with the Motion setting)."""
+        self._tree.setAnimated(animated)
+
+    def set_page_map(self, widget: QWidget) -> None:
+        widget.setFixedHeight(_MAP_HEIGHT)
+        self._map_slot.addWidget(widget)
 
     def set_trash_count(self, count: int) -> None:
         """Show the trash entry point, labelled with *count*, or hide it at 0."""
@@ -767,6 +1189,7 @@ class Sidebar(QWidget):
         """Widgets the guided tour can spotlight, by key."""
         return {
             "sidebar": self,
+            "sidebar.title": self._title,
             "sidebar.tabs": self._notebook_tab_btn.parentWidget(),
             "sidebar.tree": self._tree,
             "sidebar.open_pages": self._open_list,
@@ -1234,6 +1657,16 @@ class Sidebar(QWidget):
                 self._tree.setCurrentItem(item)
                 return
 
+    def reveal_section(self, section_uid: str) -> None:
+        for item in self._iter_items():
+            if (
+                item.data(0, _ROLE_KIND) == _KIND_SECTION
+                and item.data(0, _ROLE_SECTION_UID) == section_uid
+            ):
+                self._reveal(item)
+                self._tree.scrollToItem(item)
+                return
+
     def select_first_page(self) -> bool:
         for item in self._iter_items():
             if item.data(0, _ROLE_KIND) != _KIND_PAGE:
@@ -1296,136 +1729,46 @@ class Sidebar(QWidget):
             self.open_beside_requested.emit(section_uid, page_uid)
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if column != 0:
+        # Only an edit in place changes a row behind our back: everything else
+        # is drawn from the model by refresh() with signals blocked.
+        if column != 0 or self._sync_blocked or self._notebook is None:
             return
-        if self._sync_blocked:
+        title = item.text(0)
+        section_uid = item.data(0, _ROLE_SECTION_UID)
+        if item.data(0, _ROLE_KIND) == _KIND_SECTION:
+            section = self._notebook.find_section(section_uid)
+            if section is not None and section.title != title:
+                section.title = title
+                self._notebook.touch()
+                self.section_renamed.emit(section.uid, title)
             return
-        self._sync_model_from_tree()
+        page = self._notebook.find_page(section_uid, item.data(0, _ROLE_PAGE_UID))
+        if page is not None and page.title != title:
+            page.title = title
+            self._notebook.touch()
+            self.page_renamed.emit(section_uid, page.uid, title)
 
-    def _on_tree_dropped(self) -> None:
-        if self._sync_blocked:
-            return
-        self._sync_model_from_tree()
-
-    def _sync_model_from_tree(self) -> None:  # noqa: C901
-        notebook = self._notebook
-        if notebook is None:
-            return
-
-        sections_by_uid = {s.uid: s for s in notebook.sections}
-        pages_by_uid = {
-            p.uid: p for section in notebook.sections for p in section.pages
-        }
-
-        parsed_sections: list[Section] = []
-        parsed_section_uids: set[str] = set()
-        section_pages: dict[str, list[Page]] = {}
-        represented_page_uids: set[str] = set()
-        orphan_page_items: list[QTreeWidgetItem] = []
-        seen_page_uids: set[str] = set()
-        pending_moves: list[tuple[str, str]] = []
-
-        def append_section(section: Section) -> None:
-            if section.uid in parsed_section_uids:
-                return
-            parsed_sections.append(section)
-            parsed_section_uids.add(section.uid)
-            section_pages.setdefault(section.uid, [])
-
-        def append_page(section_uid: str, page: Page) -> None:
-            pages = section_pages.setdefault(section_uid, [])
-            if page not in pages:
-                pages.append(page)
-
-        def walk_item(item: QTreeWidgetItem, nearest_section_uid: str | None) -> None:
-            kind = item.data(0, _ROLE_KIND)
-
-            next_nearest = nearest_section_uid
-            if kind == _KIND_SECTION:
-                section_uid = item.data(0, _ROLE_SECTION_UID)
-                section = sections_by_uid.get(section_uid)
-                if section is not None:
-                    if section.title != item.text(0):
-                        section.title = item.text(0)
-                        self.section_renamed.emit(section_uid, section.title)
-                    # Where the row sits is where the section sits: dropping one
-                    # onto another is the whole of "nest this in that".
-                    if section.parent_uid != nearest_section_uid:
-                        section.parent_uid = nearest_section_uid
-                    append_section(section)
-                    next_nearest = section.uid
-            elif kind == _KIND_PAGE:
-                page_uid = item.data(0, _ROLE_PAGE_UID)
-                page = pages_by_uid.get(page_uid)
-                if page is not None and page.uid not in seen_page_uids:
-                    seen_page_uids.add(page.uid)
-                    represented_page_uids.add(page.uid)
-                    old_title = page.title
-                    if old_title != item.text(0):
-                        page.title = item.text(0)
-                        self.page_renamed.emit(
-                            item.data(0, _ROLE_SECTION_UID) or next_nearest or "",
-                            page.uid,
-                            page.title,
-                        )
-                    if next_nearest is None:
-                        orphan_page_items.append(item)
-                    else:
-                        old_section_uid = item.data(0, _ROLE_SECTION_UID)
-                        if old_section_uid and old_section_uid != next_nearest:
-                            # Keep page in source section until move handler runs,
-                            # so persistence can resolve old_location correctly.
-                            pending_moves.append((page.uid, next_nearest))
-                            append_page(old_section_uid, page)
-                        else:
-                            target_section_uid = old_section_uid or next_nearest
-                            append_page(target_section_uid, page)
-                            item.setData(0, _ROLE_SECTION_UID, target_section_uid)
-
-            for i in range(item.childCount()):
-                child = item.child(i)
-                if child is not None:
-                    walk_item(child, next_nearest)
-
-        for i in range(self._tree.topLevelItemCount()):
-            top = self._tree.topLevelItem(i)
-            if top is not None:
-                walk_item(top, None)
-
-        final_sections = list(parsed_sections)
-        for section in notebook.sections:
-            if section.uid not in parsed_section_uids:
-                final_sections.append(section)
-                section_pages.setdefault(section.uid, [])
-
-        if orphan_page_items:
-            if not final_sections:
-                fallback_section = Section(title="Recovered")
-                final_sections.append(fallback_section)
-                section_pages[fallback_section.uid] = []
-            else:
-                fallback_section = final_sections[0]
-            for item in orphan_page_items:
-                page_uid = item.data(0, _ROLE_PAGE_UID)
-                page = pages_by_uid.get(page_uid)
-                if page is None:
-                    continue
-                append_page(fallback_section.uid, page)
-                item.setData(0, _ROLE_SECTION_UID, fallback_section.uid)
-
-        for section in notebook.sections:
-            for page in section.pages:
-                if page.uid in represented_page_uids:
-                    continue
-                append_page(section.uid, page)
-
-        for section in final_sections:
-            section.pages = section_pages.get(section.uid, [])
-
-        notebook.sections = final_sections
-        notebook.touch()
-        for page_uid, target_section_uid in pending_moves:
-            self.move_page_requested.emit(page_uid, target_section_uid)
+    def _on_drop_requested(self, plan: tuple) -> None:
+        kind, uid, where, position = plan
+        if kind == _KIND_PAGE:
+            self.move_page_requested.emit(uid, where, position)
+            role = _ROLE_PAGE_UID
+        else:
+            self.move_section_requested.emit(uid, where, position)
+            role = _ROLE_SECTION_UID
+        # The tree has been rebuilt by now: find the row where it landed.
+        landed = next(
+            (
+                item
+                for item in self._iter_items()
+                if item.data(0, _ROLE_KIND) == kind and item.data(0, role) == uid
+            ),
+            None,
+        )
+        if landed is not None:
+            self._reveal(landed)
+            self._tree.scrollToItem(landed)
+            self._tree.flash(landed)
 
     def request_new_page(self) -> None:
         """Add a page to whichever section the sidebar is pointing at.
@@ -1502,7 +1845,7 @@ class Sidebar(QWidget):
         top_action.setEnabled(section is not None and section.parent_uid is not None)
         top_action.triggered.connect(
             lambda checked=False, uid=section_uid: (
-                self.move_section_requested.emit(uid, "")
+                self.move_section_requested.emit(uid, "", "")
             )
         )
 
@@ -1520,7 +1863,7 @@ class Sidebar(QWidget):
             action = move_menu.addAction(self._menu_label(candidate, depth))
             action.triggered.connect(
                 lambda checked=False, uid=section_uid, target=candidate.uid: (
-                    self.move_section_requested.emit(uid, target)
+                    self.move_section_requested.emit(uid, target, "")
                 )
             )
 
@@ -1689,7 +2032,7 @@ class Sidebar(QWidget):
                         action = move_menu.addAction(self._menu_label(section, depth))
                         action.triggered.connect(
                             lambda checked=False, pid=page_uid, target_uid=section.uid: (
-                                self.move_page_requested.emit(pid, target_uid)
+                                self.move_page_requested.emit(pid, target_uid, -1)
                             )
                         )
                         moved = True

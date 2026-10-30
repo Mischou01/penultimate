@@ -34,6 +34,8 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QFontDatabase,
+    QFontInfo,
     QFontMetrics,
     QGuiApplication,
     QLinearGradient,
@@ -61,7 +63,7 @@ from PySide6.QtWidgets import (
 from ..core import mcp_presence
 from .overlay_panel import OverlayPanel
 from ..core.accent import DEFAULT, PRESETS, seed_for
-from ..core.emoji_font import font_stack_css
+from ..core.emoji_font import emoji_family, font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import css_radius
@@ -339,6 +341,10 @@ class SettingsWindow(OverlayPanel):
     glass_density_changed = Signal(str)  # "clear" | "frosted" | "dense"
     accent_changed = Signal(str)  # preset id or "#rrggbb"
     sidebar_side_changed = Signal(str)
+    page_map_mode_changed = Signal(str)
+    motion_mode_changed = Signal(str)  # a key of core.motion.MODES
+    grid_strength_changed = Signal(float)
+    note_font_changed = Signal(str)  # a family, or "" for the system font
     stroke_recognition_mode_changed = Signal(str)
     pen_stabilization_changed = Signal(float)
     pressure_smoothing_changed = Signal(float)
@@ -409,6 +415,11 @@ class SettingsWindow(OverlayPanel):
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
+        self._page_map_buttons: dict[str, QPushButton] = {}
+        self._motion_buttons: dict[str, QPushButton] = {}
+        self._grid_strength_buttons: dict[float, QPushButton] = {}
+        self._font_palette = None
+        self._theme_now: Theme | None = None
         self._layout_actions: dict[PageLayout, QAction] = {}
         self._stylus_button_pickers: dict[str, tuple[QPushButton, dict]] = {}
         self._stroke_recognition_mode_buttons: dict[str, QPushButton] = {}
@@ -845,6 +856,22 @@ class SettingsWindow(OverlayPanel):
             ),
         )
 
+        self._row(
+            look,
+            "Motion",
+            "How fast panels, menus and the page map move.",
+            self._segmented(
+                [
+                    ("Off", "off"),
+                    ("Quick", "quick"),
+                    ("Normal", "normal"),
+                    ("Relaxed", "relaxed"),
+                ],
+                self._motion_buttons,
+                self.motion_mode_changed,
+            ),
+        )
+
         swatches = QWidget()
         row = QHBoxLayout(swatches)
         row.setContentsMargins(0, 0, 0, 0)
@@ -874,6 +901,22 @@ class SettingsWindow(OverlayPanel):
                 [("Left", "left"), ("Right", "right")],
                 self._sidebar_side_buttons,
                 self.sidebar_side_changed,
+            ),
+        )
+        self._row(
+            placement,
+            "Page map",
+            "Where the view is on the page. With the sidebar folded it can "
+            "float in a corner while you move, or stay there.",
+            self._segmented(
+                [
+                    ("Off", "off"),
+                    ("Sidebar", "sidebar"),
+                    ("Moving", "auto"),
+                    ("Always", "always"),
+                ],
+                self._page_map_buttons,
+                self.page_map_mode_changed,
             ),
         )
 
@@ -965,6 +1008,18 @@ class SettingsWindow(OverlayPanel):
             self._ignore_touch_while_pen_active_btn,
         )
 
+        writing = self._group(page, layout, "Typing")
+        self._note_font_btn = self._chip(None, "")
+        self._note_font_btn.clicked.connect(self._open_font_picker)
+        self._row(
+            writing,
+            "Font",
+            "What new text boxes are written in. A box keeps the font it was "
+            "written in, and shows in another one where that isn't installed.",
+            self._note_font_btn,
+        )
+        self.set_note_font("")
+
         typing = self._group(page, layout, "Equations")
         self._math_suggest_btn = self._switch(self.math_suggestions_toggled)
         self._row(
@@ -1004,6 +1059,17 @@ class SettingsWindow(OverlayPanel):
                 [("Buffered", "buffered"), ("Compatibility", "compatibility")],
                 self._render_mode_buttons,
                 self.render_mode_changed,
+            ),
+        )
+        self._row(
+            drawing,
+            "Grid lines",
+            "How strongly the grid, dots and lines show on the paper, on "
+            "screen and in print.",
+            self._segmented(
+                [("Faint", 0.5), ("Normal", 1.0), ("Strong", 1.8), ("Bold", 2.6)],
+                self._grid_strength_buttons,
+                self.grid_strength_changed,
             ),
         )
         self._antialias_btn = self._switch(self.antialiasing_toggled)
@@ -1722,6 +1788,60 @@ class SettingsWindow(OverlayPanel):
             button.setChecked(True)
             del blocker
 
+    @staticmethod
+    def _check(registry: dict, value: object) -> None:
+        button = registry.get(value)
+        if button is not None:
+            with QSignalBlocker(button):
+                button.setChecked(True)
+
+    def set_motion_mode(self, mode: str) -> None:
+        self._check(self._motion_buttons, mode)
+
+    def set_grid_strength(self, strength: float) -> None:
+        nearest = min(self._grid_strength_buttons, key=lambda s: abs(s - strength))
+        self._check(self._grid_strength_buttons, nearest)
+
+    def set_note_font(self, family: str) -> None:
+        self._note_font_btn.setText(f"{family or 'System font'}  ▾")
+        font = QFont(self._note_font_btn.font())
+        if family:
+            font.setFamilies([family])
+        self._note_font_btn.setFont(font)
+
+    def _open_font_picker(self) -> None:
+        from .command_palette import Command, CommandPalette
+
+        if self._font_palette is None:
+            self._font_palette = CommandPalette(self)
+            self._font_palette.set_placeholder("Find a font…")
+            self._font_palette.max_rows = 1000
+            self._font_palette.chosen.connect(
+                lambda _kind, family: self.note_font_changed.emit(family)
+            )
+        if self._theme_now is not None:
+            self._font_palette.set_theme(self._theme_now)
+        emoji = emoji_family()
+        families = sorted(
+            {
+                family.split(" [")[0]  # one row per face, not per foundry
+                for family in QFontDatabase.families()
+                if family != emoji and not QFontDatabase.isPrivateFamily(family)
+            },
+            key=str.casefold,
+        )
+        system = QFontInfo(QGuiApplication.font()).family()
+        rows = [Command("font", "", "System font", note=system, glyph="tool_text")]
+        rows += [Command("font", f, f, glyph="tool_text") for f in families]
+        self._font_palette.open_over(self, rows)
+
+    def set_page_map_mode(self, mode: str) -> None:
+        button = self._page_map_buttons.get(mode)
+        if button is not None:
+            blocker = QSignalBlocker(button)
+            button.setChecked(True)
+            del blocker
+
     def set_sidebar_side(self, side: str) -> None:
         button = self._sidebar_side_buttons.get(side)
         if button is not None:
@@ -2049,6 +2169,7 @@ class SettingsWindow(OverlayPanel):
     # ── theming / painting ───────────────────────────────────────────
     def set_theme(self, theme: Theme) -> None:
         super().set_theme(theme)
+        self._theme_now = theme
         t = theme
         self._link_colour = t.accent
         self._refresh_publish_url()

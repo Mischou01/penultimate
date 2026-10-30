@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import motion
 from .glass_popup import (
     blur_pixmap,
     close_active_popups,
@@ -264,11 +265,11 @@ class GlassDialog(QWidget):
         self._fade_effect.setEnabled(False)
         self.setGraphicsEffect(self._fade_effect)
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(_FADE_MS)
+        motion.timed(self._fade, _FADE_MS)
         # The card rises, not the whole overlay: shifting the overlay would
         # drag the scrim off the bottom edge of the window with it.
         self._slide = QPropertyAnimation(self._card, b"pos", self)
-        self._slide.setDuration(_FADE_MS)
+        motion.timed(self._slide, _FADE_MS)
         self._open_anim = QParallelAnimationGroup(self)
         self._open_anim.addAnimation(self._fade)
         self._open_anim.addAnimation(self._slide)

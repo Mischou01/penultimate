@@ -46,7 +46,7 @@ from .core.text_search import search_notebook
 from .io import file_io, history, templates
 from .model.media_item import MediaItem
 from .model.notebook import Notebook
-from .model.page import PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
+from .model.page import NEW_PAGE_LAYOUT, PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
 from .model.section import Section
 from .model.text_box import TextBox
 from .model.text_flatten import Flat as _Flat
@@ -900,10 +900,10 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         picks another, and "none" gives a plain page. Leave *title* empty to
         let a template with a title pattern name the page.
 
-        *page_format* is the paper the page uses: "Infinite" (the default),
-        "Semi-Infinite", "A4", "A5", "Letter", "Legal", or the "A4 Infinite" /
-        "A5 Infinite" pair that keeps a sheet's width but lets it run on. It
-        wins over the template's.
+        *page_format* is the paper the page uses: "A4 Infinite" (the default)
+        or "A5 Infinite", which keep a sheet's width but let it run on,
+        "Infinite", "Semi-Infinite", "A4", "A5", "Letter" or "Legal". It wins
+        over the template's.
 
         *text* is markdown: "# ", "## " and "### " head a line, and inline
         `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
@@ -927,7 +927,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             )
         wanted = title.strip()
         if chosen is None:
-            page = Page(title=wanted or "Untitled")
+            page = Page(title=wanted or "Untitled", layout=NEW_PAGE_LAYOUT)
         else:
             fill = templates.FillIns(
                 when=date.today(), section=found_section.title, n=len(found_section.pages) + 1

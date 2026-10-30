@@ -26,6 +26,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
+from ..core import motion
 from ..core.glass_popup import mean_color, paint_glass, tinted
 from ..core.island import paint_shadow
 from ..core.sliding_pill import spring_curve
@@ -62,9 +63,9 @@ class OverlayPanel(QWidget):
         self._fade_effect.setEnabled(False)
         self.setGraphicsEffect(self._fade_effect)
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
+        motion.timed(self._fade, self.FADE_MS)
         self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
+        motion.timed(self._slide, self.FADE_MS)
         self._transition = QParallelAnimationGroup(self)
         self._transition.addAnimation(self._fade)
         self._transition.addAnimation(self._slide)

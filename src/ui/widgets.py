@@ -6,6 +6,8 @@ from PySide6.QtCore import QEasingCurve, QPoint, QRect, QRectF, QSize, Qt, QVari
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QLayout, QLayoutItem, QWidget
 
+from ..core import motion
+
 
 class Switch(QAbstractButton):
     """An on/off switch, so a setting no longer looks like a button that does
@@ -20,7 +22,7 @@ class Switch(QAbstractButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pos = 0.0
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(160)
+        motion.timed(self._anim, 160)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_frame)
         self._off = QColor(128, 128, 128, 90)

@@ -57,6 +57,14 @@ _SPEC: dict[str, tuple[object, type]] = {
     # The notebook tree is a navigation aid, not the workspace, so it starts
     # folded away behind its hover strip and remembers what you last chose.
     "sidebar_collapsed": (True, bool),
+    # Page map: "off", "sidebar" (only there), "auto" (also floats over the
+    # canvas while it moves, with the sidebar folded), "always" (floats, pinned).
+    "page_map": ("auto", str),
+    # How fast panels, menus and the page map move: a key of core.motion.MODES.
+    "motion": ("normal", str),
+    # How dark the grid, dots and lines on the paper are against it: 1.0 is the
+    # theme's own, below it fainter, above it stronger.
+    "grid_strength": (1.0, float),
     "antialiasing": (True, bool),
     "smooth_images": (True, bool),
     # "buffered" | "compatibility". Both repaint the whole viewport every frame
@@ -99,6 +107,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     "stylus_eraser_button": ("ERASER", str),
     "stylus_side_button": ("SELECT", str),
     "text_point_size": (16, int),
+    # The family a new text box is written in; empty is the system's own font.
+    # A box keeps the font it was saved with, so changing this moves no notes.
+    "note_font": ("", str),
     "spell_language": ("en", str),
     # Comma-joined words the user added to their personal dictionary.
     "custom_dictionary": ("", str),

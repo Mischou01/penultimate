@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QEvent as QtEvent
 from PySide6.QtCore import (
     QByteArray,
+    QPoint,
     QRect,
     QRectF,
     QSettings,
@@ -42,7 +43,8 @@ from ..core.glass_popup import (
     set_glass_density,
     set_ui_style,
 )
-from ..core import crash_guard
+from ..core import crash_guard, motion
+from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted
 from ..core.publish_task import Publisher
@@ -74,6 +76,7 @@ from .window.history import HistoryMixin
 from .window.ink_search import InkSearchMixin
 from .window.media import MediaMixin
 from .window.notebooks import NotebookMixin
+from .window.page_map import PageMapMixin
 from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
 from .window.session import SessionMixin
@@ -237,6 +240,7 @@ class MainWindow(
     FindersMixin,
     ToolPagesMixin,
     PresentationMixin,
+    PageMapMixin,
     ExportMixin,
     SettingsMixin,
     InkSearchMixin,
@@ -424,6 +428,11 @@ class MainWindow(
         # come back out to whatever you were drawing with before.
         self._presentation_tool_type = ToolType.LASER
         self._text_point_size = get_pref("text_point_size")  # mirrors the toolbar menu
+        self._note_font = str(get_pref("note_font"))
+        self._motion_mode = str(get_pref("motion"))
+        motion.set_mode(self._motion_mode)
+        self._grid_strength = float(get_pref("grid_strength"))
+        set_ruling_strength(self._grid_strength)
         self._presentation_toolbar: PresentationToolbar | None = None
         self._presentation_minimap: PresentationMinimap | None = None
         self._save_panel: PresentationSavePanel | None = None
@@ -659,6 +668,8 @@ class MainWindow(
         # with its own defaults.
         self._refresh_canvas_settings()
 
+        self._build_page_map()
+        self._sidebar.set_animated(self._motion_mode != "off")
         self._apply_style()
 
         # Start clean: attach the dirty callback only after startup mutations
@@ -754,7 +765,7 @@ class MainWindow(
             bar.valueChanged.connect(lambda _v, p=pane: self._on_pane_scrolled(p))
         # An open card holds the canvas still wherever the pointer is, not just
         # over itself — the same cards an outside click dismisses.
-        view.set_navigation_guard(lambda: bool(self._open_overlays()))
+        view.set_navigation_guard(self._canvas_held)
         view.flight_finished.connect(self._on_flight_finished)
         view.zoom_changed.connect(lambda z, p=pane: self._on_pane_zoomed(p, z))
         view.stylus_hold_changed.connect(self._on_stylus_hold_changed)
@@ -811,6 +822,7 @@ class MainWindow(
         """
         scene, view = pane.scene, pane.view
         scene.set_default_text_point_size(self._text_point_size)
+        scene.set_default_text_family(self._note_font)
         view.setRenderHint(
             QPainter.RenderHint.Antialiasing, self._antialiasing_enabled
         )
@@ -857,10 +869,20 @@ class MainWindow(
         and re-rendering the page under the settings window's glass is what
         made zooming there lag.
         """
-        if self._open_overlays():
+        if self._canvas_held():
             return
         view = self._view
         view.zoom_to(1.0 if factor is None else view.zoom_level * factor)
+
+    def _canvas_held(self) -> bool:
+        """Whether the canvas is a still backdrop: a card is open over it.
+
+        The presentation panel counts although a click on the canvas does not
+        dismiss it (that click draws a frame): panning under it slid the page
+        out from under its frosted snapshot and re-blurred it every tick.
+        """
+        panel = self._presentation_panel
+        return bool(self._open_overlays()) or (panel is not None and panel.is_open())
 
     def _sync_pane_frames(self) -> None:
         split = self._is_split()
@@ -1050,14 +1072,30 @@ class MainWindow(
         rectangle."""
 
         def resolvers(source: dict) -> dict:
-            return {key: (lambda w=widget: w) for key, widget in source.items()}
+            return {
+                key: target if callable(target) else (lambda w=target: w)
+                for key, target in source.items()
+            }
 
         return {
             "canvas": lambda: self._view,
             "window": lambda: self,
+            "page.heading": self._page_heading_tour_rect,
             **resolvers(self._toolbar.tour_targets()),
             **resolvers(self._sidebar.tour_targets()),
         }
+
+    def _page_heading_tour_rect(self) -> QRect | None:
+        """The page title and its tag/link row, in window coordinates — or
+        None while they are scrolled out of sight."""
+        rect = self._scene.page_heading_rect()
+        if rect is None:
+            return None
+        viewport = self._view.viewport()
+        on_screen = self._view.mapFromScene(rect).boundingRect() & viewport.rect()
+        if on_screen.isEmpty():
+            return None
+        return on_screen.translated(viewport.mapTo(self, QPoint(0, 0)))
 
     def _ensure_tour(self) -> TourController:
         if self._tour is None:
@@ -1112,6 +1150,12 @@ class MainWindow(
             return
         self._dismiss_settings()
         self._show_canvas()
+        # The steps talk about the page in front of you, so leave the Start
+        # page for the one last written on.
+        if self._scene.current_page is None:
+            entry = next(iter(self._start_entries()), None)
+            if entry is not None:
+                self._open_from_start(entry.section_uid, entry.page_uid)
         # Steps spotlight the sidebar, so it has to be on screen — but only for
         # the tour; the collapsed default is still what the next launch gets.
         if not self._sidebar.isVisible():
@@ -1169,6 +1213,7 @@ class MainWindow(
         places to forget an overlay instead of one.
         """
         # Each of these returns at once for an overlay that is not showing.
+        self._sync_page_map()
         self._position_start_page()
         self._position_search_panel()
         self._position_shortcuts_panel()
@@ -1203,6 +1248,7 @@ class MainWindow(
             self._set_studio_expanded(False)
         self._center_stack.setCurrentWidget(self._canvas_split)
         self._sync_start_page()
+        self._sync_page_map()
         # Every panel opens through here, which is where a panel left on the
         # other half's viewport catches up — see _reseat_overlays.
         self._reseat_overlays(closed=True)
@@ -1464,6 +1510,7 @@ class MainWindow(
         # page closing while the canvas was up never reached the empty state.
         if self._center_stack.currentWidget() is self._canvas_split:
             self._show_canvas(keep_studio=True)
+        self._sync_page_map()
 
     def _on_sidebar_toggled(self) -> None:
         # A reveal in fullscreen is on loan for one errand, so it must not
@@ -1475,6 +1522,7 @@ class MainWindow(
     def _set_sidebar_visible(self, visible: bool, *, persist: bool = True) -> None:
         self._sidebar.setVisible(visible)
         self._hover_strip.set_sidebar_visible(visible)
+        self._sync_page_map()
         if persist:
             set_pref("sidebar_collapsed", not visible)
         if self._is_fullscreen:
@@ -1735,6 +1783,7 @@ class MainWindow(
         if self._settings_window is not None:
             self._settings_window.set_sidebar_side(side)
         self._apply_sidebar_side()
+        self._sync_page_map()  # the floating map keeps to the sidebar's side
 
     def _apply_sidebar_side(self) -> None:
         on_right = self._sidebar_side == "right"
@@ -1808,6 +1857,7 @@ class MainWindow(
             self._toolbar.set_pill_colors(pill_fill, pill_edge)
             self._toolbar.set_slider_theme(QColor(t.slider), QColor(t.accent), dark)
             self._sidebar.set_pill_colors(pill_fill, pill_edge, t.hover_fill, t.hover_edge)
+            self._apply_page_map_theme(t)
 
             # The toolbar and sidebar paint themselves as floating islands, so
             # their surface comes from here rather than from the stylesheet.

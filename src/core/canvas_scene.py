@@ -37,7 +37,7 @@ from PySide6.QtGui import (
 from .qt_compat import hand_clipboard_back, is_deleted
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
-from . import paint_stats
+from . import motion, paint_stats
 
 from ..model.media_item import MediaItem
 from ..model.page import (
@@ -300,11 +300,13 @@ class CanvasScene(QGraphicsScene):
         # Set by prepare_media_for_export(): this scene is rendered once into a
         # pixmap and never repainted, so media renders here must be synchronous.
         self._is_offscreen_render_target = False
+        self._skip_background = False  # see render_content
         self._ruler_handles = ruler.Handles()
         self._page_header_item: PageHeaderItem | None = None
         self._page_metadata_item: PageMetadataItem | None = None
         # Point size applied to newly created text boxes (chosen in the toolbar).
         self._default_text_point_size: float | None = None
+        self._default_text_family = ""
         # Injected by the window, which alone knows the notebook: uid -> title
         # for the connection chips, and page titles for [[link]] completion.
         self._connection_resolver: Callable[[str, str], str | None] | None = None
@@ -635,6 +637,21 @@ class CanvasScene(QGraphicsScene):
                 return
         self.refresh_page_connections()
 
+    def page_heading_rect(self) -> QRectF | None:
+        """The page title and the tag/link row under it, in scene coordinates.
+
+        The title's shape, not its bounding rect: the box is as wide as the
+        page, the words are not.
+        """
+        rects = [
+            item.mapToScene(item.shape()).boundingRect()
+            for item in (self._page_header_item, self._page_metadata_item)
+            if item is not None
+        ]
+        if not rects:
+            return None
+        return rects[0].united(rects[-1])
+
     def refresh_page_connections(self) -> None:
         page = self.current_page
         item = self._page_metadata_item
@@ -907,6 +924,8 @@ class CanvasScene(QGraphicsScene):
         item = TextBoxItem(text_box)
         if self._default_text_point_size is not None:
             item.set_base_point_size(self._default_text_point_size)
+        if self._default_text_family:
+            item.set_base_family(self._default_text_family)
         # The I-beam cursor's hotspot is vertically centred, so a click lands at
         # the caret's middle; lift the box by half a line so the text sits at the
         # click point instead of a bit below it.
@@ -1555,7 +1574,7 @@ class CanvasScene(QGraphicsScene):
     def _fade_arrivals(self, target: float, ms: int, then=None) -> None:
         self._stop_arrival_fade()
         anim = QVariantAnimation(self)
-        anim.setDuration(ms)
+        motion.timed(anim, ms)
         anim.setStartValue(self._arrival_alpha)
         anim.setEndValue(target)
         anim.valueChanged.connect(self._on_arrival_value)
@@ -1741,6 +1760,10 @@ class CanvasScene(QGraphicsScene):
         self._default_text_point_size = (
             float(point_size) if point_size else None
         )
+
+    def set_default_text_family(self, family: str) -> None:
+        """Set the font family newly created boxes are written in ("" = system)."""
+        self._default_text_family = family
 
     def set_selection_theme_colors(
         self,
@@ -2056,8 +2079,11 @@ class CanvasScene(QGraphicsScene):
             # none gets the size a new box would, or the moment the caret falls
             # back to the document default — the line after a heading, say — it
             # types at Qt's 9pt.
-            if not item.has_written_font and self._default_text_point_size is not None:
-                item.set_base_point_size(self._default_text_point_size)
+            if not item.has_written_font:
+                if self._default_text_point_size is not None:
+                    item.set_base_point_size(self._default_text_point_size)
+                if self._default_text_family:
+                    item.set_base_family(self._default_text_family)
             item.apply_theme_text_color(self._theme_colors["text_default"])
             self._apply_spell_config_to_text_item(item)
             self._parent_or_add(item, obj)
@@ -2482,13 +2508,18 @@ class CanvasScene(QGraphicsScene):
         self._theme_colors = dict(colors)
         self._paper.set_colors(colors)
 
+    def refresh_paper(self) -> None:
+        """Repaint the paper after a change to how it is ruled."""
+        self._paper.set_colors(self._theme_colors)
+        self.update()
+
     def surround_color(self) -> QColor:
         """The colour past the page content — what the view fills freshly
         exposed edges with during its zoom-preview blit."""
         return self._paper.surround_color(self.current_page)
 
     def drawBackground(self, painter: QPainter | None, rect: QRectF) -> None:
-        if painter is None:
+        if painter is None or self._skip_background:
             return
         if not paint_stats.ENABLED:
             self._paper.paint(painter, rect, self.current_page, self.sceneRect)
@@ -2496,6 +2527,34 @@ class CanvasScene(QGraphicsScene):
         t0 = time.perf_counter()
         self._paper.paint(painter, rect, self.current_page, self.sceneRect)
         paint_stats.record("bg", (time.perf_counter() - t0) * 1000.0)
+
+    def render_content(self, painter: QPainter, target: QRectF, source: QRectF) -> None:
+        """Draw what is written on the page and nothing else.
+
+        For small pictures of it (the page map): at that scale the ruling is
+        noise, so the caller paints the paper, and the live scene must not
+        downgrade a PDF card's raster to the picture's size.
+        """
+        saved = (
+            self._skip_background,
+            self._suppress_interactive_foreground,
+            self._is_offscreen_render_target,
+        )
+        self._skip_background = True
+        self._suppress_interactive_foreground = True
+        self._is_offscreen_render_target = True
+        try:
+            self.render(painter, target, source, Qt.AspectRatioMode.IgnoreAspectRatio)
+        finally:
+            (
+                self._skip_background,
+                self._suppress_interactive_foreground,
+                self._is_offscreen_render_target,
+            ) = saved
+
+    def paper_regions(self, rect: QRectF) -> tuple[QColor, list[QRectF], QColor]:
+        """Desk colour, paper rects and paper colour of the page over *rect*."""
+        return self._paper.paper_regions(self.current_page, rect)
 
     @contextmanager
     def suppress_foreground(self):

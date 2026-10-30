@@ -163,6 +163,7 @@ class CommandPalette(QWidget):
     PAD = 11  # shadow slack around the glass card
     RADIUS = 16.0
     CARD_W = 460
+    max_rows = 60  # a command list past this is noise; a font list is not
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -210,6 +211,9 @@ class CommandPalette(QWidget):
         self.set_theme(build(dark=True))
 
     # ── public API ───────────────────────────────────────────────────
+    def set_placeholder(self, text: str) -> None:
+        self._field.setPlaceholderText(text)
+
     def open_over(self, host: QWidget, commands: list[Command]) -> None:
         """Show near the top of *host*, the way a launcher drops down."""
         self._commands = list(commands)
@@ -262,7 +266,7 @@ class CommandPalette(QWidget):
 
         self._list.drop_pill()
         self._list.clear()
-        for _rank, command in scored[:60]:
+        for _rank, command in scored[: self.max_rows]:
             item = QListWidgetItem()
             item.setData(_ROLE_PAYLOAD, (command.kind, command.value))
             item.setData(_ROLE_LABEL, command.label)

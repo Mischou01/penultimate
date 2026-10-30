@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.glass_popup import css_radius
 from ..core.glass_slider import GlassSlider
 from ..core.island import paint_island
@@ -235,23 +236,23 @@ class PresentationToolbar(QWidget):
         self._fade_effect.setEnabled(False)
         self.setGraphicsEffect(self._fade_effect)
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(_REVEAL_MS)
+        motion.timed(self._fade, _REVEAL_MS)
         self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(_REVEAL_MS)
+        motion.timed(self._slide, _REVEAL_MS)
         self._reveal_anim = QParallelAnimationGroup(self)
         self._reveal_anim.addAnimation(self._fade)
         self._reveal_anim.addAnimation(self._slide)
         self._reveal_anim.finished.connect(self._on_reveal_done)
 
         self._grow = QPropertyAnimation(self._slider_row, b"maximumHeight", self)
-        self._grow.setDuration(_GROW_MS)
+        motion.timed(self._grow, _GROW_MS)
         self._grow.valueChanged.connect(lambda _: self._on_grow())
         self._grow.finished.connect(self._on_grow_done)
 
         self._grow_colors = QPropertyAnimation(
             self._swatch_row, b"maximumHeight", self
         )
-        self._grow_colors.setDuration(_GROW_MS)
+        motion.timed(self._grow_colors, _GROW_MS)
         self._grow_colors.valueChanged.connect(lambda _: self._on_grow())
         self._grow_colors.finished.connect(self._on_grow_done)
 

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.emoji_font import font_stack_css
 from ..core.glass_menu import RevealEffect, capture_backdrop
 from ..core.glass_popup import css_color as _css
@@ -241,7 +242,7 @@ class SettingsPopup(QFrame):
         effect = RevealEffect(self)
         self.setGraphicsEffect(effect)
         reveal = QVariantAnimation(self)
-        reveal.setDuration(self.REVEAL_MS)
+        motion.timed(reveal, self.REVEAL_MS)
         reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
         reveal.setStartValue(0.0)
         reveal.setEndValue(1.0)

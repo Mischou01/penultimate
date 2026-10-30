@@ -173,19 +173,40 @@ class Notebook:
         the flat list stays in the order the sidebar draws it.
         """
         section = self.find_section(section_uid)
-        if section is None or not self.can_reparent_section(section_uid, parent_uid):
+        if section is None or section.parent_uid == parent_uid:
             return False
-        if section.parent_uid == parent_uid:
+        return self.move_section(section_uid, parent_uid)
+
+    def move_section(
+        self,
+        section_uid: str,
+        parent_uid: str | None,
+        before_uid: str | None = None,
+    ) -> bool:
+        """Put *section_uid* inside *parent_uid*, just ahead of *before_uid*.
+
+        *before_uid* is one of the parent's own subsections; without one the
+        section goes last. The subtree travels with it. False if nothing moved.
+        """
+        section = self.find_section(section_uid)
+        if section is None or not self.can_reparent_section(section_uid, parent_uid):
             return False
 
         moving = self.section_subtree(section_uid)
         moving_uids = {s.uid for s in moving}
-        section.parent_uid = parent_uid
         rest = [s for s in self.sections if s.uid not in moving_uids]
 
-        if parent_uid is None:
-            self.sections = rest + moving
-        else:
+        index = next(
+            (
+                i
+                for i, s in enumerate(rest)
+                if s.uid == before_uid and s.parent_uid == parent_uid
+            ),
+            None,
+        )
+        if index is None and parent_uid is None:
+            index = len(rest)
+        elif index is None:
             # Past everything already inside the parent, not just past the
             # parent's own row: a new subsection joins the end of the list it
             # is joining, the way a new section joins the end of the notebook.
@@ -196,7 +217,15 @@ class Notebook:
             while index + 1 < len(rest) and rest[index + 1].parent_uid in inside:
                 index += 1
                 inside.add(rest[index].uid)
-            self.sections = rest[: index + 1] + moving + rest[index + 1 :]
+            index += 1
+
+        reordered = rest[:index] + moving + rest[index:]
+        if section.parent_uid == parent_uid and all(
+            a is b for a, b in zip(reordered, self.sections)
+        ):
+            return False
+        section.parent_uid = parent_uid
+        self.sections = reordered
         section.touch()
         self.touch()
         return True
@@ -258,8 +287,13 @@ class Notebook:
         return duplicate
 
     def move_page_to_section(
-        self, page_uid: str, target_section_uid: str
+        self, page_uid: str, target_section_uid: str, index: int = -1
     ) -> tuple[str, str] | None:
+        """Move a page to *target_section_uid*, ahead of the page now at *index*.
+
+        *index* counts the target's pages as they stand before the move; -1
+        (or past the end) puts it last.
+        """
         target_section = self.find_section(target_section_uid)
         if target_section is None:
             return None
@@ -267,21 +301,26 @@ class Notebook:
         source_section: Section | None = None
         page_index = -1
         for section in self.sections:
-            for index, page in enumerate(section.pages):
+            for i, page in enumerate(section.pages):
                 if page.uid == page_uid:
                     source_section = section
-                    page_index = index
+                    page_index = i
                     break
             if source_section is not None:
                 break
 
         if source_section is None or page_index < 0:
             return None
-        if source_section.uid == target_section_uid:
-            return source_section.uid, page_uid
+        if index < 0 or index > len(target_section.pages):
+            index = len(target_section.pages)
+        if source_section is target_section:
+            if index in (page_index, page_index + 1):
+                return source_section.uid, page_uid
+            if index > page_index:
+                index -= 1
 
         page = source_section.pages.pop(page_index)
-        target_section.pages.append(page)
+        target_section.pages.insert(index, page)
         source_section.touch()
         target_section.touch()
         self.touch()

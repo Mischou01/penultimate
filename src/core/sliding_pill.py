@@ -24,6 +24,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QListWidget, QWidget
 
+from . import motion
 from .glass_popup import is_plain, radius_for
 from .smooth_scroll import hide_scrollbars
 
@@ -117,7 +118,7 @@ class HoverPill:
         self._on_change = on_change
         self._hovered = hovered if hovered is not None else self._cursor_inside
         self._anim = QVariantAnimation(owner)
-        self._anim.setDuration(_HOVER_MS)
+        motion.timed(self._anim, _HOVER_MS)
         self._anim.setEasingCurve(spring_curve())
         self._anim.valueChanged.connect(self._on_frame)
         # A Leave that never lands strands the lozenge wherever it was — most
@@ -197,7 +198,7 @@ class PillListWidget(QListWidget):
         self._hover = HoverPill(self, lambda r: self.viewport().update(r))
 
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(self._DURATION_MS)
+        motion.timed(self._anim, self._DURATION_MS)
         self._anim.setEasingCurve(spring_curve())
         self._anim.valueChanged.connect(self._on_anim_tick)
         self.currentRowChanged.connect(lambda _row: self.sync_pill())
@@ -315,7 +316,7 @@ class SlidingPill(QWidget):
         self._fill = QColor(120, 110, 95, 60)
         self._edge = QColor(255, 255, 255, 60)
         self._anim = QPropertyAnimation(self, b"geometry", self)
-        self._anim.setDuration(_DURATION_MS)
+        motion.timed(self._anim, _DURATION_MS)
         self._anim.setEasingCurve(spring_curve())
         self.lower()
         parent.installEventFilter(self)

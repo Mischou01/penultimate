@@ -32,6 +32,10 @@ class PageLayout(str, Enum):
 # Paper that repeats downwards forever at a template sheet's width.
 COLUMN_LAYOUTS = frozenset({PageLayout.A4_INFINITE, PageLayout.A5_INFINITE})
 
+# What a plain new page starts as. Not the dataclass default: a page read from
+# a file without a layout key, or an imported one, still means Infinite.
+NEW_PAGE_LAYOUT = PageLayout.A4_INFINITE
+
 
 class BackgroundStyle(str, Enum):
     BLANK = "blank"

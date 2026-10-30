@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.emoji_font import with_emoji
 from ..core.glass_popup import css_color, css_radius
 from ..core.hidpi import blank_pixmap
@@ -494,7 +495,7 @@ class GraphScene(QGraphicsScene):
         self._locked = False
         self._dim = 0.0
         self._dim_anim = QVariantAnimation(self)
-        self._dim_anim.setDuration(160)
+        motion.timed(self._dim_anim, 160)
         self._dim_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._dim_anim.valueChanged.connect(self._on_dim_frame)
         self._dim_anim.finished.connect(self._on_dim_done)

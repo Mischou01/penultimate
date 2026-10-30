@@ -30,6 +30,33 @@ GRID_SPACING = 25.0  # px between grid lines / dots
 # deep zoom several periods is a big pixmap for little gain.
 _MAX_TILE_PX = 384
 
+# The ruling a person can turn up or down, and how far, as a multiple of how
+# far each stands from the paper in the theme. Mixed rather than made
+# translucent: the tiles and the print path both expect opaque colours.
+_RULING = ("grid", "dot_grid", "lined", "rule", "music")
+_ruling_strength = 1.0
+
+
+def set_ruling_strength(strength: float) -> None:
+    """Applies to papers from their next set_colors (CanvasScene.refresh_paper)."""
+    global _ruling_strength
+    _ruling_strength = max(0.0, float(strength))
+
+
+def _strengthened(colors: dict) -> dict:
+    if _ruling_strength == 1.0:
+        return dict(colors)
+    paper = QColor(colors["page_fill"])
+    out = dict(colors)
+    for key in _RULING:
+        line = QColor(colors[key])
+        mix = [
+            round(min(255.0, max(0.0, a + (b - a) * _ruling_strength)))
+            for a, b in zip(paper.getRgb()[:3], line.getRgb()[:3])
+        ]
+        out[key] = QColor(*mix).name()
+    return out
+
 
 # ── Pattern level-of-detail ──────────────────────────────────────────
 # Each pattern element (dot/line) is rasterized individually with
@@ -144,7 +171,7 @@ class PaperBackground:
         These are set once per theme change instead. The pattern drawers keep
         parsing their own — pre-building those measured as a no-op.
         """
-        self._colors = dict(colors)
+        self._colors = _strengthened(colors)
         self._paint = {
             "empty": QColor(colors["empty"]),
             "fixed_workspace": QColor(colors["fixed_workspace"]),
@@ -155,6 +182,30 @@ class PaperBackground:
             "template_border_pen": QPen(QColor(colors["template_border"]), 1.0),
         }
         self._tiles.clear()
+
+    def paper_regions(
+        self, page: Page, rect: QRectF
+    ) -> tuple[QColor, list[QRectF], QColor]:
+        """For a small picture of *page* over *rect*: the desk's colour, where
+        the paper lies on it, and the paper's colour — what paint() fills,
+        without the ruling."""
+        paint = self._paint
+        sheets = page.sheet_rects()
+        if page.size_px is not None and sheets:
+            return (
+                QColor(paint["fixed_workspace"]),
+                [QRectF(*sheet) for sheet in sheets],
+                QColor(paint["page_fill"]),
+            )
+        template = page.layout_template_size_px
+        if template is not None and page.layout in COLUMN_LAYOUTS:
+            strip = QRectF(0.0, rect.top(), float(template[0]), rect.height())
+            return (
+                QColor(paint["template_surround"]),
+                [strip],
+                QColor(paint["template_strip"]),
+            )
+        return QColor(paint["page_fill"]), [], QColor(paint["page_fill"])
 
     def surround_color(self, page: Page | None) -> QColor:
         """The colour past the page content — what the view fills freshly

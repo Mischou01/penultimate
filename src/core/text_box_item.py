@@ -481,6 +481,14 @@ class TextBoxItem(QGraphicsTextItem):
         # the room it was given was measured in the old one.
         self._reserve_equation_space(force=True)
 
+    def set_base_family(self, family: str) -> None:
+        """Write text typed into this box in *family* (a new box, see set_base_point_size)."""
+        doc = cast(QTextDocument, self.document())
+        font = doc.defaultFont()
+        font.setFamilies([family])
+        doc.setDefaultFont(font)
+        self._reserve_equation_space(force=True)
+
     def _keep_written_font(self, html: str) -> bool:
         """Lay a saved box out in the font it was saved with; False if it names none.
 

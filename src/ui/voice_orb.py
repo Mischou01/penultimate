@@ -56,6 +56,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
+from ..core import motion
 from . import orb_core
 from ..core import speech, voice_capture, voice_commands
 from ..core.accent import accent
@@ -275,7 +276,7 @@ class VoiceOrb(QWidget):
         self._settle_timer.timeout.connect(self._settle_to_idle)
 
         self._lift_anim = QPropertyAnimation(self, b"lift", self)
-        self._lift_anim.setDuration(220)
+        motion.timed(self._lift_anim, 220)
         self._lift_anim.setEasingCurve(spring_curve())
 
         # Kept disabled outside the entrance and the exit: an opacity effect
@@ -287,9 +288,9 @@ class VoiceOrb(QWidget):
         self.setGraphicsEffect(self._fade_effect)
 
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
+        motion.timed(self._fade, self.FADE_MS)
         self._slide = QPropertyAnimation(self, b"pos", self)
-        self._slide.setDuration(self.FADE_MS)
+        motion.timed(self._slide, self.FADE_MS)
         self._transition = QParallelAnimationGroup(self)
         self._transition.addAnimation(self._fade)
         self._transition.addAnimation(self._slide)

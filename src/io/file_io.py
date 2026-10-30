@@ -698,7 +698,7 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
     # found across *any* directory belonging to the section.
     groups: dict[str, dict] = {}
     group_order: list[str] = []
-    page_owner: dict[str, str] = {}  # page uid -> group key (from page_order)
+    page_owners: dict[str, list[str]] = {}  # page uid -> group keys (from page_order)
     dir_owner: dict[str, str] = {}  # directory name -> group key (from its section.json)
 
     for child in sorted(workspace_path.iterdir(), key=lambda entry: entry.name):
@@ -724,7 +724,9 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
             group["dir"] = child
         dir_owner[child.name] = uid
         for page_uid in sec_dict.get("page_order", []):
-            page_owner.setdefault(page_uid, uid)
+            owners = page_owners.setdefault(page_uid, [])
+            if uid not in owners:
+                owners.append(uid)
 
     title_to_group = {
         _sanitize_dir_name(g["sec"].get("title", "")): key
@@ -766,7 +768,14 @@ def load_workspace(workspace_path: Path | str) -> Notebook:  # noqa: C901
             except (OSError, json.JSONDecodeError):
                 continue
             page_uid = page_dict.get("uid", "")
-            key = page_owner.get(page_uid) or dir_owner.get(child.name)
+            # Listed by two sections (a stale entry, or a move another device
+            # has only half-told us about), a page belongs to the one whose
+            # folder holds its file: moving a page moves the file. Taking the
+            # first folder by name instead put it in whichever section sorts
+            # first, so it jumped there on the next start.
+            owners = page_owners.get(page_uid, [])
+            here = dir_owner.get(child.name)
+            key = here if here in owners else (owners[0] if owners else here)
             if key is None:
                 key = title_to_group.get(_sanitize_dir_name(_strip_suffix(child.name)))
             if key is None:

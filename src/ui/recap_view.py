@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.emoji_font import font_stack_css
 from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.island import paint_shadow
@@ -771,7 +772,7 @@ class RecapCard(QWidget):
         self._build_ui()
 
         self._reveal = QVariantAnimation(self)
-        self._reveal.setDuration(self.REVEAL_MS)
+        motion.timed(self._reveal, self.REVEAL_MS)
         self._reveal.setStartValue(0.0)
         self._reveal.setEndValue(1.0)
         self._reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -781,7 +782,7 @@ class RecapCard(QWidget):
         self._fade_effect.setEnabled(False)
         self._stack.setGraphicsEffect(self._fade_effect)
         self._fade = QVariantAnimation(self)
-        self._fade.setDuration(self.FADE_MS)
+        motion.timed(self._fade, self.FADE_MS)
         self._fade.setStartValue(0.0)
         self._fade.setEndValue(1.0)
         self._fade.valueChanged.connect(lambda v: self._fade_effect.setOpacity(float(v)))

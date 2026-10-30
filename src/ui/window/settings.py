@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
+from ...core import motion
 from ...core.glass_dialog import glass_confirm, glass_warn
 from ...core.glass_popup import glass_density
+from ...core.paper_background import set_ruling_strength
 from ...core.preferences import get_pref, set_pref
 
 if TYPE_CHECKING:
@@ -64,6 +66,10 @@ class SettingsMixin:
         window.glass_density_changed.connect(self._on_glass_density_changed)
         window.accent_changed.connect(self._on_accent_changed)
         window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
+        window.page_map_mode_changed.connect(self._on_page_map_mode_changed)
+        window.motion_mode_changed.connect(self._on_motion_mode_changed)
+        window.grid_strength_changed.connect(self._on_grid_strength_changed)
+        window.note_font_changed.connect(self._on_note_font_changed)
         window.graph_plotter_requested.connect(self._open_graph_plotter)
         window.graph_view_requested.connect(self._open_graph_view)
         window.presentation_panel_requested.connect(self._open_presentation_panel)
@@ -255,6 +261,28 @@ class SettingsMixin:
         set_pref("full_redraw", mode == "compatibility")
         self._apply_render_mode()
 
+    def _on_motion_mode_changed(self, mode: str) -> None:
+        self._motion_mode = mode
+        set_pref("motion", mode)
+        motion.set_mode(mode)
+        self._sidebar.set_animated(mode != "off")
+
+    def _on_grid_strength_changed(self, strength: float) -> None:
+        self._grid_strength = float(strength)
+        set_pref("grid_strength", self._grid_strength)
+        set_ruling_strength(self._grid_strength)
+        for pane in self._panes:
+            pane.scene.refresh_paper()
+        self._page_map_source.invalidate()
+
+    def _on_note_font_changed(self, family: str) -> None:
+        self._note_font = family
+        set_pref("note_font", family)
+        for pane in self._panes:
+            pane.scene.set_default_text_family(family)
+        if self._settings_window is not None:
+            self._settings_window.set_note_font(family)
+
     def _on_math_suggestions_toggled(self, enabled: bool) -> None:
         # Read live from QSettings by each text box when an equation edit starts.
         self._math_suggestions_enabled = bool(enabled)
@@ -298,6 +326,10 @@ class SettingsMixin:
         window.set_glass_density(glass_density())
         window.set_accent(self._accent)
         window.set_sidebar_side(self._sidebar_side)
+        window.set_page_map_mode(self._page_map_mode)
+        window.set_motion_mode(self._motion_mode)
+        window.set_grid_strength(self._grid_strength)
+        window.set_note_font(self._note_font)
         window.set_render_options(
             antialiasing=self._antialiasing_enabled,
             smooth_images=self._smooth_images_enabled,

@@ -97,6 +97,8 @@ from PySide6.QtWidgets import (
     QToolTip,
     QWidget,
 )
+
+from . import motion
 from .qt_compat import is_deleted
 
 from . import glass_tooltip, paint_stats
@@ -1425,13 +1427,16 @@ class CanvasView(QGraphicsView):
             return
 
         self._flight = (start_zoom, start_center, target_zoom, target_center)
-        self._fly_anim.setDuration(duration_ms)
+        motion.timed(self._fly_anim, duration_ms)
         self._fly_anim.setStartValue(0.0)
         self._fly_anim.setEndValue(1.0)
         self._fly_anim.start()
 
     def cancel_flight(self) -> None:
         self._fly_anim.stop()
+
+    def is_flying(self) -> bool:
+        return self._fly_anim.state() == QAbstractAnimation.State.Running
 
     def _on_fly_tick(self, value) -> None:
         if self._flight is None:

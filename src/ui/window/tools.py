@@ -38,6 +38,9 @@ from ..toolbar import ToolBar
 # sets a radius, so the slider is retargeted per tool.
 _STROKE_WIDTH_RANGE = (0.5, 15.0)
 _ERASER_RADIUS_RANGE = (4.0, 40.0)
+# A highlighter covers a line of writing, not draws one: it starts about where
+# the pen tops out.
+_HIGHLIGHTER_WIDTH_RANGE = (4.0, 48.0)
 
 #: What holding a stylus button can switch to, as ToolType names; "" is nothing.
 STYLUS_BUTTON_CHOICES = ("ERASER", "SELECT", "HIGHLIGHTER", "LASER", "PEN", "")
@@ -125,10 +128,12 @@ class ToolsMixin:
             self._toolbar.set_width_range(*_ERASER_RADIUS_RANGE, label="Size")
             self._toolbar.set_current_width(self._eraser_radius)
             return
-        self._toolbar.set_width_range(*_STROKE_WIDTH_RANGE)
         if ttype == ToolType.HIGHLIGHTER:
+            self._toolbar.set_width_range(*_HIGHLIGHTER_WIDTH_RANGE)
             self._toolbar.set_current_width(self._highlighter_width)
-        elif ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
+            return
+        self._toolbar.set_width_range(*_STROKE_WIDTH_RANGE)
+        if ttype in {ToolType.PEN, ToolType.SELECT, ToolType.TEXT}:
             self._toolbar.set_current_width(self._pen_width)
 
     def _on_color_changed(self, color: str) -> None:
