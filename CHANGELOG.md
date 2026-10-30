@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-10-30
+
+Tested on Fedora 44 only.
+
 ### Added
 - A page map shows where you are on the page: a small picture of the page
   with the part you're looking at marked on it. It sits at the bottom of the
