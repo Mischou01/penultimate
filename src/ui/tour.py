@@ -37,7 +37,7 @@ class TourStep:
     target: str | None = None  # key into the host's target registry
     placement: str = AUTO
     dim: int = 150  # scrim alpha; 0 hands the app back to the user
-    next_label: str = "Next"
+    next_label: str = "Done"  # only the last step's button wears it
 
 
 @dataclass(frozen=True)

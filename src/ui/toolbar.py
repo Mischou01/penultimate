@@ -2257,34 +2257,64 @@ class ToolBar(QWidget):
         if style_changed:
             self.select_style_changed.emit(style)
 
-    def tour_targets(self) -> dict[str, QWidget]:
-        """Widgets the guided tour can spotlight, by key.
+    def tour_targets(self) -> dict:
+        """What the guided tour can spotlight, by key.
 
-        Handing out a name->widget map keeps the tour from reaching into these
+        Handing out a name->target map keeps the tour from reaching into these
         attributes itself; a key that disappears just stops spotlighting.
+        Controls the bar can collapse are resolvers, asked when the step
+        shows: a collapsed one is pointed at through the ⋯ button that now
+        holds it.
         """
+        tools = {
+            f"toolbar.tool.{ttype.name.lower()}": button
+            for ttype, button in self._tool_buttons.items()
+        }
         return {
             "toolbar": self,
             "toolbar.tools": self._tools_group_widget,
+            **tools,
+            "toolbar.pen_highlighter": (
+                self._tool_buttons[ToolType.PEN],
+                self._tool_buttons[ToolType.HIGHLIGHTER],
+            ),
             "toolbar.color": self._color_group_widget,
             "toolbar.width": self._stroke_group_widget,
             "toolbar.text": self._text_group_widget,
-            "toolbar.spell": self._spell_group_widget,
-            "toolbar.insert": self._insert_btn,
-            "toolbar.pdf": self._insert_btn,
-            "toolbar.background": self._layout_btn,
-            "toolbar.undo": self._undo_btn,
-            "toolbar.redo": self._redo_btn,
-            "toolbar.ruler": self._ruler_style_btn,
-            "toolbar.history": (self._undo_btn, self._redo_btn),
-            "toolbar.ruler_history": (
-                self._undo_btn,
-                self._redo_btn,
-                self._ruler_style_btn,
+            # Only on the bar while the text tool is in hand; otherwise the
+            # text tool is where it is found.
+            "toolbar.spell": lambda: (
+                self._on_bar(self._spell_group_widget)()
+                or self._tool_buttons[ToolType.TEXT]
+            ),
+            "toolbar.insert": self._on_bar(self._insert_btn),
+            "toolbar.background": self._on_bar(self._layout_btn),
+            "toolbar.history": self._on_bar(self._undo_btn, self._redo_btn),
+            "toolbar.ruler": self._on_bar(self._ruler_style_btn),
+            "toolbar.ruler_history": self._on_bar(
+                self._undo_btn, self._redo_btn, self._ruler_style_btn
             ),
             "toolbar.settings": self._settings_btn,
-            "toolbar.saving": (self._settings_btn, self._save_indicator),
+            "toolbar.saving": self._save_indicator,
         }
+
+    def _on_bar(self, *widgets: QWidget):
+        """A resolver for *widgets* as the bar shows them right now: those on
+        it, plus the ⋯ button if the collapse moved any of them into its menu."""
+
+        def resolve() -> tuple[QWidget, ...]:
+            collapsed = {
+                widget
+                for key, group in self._collapse_steps()
+                if key in self._collapsed
+                for widget in group
+            }
+            shown = [widget for widget in widgets if widget.isVisible()]
+            if collapsed.intersection(widgets) and self._overflow_btn.isVisible():
+                shown.append(self._overflow_btn)
+            return tuple(shown)
+
+        return resolve
 
     def set_text_size(self, size: int) -> None:
         """Reflect a size chosen elsewhere (restored preference, custom entry).

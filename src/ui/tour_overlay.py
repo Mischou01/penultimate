@@ -31,11 +31,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import motion
 from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.emoji_font import font_stack_css
 from ..core.island import paint_shadow
 from ..core.theme import SANS, Theme, build
 
+
+
+def _keep_paths_whole(text: str) -> str:
+    """Never wrap a line in front of a ▸: "≡ ▸ Settings" split as "≡" / "▸
+    Settings" reads as two things."""
+    return text.replace(" ▸", "\u00a0▸")
 
 class TourScrim(QWidget):
     """Dims the whole window except a rounded cut-out over the step's target.
@@ -63,7 +70,7 @@ class TourScrim(QWidget):
         # Sliding the hole between steps reads as one continuous spotlight
         # rather than a cut; without it the eye has to re-find the target.
         self._slide = QVariantAnimation(self)
-        self._slide.setDuration(self.MOVE_MS)
+        motion.timed(self._slide, self.MOVE_MS)
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide.valueChanged.connect(self._on_slide)
 
@@ -186,7 +193,7 @@ class TourCard(QWidget):
         self._fade_effect.setEnabled(False)
         self.setGraphicsEffect(self._fade_effect)
         self._fade = QPropertyAnimation(self._fade_effect, b"opacity", self)
-        self._fade.setDuration(self.FADE_MS)
+        motion.timed(self._fade, self.FADE_MS)
         self._fade.finished.connect(self._on_fade_done)
 
     def _build_ui(self) -> None:
@@ -257,7 +264,7 @@ class TourCard(QWidget):
         self._counter.setText(counter)
         self._counter.setVisible(bool(counter))
         self._title.setText(title)
-        self._body.setText(body)
+        self._body.setText(_keep_paths_whole(body))
         self._next_btn.setText(next_label)
         self._back_btn.setVisible(can_go_back)
         self._skip_chapter_btn.setVisible(can_skip_chapter)
@@ -387,5 +394,5 @@ class TourTip(TourCard):
 
     def set_tip(self, title: str, body: str) -> None:
         self._title.setText(title)
-        self._body.setText(body)
+        self._body.setText(_keep_paths_whole(body))
         self.adjustSize()

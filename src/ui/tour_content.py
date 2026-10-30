@@ -10,53 +10,64 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .tour import CENTER, TourChapter, TourStep
+from .tour import TourChapter, TourStep
 
 CORE = TourChapter(
     uid="core",
     title="Basics",
     chip="Basics",
-    summary="The four things worth knowing before you start.",
+    summary="Paper, tools, the sidebar, undo and the command palette.",
     core=True,
     steps=(
         TourStep(
-            title="The page has no edges",
+            title="Paper",
             body=(
-                "Scroll to pan, Ctrl+scroll to zoom. There is always more room "
-                "in every direction — if you'd rather work on a fixed size, "
-                "you can select from different backgrounds like (dot) grid, lines "
-                "or similar."
+                "New pages are A4 wide and get longer as you write. The paper "
+                "button sets the format of the current page (an unlimited "
+                "canvas, or A4, A5, Letter and Legal sheets) and its "
+                "background, such as lines, a grid or dots. Scroll to move "
+                "around, and use Ctrl+scroll or two fingers to zoom."
             ),
-            target="canvas",
-            placement=CENTER,
+            target="toolbar.background",
         ),
         TourStep(
-            title="Your tools",
+            title="Tools",
             body=(
-                "Pen, highlighter, eraser, select, text, laser. The tools "
-                "remember their width, and the top bar shows which tool you're "
-                "holding with its according width."
+                "Pen, highlighter, eraser, select, text and laser pointer. Each "
+                "tool keeps its own width, and the pen and highlighter keep "
+                "their own colour. Tools with a small arrow have a menu with "
+                "more options. To change the order, hold an icon and drag it."
             ),
             target="toolbar.tools",
         ),
         TourStep(
             title="Sections and pages",
             body=(
-                "Notes live in sections, sections hold pages. The Pages tab "
-                "tracks what you have open this session — Ctrl+Tab and "
-                "Shift+Tab cycle through them."
+                "A notebook is made of sections, and sections hold pages. "
+                "Right-click either one for more options. The Pages tab lists "
+                "the pages you have open; Ctrl+Tab and Shift+Tab switch between "
+                "them. F9 shows or hides the sidebar."
             ),
             target="sidebar",
         ),
         TourStep(
-            title="Rulers and un- or redoing",
+            title="Undo and the ruler",
             body=(
-                "Switch the ruler on and drag it where you want it; strokes "
-                "that start on its edge run straight along it. You can undo "
-                "actions via Ctrl+Z and redo with Ctrl+Y — actions supported "
-                "over different pages."
+                "Ctrl+Z undoes and Ctrl+Shift+Z redoes, also across pages. The "
+                "ruler button places a ruler on the page; its menu has a flat "
+                "ruler, a protractor and a triangle. Strokes started on its "
+                "edge are drawn straight along it. In a narrow window, these "
+                "buttons move into the ⋯ menu."
             ),
             target="toolbar.ruler_history",
+        ),
+        TourStep(
+            title="Command palette",
+            body=(
+                "Ctrl+K opens the command palette, where you can search for "
+                "any command or setting by name. The other parts of this tour "
+                "are under Guided tour in the ≡ menu at the top right."
+            ),
             next_label="Start writing",
         ),
     ),
@@ -64,77 +75,104 @@ CORE = TourChapter(
 
 WRITING = TourChapter(
     uid="writing",
-    title="Writing",
+    title="Text and maths",
     chip="Writing",
-    summary="Text boxes, Markdown shortcuts, and live equations.",
+    summary="Text boxes, Markdown, lists, equations, calculations and spell check.",
     steps=(
         TourStep(
-            title="Type anywhere",
+            title="Text boxes",
             body=(
-                "The text tool drops a box wherever you click, and the box "
-                "grows as you write. You can adjust the text in the top bar, for "
-                "example making text bold. Drag it later like anything else on the "
-                "page."
+                "With the text tool, click on the page to add a text box. It "
+                "grows as you type and can be moved like anything else. While "
+                "the text tool is selected, the toolbar has bold, italic, "
+                "underline, colour and size. Ctrl+H highlights the selected "
+                "text."
             ),
-            target="toolbar.tools",
+            target="toolbar.tool.text",
         ),
         TourStep(
-            title="Markdown, as you type",
+            title="Markdown and lists",
             body=(
-                "Start a line with # for a heading or - for a bullet and it "
-                "formats on the spot."
+                "Markdown is formatted as you type: #, ## and ### for headings, "
+                "- or 1. for lists, [] for a checkbox and > for a quote, as "
+                "well as **bold**, *italic*, ~~strikethrough~~ and `code`. "
+                "Ctrl+Shift+8, 7 and 9 start a bulleted list, a numbered list "
+                "and a checklist."
             ),
-            target="toolbar.text",
         ),
         TourStep(
-            title="Equations that stay editable",
+            title="Equations",
             body=(
-                "Type \\ inside a text box to open the command list: fractions, "
-                "roots, matrices, accents. Double-click a finished equation to "
-                "open it again, press Tab to go through the editables — it is "
-                "stored as maths, not as a picture."
+                "Type \\ in a text box to start an equation. A list of commands "
+                "appears as you type: fractions, roots, sums, matrices, accents "
+                "and more. Tab moves to the next field. Equations stay "
+                "editable; double-click one to change it."
             ),
-            target="toolbar.text",
+        ),
+        TourStep(
+            title="Calculations",
+            body=(
+                "Type a calculation followed by = and the result is shown in "
+                "grey after it. Press Tab to insert it. This works in plain "
+                "text and in equations."
+            ),
+        ),
+        TourStep(
+            title="Spell check",
+            body=(
+                "While the text tool is selected, the toolbar has a spell check "
+                "button and, next to it, the language. Right-click an "
+                "underlined word for suggestions."
+            ),
+            target="toolbar.spell",
         ),
     ),
 )
 
 PEN = TourChapter(
     uid="pen",
-    title="Pen tricks",
+    title="Pen and selection",
     chip="Pen",
-    summary="Shape snapping, stylus buttons, and tuning the nib.",
+    summary="Shape snapping, selecting, line styles and pen settings.",
     steps=(
         TourStep(
-            title="Shape recognition",
+            title="Shapes",
             body=(
-                "Draw a shape and hold still at the end instead of lifting — a "
-                "ring fills at the nib as it thinks. It snaps: lines, arrows, "
-                "curves, circles, even a set of coordinate axes. Keep holding "
-                "and drag to size and turn it; rest it near level or upright "
-                "and marks appear alongside as it locks on."
+                "Draw a shape with the pen and keep it still at the end of the "
+                "stroke. The stroke is replaced by a clean line, arrow, curve, "
+                "rectangle, triangle, ellipse or pair of axes. Before lifting "
+                "the pen, drag to resize and rotate it."
             ),
-            target="canvas",
-            placement=CENTER,
+            target="toolbar.tool.pen",
         ),
         TourStep(
-            title="The buttons on your pen",
+            title="Selecting",
             body=(
-                "Depending on the pen used, it might support side-buttons. This "
-                "app currently can support up to two different buttons, "
-                "defaulting to the eraser and selection tool. The eraser tool "
-                "usually only stays active while the button is pressed, the "
-                "selection tool selects items. Once you move it, the tool switches "
-                "back to your original working tool."
+                "The select tool draws a lasso; its menu also has a rectangle "
+                "and an ellipse. Shift- or Ctrl-click adds or removes items. "
+                "Drag a selection to move it, its corners and edges to resize "
+                "it and the handle below it to rotate. Guides appear when it "
+                "lines up with nearby items. Ctrl+V pastes at the pointer."
             ),
-            target="toolbar.tools",
+            target="toolbar.tool.select",
         ),
         TourStep(
-            title="Make the line yours",
+            title="Line styles and highlighting",
             body=(
-                "Settings has stabilisation for a shaky hand and pressure "
-                "smoothing for how hard you press. The pen's own menu carries "
-                "dashed and dotted styles."
+                "The pen's menu has solid, dashed and dotted lines. The "
+                "highlighter's menu switches between highlighting freehand and "
+                "highlighting typed text."
+            ),
+            target="toolbar.pen_highlighter",
+        ),
+        TourStep(
+            title="Pen settings",
+            body=(
+                "If your pen has buttons, holding one switches to another tool "
+                "until you release it; by default the eraser button erases and "
+                "the side button selects. ≡ ▸ Settings ▸ Writing sets the "
+                "buttons, along with stabilization (less shake), pressure "
+                "smoothing (more even line width) and when shapes snap."
             ),
             target="toolbar.settings",
         ),
@@ -143,82 +181,242 @@ PEN = TourChapter(
 
 CONTENT = TourChapter(
     uid="content",
-    title="PDFs & media",
+    title="PDFs and images",
     chip="Media",
-    summary="Bring documents in, annotate them, present them.",
+    summary="Images, PDFs and the graph plotter.",
     steps=(
         TourStep(
-            title="Bring things in",
+            title="Adding files",
             body=(
-                "The + button places an image or a PDF on the canvas as a card "
-                "you can move and resize. A web address written in a text box turns "
-                "into a link you can click."
+                "The insert button adds an image or a PDF: choose the file, "
+                "then click where it should go. You can also drag a file onto "
+                "the page, or paste a copied image with Ctrl+V. Images and PDFs "
+                "can be moved and resized."
             ),
             target="toolbar.insert",
         ),
         TourStep(
-            title="Write on top of them",
+            title="Writing on PDFs",
             body=(
-                "Ink goes over a PDF the same as over blank page. A stroke that "
-                "lands mostly inside the card attaches to it, so moving the "
-                "document moves those notes along."
+                "Ink drawn mostly inside a PDF or an image, and a text box "
+                "placed on one, is attached to it and moves with it. To select "
+                "text in a PDF, choose PDF Text in "
+                "the select tool's menu. Tapping a link in a PDF with the "
+                "select tool opens it."
             ),
-            target="toolbar.pdf",
+            target="toolbar.tool.select",
         ),
         TourStep(
-            title="Present without leaving",
+            title="Graph plotter",
             body=(
-                "Ctrl+Shift+P opens the frame panel, where you save views of "
-                "this page as frames; F5 then presents them (Shift+F5 starts "
-                "from the frame you're on). The laser pointer is the default "
-                "tool. When exiting presentation mode while having made edits, it "
-                "asks whether to keep or discard them."
+                "Ctrl+P opens the plotter for functions, polar and parametric "
+                "curves. When you trace a curve, the cursor snaps to maxima, "
+                "minima, roots and intersections. The plot is inserted into "
+                "the page as a figure."
             ),
-            target="canvas",
-            placement=CENTER,
+        ),
+    ),
+)
+
+ORGANIZE = TourChapter(
+    uid="organize",
+    title="Organising notes",
+    chip="Organise",
+    summary="Notebooks, templates, links, search, split view and the Start page.",
+    steps=(
+        TourStep(
+            title="Notebooks",
+            body=(
+                "Click the notebook's name to switch to another notebook you "
+                "have opened, or to rename this one. New and Open in the ≡ menu "
+                "create or open a notebook folder."
+            ),
+            target="sidebar.title",
+        ),
+        TourStep(
+            title="Sections and templates",
+            body=(
+                "Drag pages and sections to move them; dropping a section onto "
+                "another nests it. To reuse a page's layout, right-click it and "
+                "choose Template ▸ Save as Template. Right-click a section to "
+                "set the template its new pages start from."
+            ),
+            target="sidebar.tree",
+        ),
+        TourStep(
+            title="Links and tags",
+            body=(
+                "Under each page title is a row for tags and links to other "
+                "pages; click + to add one. In a text box, [[Page title]] links "
+                "to a page and #word adds a tag. Ctrl+G shows all pages and "
+                "their links as a graph."
+            ),
+            target="page.heading",
+        ),
+        TourStep(
+            title="Search",
+            body=(
+                "Ctrl+F searches all pages in the notebook. Click a result to "
+                "go to it. If handwriting search is turned on in ≡ ▸ Settings ▸ "
+                "Features, handwritten notes are searched too."
+            ),
+        ),
+        TourStep(
+            title="Two pages side by side",
+            body=(
+                "Ctrl+\\ splits the canvas in two. To open a page next to the "
+                "current one, middle-click it in the sidebar, or right-click it "
+                "and choose Open Beside. Selections can be dragged from one "
+                "side to the other."
+            ),
+            target="sidebar.tree",
+        ),
+        TourStep(
+            title="Start page",
+            body=(
+                "Ctrl+D opens the Start page: the page you last wrote on, "
+                "recently edited pages, a to-do list and a schedule for the "
+                "day. It also opens after a few hours away, which can be turned "
+                "off in ≡ ▸ Settings ▸ Features."
+            ),
+        ),
+    ),
+)
+
+PRESENT = TourChapter(
+    uid="present",
+    title="Presenting",
+    chip="Present",
+    summary="Frames, presenting, rehearsing and a second screen.",
+    steps=(
+        TourStep(
+            title="Frames",
+            body=(
+                "A presentation is a list of frames, which are saved views of "
+                "a page. Ctrl+Shift+P opens the frame panel; drag on the canvas "
+                "to add a frame. Each frame can have a title, speaker notes and "
+                "a time, and can replay its writing in the order it was drawn."
+            ),
+        ),
+        TourStep(
+            title="Presenting",
+            body=(
+                "F5 presents from the first frame, Shift+F5 from the current "
+                "one. The arrow keys change frames and M shows all frames. "
+                "Tools are at the bottom of the screen, starting with the laser "
+                "pointer. If you drew on a slide, you are asked whether to keep "
+                "it when you finish."
+            ),
+        ),
+        TourStep(
+            title="Rehearsing and a second screen",
+            body=(
+                "Ctrl+F5 starts a rehearsal, which times each frame so the next "
+                "run can be paced by it. With a second screen connected, the "
+                "audience sees the slide and you see the next one, a clock and "
+                "your speaker notes."
+            ),
+        ),
+    ),
+)
+
+FILES = TourChapter(
+    uid="files",
+    title="Saving and sharing",
+    chip="Files",
+    summary="Autosave, history, sync, export, publishing and import.",
+    steps=(
+        TourStep(
+            title="Saving",
+            body=(
+                "A notebook is a folder of ordinary files. It is saved "
+                "automatically at the interval set in ≡ ▸ Settings ▸ Saving & "
+                "Sharing. This dot is red while there are unsaved changes and "
+                "green once everything is saved."
+            ),
+            target="toolbar.saving",
+        ),
+        TourStep(
+            title="History and deleted pages",
+            body=(
+                "To go back to an earlier version of a page, right-click it and "
+                "choose Page History. Deleted pages and sections are kept for "
+                "30 days by default; once there are any, Recently Deleted "
+                "appears at the bottom of the sidebar."
+            ),
+            target="sidebar.tree",
+        ),
+        TourStep(
+            title="Sync",
+            body=(
+                "To use a notebook on several devices, keep its folder in "
+                "Syncthing, Dropbox or Nextcloud, or connect kDrive in ≡ ▸ "
+                "Settings ▸ Saving & Sharing. If a page was changed in two "
+                "places, both versions are kept."
+            ),
+            target="toolbar.settings",
+        ),
+        TourStep(
+            title="Print, export and publish",
+            body=(
+                "Print… (Ctrl+Alt+P) and Export… (Ctrl+E) are in the ≡ menu; "
+                "export saves a PDF, PNG, SVG or web page. Publish to the web, "
+                "in ≡ ▸ Settings ▸ Saving & Sharing, puts a page, a section or "
+                "the notebook on GitHub Pages."
+            ),
+            target="toolbar.settings",
+        ),
+        TourStep(
+            title="Importing notes",
+            body=(
+                "Import notes from another app, in the command palette "
+                "(Ctrl+K), brings in Xournal++ files or another Penultimate "
+                "notebook. They arrive as new sections, and nothing already in "
+                "this notebook is changed."
+            ),
         ),
     ),
 )
 
 CUSTOMIZE = TourChapter(
     uid="customize",
-    title="Making it yours",
+    title="Settings",
     chip="Custom",
-    summary="Themes, autosave, and keybindings.",
+    summary="Appearance, shortcuts and optional features.",
     steps=(
         TourStep(
-            title="Light, dark, or neither",
+            title="Appearance",
             body=(
-                "Pick a theme or choose the system theme. Ink you haven't "
-                "explicitly coloured flips with it, so black notes don't "
-                "disappear on a dark page."
+                "≡ ▸ Settings ▸ Appearance has the theme (light, dark or the "
+                "system's), the accent colour, glass or plain panels, and the "
+                "side the sidebar opens on. Black ink turns white in the dark "
+                "theme unless you picked black yourself."
             ),
             target="toolbar.settings",
         ),
         TourStep(
-            title="Where your notes live",
+            title="Keyboard shortcuts",
             body=(
-                "Everything sits in a workspace folder as plain files — no "
-                "database, nothing locked in. Autosave runs on whatever "
-                "interval you set; the dot beside Settings turns red while "
-                "something is waiting to be saved, and fades to green once "
-                "it's on disk."
+                "≡ ▸ Customize Shortcuts lists every shortcut, and any of them "
+                "can be changed there."
             ),
-            target="toolbar.saving",
+            target="toolbar.settings",
         ),
         TourStep(
-            title="Setting shortcuts",
+            title="Optional features",
             body=(
-                "The shortcuts panel lists every command that has a key — "
-                "tools, pages, presenting, the lot — and each one can be "
-                "rebound to whatever you'd rather press."
+                "Some features are off by default: handwriting search, the "
+                "voice assistant for dictation and spoken commands, 3D plots, "
+                "and the AI Studio for summaries, explanations and flashcards. "
+                "Turn them on in ≡ ▸ Settings ▸ Features and ≡ ▸ Settings ▸ AI. "
+                "Some download a model the first time."
             ),
             target="toolbar.settings",
         ),
     ),
 )
 
-OPTIONAL = (WRITING, PEN, CONTENT, CUSTOMIZE)
+OPTIONAL = (WRITING, PEN, CONTENT, ORGANIZE, PRESENT, FILES, CUSTOMIZE)
 ALL_CHAPTERS = (CORE, *OPTIONAL)
 
 
@@ -247,29 +445,27 @@ class Tip:
 RELEVANCE_TIPS = {
     "search": Tip(
         uid="search",
-        title="Looking for something?",
+        title="Searching the notebook",
         body=(
-            "Ctrl+F searches every page in the notebook at once, not just this "
-            "one. Results jump you straight to the spot and highlight the result."
+            "Ctrl+F searches all pages in the notebook, not only this one. "
+            "Click a result to go to it."
         ),
-        target="sidebar",
     ),
     "graph": Tip(
         uid="graph",
-        title="Your notes are linking up",
+        title="Graph view",
         body=(
-            "Enough pages now point at each other to be worth seeing as a map. "
-            "The graph view lays them out and lets you jump between them."
+            "Several of your pages now link to each other. Ctrl+G shows the "
+            "pages and their links as a graph."
         ),
-        target="toolbar.settings",
     ),
     "spellcheck": Tip(
         uid="spellcheck",
-        title="Spell check is right there",
+        title="Spell check",
         body=(
-            "Now that you're writing longer stretches: the toolbar toggles "
-            "spell check, and the dropdown beside it holds a dozen languages "
-            "— all installed, none to download."
+            "While the text tool is selected, the toolbar has a spell check "
+            "button and, next to it, the language. The dictionaries are "
+            "included, so nothing needs to be downloaded."
         ),
         target="toolbar.spell",
     ),
@@ -278,24 +474,21 @@ RELEVANCE_TIPS = {
 SESSION_TIPS = (
     Tip(
         uid="plotter",
-        title="There's a plotter in here",
+        title="Graph plotter",
         body=(
-            "Ctrl+P opens a function plotter — cartesian, polar, parametric — "
-            "and drops the result onto the page as a figure."
+            "Ctrl+P opens a plotter for functions, polar and parametric curves. "
+            "The plot is inserted into the page as a figure."
         ),
-        target="toolbar.settings",
         session=3,
     ),
     Tip(
         uid="presentation",
-        title="Pages can be presentations",
+        title="Presenting a page",
         body=(
-            "Any page can be a deck. Ctrl+Shift+P opens the frame panel — save "
-            "a frame per view you want — start presenting with F5, arrow keys "
-            "to move between the slides and press M for a minimap-view of the "
-            "slides. The lower area of the screen also holds tools."
+            "Ctrl+Shift+P opens the frame panel, where you save views of a page "
+            "as frames. F5 presents them; the arrow keys change frames and M "
+            "shows all of them."
         ),
-        target="canvas",
         session=5,
     ),
 )
