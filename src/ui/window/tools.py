@@ -15,8 +15,10 @@ from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_number
 from ...core.preferences import get_pref, set_pref
 from ...core.restyle import (
+    fillable,
     highlight_boxes,
     restyle_strokes,
+    set_filled,
     restyle_text_boxes,
     text_box_style,
     text_boxes,
@@ -28,6 +30,7 @@ from ...core.tools import (
     HighlighterTool,
     PenTool,
     SelectTool,
+    PartialEraserTool,
     TextTool,
     ToolType,
 )
@@ -191,6 +194,12 @@ class ToolsMixin:
         self._toolbar.set_highlighter_mode(mode)
         self._apply_tool()
 
+    def _on_eraser_mode_changed(self, mode: str) -> None:
+        self._eraser_mode = mode
+        set_pref("eraser_mode", mode)
+        self._toolbar.set_eraser_mode(mode)
+        self._apply_tool()
+
     def _on_stroke_recognition_mode_changed(self, mode: str) -> None:
         if mode not in {"off", "shift", "auto"}:
             return
@@ -334,6 +343,8 @@ class ToolsMixin:
                 mode=self._highlighter_mode,
             )
         if tt == ToolType.ERASER:
+            if self._eraser_mode == "partial":
+                return PartialEraserTool(scene, radius=self._eraser_radius)
             return EraserTool(scene, radius=self._eraser_radius)
         if tt == ToolType.SELECT:
             return SelectTool(scene, select_style=self._select_style)
@@ -475,11 +486,21 @@ class ToolsMixin:
                 theme_ink(strokes[0].stroke.color, self._theme.dark)
             )
             self._toolbar.set_current_width(strokes[0].stroke.base_width)
+            shapes = fillable(strokes)
+            self._toolbar.set_selection_fill(
+                all(s.stroke.filled for s in shapes) if shapes else None
+            )
         if boxes:
             color, size = text_box_style(boxes[0])
             self._toolbar.set_current_text_color(color)
             self._toolbar.set_selection_text_size(size)
         self._toolbar.set_selection_kinds(bool(strokes), bool(boxes))
+
+    def _on_fill_toggled(self, filled: bool) -> None:
+        items = self._selection_held()
+        if items and set_filled(self._scene, items, filled):
+            self._view.current_tool().refresh_handles()
+        self._sync_toolbar_to_selection()
 
     def _on_selection_custom_text_size(self) -> None:
         boxes = text_boxes(self._selection_held())

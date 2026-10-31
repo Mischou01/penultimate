@@ -34,6 +34,7 @@ class Stroke:
         base_width: Base pen width in scene units.  The rendered width
                     at any point equals ``base_width * point.pressure``.
         tool:       Which tool produced this ("pen", "highlighter").
+        filled:     A closed stroke's inside is tinted with its colour.
         created_at: Unix timestamp of creation.
     """
 
@@ -48,6 +49,7 @@ class Stroke:
     # rotated — this is what the selection overlay reads back so a second
     # rotation continues from where the last one left off instead of from 0.
     rotation: float = 0.0
+    filled: bool = False
     parent_uid: str | None = None
     created_at: float = field(default_factory=time.time)
 
@@ -74,7 +76,7 @@ class Stroke:
 
     # ── Serialization ────────────────────────────────────────────────
     def to_dict(self) -> dict:
-        return {
+        d = {
             "uid": self.uid,
             "color": self.color,
             "base_width": self.base_width,
@@ -84,8 +86,11 @@ class Stroke:
             "rotation": self.rotation,
             "parent_uid": self.parent_uid,
             "created_at": self.created_at,
-            "points": [(p.x, p.y, p.pressure, p.timestamp) for p in self.points],
         }
+        if self.filled:
+            d["filled"] = True
+        d["points"] = [(p.x, p.y, p.pressure, p.timestamp) for p in self.points]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Self:
@@ -97,6 +102,7 @@ class Stroke:
             line_style=d.get("line_style", "solid"),
             shape=d.get("shape"),
             rotation=float(d.get("rotation", 0.0)),
+            filled=bool(d.get("filled", False)),
             parent_uid=d.get("parent_uid"),
             created_at=d.get("created_at", 0.0),
         )

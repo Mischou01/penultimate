@@ -116,6 +116,27 @@ class RemoveItems(AddItems):
 
 
 @dataclass
+class ReplaceItems(Command):
+    """Some items gave way to others: a partial erase cutting strokes into
+    the pieces it left. Each list holds the slots of its own side's page."""
+
+    removed: list[Entry]
+    added: list[Entry]
+    text: str = "Replace"
+
+    def redo(self, canvas: Canvas, page: Any) -> None:
+        RemoveItems(self.removed).redo(canvas, page)
+        AddItems(self.added).redo(canvas, page)
+
+    def undo(self, canvas: Canvas, page: Any) -> None:
+        AddItems(self.added).undo(canvas, page)
+        RemoveItems(self.removed).undo(canvas, page)
+
+    def targets(self) -> list[Any]:
+        return [entry.obj for entry in self.removed + self.added]
+
+
+@dataclass
 class ChangeItems(Command):
     """Something stayed and changed: move, resize, rotate, recolour, retype.
 

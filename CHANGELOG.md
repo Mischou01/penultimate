@@ -9,9 +9,26 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- A partial eraser: pick Partial from the eraser's menu and it erases only
+  the part of a line under it, not the whole stroke. What's left either side
+  stays as it was, and so does the paper. Rectangles and other snapped shapes
+  can be cut too. A swipe is one undo step.
+- Closed shapes can be filled. Select a rectangle, ellipse, triangle or a
+  loop you drew by hand and press Fill next to the colour swatch. The inside
+  gets a see-through tint of the shape's colour, so anything written inside
+  stays readable.
+
+### Changed
+- The select tool always draws a lasso. The Rect and Ellipse styles are gone,
+  and PDF Text mode lassoes when you drag away from the text.
+
 ### Fixed
 - PDF forms you filled in another program now show what you entered. Text
   fields, checkboxes and radio buttons used to come out blank.
+- The highlighter no longer slows down when you go back and forth over the
+  same spot. Each new bit of a stroke used to redraw everything already
+  drawn, so long strokes kept getting slower.
 
 ## [0.23.0] — 2026-10-30
 

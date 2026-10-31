@@ -319,6 +319,20 @@ def _paste_icon(size: int = 18, *, dark: bool = False) -> QIcon:
     return QIcon(pix)
 
 
+def _fill_icon(size: int = 18, *, dark: bool = False) -> QIcon:
+    """A square with a tinted inside: what Fill does to a shape."""
+    pix = blank_pixmap(size)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    tint = QColor(accent("border"))
+    tint.setAlpha(110)
+    painter.setPen(_line_pen(_ink(dark), 1.5))
+    painter.setBrush(tint)
+    painter.drawRoundedRect(QRectF(3.0, 3.0, 12.0, 12.0), 2.5, 2.5)
+    painter.end()
+    return QIcon(pix)
+
+
 class _ChevronComboBox(QComboBox):
     """Combo box with a theme-controlled chevron and a glass dropdown.
 
@@ -822,6 +836,9 @@ class ToolBar(QWidget):
     pen_style_changed = Signal(str)
     select_style_changed = Signal(str)
     highlighter_mode_changed = Signal(str)
+    eraser_mode_changed = Signal(str)
+    # Fill (True) or empty (False) the closed shapes the select tool holds.
+    fill_toggled = Signal(bool)
     undo_requested = Signal()
     redo_requested = Signal()
     # Several steps at once, picked from the history under ↶ / ↷.
@@ -885,6 +902,8 @@ class ToolBar(QWidget):
         self._select_style = "lasso"
         self._highlighter_mode = "freehand"
         self._highlighter_mode_actions: dict[str, QAction] = {}
+        self._eraser_mode = "erase"
+        self._eraser_mode_actions: dict[str, QAction] = {}
         # What the select tool is holding: (strokes, text boxes). The bar shows
         # the controls that restyle them.
         self._selection_kinds = (False, False)
@@ -981,6 +1000,8 @@ class ToolBar(QWidget):
                 self._attach_line_style_menu(btn, ttype)
             elif ttype == ToolType.HIGHLIGHTER:
                 self._attach_highlighter_mode_menu(btn)
+            elif ttype == ToolType.ERASER:
+                self._attach_eraser_mode_menu(btn)
             elif ttype == ToolType.SELECT:
                 self._attach_select_style_menu(btn)
             elif ttype == ToolType.TEXT:
@@ -1016,6 +1037,19 @@ class ToolBar(QWidget):
         self._build_color_menu()
         colors_group.addWidget(self._color_btn)
         self._update_color_swatch()
+
+        # Only while the select tool holds ink; enabled when some of it is a
+        # closed shape.
+        self._fill_btn = QToolButton()
+        self._fill_btn.setIcon(_fill_icon(dark=self._icons_dark))
+        self._fill_btn.setIconSize(QSize(18, 18))
+        self._fill_btn.setCheckable(True)
+        self._fill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Through a lambda: handed emit itself, PySide connects the
+        # argument-less clicked() overload and the bool never arrives.
+        self._fill_btn.clicked.connect(lambda checked: self.fill_toggled.emit(checked))
+        colors_group.addWidget(self._fill_btn)
+        self.set_selection_fill(None)
 
         stroke_group = self._create_group(layout)
         # Store reference to stroke group container widget
@@ -1704,6 +1738,7 @@ class ToolBar(QWidget):
             ("history", [self._undo_btn, self._redo_btn]),
             ("spell", [self._spell_group_widget]),
             ("layout", [self._layout_btn]),
+            ("fill", [self._fill_btn]),
         ]
 
     def _apply_responsive_collapse(self) -> None:
@@ -1813,6 +1848,13 @@ class ToolBar(QWidget):
             redo.setEnabled(self._redo_btn.isEnabled())
             redo.triggered.connect(self.redo_requested.emit)
             menu.addAction(redo)
+        if "fill" in self._collapsed:
+            fill = QAction("Fill shapes", menu)
+            fill.setCheckable(True)
+            fill.setChecked(self._fill_btn.isChecked())
+            fill.setEnabled(self._fill_btn.isEnabled())
+            fill.triggered.connect(self._fill_btn.click)
+            menu.addAction(fill)
         if "insert" in self._collapsed:
             self._add_insert_actions(add_glass_submenu(menu, "Insert"))
         if "ruler" in self._collapsed:
@@ -1891,6 +1933,7 @@ class ToolBar(QWidget):
         self._underline_btn.setVisible(text_mode)
         self._text_color_btn.setVisible(text_mode or held_text)
         self._selection_size_btn.setVisible(held_text)
+        self._fill_btn.setVisible(held_ink)
 
         # Show spell-check controls only in text mode
         self._spell_check_btn.setVisible(text_mode)
@@ -1912,6 +1955,7 @@ class ToolBar(QWidget):
             self._layout_btn.setIcon(_layout_icon(dark=dark))
             self._insert_btn.setIcon(_insert_icon(dark=dark))
             self._paste_btn.setIcon(_paste_icon(dark=dark))
+            self._fill_btn.setIcon(_fill_icon(dark=dark))
         if hasattr(self, "_width_minus"):
             self._width_minus.setIcon(_step_icon(False, dark=dark))
             self._width_plus.setIcon(_step_icon(True, dark=dark))
@@ -2105,8 +2149,6 @@ class ToolBar(QWidget):
 
         for label, style in [
             ("Lasso", "lasso"),
-            ("Rect", "rectangle"),
-            ("Ellipse", "ellipse"),
             ("PDF Text", "text"),
         ]:
             action = QAction(label, menu)
@@ -2129,19 +2171,24 @@ class ToolBar(QWidget):
         button.setToolTip("Select tool")
         self._sync_select_menu_checked()
 
-    def _attach_highlighter_mode_menu(self, button: QToolButton) -> None:
+    def _attach_mode_menu(
+        self,
+        button: QToolButton,
+        choices: list[tuple[str, str]],
+        actions: dict[str, QAction],
+        pick,
+    ) -> None:
+        """A tool button's chevron menu of exclusive modes, filed in *actions*."""
         menu = GlassMenu(button)
         group = QActionGroup(menu)
         group.setExclusive(True)
-        for label, mode in [("Freehand", "freehand"), ("Text", "text")]:
+        for label, mode in choices:
             action = QAction(label, menu)
             action.setCheckable(True)
-            action.triggered.connect(
-                lambda checked, m=mode: self._set_highlighter_mode_from_menu(m)
-            )
+            action.triggered.connect(lambda checked, m=mode: pick(m))
             group.addAction(action)
             menu.addAction(action)
-            self._highlighter_mode_actions[mode] = action
+            actions[mode] = action
 
         button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         button.setMenu(menu)
@@ -2151,7 +2198,53 @@ class ToolBar(QWidget):
             and button not in self._menu_tool_buttons
         ):
             self._menu_tool_buttons.append(button)
+
+    def _attach_highlighter_mode_menu(self, button: QToolButton) -> None:
+        self._attach_mode_menu(
+            button,
+            [("Freehand", "freehand"), ("Text", "text")],
+            self._highlighter_mode_actions,
+            self._set_highlighter_mode_from_menu,
+        )
         self._sync_highlighter_menu_checked()
+
+    def _attach_eraser_mode_menu(self, button: QToolButton) -> None:
+        self._attach_mode_menu(
+            button,
+            [("Whole strokes", "erase"), ("Partial", "partial")],
+            self._eraser_mode_actions,
+            self._set_eraser_mode_from_menu,
+        )
+        self._sync_eraser_menu_checked()
+
+    def _sync_eraser_menu_checked(self) -> None:
+        for mode, action in self._eraser_mode_actions.items():
+            blocker = QSignalBlocker(action)
+            action.setChecked(mode == self._eraser_mode)
+            del blocker
+        button = self._tool_buttons.get(ToolType.ERASER)
+        if button is not None:
+            kind = " (partial)" if self._eraser_mode == "partial" else ""
+            button.setToolTip(f"Eraser tool{kind} (Ctrl+Shift+3)")
+
+    def _set_eraser_mode_from_menu(self, mode: str) -> None:
+        if mode not in self._eraser_mode_actions:
+            return
+        changed = mode != self._eraser_mode
+        if changed:
+            self._eraser_mode = mode
+            self._sync_eraser_menu_checked()
+        if self._active_tool != ToolType.ERASER:
+            self.sync_active_tool(ToolType.ERASER)
+            self.tool_changed.emit(ToolType.ERASER)
+        if changed:
+            self.eraser_mode_changed.emit(mode)
+
+    def set_eraser_mode(self, mode: str) -> None:
+        if mode not in self._eraser_mode_actions or mode == self._eraser_mode:
+            return
+        self._eraser_mode = mode
+        self._sync_eraser_menu_checked()
 
     def _sync_highlighter_menu_checked(self) -> None:
         for mode, action in self._highlighter_mode_actions.items():
@@ -2190,6 +2283,18 @@ class ToolBar(QWidget):
         self._selection_kinds = (strokes, text)
         self._update_text_control_visibility()
         self._update_auto_color_visibility()
+
+    def set_selection_fill(self, filled: bool | None) -> None:
+        """Whether the held shapes are filled; None when none can be."""
+        blocker = QSignalBlocker(self._fill_btn)
+        self._fill_btn.setChecked(bool(filled))
+        del blocker
+        self._fill_btn.setEnabled(filled is not None)
+        self._fill_btn.setToolTip(
+            "Fill: only closed shapes can be filled"
+            if filled is None
+            else "Fill: tint the inside of the selected shapes"
+        )
 
     def set_selection_text_size(self, size: float) -> None:
         self._selection_size_btn.setText(f"{size:g}")

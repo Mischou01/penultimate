@@ -55,6 +55,11 @@ def theme_ink(color: str, dark: bool) -> str:
     return color
 
 
+# How strongly a filled shape's inside is tinted: see-through, so writing
+# under or inside it stays readable.
+FILL_ALPHA = 70
+
+
 def picked_ink(color: str) -> str:
     """How a deliberately picked *color* is stored, so it stays that colour.
 
@@ -439,11 +444,13 @@ class StrokeItem(QGraphicsItem):
         self._committed_px_rect: QRectF = QRectF()  # item coords the pixmap covers
         self._committed_px_scale: float = 2.0       # device px per item unit
         self._committed_px_overflow: bool = False
+        # Translucent ink only: the committed pixmap with the live tail laid
+        # over it, both at full strength, blitted once at the ink's alpha.
+        self._live_layer: QPixmap | None = None
         self._needs_simplify: bool = False
-        self._color = QColor(stroke.color)
-        if stroke.tool == "highlighter":
-            self._color.setAlpha(90)
-        self._brush = QBrush(self._color)
+        self._resolve_color(dark=False)
+        # The fill path and the center line it was closed from (see _fill_path).
+        self._fill_cache: tuple[QPainterPath, QPainterPath] | None = None
         self._line_style = (
             stroke.line_style
             if stroke.line_style in {"solid", "dashed", "dotted"}
@@ -730,6 +737,7 @@ class StrokeItem(QGraphicsItem):
         self._preview_paint_rect = None
         self._last_commit_rect = None
         self._committed_pixmap = None
+        self._live_layer = None
         self._committed_px_rect = QRectF()
         self._committed_px_overflow = False
         self._committed_px_scale = self._committed_scale_from_view()
@@ -756,6 +764,7 @@ class StrokeItem(QGraphicsItem):
         self._preview_paint_rect = None
         self._last_commit_rect = None
         self._committed_pixmap = None
+        self._live_layer = None
         self._committed_px_rect = QRectF()
         self._committed_px_overflow = False
         # A just-finished stroke may be oversized (drawn zoomed-in / very long);
@@ -891,6 +900,7 @@ class StrokeItem(QGraphicsItem):
         if w <= 0 or h <= 0 or w * h > self._COMMITTED_PIX_MAX_AREA:
             self._committed_px_overflow = True
             self._committed_pixmap = None
+            self._live_layer = None
             return False
         new_pix = QPixmap(w, h)
         new_pix.fill(Qt.GlobalColor.transparent)
@@ -901,29 +911,78 @@ class StrokeItem(QGraphicsItem):
             p.end()
         self._committed_pixmap = new_pix
         self._committed_px_rect = new_rect
+        self._live_layer = None
         return True
 
     def _stamp_committed(self, seg_poly: QPainterPath) -> None:
         """Flatten a just-committed segment onto the committed-ink pixmap.
 
-        Opaque ink only: translucent ink (highlighter) would double-composite
-        where consecutive committed segments overlap, so it keeps painting the
-        WindingFill committed vector path instead (see ``paint``)."""
-        if self._color.alpha() < 255 or self._committed_px_overflow:
+        Always at full strength: translucent ink stamped at its own alpha would
+        darken wherever segments overlap. Its alpha is applied once, when the
+        live layer is blitted (see ``_refresh_live_layer``)."""
+        if self._committed_px_overflow:
             return
         if not self._ensure_committed_pixmap(seg_poly.boundingRect()):
             return
+        painter = QPainter(self._committed_pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setTransform(self._px_transform())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(self._opaque_color()))
+        painter.drawPath(seg_poly)
+        painter.end()
+
+    def _opaque_color(self) -> QColor:
+        color = QColor(self._color)
+        color.setAlpha(255)
+        return color
+
+    def _px_transform(self) -> QTransform:
+        """Item coords → committed-pixmap pixels."""
         s = self._committed_px_scale
         origin = self._committed_px_rect.topLeft()
         t = QTransform()
         t.scale(s, s)
         t.translate(-origin.x(), -origin.y())
-        painter = QPainter(self._committed_pixmap)
+        return t
+
+    def _refresh_live_layer(self, dirty: QRectF) -> None:
+        """Recomposite committed ink + tail into the live layer within *dirty*.
+
+        Translucent ink cannot be painted as committed pixmap and tail one
+        over the other — the overlap would composite twice — and painting the
+        whole committed vector path instead costs the stroke's length every
+        frame, which is what made the highlighter crawl once it doubled back
+        over itself. Both go into one opaque layer here, touching only the
+        pixels this frame moved, and ``paint`` blits it at the ink's alpha.
+        """
+        tail = self._tail_path
+        if tail is None or self._committed_px_overflow:
+            self._live_layer = None
+            return
+        if not self._ensure_committed_pixmap(tail.boundingRect()):
+            return
+        pix = self._committed_pixmap
+        assert pix is not None
+        if self._live_layer is None:
+            self._live_layer = QPixmap(pix.size())
+            region = pix.rect()
+        else:
+            region = (
+                self._px_transform().mapRect(dirty).toAlignedRect().intersected(pix.rect())
+            )
+            if region.isEmpty():
+                return
+        painter = QPainter(self._live_layer)
+        painter.setClipRect(region)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.drawPixmap(region, pix, region)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setTransform(t)
+        painter.setTransform(self._px_transform())
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(self._color))
-        painter.drawPath(seg_poly)
+        painter.setBrush(QBrush(self._opaque_color()))
+        painter.drawPath(tail)
         painter.end()
 
     def preview_paint_rect(self) -> QRectF | None:
@@ -961,6 +1020,8 @@ class StrokeItem(QGraphicsItem):
             # tail, so it may only be asked once per frame. A tool drawing the
             # stroke in the view's foreground instead needs this same region.
             self._preview_paint_rect = self._preview_dirty_rect()
+            if self._color.alpha() < 255:
+                self._refresh_live_layer(self._preview_paint_rect)
             self.update(self._preview_paint_rect)
             return
         self._preview_paint_rect = None
@@ -1113,6 +1174,12 @@ class StrokeItem(QGraphicsItem):
         if option is not None and self.isSelected():
             option.state &= _STATE_NOT_SELECTED
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self.stroke.filled:
+            fill = self._fill_path()
+            if fill is not None:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self._fill_brush)
+                painter.drawPath(fill)
         if self._is_dot and self._path is not None:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self._brush)
@@ -1122,36 +1189,7 @@ class StrokeItem(QGraphicsItem):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self._brush)
             if self._tail_path is not None:
-                # Live drawing: committed prefix + live tail.
-                if self._path is None:
-                    painter.drawPath(self._tail_path)
-                elif self._color.alpha() < 255:
-                    # Translucent ink (highlighter): the tail overlaps the
-                    # committed prefix, so two drawPath calls would composite
-                    # the overlap twice and show dark seams.  Fill both as one
-                    # WindingFill path -> single coverage.  self._path may still
-                    # be the uncommitted __init__ dot (a short dab never reaches
-                    # _COMMIT_INTERVAL), whose default OddEvenFill would carve
-                    # holes out of the self-overlapping tail — force WindingFill.
-                    combined = QPainterPath(self._path)
-                    combined.setFillRule(Qt.FillRule.WindingFill)
-                    combined.addPath(self._tail_path)
-                    painter.drawPath(combined)
-                elif self._committed_pixmap is not None:
-                    # Opaque ink: committed prefix is a flat raster blitted in
-                    # O(dirty-area) (Qt clips the blit to the exposed rect),
-                    # keeping per-frame cost flat as the stroke grows.
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                    painter.drawPixmap(
-                        self._committed_px_rect,
-                        self._committed_pixmap,
-                        QRectF(self._committed_pixmap.rect()),
-                    )
-                    painter.drawPath(self._tail_path)
-                else:
-                    # No pixmap yet (pre-first-commit) or cap exceeded: vector.
-                    painter.drawPath(self._path)
-                    painter.drawPath(self._tail_path)
+                self._paint_live(painter)
             elif self._path is not None:
                 painter.drawPath(self._path)
         else:
@@ -1164,6 +1202,49 @@ class StrokeItem(QGraphicsItem):
             painter.setPen(self._styled_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(center)
+
+    def _paint_live(self, painter: QPainter) -> None:
+        """Live drawing: the committed prefix and the tail still moving."""
+        assert self._tail_path is not None
+        if self._live_layer is not None:
+            opacity = painter.opacity()
+            painter.setOpacity(opacity * self._color.alphaF())
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawPixmap(
+                self._committed_px_rect,
+                self._live_layer,
+                QRectF(self._live_layer.rect()),
+            )
+            painter.setOpacity(opacity)
+        elif self._path is None:
+            painter.drawPath(self._tail_path)
+        elif self._color.alpha() < 255:
+            # Translucent ink (highlighter): the tail overlaps the
+            # committed prefix, so two drawPath calls would composite
+            # the overlap twice and show dark seams.  Fill both as one
+            # WindingFill path -> single coverage.  self._path may still
+            # be the uncommitted __init__ dot (a short dab never reaches
+            # _COMMIT_INTERVAL), whose default OddEvenFill would carve
+            # holes out of the self-overlapping tail — force WindingFill.
+            combined = QPainterPath(self._path)
+            combined.setFillRule(Qt.FillRule.WindingFill)
+            combined.addPath(self._tail_path)
+            painter.drawPath(combined)
+        elif self._committed_pixmap is not None:
+            # Opaque ink: committed prefix is a flat raster blitted in
+            # O(dirty-area) (Qt clips the blit to the exposed rect),
+            # keeping per-frame cost flat as the stroke grows.
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.drawPixmap(
+                self._committed_px_rect,
+                self._committed_pixmap,
+                QRectF(self._committed_pixmap.rect()),
+            )
+            painter.drawPath(self._tail_path)
+        else:
+            # No pixmap yet (pre-first-commit) or cap exceeded: vector.
+            painter.drawPath(self._path)
+            painter.drawPath(self._tail_path)
 
     def translate_by(self, dx: float, dy: float, *, pos_compensates: bool = False) -> None:
         """Shift the stroke by (dx, dy) in item coordinates.
@@ -1216,9 +1297,35 @@ class StrokeItem(QGraphicsItem):
         self.set_theme_mode(canvas is not None and canvas.theme_is_dark)
 
     def set_theme_mode(self, dark: bool) -> None:
+        self._resolve_color(dark)
+        self._styled_pen = None  # holds the old colour
+        repaint_cached(self)
+
+    def _resolve_color(self, dark: bool) -> None:
         self._color = QColor(theme_ink(self.stroke.color, dark))
         if self.stroke.tool == "highlighter":
             self._color.setAlpha(90)
         self._brush = QBrush(self._color)
-        self._styled_pen = None  # holds the old colour
+        fill = QColor(self._color)
+        fill.setAlpha(FILL_ALPHA)
+        self._fill_brush = QBrush(fill)
+
+    def set_filled(self, filled: bool) -> None:
+        self.stroke.filled = filled
         repaint_cached(self)
+
+    def _fill_path(self) -> QPainterPath | None:
+        """The stroke's center line, closed: the inside a fill tints.
+
+        Every change of geometry replaces the center path object, so keying
+        the cache on it needs no invalidation of its own.
+        """
+        center = self._center_path
+        if center is None:
+            return None
+        if self._fill_cache is None or self._fill_cache[0] is not center:
+            fill = QPainterPath(center)
+            fill.closeSubpath()
+            fill.setFillRule(Qt.FillRule.WindingFill)
+            self._fill_cache = (center, fill)
+        return self._fill_cache[1]

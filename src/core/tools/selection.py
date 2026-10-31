@@ -1,4 +1,4 @@
-"""The select tool: click, lasso, rectangle or ellipse to pick items up.
+"""The select tool: click or lasso to pick items up.
 
 Its "text" style also selects the text inside PDF pages — the one place that
 text is selectable, so every other tool can write over a PDF unhindered. For
@@ -45,15 +45,8 @@ class SelectTool(CanvasTool):
 
     def __init__(self, scene: CanvasScene, select_style: str = "lasso"):
         super().__init__(scene)
+        # Off the PDF's text, the text style lassoes like the plain one.
         self.selects_pdf_text = select_style == "text"
-        # Off the PDF's text, the text style picks items up with a rectangle.
-        if self.selects_pdf_text:
-            select_style = "rectangle"
-        self._select_style = (
-            select_style
-            if select_style in {"lasso", "rectangle", "ellipse"}
-            else "lasso"
-        )
         self._pdf_text: PdfTextOverlayItem | None = None
         self._pdf_text_dragging = False
         # A press on a PDF link, held until it proves to be a tap or a drag.
@@ -100,7 +93,7 @@ class SelectTool(CanvasTool):
         painter.setPen(
             QPen(self.scene.selection_outline_color, 1.5, Qt.PenStyle.DashLine)
         )
-        painter.drawPath(self._selection_path(self._select_style, self._lasso_points))
+        painter.drawPath(self._selection_path(self._lasso_points))
 
     _GUIDE_TICK_PX = 3.0
     _GUIDE_WIDTH_PX = 1.5
@@ -145,15 +138,12 @@ class SelectTool(CanvasTool):
         points = self._lasso_points
         if not (self._lasso_active and points):
             return QRectF()
-        if self._select_style == "lasso":
-            rect = QRectF(
-                self._lasso_min_x,
-                self._lasso_min_y,
-                self._lasso_max_x - self._lasso_min_x,
-                self._lasso_max_y - self._lasso_min_y,
-            )
-        else:
-            rect = QRectF(points[0], points[-1]).normalized()
+        rect = QRectF(
+            self._lasso_min_x,
+            self._lasso_min_y,
+            self._lasso_max_x - self._lasso_min_x,
+            self._lasso_max_y - self._lasso_min_y,
+        )
         margin = self._LASSO_PEN_MARGIN
         return rect.adjusted(-margin, -margin, margin, margin)
 
@@ -324,17 +314,9 @@ class SelectTool(CanvasTool):
         self._transforming = False
 
     @staticmethod
-    def _selection_path(style: str, points: list[QPointF]) -> QPainterPath:
+    def _selection_path(points: list[QPointF]) -> QPainterPath:
         path = QPainterPath()
         if not points:
-            return path
-        if style == "rectangle":
-            rect = QRectF(points[0], points[-1]).normalized()
-            path.addRect(rect)
-            return path
-        if style == "ellipse":
-            rect = QRectF(points[0], points[-1]).normalized()
-            path.addEllipse(rect)
             return path
         path.moveTo(points[0])
         for point in points[1:]:
@@ -593,8 +575,8 @@ class SelectTool(CanvasTool):
             return
 
         self._clicked_media_candidate = None
-        select_path = self._selection_path(self._select_style, self._lasso_points)
-        if self._select_style == "lasso" and len(self._lasso_points) >= 3:
+        select_path = self._selection_path(self._lasso_points)
+        if len(self._lasso_points) >= 3:
             select_path.closeSubpath()
 
         for item in self.scene.items(

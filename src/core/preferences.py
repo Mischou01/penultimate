@@ -92,6 +92,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "start_page_on_launch": (True, bool),
     # "freehand" draws translucent ink; "text" marks typed words instead.
     "highlighter_mode": ("freehand", str),
+    # "erase" removes every stroke it touches; "partial" only the bits under it.
+    "eraser_mode": ("erase", str),
     # The order of the icons in the toolbar's tool group, comma-joined ToolType
     # names. Empty means the order they ship in. A stored name the build no
     # longer has is dropped and a tool it does not mention is appended, so this

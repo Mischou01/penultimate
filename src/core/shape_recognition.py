@@ -22,6 +22,30 @@ ORIENTATION_SNAP_DEG = 7.0
 
 # Open shapes: the angle is the one their two ends make.
 DIRECTIONAL_SHAPES = {"line", "arrow", "double_arrow", "curved_arrow", "curve"}
+# Shapes with an inside, which can be filled.
+CLOSED_SHAPES = {"rectangle", "ellipse", "triangle"}
+
+
+def _ends_meet(chord: float, path_len: float, diagonal: float) -> bool:
+    return chord <= max(17.0, diagonal * 0.24) or (
+        # A path twice its chord that ends near its start was meant to close.
+        path_len / chord >= 2.0 and chord <= max(28.0, diagonal * 0.32)
+    )
+
+
+def encloses_area(points: list[Point], shape: str | None) -> bool:
+    """Whether a stroke has an inside: a closed shape, or a loop of ink."""
+    if shape is not None:
+        return shape in CLOSED_SHAPES
+    if len(points) < 3:
+        return False
+    xs = [p.x for p in points]
+    ys = [p.y for p in points]
+    diagonal = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    if diagonal < 8.0:
+        return False
+    chord = math.hypot(points[-1].x - points[0].x, points[-1].y - points[0].y)
+    return _ends_meet(chord, _polyline_length(points), diagonal)
 
 
 class _Ink(NamedTuple):
@@ -59,11 +83,7 @@ def recognize_shape(points: list[Point]) -> tuple[str, list[Point]] | None:
         points[0].timestamp,
         points[-1].timestamp,
     )
-    closed = chord <= max(17.0, diagonal * 0.24) or (
-        # A path twice its chord that ends near its start was meant to close.
-        path_len / chord >= 2.0 and chord <= max(28.0, diagonal * 0.32)
-    )
-    if closed:
+    if _ends_meet(chord, path_len, diagonal):
         return _recognize_closed(dense_points, bbox, chord, path_len, ink)
     return (
         _recognize_line(dense_points, points, chord, path_len, diagonal)

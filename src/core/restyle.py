@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QTextCharFormat, QTextCursor, QTextDocument
 
 from . import text_commands
+from .shape_recognition import encloses_area
 from .stroke_item import StrokeItem
 from .text_box_item import TextBoxItem
 from .undo import STROKE, TEXT, ChangeItems, Patch
@@ -66,6 +67,33 @@ def restyle_strokes(
         ChangeItems(
             patches, text=f"{what} {_count(len(patches), 'stroke')}", merge_key=key
         )
+    )
+    return True
+
+
+def fillable(items: Iterable[Any]) -> list[StrokeItem]:
+    """The strokes among *items* that have an inside to fill."""
+    return [
+        item
+        for item in items
+        if isinstance(item, StrokeItem)
+        and encloses_area(item.stroke.points, item.stroke.shape)
+    ]
+
+
+def set_filled(scene: Any, items: Iterable[Any], filled: bool) -> bool:
+    """Fill, or empty, the closed strokes among *items*. False if none changed."""
+    patches: list[Patch] = []
+    for item in fillable(items):
+        stroke = item.stroke
+        if stroke.filled != filled:
+            patches.append(Patch(STROKE, stroke, {"filled": stroke.filled}, {"filled": filled}))
+            item.set_filled(filled)
+    if not patches:
+        return False
+    verb = "Fill" if filled else "Unfill"
+    scene.push_command(
+        ChangeItems(patches, text=f"{verb} {_count(len(patches), 'shape')}")
     )
     return True
 

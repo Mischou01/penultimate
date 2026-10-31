@@ -148,8 +148,8 @@ PEN = TourChapter(
         TourStep(
             title="Selecting",
             body=(
-                "The select tool draws a lasso; its menu also has a rectangle "
-                "and an ellipse. Shift- or Ctrl-click adds or removes items. "
+                "The select tool draws a lasso around what you want. "
+                "Shift- or Ctrl-click adds or removes items. "
                 "Drag a selection to move it, its corners and edges to resize "
                 "it and the handle below it to rotate. Guides appear when it "
                 "lines up with nearby items. Ctrl+V pastes at the pointer."

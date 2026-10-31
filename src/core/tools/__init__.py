@@ -17,7 +17,7 @@ from .base import (
     place_caret_in_text_box,
     text_click_tolerance,
 )
-from .eraser import EraserTool
+from .eraser import EraserTool, PartialEraserTool
 from .highlighter import HighlighterTool
 from .pen import AxisGuideItem, HoldChargeItem, PenTool
 from .selection import SelectTool
@@ -31,6 +31,7 @@ __all__ = [
     "HighlighterTool",
     "HoldChargeItem",
     "KeyboardModifiers",
+    "PartialEraserTool",
     "PenTool",
     "SelectTool",
     "SelectionOverlayItem",

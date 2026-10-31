@@ -454,6 +454,8 @@ class MainWindow(
         self._toolbar.width_changed.connect(self._on_width_changed)
         self._toolbar.pen_style_changed.connect(self._on_pen_style_changed)
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
+        self._toolbar.eraser_mode_changed.connect(self._on_eraser_mode_changed)
+        self._toolbar.fill_toggled.connect(self._on_fill_toggled)
         self._toolbar.highlighter_mode_changed.connect(
             self._on_highlighter_mode_changed
         )
@@ -574,6 +576,7 @@ class MainWindow(
         )
         self._select_style = get_pref("select_style")
         self._highlighter_mode = get_pref("highlighter_mode")
+        self._eraser_mode = get_pref("eraser_mode")
         self._eraser_radius = get_pref("eraser_radius")
         self._current_tool_type = ToolType.PEN
 
@@ -660,6 +663,7 @@ class MainWindow(
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
         self._toolbar.set_highlighter_mode(self._highlighter_mode)
+        self._toolbar.set_eraser_mode(self._eraser_mode)
         self._toolbar.set_text_size(self._text_point_size)
         self._toolbar.set_current_color(self._pen_color)
         self._toolbar.set_color_is_auto(self._pen_color_auto)
