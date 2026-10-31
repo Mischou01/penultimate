@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Fixed
+- PDF forms you filled in another program now show what you entered. Text
+  fields, checkboxes and radio buttons used to come out blank.
+
 ## [0.23.0] — 2026-10-30
 
 Tested on Fedora 44 only.

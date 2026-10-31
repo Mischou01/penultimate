@@ -106,6 +106,8 @@ def _document(key: str, source_bytes: bytes | None, source_path: str | None):
         doc = pypdfium2.PdfDocument(source_path)
     else:
         raise RuntimeError("no PDF source")
+    # Without this pdfium skips form widgets, so filled-in fields render blank.
+    doc.init_forms()
     _DOCS[key] = doc
     while len(_DOCS) > _MAX_DOCS:
         _, evicted = _DOCS.popitem(last=False)
