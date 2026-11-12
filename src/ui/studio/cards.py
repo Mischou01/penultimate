@@ -9,16 +9,18 @@ mistake.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGraphicsEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -33,7 +35,9 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.ai import study
+from ...core import motion
 from ...core.glass_menu import GlassMenu, popup_below
+from ...core.sliding_pill import spring_curve
 from ...io import study_decks as sd
 from .markdown_view import AnswerView
 
@@ -81,6 +85,71 @@ def _face(card: sd.Card, back: bool) -> str:
         text = study.cloze_back(card.front) if back else study.cloze_front(card.front)
         return text + (f"\n\n---\n\n{card.back}" if back and card.back else "")
     return card.back if back else card.front
+
+
+class _FlipEffect(QGraphicsEffect):
+    """Draws the card turned *turn* half-turns about its upright axis: edge-on
+    at 0.5, face-on again at 1, a little past it on the spring."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.turn = 0.0
+
+    def draw(self, painter) -> None:  # Qt override
+        squeeze = abs(math.cos(self.turn * math.pi))
+        if squeeze < 0.02:
+            return
+        # PySide6 drops sourcePixmap's offset out-parameter; the logical
+        # bounding rect is where that pixmap belongs.
+        logical = Qt.CoordinateSystem.LogicalCoordinates
+        pixmap = self.sourcePixmap(logical)
+        target = self.sourceBoundingRect(logical)
+        centre = target.center()
+        lift = 1.0 + 0.035 * math.sin(min(1.0, self.turn) * math.pi)
+        painter.save()
+        painter.setRenderHint(painter.RenderHint.SmoothPixmapTransform)
+        painter.translate(centre)
+        painter.scale(squeeze, lift)
+        painter.translate(-centre)
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        painter.restore()
+
+
+def flip(widget: QWidget, effect: _FlipEffect, swap: Callable[[], None]) -> None:
+    """Turn *widget* over, calling *swap* when it is edge-on."""
+    if motion.factor() == 0:
+        swap()
+        return
+    effect.setEnabled(True)
+
+    def step(value) -> None:
+        effect.turn = float(value)
+        effect.update()
+
+    first = QVariantAnimation(widget)
+    first.setStartValue(0.0)
+    first.setEndValue(0.5)
+    first.setEasingCurve(QEasingCurve.Type.InQuad)
+    motion.timed(first, 150)
+    second = QVariantAnimation(widget)
+    second.setStartValue(0.5)
+    second.setEndValue(1.0)
+    second.setEasingCurve(spring_curve())
+    motion.timed(second, 420)
+    first.valueChanged.connect(step)
+    second.valueChanged.connect(step)
+
+    def halfway() -> None:
+        swap()
+        second.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def landed() -> None:
+        effect.turn = 0.0
+        effect.setEnabled(False)
+
+    first.finished.connect(halfway)
+    second.finished.connect(landed)
+    first.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
 
 
 class _Ink:
@@ -351,6 +420,7 @@ class CardsPage(QWidget):
 
     open_source = Signal(str)  # page uid
     counts_changed = Signal(int)  # cards due across every deck
+    reviewing = Signal(bool)  # a review began, or ended
     export_requested = Signal(str, str)  # deck uid, "anki" | "page"
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -489,30 +559,50 @@ class CardsPage(QWidget):
     # ── Review ───────────────────────────────────────────────────────
 
     def _build_review(self) -> QWidget:
+        """One card at a time, in the middle of the Studio, turned over to
+        answer; the grades wait under it."""
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setContentsMargins(0, 4, 0, 8)
+        layout.setSpacing(14)
         top = QHBoxLayout()
-        self._review_title = _label("", "studioDeckTitle", page)
-        back = _button("Done", "studioGhost", page)
+        back = _button("‹  Done", "studioBtn", page)
+        back.setFixedWidth(96)
         back.clicked.connect(self._end_review)
-        top.addWidget(self._review_title, 1)
         top.addWidget(back)
-        layout.addLayout(top)
+        top.addStretch(1)
+        middle = QVBoxLayout()
+        middle.setSpacing(8)
+        self._review_title = _label("", "studioHint", page, wrap=False)
+        self._review_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        middle.addWidget(self._review_title)
         self._progress = QProgressBar(page)
         self._progress.setObjectName("studioProgress")
         self._progress.setTextVisible(False)
-        self._progress.setFixedHeight(4)
-        layout.addWidget(self._progress)
-        self._counter = _label("", "studioCaption", page)
-        layout.addWidget(self._counter)
+        self._progress.setFixedSize(300, 4)
+        middle.addWidget(self._progress, 0, Qt.AlignmentFlag.AlignHCenter)
+        top.addLayout(middle)
+        top.addStretch(1)
+        top.addSpacing(96)
+        layout.addLayout(top)
+        self._counter = self._review_title  # one line says both
+
         area, column = self._scroller()
+        column.addStretch(1)
+        holder = QHBoxLayout()
         self._face_card = QFrame(page)
         self._face_card.setObjectName("studioFlash")
+        self._face_card.setMaximumWidth(660)
+        self._face_card.setMinimumHeight(260)
+        self._face_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._flip_effect = _FlipEffect(self._face_card)
+        self._flip_effect.setEnabled(False)
+        self._face_card.setGraphicsEffect(self._flip_effect)
         face = QVBoxLayout(self._face_card)
-        face.setContentsMargins(16, 16, 16, 16)
-        face.setSpacing(10)
+        face.setContentsMargins(36, 30, 36, 30)
+        face.setSpacing(14)
+        self._face_caption = _label("QUESTION", "studioFaceCaption", self._face_card, wrap=False)
+        self._face_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._front = _answer(self._face_card)
         self._divider = QFrame(self._face_card)
         self._divider.setObjectName("studioDivider")
@@ -520,30 +610,47 @@ class CardsPage(QWidget):
         self._back = _answer(self._face_card)
         self._source = _button("", "studioLink", self._face_card)
         self._source.clicked.connect(self._open_source)
+        face.addStretch(1)
+        face.addWidget(self._face_caption)
         face.addWidget(self._front)
         face.addWidget(self._divider)
         face.addWidget(self._back)
-        face.addWidget(self._source, 0, Qt.AlignmentFlag.AlignLeft)
-        column.addWidget(self._face_card)
-        column.addStretch(1)
-        layout.addWidget(area, 1)
+        face.addWidget(self._source, 0, Qt.AlignmentFlag.AlignHCenter)
+        face.addStretch(1)
+        holder.addStretch(0)
+        holder.addWidget(self._face_card, 1)
+        holder.addStretch(0)
+        column.addLayout(holder)
+        column.addSpacing(22)
+
+        # Under the card, not at the foot of the window: on a tall screen
+        # the eye should not have to travel to answer.
+        controls = QHBoxLayout()
+        controls.addStretch(1)
         self._show_btn = _button("Show answer   ␣", "studioPrimary", page)
+        self._show_btn.setMinimumSize(220, 46)
         self._show_btn.clicked.connect(self._reveal)
-        layout.addWidget(self._show_btn)
+        controls.addWidget(self._show_btn)
         self._grades = QWidget(page)
         grades = QHBoxLayout(self._grades)
         grades.setContentsMargins(0, 0, 0, 0)
-        grades.setSpacing(6)
+        grades.setSpacing(10)
         self._grade_buttons: dict[int, QPushButton] = {}
         for grade, name in ((sd.AGAIN, "Again"), (sd.HARD, "Hard"), (sd.GOOD, "Good"), (sd.EASY, "Easy")):
             button = _button(name, "studioGrade", self._grades)
             button.setProperty("grade", name.lower())
+            button.setMinimumSize(96, 54)
             button.clicked.connect(lambda _=False, g=grade: self._grade(g))
             grades.addWidget(button)
             self._grade_buttons[grade] = button
-        layout.addWidget(self._grades)
+        controls.addWidget(self._grades)
+        controls.addStretch(1)
+        column.addLayout(controls)
         self._summary = _label("", "studioScore", page)
-        layout.addWidget(self._summary)
+        self._summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        column.addWidget(self._summary)
+        column.addStretch(1)
+        layout.addWidget(area, 1)
         return page
 
     def start_review(self, deck_uid: str) -> None:
@@ -554,10 +661,10 @@ class CardsPage(QWidget):
         self._queue = sd.due_cards(deck)
         self._done = 0
         self._tally = dict.fromkeys(self._tally, 0)
-        self._review_title.setText(deck.title)
         self._stack.setCurrentWidget(self._review_page)
         self._review_page.setFocus()
         self._show_card()
+        self.reviewing.emit(True)
 
     def _current(self) -> sd.Card | None:
         return self._queue[0] if self._queue else None
@@ -572,9 +679,11 @@ class CardsPage(QWidget):
             return
         self._summary.hide()
         self._face_card.show()
+        title = self._deck.title if self._deck is not None else ""
         self._counter.setText(
-            f"{self._done + 1} of {total}" + ("  ·  new card" if card.is_new else "")
+            f"{title}  ·  {self._done + 1} of {total}" + ("  ·  new card" if card.is_new else "")
         )
+        self._face_caption.setText("QUESTION")
         self._front.set_markdown(_face(card, back=False))
         self._divider.hide()
         self._back.hide()
@@ -585,12 +694,17 @@ class CardsPage(QWidget):
 
     def _reveal(self) -> None:
         card = self._current()
-        if card is None:
+        if card is None or not self._show_btn.isVisible():
             return
-        self._back.set_markdown(_face(card, back=True) or "_(no answer written)_")
-        self._divider.show()
-        self._back.show()
         self._show_btn.hide()
+
+        def turn_over() -> None:
+            self._face_caption.setText("ANSWER")
+            self._back.set_markdown(_face(card, back=True) or "_(no answer written)_")
+            self._divider.show()
+            self._back.show()
+
+        flip(self._face_card, self._flip_effect, turn_over)
         preview = sd.preview(card)
         for grade, button in self._grade_buttons.items():
             name = button.text().split("\n")[0]
@@ -636,10 +750,16 @@ class CardsPage(QWidget):
         self._summary.show()
 
     def _end_review(self) -> None:
+        was_reviewing = self._stack.currentWidget() is self._review_page
         self._deck = None
         self._queue = []
         self._stack.setCurrentWidget(self._list_page)
         self.refresh()
+        if was_reviewing:
+            self.reviewing.emit(False)
+
+    def end_review(self) -> None:
+        self._end_review()
 
     def _open_source(self) -> None:
         card = self._current()

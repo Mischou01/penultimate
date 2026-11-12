@@ -30,6 +30,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -154,11 +155,38 @@ class _Grip(QWidget):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
-        self.setFixedWidth(8)
+        self.setFixedWidth(12)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._origin: QPoint | None = None
+        self._rest = QColor(128, 128, 128, 90)
+        self._lit = QColor(201, 100, 66)
+
+    def set_colors(self, rest: QColor, lit: QColor) -> None:
+        self._rest, self._lit = QColor(rest), QColor(lit)
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        # The same handle the split view's divider wears: the pane beside the
+        # page is a second pane, and it says so.
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._lit if (self.underMouse() or self._origin is not None) else self._rest)
+        handle = QRectF((self.width() - 4) / 2, (self.height() - 44) / 2, 4, 44)
+        p.drawRoundedRect(handle, 2, 2)
+        p.end()
+
+    def enterEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(e)
 
     def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         self._origin = e.globalPosition().toPoint()
+        self.update()
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
         if self._origin is not None:
@@ -166,6 +194,7 @@ class _Grip(QWidget):
 
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
         self._origin = None
+        self.update()
         self.released.emit()
 
 
@@ -185,7 +214,7 @@ class _Composer(QPlainTextEdit):
 
     def _fit(self) -> None:
         lines = max(1, min(6, round(self.document().size().height())))
-        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + 16)
+        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + 18)
 
     def keyPressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
@@ -206,8 +235,7 @@ class _Chip(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 4, 4, 4)
         layout.setSpacing(4)
-        glyph = {"page": "▤", "pdf": "▣", "selection": "❝", "snip": "⬚", "section": "☰", "file": "⎘"}
-        text = _Elided(f"{glyph.get(source.kind, '•')}  {source.label}", "studioChipText", self)
+        text = _Elided(f"{_GLYPHS.get(source.kind, '•')}  {source.label}", "studioChipText", self)
         layout.addWidget(text, 1)
         self.setToolTip(f"{source.label}\n{source.detail}" if source.detail else source.label)
         close = QToolButton(self)
@@ -268,6 +296,70 @@ class _PastRow(QFrame):
         super().mouseReleaseEvent(e)
 
 
+class _NavRow(QFrame):
+    """A deck or a conversation in the full Studio's left column."""
+
+    clicked = Signal()
+
+    def __init__(self, title: str, caption: str, badge: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("studioNavRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        line = QHBoxLayout(self)
+        line.setContentsMargins(10, 8, 10, 8)
+        line.setSpacing(8)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        text.addWidget(_Elided(title, "studioNavRowTitle", self))
+        if caption:
+            text.addWidget(_Elided(caption, "studioCaption", self))
+        line.addLayout(text, 1)
+        if badge:
+            line.addWidget(_label(badge, "studioBadge", wrap=False), 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+class _MaterialCard(QFrame):
+    """One thing that will be sent, in the full Studio's right column."""
+
+    removed = Signal(str)
+
+    def __init__(self, source: Source, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("studioMaterial")
+        self.setProperty("auto", source.auto)
+        line = QHBoxLayout(self)
+        line.setContentsMargins(10, 10, 6, 10)
+        line.setSpacing(10)
+        tile = _label(_GLYPHS.get(source.kind, "•"), "studioTileGlyph", wrap=False)
+        tile.setFixedSize(34, 34)
+        tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        line.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        text.addWidget(_Elided(source.label, "studioNavRowTitle", self))
+        kind = {"page": "page", "pdf": "PDF", "selection": "selection", "snip": "snip",
+                "section": "section", "file": "file"}.get(source.kind, source.kind)
+        text.addWidget(_Elided(kind + (" · follows the page" if source.auto else ""), "studioCaption", self))
+        line.addLayout(text, 1)
+        close = QToolButton(self)
+        close.setObjectName("studioChipX")
+        close.setText("✕")
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setToolTip("Don't send this")
+        close.clicked.connect(lambda: self.removed.emit(source.uid))
+        line.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self.setToolTip(f"{source.label}\n{source.detail}" if source.detail else source.label)
+
+
+_GLYPHS = {"page": "▤", "pdf": "▣", "selection": "❝", "snip": "⬚", "section": "☰", "file": "⎘"}
+
+
 def _ago(stamp: float) -> str:
     days = int((time.time() - stamp) // 86_400) if stamp else -1
     if days < 0:
@@ -282,9 +374,9 @@ class _Bubble(QFrame):
         super().__init__(parent)
         self.setObjectName("studioUser" if role == "user" else "studioTurn")
         self.column = QVBoxLayout(self)
-        margins = (12, 8, 12, 8) if role == "user" else (2, 2, 2, 2)
+        margins = (14, 10, 14, 10) if role == "user" else (2, 2, 2, 2)
         self.column.setContentsMargins(*margins)
-        self.column.setSpacing(6)
+        self.column.setSpacing(10)
 
 
 class StudioPanel(QWidget):
@@ -314,6 +406,8 @@ class StudioPanel(QWidget):
         self._connecting: Provider | None = None
         self._pinned = False
         self._expanded = False
+        self._focused = False  # a review has the whole Studio to itself
+        self._docked_before_review = False
         self._sources: list[Source] = []
         self._thread: list[dict] = []
         self._request: StudioRequest | None = None
@@ -348,18 +442,33 @@ class StudioPanel(QWidget):
         body.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._body = body
         self._outer = outer
+        self._nav = self._build_nav()
+        self._aside = self._build_aside()
         outer.addWidget(self._grip)
+        outer.addWidget(self._nav)
         outer.addWidget(body, 1)
+        outer.addWidget(self._aside)
+        self._apply_margins()
         column = QVBoxLayout(body)
-        column.setContentsMargins(10, 12, 12, 12)
-        column.setSpacing(10)
-        column.addLayout(self._build_header())
+        column.setContentsMargins(14, 12, 14, 14)
+        column.setSpacing(12)
+        self._header = QWidget(body)
+        head = QVBoxLayout(self._header)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(12)
+        head.addLayout(self._build_header())
+        rule = QFrame(self._header)
+        rule.setObjectName("studioDivider")
+        rule.setFixedHeight(1)
+        head.addWidget(rule)
+        column.addWidget(self._header)
         self._stack = QStackedWidget(body)
         self._ask = self._build_ask()
         self._cards = cards_ui.CardsPage(self)
         self._cards.open_source.connect(self.open_page_requested)
         self._cards.counts_changed.connect(self._on_due)
         self._cards.export_requested.connect(self.export_deck_requested)
+        self._cards.reviewing.connect(self._on_reviewing)
         self._picker = self._build_picker()
         self._setup = self._build_setup()
         self._past = self._build_past()
@@ -368,6 +477,113 @@ class StudioPanel(QWidget):
         column.addWidget(self._stack, 1)
         self._update_model_button()
         self._show_home()
+
+    def _build_nav(self) -> QFrame:
+        """The full Studio's left column: a fresh start, decks, past talks."""
+        nav = QFrame(self)
+        nav.setObjectName("studioNav")
+        nav.setFixedWidth(256)
+        column = QVBoxLayout(nav)
+        column.setContentsMargins(14, 20, 14, 14)
+        column.setSpacing(4)
+        column.addWidget(_label("✦  Studio", "studioNavTitle", wrap=False))
+        column.addSpacing(12)
+        self._new_btn = _button("New conversation", "studioPrimary")
+        self._new_btn.setMinimumHeight(40)
+        self._new_btn.clicked.connect(self._new_conversation)
+        column.addWidget(self._new_btn)
+        column.addSpacing(14)
+        column.addWidget(_label("Decks", "studioNavCaption", wrap=False))
+        self._nav_decks = QVBoxLayout()
+        self._nav_decks.setSpacing(2)
+        column.addLayout(self._nav_decks)
+        column.addSpacing(12)
+        column.addWidget(_label("Conversations", "studioNavCaption", wrap=False))
+        self._nav_talks = QVBoxLayout()
+        self._nav_talks.setSpacing(2)
+        column.addLayout(self._nav_talks)
+        column.addStretch(1)
+        nav.hide()
+        return nav
+
+    def _build_aside(self) -> QFrame:
+        """The full Studio's right column: what goes with the next question."""
+        aside = QFrame(self)
+        aside.setObjectName("studioAside")
+        aside.setFixedWidth(264)
+        column = QVBoxLayout(aside)
+        column.setContentsMargins(16, 24, 16, 14)
+        column.setSpacing(8)
+        column.addWidget(_label("Material", "studioNavCaption", wrap=False))
+        self._aside_list = QVBoxLayout()
+        self._aside_list.setSpacing(8)
+        column.addLayout(self._aside_list)
+        add = _button("＋  Add a page, a PDF or a snip", "studioAdd")
+        add.setMinimumHeight(36)
+        add.clicked.connect(lambda: self._add_menu(add))
+        column.addWidget(add)
+        column.addSpacing(4)
+        column.addWidget(_label("Only this is sent, and only when you ask.", "studioHint"))
+        column.addStretch(1)
+        aside.hide()
+        return aside
+
+    def _new_conversation(self) -> None:
+        if self._request is None and self._thread:
+            self._clear_thread()
+        self.show_tab("ask")
+        self._input.setFocus()
+
+    def _refresh_nav(self) -> None:
+        if not self._expanded:
+            return
+        _clear(self._nav_decks)
+        _clear(self._nav_talks)
+        decks = sd.list_decks(self._workspace) if self._workspace else []
+        now = time.time()
+        for deck in decks[:6]:
+            due = sd.due_count(deck, now)
+            count = len(deck.cards)
+            row = _NavRow(
+                deck.title,
+                f"{count} card" + ("" if count == 1 else "s"),
+                f"{due} due" if due else "",
+                self._nav,
+            )
+            row.clicked.connect(lambda d=deck.uid, n=due: self._open_deck(d, n))
+            self._nav_decks.addWidget(row)
+        if not decks:
+            self._nav_decks.addWidget(_label("Flashcards you keep land here.", "studioHint"))
+        talks = sd.list_conversations(self._workspace) if self._workspace else []
+        for talk in talks[:8]:
+            row = _NavRow(talk.subject or "(no question)", talk.title or "", "", self._nav)
+            row.clicked.connect(lambda t=talk: self._open_past(t))
+            self._nav_talks.addWidget(row)
+        if not talks:
+            self._nav_talks.addWidget(_label("Nothing asked yet.", "studioHint"))
+        self._new_btn.setEnabled(bool(self._thread) and self._request is None)
+
+    def _on_reviewing(self, active: bool) -> None:
+        """A review has the Studio to itself — the window, if it was docked —
+        and gives it back as it was found."""
+        if active == self._focused:
+            return
+        self._focused = active
+        self._header.setVisible(not active)
+        if active:
+            self._docked_before_review = not self._expanded
+            if self._docked_before_review:
+                self.expand_requested.emit(True)
+        elif self._docked_before_review and self._expanded:
+            self.expand_requested.emit(False)
+        self._fit_columns()
+        if not active:
+            self._refresh_nav()
+
+    def _open_deck(self, deck_uid: str, due: int) -> None:
+        self.show_tab("cards")
+        if due:
+            self._cards.start_review(deck_uid)
 
     def _build_header(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -384,7 +600,7 @@ class StudioPanel(QWidget):
         close = _button("✕", "studioIcon", "Close the Studio (Ctrl+J)")
         close.clicked.connect(self.closed)
         for button in (self._expand_btn, more, close):
-            button.setFixedSize(28, 28)
+            button.setFixedSize(32, 32)
             row.addWidget(button)
         return row
 
@@ -399,7 +615,7 @@ class StudioPanel(QWidget):
         self._tab_cards = _button("Cards", "studioTab")
         for index, button in enumerate((self._tab_ask, self._tab_cards)):
             button.setCheckable(True)
-            button.setMinimumWidth(56)
+            button.setMinimumWidth(62)
             self._tabs.addButton(button, index)
             row.addWidget(button)
         self._tab_ask.setChecked(True)
@@ -416,23 +632,6 @@ class StudioPanel(QWidget):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
-
-        # What will be sent, on one line: the first source, the rest behind +N.
-        material = QHBoxLayout()
-        material.setSpacing(5)
-        self._chip_slot = QHBoxLayout()
-        self._chip_slot.setSpacing(0)
-        material.addLayout(self._chip_slot, 1)
-        self._more_sources = _button("", "studioMini", "The rest of what will be sent")
-        self._more_sources.clicked.connect(lambda: self._sources_menu(self._more_sources))
-        add = _button("＋", "studioAdd", "Add a selection, an area, a whole PDF, a section or a file")
-        add.clicked.connect(lambda: self._add_menu(add))
-        self._pin_btn = _button("Pin", "studioMini", "Keep this material when you change page")
-        self._pin_btn.setCheckable(True)
-        self._pin_btn.toggled.connect(self._on_pin)
-        for w in (self._more_sources, add, self._pin_btn):
-            material.addWidget(w)
-        column.addLayout(material)
 
         self._scroll = QScrollArea(page)
         self._scroll.setObjectName("studioScroll")
@@ -458,10 +657,31 @@ class StudioPanel(QWidget):
         self._status.hide()
         column.addWidget(self._status)
 
+        # What will be sent, on one line: the first source, the rest behind +N.
+        material = QHBoxLayout()
+        material.setSpacing(5)
+        self._chip_slot = QHBoxLayout()
+        self._chip_slot.setSpacing(0)
+        material.addLayout(self._chip_slot, 1)
+        self._more_sources = _button("", "studioMini", "The rest of what will be sent")
+        self._more_sources.clicked.connect(lambda: self._sources_menu(self._more_sources))
+        add = _button("＋", "studioAdd", "Add a selection, an area, a whole PDF, a section or a file")
+        add.clicked.connect(lambda: self._add_menu(add))
+        self._pin_btn = _button("Pin", "studioMini", "Keep this material when you change page")
+        self._pin_btn.setCheckable(True)
+        self._pin_btn.toggled.connect(self._on_pin)
+        for w in (self._more_sources, add, self._pin_btn):
+            material.addWidget(w)
+
+        self._material_row = QWidget(page)
+        self._material_row.setLayout(material)
+        material.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self._material_row)
+
         composer = QFrame(page)
         composer.setObjectName("studioComposer")
         stack = QVBoxLayout(composer)
-        stack.setContentsMargins(4, 6, 6, 4)
+        stack.setContentsMargins(6, 6, 7, 6)
         stack.setSpacing(0)
         row = QHBoxLayout()
         row.setSpacing(4)
@@ -471,20 +691,22 @@ class StudioPanel(QWidget):
         self._input.setPlaceholderText("Ask about the material…")
         self._input.submitted.connect(self._on_submit)
         self._send_btn = _button("↑", "studioSend", "Send (Enter)")
-        self._send_btn.setFixedSize(30, 30)
+        self._send_btn.setFixedSize(32, 32)
         self._send_btn.clicked.connect(self._on_send_clicked)
         row.addWidget(self._actions_btn, 0, Qt.AlignmentFlag.AlignBottom)
         row.addWidget(self._input, 1)
         row.addWidget(self._send_btn, 0, Qt.AlignmentFlag.AlignBottom)
         stack.addLayout(row)
+        column.addWidget(composer)
         foot = QHBoxLayout()
-        foot.setContentsMargins(30, 0, 0, 0)
+        foot.setContentsMargins(4, 0, 0, 0)
+        foot.setSpacing(0)
         self._model_btn = _button("Choose a model", "studioModelLink", "The model answering — click to change")
         self._model_btn.clicked.connect(self._open_picker)
         foot.addWidget(self._model_btn)
+        foot.addWidget(_label("  ·  only sent when you ask", "studioStatus", wrap=False))
         foot.addStretch(1)
-        stack.addLayout(foot)
-        column.addWidget(composer)
+        column.addLayout(foot)
         return page
 
     def _actions_menu(self, anchor: QWidget) -> None:
@@ -734,6 +956,7 @@ class StudioPanel(QWidget):
         self._dark = theme.dark
         self.setStyleSheet(studio_sheet(theme))
         self._tab_pill.set_colors(QColor(theme.accent_fill), QColor(theme.accent))
+        self._grip.set_colors(QColor(theme.control_border), QColor(theme.accent))
         cards_ui.set_ink(QColor(theme.text), QColor(theme.accent))
         for view in self.findChildren(AnswerView):
             view.set_ink(QColor(theme.text), QColor(theme.accent))
@@ -743,18 +966,41 @@ class StudioPanel(QWidget):
         """The grip goes on the edge facing the canvas."""
         self._on_right = on_right
         self._outer.removeWidget(self._grip)
-        self._outer.insertWidget(0 if on_right else 1, self._grip)
+        self._outer.insertWidget(0 if on_right else self._outer.count(), self._grip)
+        self._apply_margins()
+
+    def _apply_margins(self) -> None:
+        """The handle stands in the gap between the page and the card, so the
+        card's margin on that side is the handle."""
+        left = right = MARGIN
+        if not self._grip.isHidden():
+            if self._on_right:
+                left = 0
+            else:
+                right = 0
+        self._outer.setContentsMargins(left, MARGIN, right, MARGIN)
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self)
         rect = QRectF(self.rect()).adjusted(MARGIN + 0.5, MARGIN + 0.5, -MARGIN - 0.5, -MARGIN - 0.5)
+        if not self._grip.isHidden():
+            grip = self._grip.geometry()
+            if self._on_right:
+                rect.setLeft(grip.right() + 1.5)
+            else:
+                rect.setRight(grip.left() - 1.5)
         paint_island(p, rect, self._tint, self._dark)
         p.end()
 
     def set_expanded(self, expanded: bool) -> None:
         """Fill the window (the host hides the canvas) or dock at the dragged width."""
+        if not expanded and self._focused:
+            # Leaving the full window ends the review it was holding.
+            self._docked_before_review = False
+            self._cards.end_review()
         self._expanded = expanded
         self._grip.setVisible(not expanded)
+        self._apply_margins()
         self._body.setMaximumWidth(READ_W if expanded else _QWIDGETSIZE_MAX)
         self._outer.setAlignment(
             self._body, Qt.AlignmentFlag.AlignHCenter if expanded else Qt.AlignmentFlag(0)
@@ -768,6 +1014,11 @@ class StudioPanel(QWidget):
             QSizePolicy.Policy.Expanding if expanded else QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Preferred,
         )
+        self._fit_columns()
+        self._title.setVisible(not expanded)
+        self._refresh_nav()
+        if not self._thread:
+            self._render_thread()
         self._expand_btn.setText("⤡" if expanded else "⤢")
         self._expand_btn.setToolTip(
             "Back beside the page (Esc)" if expanded else "Fill the window (Ctrl+Shift+J)"
@@ -783,6 +1034,16 @@ class StudioPanel(QWidget):
         super().resizeEvent(e)
         # At the narrowest the tabs need the room more than the name does.
         self._title.setText("✦  Studio" if self.width() >= 360 else "✦")
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        """The side columns come in as the window has room for them, the
+        material first to go — the composer's chips still show it."""
+        expanded = self._expanded and not self._focused
+        self._nav.setVisible(expanded and self.width() >= 900)
+        self._aside.setVisible(expanded and self.width() >= 1260)
+        self._material_row.setVisible(self._aside.isHidden())
+        self._render_chips()
 
     def keyPressEvent(self, e) -> None:  # noqa: N802 (Qt override)
         if e.key() == Qt.Key.Key_Escape and self._expanded:
@@ -836,13 +1097,23 @@ class StudioPanel(QWidget):
             self._render_chips()
 
     def add_source(self, source: Source) -> None:
-        self._sources.append(source)
+        # A selection is what the question is about; it leads the chips.
+        if source.kind == "selection":
+            self._sources.insert(0, source)
+        else:
+            self._sources.append(source)
         self._render_chips()
         self.show_tab("ask")
 
-    def focus_input(self) -> None:
+    def focus_input(self, placeholder: str = "") -> None:
         self.show_tab("ask")
+        self._input.setPlaceholderText(placeholder or "Ask about the material…")
         self._input.setFocus()
+
+    def clear_selection_sources(self) -> None:
+        """Drop earlier selections, so a new Ask is about this one only."""
+        self._sources = [s for s in self._sources if s.kind != "selection"]
+        self._render_chips()
 
     def show_tab(self, which: str) -> None:
         if not self._provider_ready() and which == "ask":
@@ -911,6 +1182,14 @@ class StudioPanel(QWidget):
     # ── Material ─────────────────────────────────────────────────────
 
     def _render_chips(self) -> None:
+        _clear(self._aside_list)
+        if not self._aside.isHidden():
+            for source in self._sources:
+                card = _MaterialCard(source, self._aside)
+                card.removed.connect(self._remove_source)
+                self._aside_list.addWidget(card)
+            if not self._sources:
+                self._aside_list.addWidget(_label("Nothing attached yet.", "studioHint"))
         _clear(self._chip_slot)
         # Docked, one chip and the rest behind +N; filling the window, a few.
         shown = self._sources[: 4 if self._expanded else 1]
@@ -1008,6 +1287,27 @@ class StudioPanel(QWidget):
             return
         self.show_tab("ask")
         items = list(extra or []) if only and extra else self._gather() + list(extra or [])
+        messages, sources, note, labels = self.prepare(items, prompt, self._history())
+        self._thread.append(
+            {
+                "role": "user",
+                "text": display,
+                "prompt": prompt,
+                "material": labels,
+                "action": action_id,
+                "at": time.time(),
+            }
+        )
+        self._add_bubble(self._thread[-1])
+        self._begin_stream(messages, action_id, sources, note)
+
+    def prepare(
+        self, items: list[ContextItem], prompt: str, history: list[client.Message]
+    ) -> tuple[list, dict, str, list[str]]:
+        """The messages for *prompt* over *items*, fitted to the model:
+        (messages, {tag: [page, media, label]}, a note on what was cut, labels).
+        Shared with the quick ask beside a selection."""
+        items = list(items)
         tag_items(items)
         info = self._lister.info(self._provider.id, self._model)
         vision = info.vision if info is not None and info.vision is not None else providers.model_vision_guess(self._model)
@@ -1015,7 +1315,6 @@ class StudioPanel(QWidget):
         items, note = fit(items, budget)
         if not vision and any(i.images for i in items):
             note = (note + " " if note else "") + "This model can't see images — screenshots were left out."
-        history = self._history()
         messages = compose(
             items,
             prompt,
@@ -1024,18 +1323,27 @@ class StudioPanel(QWidget):
             vision=vision,
         )
         sources = {i.tag: [i.page_uid, i.media_uid, i.label] for i in items}
-        self._thread.append(
-            {
-                "role": "user",
-                "text": display,
-                "prompt": prompt,
-                "material": [i.label for i in items],
-                "action": action_id,
-                "at": time.time(),
-            }
-        )
-        self._add_bubble(self._thread[-1])
-        self._begin_stream(messages, action_id, sources, note)
+        return messages, sources, note, [i.label for i in items]
+
+    def ready(self) -> bool:
+        """A model is connected and chosen."""
+        return self._provider_ready()
+
+    def new_request(self, messages: list, parent: QWidget) -> StudioRequest:
+        return StudioRequest(self._provider, self._model, messages, max_tokens=4096, parent=parent)
+
+    def model_name(self) -> str:
+        return self._model
+
+    def adopt(self, entries: list[dict]) -> None:
+        """Take turns asked elsewhere (beside a selection) into this page's
+        conversation, so the Studio carries on from them."""
+        if self._request is not None:
+            return
+        self._thread.extend(entries)
+        self._render_thread()
+        self._save_thread()
+        QTimer.singleShot(0, self._refresh_nav)
 
     def _history(self) -> list[client.Message]:
         turns = [m for m in self._thread if m.get("role") in ("user", "assistant") and not m.get("error")]
@@ -1115,6 +1423,7 @@ class StudioPanel(QWidget):
         self._finish(stopped=False)
 
     def _finish(self, *, stopped: bool) -> None:
+        QTimer.singleShot(0, self._refresh_nav)
         self._render_timer.stop()
         request, self._request = self._request, None
         if request is not None:
@@ -1219,6 +1528,25 @@ class StudioPanel(QWidget):
         column = QVBoxLayout(box)
         column.setContentsMargins(6, 6, 6, 6)
         column.setSpacing(6)
+        if self._expanded:
+            column.setContentsMargins(6, 40, 6, 6)
+            column.setSpacing(8)
+            column.addWidget(_label("What are we working on?", "studioHero"))
+            where = f"Starting from {self._page_title}. " if self._page_title else ""
+            column.addWidget(
+                _label(
+                    f"{where}Pick one, or ask anything below. Only the material is "
+                    f"sent, to {name}, and only when you send.",
+                    "studioHint",
+                )
+            )
+            column.addSpacing(14)
+            grid = QGridLayout()
+            grid.setSpacing(10)
+            for index, action in enumerate(study.ACTIONS):
+                grid.addWidget(self._action_row(action), index // 2, index % 2)
+            column.addLayout(grid)
+            return box
         column.addWidget(_label("Study this page", "studioHeading"))
         column.addWidget(
             _label(
@@ -1233,9 +1561,9 @@ class StudioPanel(QWidget):
         return box
 
     def _insert_widget(self, widget: QWidget) -> None:
-        welcome = self._scroll.widget().findChild(QFrame, "studioWelcome")
-        if welcome is not None and widget.objectName() != "studioWelcome":
-            _drop(welcome)
+        if widget.objectName() != "studioWelcome":
+            for welcome in self._scroll.widget().findChildren(QFrame, "studioWelcome"):
+                _drop(welcome)
         self._transcript.insertWidget(self._transcript.count() - 1, widget)
 
     def _stick_to_bottom(self, _low: int, high: int) -> None:
@@ -1337,8 +1665,8 @@ class StudioPanel(QWidget):
     def _add_answer_actions(self, bubble: _Bubble, entry: dict) -> None:
         text = entry.get("text") or ""
         row = QHBoxLayout()
-        row.setSpacing(2)
-        insert = _button("Insert", "studioAct", "Put this answer on the page as a text box")
+        row.setSpacing(6)
+        insert = _button("Put on the page", "studioAct", "Put this answer on the page as a text box")
         insert.clicked.connect(lambda: self.insert_requested.emit(plain_math(text)))
         copy = _button("Copy", "studioAct", "Copy the answer")
         copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(plain_math(text)))
@@ -1352,7 +1680,7 @@ class StudioPanel(QWidget):
             tag.clicked.connect(lambda: self.tags_requested.emit(terms[:8]))
             row.addWidget(tag)
         else:
-            cards = _button("Flashcards", "studioAct", "Flashcards from this answer")
+            cards = _button("Make cards", "studioAct", "Flashcards from this answer")
             cards.clicked.connect(
                 lambda: self.run_action("flashcards", [ContextItem("page", "The answer above", text)], only=True)
             )

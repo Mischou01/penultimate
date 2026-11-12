@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsPathItem,
@@ -59,10 +59,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
     _PILL_INSET = 4.0
     _PILL_SPLIT = 14.0
     _PILL_GAP = 12.0
+    _PILL_ASK = 62.0  # the Studio's Ask, when it is on
     # How long the copy button wears a tick after it was pressed.
     _COPIED_FLASH_MS = 900
     # Presses that act on the selection at once rather than start a drag.
-    _BUTTON_MODES = {"delete", "copy"}
+    _BUTTON_MODES = {"delete", "copy", "ask"}
     _ANGLE_LABEL_MARGIN = 72.0
 
     # ── Rotation snapping ────────────────────────────────────────────
@@ -120,6 +121,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._pill = QRectF()
         self._delete_button = QRectF()
         self._copy_button = QRectF()
+        self._ask_button = QRectF()
         self._copied_flash = QTimer()
         self._copied_flash.setSingleShot(True)
         self._copied_flash.setInterval(self._COPIED_FLASH_MS)
@@ -269,6 +271,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._rotation_handle = QRectF()
             self._delete_button = QRectF()
             self._copy_button = QRectF()
+            self._ask_button = QRectF()
             self.setPath(QPainterPath())
             return
 
@@ -364,8 +367,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def _place_pill(self) -> None:
         """Above the selection, or below its rotate knob when that is off-screen."""
         scale = self._scale
+        scene = self.scene()
+        ask = self._PILL_ASK if getattr(scene, "ask_about_selection", None) else 0.0
         width = (
             2 * self._PILL_INSET + 2 * self._PILL_BUTTON + self._PILL_SPLIT
+            + (ask + self._PILL_INSET if ask else 0.0)
         ) * scale
         height = self._PILL_HEIGHT * scale
         frame = self.mapRectToScene(self._frame)
@@ -373,7 +379,6 @@ class SelectionOverlayItem(QGraphicsPathItem):
         gap = self._PILL_GAP * scale
         x = frame.center().x() - width / 2
         y = frame.top() - gap - height
-        scene = self.scene()
         if scene is not None and scene.views():
             view = scene.views()[0]
             visible = view.mapToScene(view.viewport().rect()).boundingRect()
@@ -383,7 +388,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
         pill = self._pill = QRectF(x, y, width, height)
         button = self._PILL_BUTTON * scale
         inset = self._PILL_INSET * scale
-        self._copy_button = QRectF(pill.left() + inset, pill.top(), button, height)
+        left = pill.left() + inset
+        self._ask_button = QRectF()
+        if ask:
+            self._ask_button = QRectF(left, pill.top() + inset, ask * scale, height - 2 * inset)
+            left = self._ask_button.right() + inset
+        self._copy_button = QRectF(left, pill.top(), button, height)
         self._delete_button = QRectF(
             pill.right() - inset - button, pill.top(), button, height
         )
@@ -543,6 +553,17 @@ class SelectionOverlayItem(QGraphicsPathItem):
         painter.setPen(self._screen_pen(rim, 1.0))
         painter.setBrush(fill)
         painter.drawRoundedRect(pill, radius, radius)
+        if not self._ask_button.isNull():
+            ask = self._ask_button
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawRoundedRect(ask, ask.height() / 2, ask.height() / 2)
+            font = painter.font()
+            font.setPixelSize(max(1, round(12.5 * scale)))
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor("white"))
+            painter.drawText(ask, Qt.AlignmentFlag.AlignCenter, "✦ Ask")
         mid = (self._copy_button.right() + self._delete_button.left()) / 2
         rule = pill.height() * 0.28
         painter.setPen(self._screen_pen(rim, 1.0))
@@ -806,6 +827,13 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._targets = []
             self.hide()
             self._mode = "delete"
+            self._interacting = False
+            return True
+        elif self._ask_button.contains(scene_pos):
+            ask = getattr(self.scene(), "ask_about_selection", None)
+            if callable(ask):
+                ask()
+            self._mode = "ask"
             self._interacting = False
             return True
         elif self._copy_button.contains(scene_pos):

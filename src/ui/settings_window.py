@@ -7,16 +7,17 @@ was the problem: every new setting had to earn its line against the ones
 already there.
 
 So the dropdown keeps what is genuinely a menu (the notebook actions, and the
-doors) and the preferences move here: a wide card with a category rail, opened
-from *Settings…*. One topic on screen at a time, and room for the next one to
-land. The glass, the open/close animation and the outside-click dismissal are
-the same contract as :class:`~src.ui.history_settings_panel.HistorySettingsPanel`
-— the host positions and dismisses it with machinery that already exists.
+doors) and the preferences live here. It used to be a glass card over the
+canvas; it is now a place of its own that covers the window, the way the Start
+page and the graph view do — a card small enough to float was too small to
+read, and the busy page showing through its glass did not help. The
+open/close animation and Esc are still :class:`OverlayPanel`'s.
 """
 
 from __future__ import annotations
 
 import html
+import re
 
 from PySide6.QtCore import (
     QRect,
@@ -29,6 +30,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QPainterPath,
     QActionGroup,
     QBrush,
     QColor,
@@ -50,12 +52,12 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QScroller,
     QSizePolicy,
     QStackedWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -205,12 +207,24 @@ CATEGORIES: list[tuple[str, str]] = [
     ("about", "Help & About"),
 ]
 
+#: The line under each page's heading.
+CATEGORY_NOTES: dict[str, str] = {
+    "appearance": "How the app looks around your notes.",
+    "writing": "The pen, touch, and what happens as you type.",
+    "canvas": "This page's paper, and how ink is drawn and arranged.",
+    "features": "Extras you can switch on, or leave out entirely.",
+    "ai": "The AI Studio: which model it asks, and what it may read.",
+    "saving": "When the notebook is saved, and where else it goes.",
+    "about": "Tours, shortcuts, and the copy you are running.",
+}
+
 
 class _RailButton(QPushButton):
-    """A rail entry wearing its category's palette glyph, so Ctrl+K and the
-    rail show the same picture for the same place."""
+    """A rail entry wearing its category's palette glyph on a small tile, so
+    Ctrl+K and the rail show the same picture for the same place."""
 
-    GLYPH_X = 10.0
+    TILE = 28.0
+    TILE_X = 6.0
     GLYPH_BOX = 16.0
 
     def __init__(self, uid: str, label: str, parent: QWidget) -> None:
@@ -218,21 +232,173 @@ class _RailButton(QPushButton):
         self._uid = uid
         self._colour = QColor("white")
         self._checked_colour = QColor("white")
+        self._tile = QColor(0, 0, 0, 0)
+        self._checked_tile = QColor(0, 0, 0, 0)
 
-    def set_glyph_colors(self, colour: QColor, checked: QColor) -> None:
+    def set_glyph_colors(
+        self, colour: QColor, checked: QColor, tile: QColor, checked_tile: QColor
+    ) -> None:
         self._colour, self._checked_colour = QColor(colour), QColor(checked)
+        self._tile, self._checked_tile = QColor(tile), QColor(checked_tile)
         self.update()
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().paintEvent(a0)
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        checked = self.isChecked()
+        tile = QRectF(
+            self.TILE_X, (self.height() - self.TILE) / 2, self.TILE, self.TILE
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._checked_tile if checked else self._tile)
+        painter.drawRoundedRect(tile, 8.0, 8.0)
         paint_glyph(
             painter,
-            QRectF(self.GLYPH_X, 0.0, self.GLYPH_BOX, float(self.height())),
+            QRectF(
+                tile.center().x() - self.GLYPH_BOX / 2,
+                0.0,
+                self.GLYPH_BOX,
+                float(self.height()),
+            ),
             self._uid,
-            self._checked_colour if self.isChecked() else self._colour,
+            self._checked_colour if checked else self._colour,
         )
         painter.end()
+
+
+class _Page(QWidget):
+    """A settings page: one column, centred once the window is wider than a
+    line of settings reads well at."""
+
+    COLUMN = 760
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gutter = 48
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        layout = self.layout()
+        if layout is not None:
+            side = max(self.gutter, (self.width() - self.COLUMN) // 2)
+            margins = layout.contentsMargins()
+            if margins.left() != side:
+                layout.setContentsMargins(side, margins.top(), side, margins.bottom())
+        super().resizeEvent(event)
+
+
+class _LookPreview(QWidget):
+    """A thumbnail of the app in the theme, accent and glass being picked, so
+    a look can be judged without leaving Settings."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(280, 176)
+        self._theme = build(dark=True)
+
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        t = self._theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(t.border), 1.0))
+        p.setBrush(QColor(t.window))
+        p.drawRoundedRect(frame, 14.0, 14.0)
+        p.setPen(Qt.PenStyle.NoPen)
+
+        line = QColor(t.muted)
+        line.setAlpha(80)
+        bar = QRectF(10, 10, frame.width() - 20, 22)
+        p.setBrush(QColor(t.toolbar))
+        p.drawRoundedRect(bar, 8, 8)
+        p.setBrush(QColor(t.accent_fill))
+        p.drawRoundedRect(QRectF(bar.x() + 6, bar.y() + 5, 24, 12), 5, 5)
+        p.setBrush(line)
+        for i in range(3):
+            p.drawRoundedRect(QRectF(bar.x() + 38 + i * 20, bar.y() + 7, 14, 8), 4, 4)
+
+        side = QRectF(10, 40, 68, frame.height() - 50)
+        p.setBrush(QColor(t.toolbar))
+        p.drawRoundedRect(side, 10, 10)
+        p.setBrush(QColor(t.accent_fill))
+        p.setPen(QPen(QColor(t.accent), 1.0))
+        p.drawRoundedRect(QRectF(side.x() + 7, side.y() + 9, side.width() - 14, 11), 4, 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(line)
+        for i, w in enumerate((0.8, 0.6, 0.7, 0.5)):
+            p.drawRoundedRect(
+                QRectF(side.x() + 8, side.y() + 30 + i * 13, (side.width() - 16) * w, 5),
+                2.5,
+                2.5,
+            )
+
+        paper = QRectF(86, 40, frame.width() - 96, frame.height() - 50)
+        p.setBrush(QColor(t.card))
+        p.drawRoundedRect(paper, 6, 6)
+        font = QFont(SANS)
+        font.setPixelSize(10)
+        font.setWeight(QFont.Weight.Bold)
+        p.setFont(font)
+        p.setPen(QColor(t.text))
+        p.drawText(QRectF(paper.x() + 12, paper.y() + 8, paper.width(), 14), "Damped oscillator")
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(line)
+        for i, w in enumerate((0.85, 0.7)):
+            p.drawRoundedRect(QRectF(paper.x() + 12, paper.y() + 30 + i * 10, (paper.width() - 24) * w, 4), 2, 2)
+        wave = QPainterPath()
+        x0, y0 = paper.x() + 12, paper.y() + 70
+        wave.moveTo(x0, y0)
+        amp, span = 14.0, (paper.width() - 24) / 6
+        for i in range(6):
+            sign = -1 if i % 2 == 0 else 1
+            wave.quadTo(x0 + span * (i + 0.5), y0 + sign * amp * 2, x0 + span * (i + 1), y0)
+            amp *= 0.62
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        pen = QPen(QColor(t.accent), 2.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawPath(wave)
+
+        # A floating panel, at whatever opacity the glass setting gives one.
+        card = QRectF(paper.right() - 84, paper.bottom() - 46, 76, 38)
+        p.setPen(QPen(t.pill_edge, 1.0))
+        p.setBrush(t.card_tint())
+        p.drawRoundedRect(card, 8, 8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(line)
+        p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 10, 44, 5), 2.5, 2.5)
+        p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 22, 30, 5), 2.5, 2.5)
+        p.end()
+
+
+class _Hit(QFrame):
+    """One search result: the setting, and where it lives."""
+
+    clicked = Signal()
+
+    def __init__(self, title: str, where: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("swHit")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 11, 16, 11)
+        layout.setSpacing(2)
+        name = QLabel(title, self)
+        name.setProperty("rowTitle", True)
+        layout.addWidget(name)
+        place = QLabel(where, self)
+        place.setProperty("hint", True)
+        place.setWordWrap(True)
+        place.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        layout.addWidget(place)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
 
 
 class _StopsSlider(QWidget):
@@ -285,15 +451,16 @@ class _Row(QWidget):
     def __init__(self, parent: QWidget, control: QWidget | None) -> None:
         super().__init__(parent)
         self.setObjectName("swRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self._grid = QGridLayout(self)
-        self._grid.setContentsMargins(12, 9, 12, 9)
-        self._grid.setHorizontalSpacing(16)
+        self._grid.setContentsMargins(20, 14, 20, 14)
+        self._grid.setHorizontalSpacing(24)
         self._grid.setVerticalSpacing(8)
         self._grid.setColumnStretch(0, 1)
         self.text = QWidget(self)
         self.text_layout = QVBoxLayout(self.text)
         self.text_layout.setContentsMargins(0, 0, 0, 0)
-        self.text_layout.setSpacing(2)
+        self.text_layout.setSpacing(3)
         self._grid.addWidget(self.text, 0, 0)
         self._control = control
         self.rule: QFrame | None = None
@@ -326,7 +493,7 @@ class _Row(QWidget):
 
 
 class SettingsWindow(OverlayPanel):
-    """Frosted card holding every preference, one category at a time."""
+    """Every preference, one category at a time, over the whole window."""
 
 
     history_settings_requested = Signal()
@@ -383,12 +550,12 @@ class SettingsWindow(OverlayPanel):
     update_apply_requested = Signal()
     update_check_on_launch_toggled = Signal(bool)
 
-    CARD_W = 640
-    RAIL_W = 158
-    #: Card widths below this can't hold the rail beside a page.
-    COMPACT_BELOW = 560
-    MAX_CARD_H = 600
-    PILL_RADIUS = 8.0
+    PAD = 0  # no shadow slack: the surface is the window
+    RISE = 8
+    RAIL_W = 252
+    #: Narrower than this, the rail and a page cannot share the window.
+    COMPACT_BELOW = 720
+    PILL_RADIUS = 10.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -408,8 +575,13 @@ class SettingsWindow(OverlayPanel):
         self._publish_text_mode_buttons: dict[str, QPushButton] = {}
         self._publish_private_buttons: dict[bool, QPushButton] = {}
         self._rows: list[_Row] = []
+        #: (category, title, description, row) for every row, for the search.
+        self._index: list[tuple[str, str, str, _Row]] = []
+        self._building = ""
         self._rail_labels: dict[int, str] = {}
         self._compact = False
+        self._return_to = "Back to notes"
+        self._page_index = 0
         self._ui_style_buttons: dict[str, QPushButton] = {}
         self._glass_density_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
@@ -450,53 +622,57 @@ class SettingsWindow(OverlayPanel):
 
     # ── construction ─────────────────────────────────────────────────
     def _build_ui(self) -> None:
-        inset = self.PAD + 14
         root = QVBoxLayout(self)
-        root.setContentsMargins(inset, inset, inset, inset)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        header = QHBoxLayout()
-        header.setSpacing(6)
-        self._back_btn = QToolButton(self)
-        self._back_btn.setObjectName("swBack")
-        self._back_btn.setText("‹")
-        self._back_btn.setFixedSize(26, 26)
-        self._back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._back_btn.clicked.connect(self._show_rail)
-        self._back_btn.hide()
-        header.addWidget(self._back_btn)
-        self._title = QLabel("Settings", self)
-        self._title.setObjectName("swTitle")
-        header.addWidget(self._title)
-        header.addStretch()
-        close_btn = QToolButton(self)
-        close_btn.setObjectName("swClose")
-        close_btn.setText("✕")
-        close_btn.setFixedSize(26, 26)
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.close_animated)
-        header.addWidget(close_btn)
-        root.addLayout(header)
+        bar = QFrame(self)
+        bar.setObjectName("swTopBar")
+        bar.setFixedHeight(52)
+        bar_line = QHBoxLayout(bar)
+        bar_line.setContentsMargins(14, 0, 14, 0)
+        bar_line.setSpacing(14)
+        self._return_btn = QPushButton(bar)
+        self._return_btn.setObjectName("swReturn")
+        self._return_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._return_btn.setFixedHeight(36)
+        self._return_btn.clicked.connect(self._on_return)
+        bar_line.addWidget(self._return_btn)
+        self._return_hint = QLabel("Esc returns to your notes", bar)
+        self._return_hint.setProperty("faint", True)
+        bar_line.addWidget(self._return_hint)
+        bar_line.addStretch()
+        root.addWidget(bar)
 
         body = QHBoxLayout()
-        body.setSpacing(14)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         root.addLayout(body, stretch=1)
 
-        self._rail = QWidget(self)
+        self._rail = QFrame(self)
         self._rail.setObjectName("swRail")
         self._rail.setFixedWidth(self.RAIL_W)
         rail_layout = QVBoxLayout(self._rail)
-        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setContentsMargins(14, 26, 14, 16)
         rail_layout.setSpacing(2)
         self._rail_layout = rail_layout
+        self._title = QLabel("Settings", self._rail)
+        self._title.setObjectName("swTitle")
+        self._title.setContentsMargins(8, 0, 0, 0)
+        rail_layout.addWidget(self._title)
+        rail_layout.addSpacing(14)
+        self._search = QLineEdit(self._rail)
+        self._search.setObjectName("swSearch")
+        self._search.setPlaceholderText("Search settings")
+        self._search.setClearButtonEnabled(True)
+        self._search.setFixedHeight(38)
+        self._search.textChanged.connect(self._on_search)
+        self._search.returnPressed.connect(self._open_first_hit)
+        rail_layout.addWidget(self._search)
+        rail_layout.addSpacing(14)
         self._rail_group = QButtonGroup(self)
         self._rail_group.setExclusive(True)
         body.addWidget(self._rail)
-
-        self._divider = QFrame(self)
-        self._divider.setObjectName("swDivider")
-        self._divider.setFixedWidth(1)
-        body.addWidget(self._divider)
 
         self._stack = QStackedWidget(self)
         self._stack.setObjectName("swStack")
@@ -514,6 +690,15 @@ class SettingsWindow(OverlayPanel):
         for uid, label in CATEGORIES:
             self._add_page(uid, label, builders[uid])
         self._rail_layout.addStretch()
+        from ..updater import installed_version
+
+        footer = QLabel(f"Penultimate {installed_version()}", self._rail)
+        footer.setObjectName("swFooter")
+        rail_layout.addWidget(footer)
+
+        results, self._results = self._scrolling_page()
+        self._results_layout = self._results.layout()
+        self._results_index = self._stack.addWidget(results)
 
         self._rail_pill = SlidingPill(
             self._rail, self._checked_rail_rect, radius=self.PILL_RADIUS
@@ -521,16 +706,15 @@ class SettingsWindow(OverlayPanel):
         self._rail_group.buttonToggled.connect(
             lambda _button, _checked: self._rail_pill.sync()
         )
+        self._set_return_text()
         self.show_category("appearance")
 
-    def _add_page(self, uid: str, label: str, build) -> None:
-        page = QWidget()
+    def _scrolling_page(self) -> tuple[QScrollArea, _Page]:
+        page = _Page()
         page.setObjectName("swPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        build(page, layout)
-        layout.addStretch()
+        layout.setContentsMargins(48, 36, 48, 48)
+        layout.setSpacing(8)
 
         # One scroll area per page, not one around the stack: a stack is as
         # big as its biggest page, so every page scrolled as far down as the
@@ -550,12 +734,28 @@ class SettingsWindow(OverlayPanel):
         # scroll area sizes the page to at least that. Its height at the width
         # it is really given is what should decide the scroll.
         page.setMinimumHeight(1)
+        return scroll, page
+
+    def _add_page(self, uid: str, label: str, build) -> None:
+        scroll, page = self._scrolling_page()
+        layout = page.layout()
+        heading = QLabel(label.replace("&", "&&"), page)
+        heading.setProperty("pageTitle", True)
+        layout.addWidget(heading)
+        note = CATEGORY_NOTES.get(uid, "")
+        if note:
+            layout.addWidget(self._wrapping(self._hint(page, note)))
+        layout.addSpacing(10)
+        self._building = uid
+        build(page, layout)
+        self._building = ""
+        layout.addStretch()
         index = self._stack.addWidget(scroll)
 
         button = _RailButton(uid, label, self._rail)
         button.setProperty("rail", True)
         button.setCheckable(True)
-        button.setMinimumHeight(32)
+        button.setMinimumHeight(40)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(lambda _checked=False, i=index: self._show_index(i))
         self._rail_group.addButton(button)
@@ -569,6 +769,10 @@ class SettingsWindow(OverlayPanel):
         return button.geometry() if button is not None else None
 
     def _show_index(self, index: int) -> None:
+        if self._search.text():
+            with QSignalBlocker(self._search):
+                self._search.clear()
+        self._page_index = index
         self._stack.setCurrentIndex(index)
         self._stack.widget(index).verticalScrollBar().setValue(0)
         if self._compact:
@@ -597,41 +801,172 @@ class SettingsWindow(OverlayPanel):
         button.setChecked(True)
         self._show_index(self._rail_pages[uid])
 
+    # ── the way back ─────────────────────────────────────────────────
+    def set_return_label(self, text: str) -> None:
+        """Name what closing goes back to — the page that was open."""
+        self._return_to = text or "Back to notes"
+        self._set_return_text()
+
+    def _set_return_text(self) -> None:
+        on_page = self._compact and not self._stack.isHidden()
+        text = "Settings" if on_page else self._return_to
+        metrics = QFontMetrics(self._return_btn.font())
+        self._return_btn.setText(
+            "‹   " + metrics.elidedText(text, Qt.TextElideMode.ElideRight, 260)
+        )
+        self._return_hint.setVisible(not self._compact)
+
+    def _on_return(self) -> None:
+        if self._compact and not self._stack.isHidden():
+            self._show_compact_page(False)
+        else:
+            self.close_animated()
+
+    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        if a0 is not None and a0.key() == Qt.Key.Key_Escape and self._search.text():
+            self._search.clear()
+            return
+        if (
+            a0 is not None
+            and a0.key() == Qt.Key.Key_Slash
+            and not self._search.hasFocus()
+        ):
+            self._search.setFocus()
+            return
+        super().keyPressEvent(a0)
+
+    def contains_global(self, pos) -> bool:
+        return self.rect().contains(self.mapFromGlobal(pos))
+
+    def set_backdrop(self, pixmap) -> None:
+        """Nothing shows through an opaque surface."""
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        painter = QPainter(self)
+        theme = self._theme_now
+        painter.fillRect(self.rect(), QColor(theme.window if theme else "#1f1e1d"))
+        painter.end()
+
+    # ── search ───────────────────────────────────────────────────────
+    def _on_search(self, text: str) -> None:
+        words = text.casefold().split()
+        if not words:
+            self._stack.setCurrentIndex(self._page_index)
+            self._mark_rail(self._page_index)
+            if self._compact:
+                self._show_compact_page(False)
+            return
+        labels = dict(CATEGORIES)
+        # Word starts only: "pen" is the pen, not "open" or "happen".
+        patterns = [re.compile(r"\b" + re.escape(word)) for word in words]
+        hits = [
+            (uid, title, note, row)
+            for uid, title, note, row in self._index
+            if not row.isHidden()
+            and all(
+                pattern.search(f"{title} {note} {labels.get(uid, '')}".casefold())
+                for pattern in patterns
+            )
+        ]
+        layout = self._results_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        heading = QLabel(
+            "Results" if hits else "Nothing matches", self._results
+        )
+        heading.setProperty("pageTitle", True)
+        layout.addWidget(heading)
+        layout.addWidget(
+            self._wrapping(
+                self._hint(
+                    self._results,
+                    f"{len(hits)} setting{'s' if len(hits) != 1 else ''} "
+                    f"for “{html.escape(text.strip())}”. Enter opens the first."
+                    if hits
+                    else "Try a shorter word, or the name of a category.",
+                )
+            )
+        )
+        layout.addSpacing(10)
+        self._hits = []
+        for uid, title, note, row in hits[:40]:
+            where = labels.get(uid, "") + (f"  ·  {note}" if note else "")
+            hit = _Hit(title, where, self._results)
+            hit.clicked.connect(lambda u=uid, r=row: self._open_hit(u, r))
+            layout.addWidget(hit)
+            self._hits.append((uid, row))
+        layout.addStretch()
+        self._mark_rail(None)
+        self._stack.setCurrentIndex(self._results_index)
+        if self._compact:
+            self._show_compact_page(True)
+
+    def _open_first_hit(self) -> None:
+        if self._search.text() and getattr(self, "_hits", None):
+            self._open_hit(*self._hits[0])
+
+    def _mark_rail(self, index: int | None) -> None:
+        """Light the rail entry for page *index*, or none while searching."""
+        group = self._rail_group
+        group.setExclusive(False)
+        for uid, button in self._rail_buttons.items():
+            with QSignalBlocker(button):
+                button.setChecked(self._rail_pages[uid] == index)
+        group.setExclusive(True)
+        self._rail_pill.sync(animate=False)
+
+    def _open_hit(self, uid: str, row: _Row) -> None:
+        self.show_category(uid)
+        scroll = self._stack.currentWidget()
+
+        def reveal() -> None:
+            scroll.ensureWidgetVisible(row, 0, 120)
+            row.setProperty("found", True)
+            row.style().unpolish(row)
+            row.style().polish(row)
+
+            def fade() -> None:
+                row.setProperty("found", False)
+                row.style().unpolish(row)
+                row.style().polish(row)
+
+            QTimer.singleShot(1400, fade)
+
+        QTimer.singleShot(0, reveal)
+
     # ── compact: the rail becomes a list you drill into ─────────────
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(event)
-        compact = self.width() - 2 * self.PAD < self.COMPACT_BELOW
+        compact = self.width() < self.COMPACT_BELOW
         if compact != self._compact:
             self._set_compact(compact)
 
     def _set_compact(self, compact: bool) -> None:
-        """Below COMPACT_BELOW the rail and a page cannot share the card: the
-        rail fills it as a list, and picking an entry swaps in its page with a
-        back arrow. Rows put wide controls under their text for the same
-        reason."""
+        """Below COMPACT_BELOW the rail and a page cannot share the window:
+        the rail fills it as a list, and picking an entry swaps in its page,
+        the top bar's button stepping back to the list. Rows put wide controls
+        under their text for the same reason."""
         self._compact = compact
         if compact:
             self._rail.setMinimumWidth(0)
             self._rail.setMaximumWidth(_QWIDGETSIZE_MAX)
         else:
             self._rail.setFixedWidth(self.RAIL_W)
-        for button in self._rail_buttons.values():
-            button.setMinimumHeight(40 if compact else 32)
         for row in self._rows:
             row.set_stacked(compact)
+        for i in range(self._stack.count()):
+            page = self._stack.widget(i).widget()
+            page.gutter = 20 if compact else 48
         self._show_compact_page(False)
 
     def _show_compact_page(self, page: bool) -> None:
         wide = not self._compact
         self._rail.setVisible(wide or not page)
-        self._divider.setVisible(wide)
         self._stack.setVisible(wide or page)
-        self._back_btn.setVisible(not wide and page)
-        self._title.setText(
-            self._rail_labels.get(self._stack.currentIndex(), "Settings")
-            if not wide and page
-            else "Settings"
-        )
+        self._set_return_text()
         self._rail_pill.sync(animate=False)
 
     def _show_rail(self) -> None:
@@ -690,7 +1025,7 @@ class SettingsWindow(OverlayPanel):
             font = QFont(chip.font())
             font.setWeight(QFont.Weight.DemiBold)
             width = QFontMetrics(font).horizontalAdvance(chip.text())
-            slack = 22 if chip.property("segment") else 30  # QSS padding, border
+            slack = 28 if chip.property("segment") else 32  # QSS padding, border
             chip.setMinimumWidth(width + slack)
 
     def _group(
@@ -732,13 +1067,17 @@ class SettingsWindow(OverlayPanel):
         row = _Row(box, control)
         row.rule = rule
         text = row.text_layout
-        text.addWidget(QLabel(title, row.text))
+        name = QLabel(title, row.text)
+        name.setProperty("rowTitle", True)
+        text.addWidget(name)
         if description:
             text.addWidget(self._wrapping(self._hint(row.text, description)))
         for widget in below:
             text.addWidget(widget)
         rows.addWidget(row)
         self._rows.append(row)
+        if self._building:
+            self._index.append((self._building, title, description, row))
         return row
 
     def _switch(self, signal) -> _Switch:
@@ -822,6 +1161,31 @@ class SettingsWindow(OverlayPanel):
 
     # ── the pages ────────────────────────────────────────────────────
     def _build_appearance(self, page: QWidget, layout: QVBoxLayout) -> None:
+        showcase = QWidget(page)
+        line = QHBoxLayout(showcase)
+        line.setContentsMargins(0, 4, 0, 4)
+        line.setSpacing(22)
+        self._preview = _LookPreview(showcase)
+        line.addWidget(self._preview)
+        words = QVBoxLayout()
+        words.setSpacing(6)
+        caption = QLabel("Live preview", showcase)
+        caption.setProperty("group", True)
+        words.addWidget(caption)
+        words.addWidget(
+            self._wrapping(
+                self._hint(
+                    showcase,
+                    "Theme, accent and glass show here as you pick them, so a "
+                    "look can be judged before you go back to your notes.",
+                )
+            )
+        )
+        line.addLayout(words, stretch=1)
+        line.setAlignment(words, Qt.AlignmentFlag.AlignVCenter)
+        showcase.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        layout.addWidget(showcase)
+
         look = self._group(page, layout, "Look")
         self._row(
             look,
@@ -2144,28 +2508,6 @@ class SettingsWindow(OverlayPanel):
         self._update_news.setVisible(bool(news))
         self._update_news.setText("\n".join(f"•  {subject}" for subject in news))
 
-    # ── public API (mirrors the other glass panels') ─────────────────
-    def preferred_card_height(self) -> int:
-        """Height that shows the tallest page, up to MAX_CARD_H; past that the
-        page scrolls. The host clamps it to the window.
-
-        Measured over every page, not the one showing, so the card does not
-        change size as you walk the rail — a card that resized under the
-        pointer would move the rail entry you just clicked.
-        """
-        layout = self.layout()
-        if layout is None:
-            return 300
-        page_width = (
-            self.CARD_W - 2 * (self.PAD + 14) - self.RAIL_W - 2 * 14 - 1
-        )
-        tallest = max(
-            self._stack.widget(i).widget().heightForWidth(page_width)
-            for i in range(self._stack.count())
-        )
-        chrome = layout.sizeHint().height() - self._stack.sizeHint().height()
-        return max(300, min(self.MAX_CARD_H, chrome + tallest - 2 * self.PAD))
-
     # ── theming / painting ───────────────────────────────────────────
     def set_theme(self, theme: Theme) -> None:
         super().set_theme(theme)
@@ -2178,8 +2520,11 @@ class SettingsWindow(OverlayPanel):
         for pill in (*self._pills, self._rail_pill):
             pill.set_colors(t.pill_fill, t.pill_edge)
 
+        tile = QColor(t.hover_fill)
         for button in self._rail_buttons.values():
-            button.set_glyph_colors(QColor(t.muted), QColor(t.accent_text))
+            button.set_glyph_colors(
+                QColor(t.muted), QColor(t.accent_text), tile, QColor(t.accent_fill)
+            )
         for swatch in self._accent_buttons.values():
             swatch.set_ring_color(QColor(t.text))
         for slider in self._sliders:
@@ -2188,12 +2533,47 @@ class SettingsWindow(OverlayPanel):
             off = QColor(t.muted)
             off.setAlpha(110)
             switch.set_colors(off, QColor(t.accent), QColor("white"))
+        if hasattr(self, "_preview"):
+            self._preview.set_theme(t)
+
+        # The rail is a shade between the window and the cards on it.
+        rail = QColor(t.window)
+        card = QColor(t.card)
+        rail = QColor(
+            (rail.red() * 3 + card.red()) // 4,
+            (rail.green() * 3 + card.green()) // 4,
+            (rail.blue() * 3 + card.blue()) // 4,
+        )
+        found = QColor(t.accent_fill)
+        found.setAlpha(120)
 
         r = css_radius
         sheet = f"""
-            QWidget#settingsWindow, QWidget#swRail, QWidget#swStack,
-            QWidget#swPage {{
+            QWidget#settingsWindow, QWidget#swStack, QWidget#swPage {{
                 background: transparent;
+            }}
+            QFrame#swTopBar {{
+                background: {t.toolbar};
+                border: none;
+                border-bottom: 1px solid {t.border};
+            }}
+            QPushButton#swReturn {{
+                background: {t.control};
+                border: 1px solid {t.border};
+                border-radius: {r(10)}px;
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
+                font-size: 13px;
+                padding: 0 16px 0 12px;
+            }}
+            QPushButton#swReturn:hover {{
+                background: {t.hover};
+                border-color: {t.control_border};
+            }}
+            QFrame#swRail {{
+                background: {rail.name()};
+                border: none;
+                border-right: 1px solid {t.border};
             }}
             QLabel {{
                 color: {t.text};
@@ -2201,26 +2581,39 @@ class SettingsWindow(OverlayPanel):
                 font-size: 13px;
                 background: transparent;
             }}
-            QLabel#swTitle {{ font-size: 17px; font-weight: bold; }}
+            QLabel#swTitle {{ font-size: 26px; font-weight: bold; }}
+            QLabel#swFooter {{ color: {t.faint}; font-size: 12px; padding: 0 8px; }}
+            QLabel[pageTitle="true"] {{ font-size: 30px; font-weight: bold; }}
+            QLabel[rowTitle="true"] {{ font-size: 14px; font-weight: 500; }}
             QLabel[group="true"] {{
                 color: {t.muted};
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 600;
-                margin: 10px 0 0 4px;
+                margin: 18px 0 2px 4px;
             }}
             QLabel[subhead="true"] {{ font-size: 12px; font-weight: 600; }}
-            QLabel[hint="true"] {{ color: {t.muted}; font-size: 12px; }}
-            QFrame#swDivider {{
-                background: {_css(t.chip_edge)};
-                border: none;
+            QLabel[hint="true"] {{ color: {t.muted}; font-size: 13px; }}
+            QLabel[faint="true"] {{ color: {t.faint}; font-size: 12px; }}
+            QLineEdit#swSearch {{
+                background: {t.control};
+                border: 1px solid {t.border};
+                border-radius: {r(10)}px;
+                color: {t.text};
+                font-family: {font_stack_css(SANS)};
+                font-size: 13px;
+                padding: 0 10px;
+                selection-background-color: {t.accent_fill};
+                selection-color: {t.accent_text};
             }}
+            QLineEdit#swSearch:focus {{ border-color: {t.accent}; }}
             QPushButton[rail="true"] {{
                 background: transparent;
                 border: 1px solid transparent;
-                border-radius: {r(8)}px;
+                border-radius: {r(10)}px;
                 color: {t.text};
-                font-size: 13px;
-                padding: 6px 10px 6px 34px;
+                font-family: {font_stack_css(SANS)};
+                font-size: 14px;
+                padding: 6px 10px 6px 44px;
                 text-align: left;
             }}
             QPushButton[rail="true"]:hover {{
@@ -2234,16 +2627,15 @@ class SettingsWindow(OverlayPanel):
                 font-weight: 600;
             }}
             QPushButton[chip="true"] {{
-                background-color: {_css(t.chip_fill)};
-                border: 1px solid {_css(t.chip_edge)};
-                border-radius: {r(8)}px;
+                background-color: {t.control};
+                border: 1px solid {t.control_border};
+                border-radius: {r(9)}px;
                 color: {t.text};
-                padding: 6px 12px;
+                padding: 7px 14px;
                 font-size: 13px;
             }}
             QPushButton[chip="true"]:hover {{
-                background-color: {_css(t.hover_fill)};
-                border-color: {_css(t.hover_edge)};
+                background-color: {t.hover};
             }}
             QPushButton[chip="true"]:disabled {{ color: {t.muted}; }}
             QPushButton[chip="true"]:checked {{
@@ -2253,48 +2645,47 @@ class SettingsWindow(OverlayPanel):
                 font-weight: 600;
             }}
             QLabel#setupCommand {{
-                background: {_css(t.chip_fill)};
+                background: {t.window};
                 border-radius: {r(8)}px;
                 padding: 8px 10px;
                 font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
                 font-size: 12px;
             }}
             QFrame#swGroup {{
-                background: {_css(t.row_fill)};
-                border: 1px solid {_css(t.chip_edge)};
-                border-radius: {r(10)}px;
+                background: {t.card};
+                border: 1px solid {t.border};
+                border-radius: {r(14)}px;
             }}
-            QWidget#swRow {{ background: transparent; }}
+            QWidget#swRow {{ background: transparent; border-radius: {r(14)}px; }}
+            QWidget#swRow[found="true"] {{ background: {_css(found)}; }}
             QFrame#swRule {{
-                background: {_css(t.chip_edge)};
+                background: {t.border};
                 border: none;
-                margin: 0 12px;
+                margin: 0 20px;
             }}
+            QFrame#swHit {{
+                background: {t.card};
+                border: 1px solid {t.border};
+                border-radius: {r(12)}px;
+            }}
+            QFrame#swHit:hover {{ border-color: {t.accent}; }}
             QFrame#swTray {{
-                background: {_css(t.chip_fill)};
-                border: 1px solid {_css(t.chip_edge)};
-                border-radius: {r(9)}px;
+                background: {t.window};
+                border: 1px solid {t.border};
+                border-radius: {r(10)}px;
             }}
             QPushButton[segment="true"] {{
                 background: transparent;
                 border: none;
                 color: {t.muted};
-                font-size: 12px;
-                padding: 4px 9px;
+                font-size: 13px;
+                padding: 6px 13px;
                 min-height: 20px;
             }}
             QPushButton[segment="true"]:hover {{ color: {t.text}; }}
             QPushButton[segment="true"]:checked {{
                 color: {t.accent_text};
                 font-weight: 600;
-            }}
-            QToolButton#swClose, QToolButton#swBack {{
-                background: transparent; border: none; color: {t.muted};
-                font-size: 14px; border-radius: {r(13)}px;
-            }}
-            QToolButton#swBack {{ font-size: 20px; padding-bottom: 2px; }}
-            QToolButton#swClose:hover, QToolButton#swBack:hover {{
-                color: {t.text}; background: {_css(t.hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}
         """

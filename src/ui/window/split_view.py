@@ -198,6 +198,7 @@ class SplitViewMixin:
         pane = make_pane()
         self._panes.append(pane)
         pane.scene.context_extras = self._panes[0].scene.context_extras
+        pane.scene.ask_about_selection = self._panes[0].scene.ask_about_selection
         self._wire_pane(pane)
         # A canvas arrives with the library's defaults and no tool. Both are
         # settled before it is on screen, so the second half is never a frame

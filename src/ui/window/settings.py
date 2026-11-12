@@ -33,9 +33,14 @@ class SettingsMixin:
         window.set_theme(self._theme)
         self._sync_settings_window_from_state()
         self._refresh_gh_account()
+        page = self._scene.current_page
+        window.set_return_label(page.title if page is not None and page.title else "")
         if category:
             window.show_category(category)
-        self._present_overlay(window, self._position_settings_window)
+        # It covers the window, so there is no "elsewhere" to click away to.
+        self._present_overlay(
+            window, self._position_settings_window, click_away=False
+        )
 
     def _ensure_settings_window(self) -> SettingsWindow:
         window = self._settings_window
@@ -44,7 +49,9 @@ class SettingsMixin:
 
         from ...ui.settings_window import SettingsWindow
 
-        window = SettingsWindow(self._view.viewport())
+        # Over the toolbar and sidebar too, not just the canvas: it is a place
+        # you go to, the way the Start page is, not a card on the page.
+        window = SettingsWindow(self.centralWidget())
         window.hide()
         window.closed.connect(self._on_settings_window_closed)
         window.history_settings_requested.connect(self._open_history_settings_panel)
@@ -122,8 +129,11 @@ class SettingsMixin:
         window = self._settings_window
         if window is None:
             return
-        width = min(window.CARD_W, max(320, self._view.viewport().width() - 24))
-        self._center_card(window, 260, width=width)
+        if not window.isVisible():
+            return
+        window.resize(self.centralWidget().size())
+        window.move_card(0, 0)
+        window.raise_()
 
     def _on_settings_window_closed(self) -> None:
         self._release_overlay_filter()

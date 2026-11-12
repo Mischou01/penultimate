@@ -18,8 +18,29 @@ the git history and are summaries rather than complete lists.
   loop you drew by hand and press Fill next to the colour swatch. The inside
   gets a see-through tint of the shape's colour, so anything written inside
   stays readable.
+- Ask about a selection: with the AI Studio on, the selection's pill has an
+  Ask button. A small card opens beside what you selected: pick Explain,
+  Summarize or Key terms, or type your own question. The answer stays next
+  to your notes, with Simpler, Make cards and Put on the page under it, and
+  carries on in the Studio from the button at the top. Nothing is sent until
+  you ask.
 
 ### Changed
+- Settings now cover the whole window instead of floating in a card over the
+  page. The categories sit in a wider rail with a search box (press / to
+  search), each page has room for its descriptions, and Appearance shows a
+  live preview of the theme, accent and glass. The button at the top, or Esc,
+  takes you back to the page you were on.
+- The AI Studio's pane is roomier: larger text, plain question bubbles,
+  proper buttons under each answer, and what will be sent shown just above
+  the box you type in. The edge you drag to resize it now has a handle, like
+  the one between two pages in split view.
+- The Studio's full-window view has its own layout: decks and earlier
+  conversations on the left, the conversation in the middle, and the material
+  that goes with your question on the right.
+- Reviewing flashcards gets the window to itself. The card sits in the middle
+  and turns over to show the answer, with the grades just under it. Done puts
+  the Studio back where it was.
 - The select tool always draws a lasso. The Rect and Ellipse styles are gone,
   and PDF Text mode lassoes when you drag away from the text.
 

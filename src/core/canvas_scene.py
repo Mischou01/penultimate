@@ -228,6 +228,9 @@ class CanvasScene(QGraphicsScene):
     # (media item, selected text) -> [(label, callback)]: extra entries for a
     # PDF card's menu, from a feature the window owns. None while it is off.
     context_extras = None
+    # () -> None: ask the AI Studio about what is selected. None while it is off,
+    # and the selection pill only offers Ask while it is set.
+    ask_about_selection = None
 
     stroke_added = Signal()
     ruler_center_changed = Signal()

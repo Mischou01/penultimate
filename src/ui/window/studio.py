@@ -18,6 +18,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFileDialog
 
 from ...core.preferences import get_pref, set_pref
+from ...core.qt_compat import is_deleted
 from ...core.undo import TEXT, AddItems, Entry
 
 _STUDIO_SHORTCUTS = ("studio_toggle", "studio_fullscreen", "studio_review", "studio_explain", "studio_flashcards", "studio_summarize")
@@ -30,8 +31,10 @@ class StudioMixin:
         for sid in _STUDIO_SHORTCUTS:
             self._shortcuts.set_available(sid, self._studio_enabled)
         extras = self._studio_pdf_extras if self._studio_enabled else None
+        ask = self._studio_ask_about_selection if self._studio_enabled else None
         for pane in self._panes:
             pane.scene.context_extras = extras
+            pane.scene.ask_about_selection = ask
         self._sync_studio_button()
 
     def _sync_studio_button(self) -> None:
@@ -219,6 +222,9 @@ class StudioMixin:
 
     def _studio_follow_page(self) -> None:
         """The open page changed, or the other half of the split became active."""
+        # A quick ask belongs to a selection on the page it was opened over.
+        if getattr(self, "_quick_ask", None) is not None:
+            self._close_quick_ask()
         panel = self._studio
         if panel is None or panel.isHidden():
             return
@@ -314,6 +320,52 @@ class StudioMixin:
         label = items[0].label if len(items) == 1 else "Selection"
         detail = " + ".join(i.detail for i in items if i.detail)
         self._studio.add_source(Source(items[0].kind, label, detail, lambda i=items: i))
+
+    def _studio_ask_about_selection(self) -> None:
+        """The selection pill's Ask: a small Studio beside the selection,
+        waiting for the question. Nothing is sent until one is asked."""
+        from ..studio.quick_ask import QuickAsk
+
+        items = self._studio_selection_items()
+        if not items or not self._studio_enabled:
+            return
+        panel = self._ensure_studio()
+        if not panel.ready():
+            self._open_studio()  # its connect face
+            return
+        self._close_quick_ask()
+        card = QuickAsk(self._view.viewport(), panel, items, self._theme)
+        card.closed.connect(lambda c=card: self._forget_quick_ask(c))
+        card.open_studio.connect(self._open_studio)
+        card.insert_requested.connect(self._studio_insert)
+        card.cite_requested.connect(self._studio_cite)
+        card.setup_needed.connect(lambda: self._open_studio())
+        card.cards_requested.connect(self._studio_cards_from_answer)
+        self._quick_ask = card
+        bounds = QRectF()
+        for item in self._scene.selectedItems():
+            bounds = bounds.united(item.sceneBoundingRect())
+        card.show()
+        card.place_beside(QRectF(self._view.mapFromScene(bounds).boundingRect()))
+        card.raise_()
+        card.focus_input()
+
+    def _studio_cards_from_answer(self, text: str) -> None:
+        from ...core.ai.context import ContextItem
+
+        panel = self._open_studio()
+        if panel is not None and text:
+            panel.run_action("flashcards", [ContextItem("page", "The answer above", text)], only=True)
+
+    def _close_quick_ask(self) -> None:
+        card, self._quick_ask = self._quick_ask, None
+        if card is not None and not is_deleted(card):
+            card.dismiss()
+
+    def _forget_quick_ask(self, card) -> None:
+        if self._quick_ask is card:
+            self._quick_ask = None
+            self._return_focus_to_canvas()
 
     def _studio_start_snip(self) -> None:
         from ..studio.snip import SnipOverlay

@@ -160,7 +160,7 @@ _SPEC: dict[str, tuple[object, type]] = {
     # "" answers in the language of the notes.
     "ai_answer_language": ("", str),
     "studio_open": (False, bool),
-    "studio_width": (380, int),
+    "studio_width": (440, int),
     # Remembered per action as "action:key=value,…;…", so Summarize keeps
     # being Cornell once it was asked for.
     "studio_action_options": ("", str),

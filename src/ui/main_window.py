@@ -336,6 +336,7 @@ class MainWindow(
         self._voice_setup: VoiceSetupCard | None = None
         self._voice_needs_install = False
         self._studio = None  # ui/studio/panel.StudioPanel, built on first open
+        self._quick_ask = None  # ui/studio/quick_ask.QuickAsk, beside a selection
         self._studio_expanded = False  # filling the window in place of the canvas
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
@@ -946,7 +947,6 @@ class MainWindow(
             self._trash_panel,
             self._history_panel,
             self._history_settings_panel,
-            self._settings_window,
         ):
             # A panel outlives its viewport only if something deleted the pane
             # it was sitting on without moving it off first — a bug, but one
@@ -1391,7 +1391,6 @@ class MainWindow(
             self._trash_panel,
             self._history_panel,
             self._history_settings_panel,
-            self._settings_window,
             self._presentation_panel,
             self._presentation_minimap,
             self._save_panel,
@@ -1417,7 +1416,6 @@ class MainWindow(
                 self._trash_panel,
                 self._history_panel,
                 self._history_settings_panel,
-                self._settings_window,
                 self._presentation_minimap,
                 self._save_panel,
                 self._rehearsal_panel,
@@ -1844,6 +1842,7 @@ class MainWindow(
                 self._recap_offer,
                 self._presentation_panel,
                 self._studio,
+                self._quick_ask,
             ):
                 if surface is not None:
                     surface.set_theme(t)
@@ -1899,6 +1898,7 @@ class MainWindow(
     def resizeEvent(self, a0) -> None:
         super().resizeEvent(a0)
         self._reposition_dock()
+        self._position_settings_window()  # after the dock, which raises itself
         if self._tour is not None:
             self._tour.relayout()
         if self._recap is not None:

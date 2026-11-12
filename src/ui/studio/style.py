@@ -26,10 +26,12 @@ def studio_sheet(t: Theme) -> str:
     }}
     #studioRoot QWidget {{ font-family: {font}; }}
     #studioRoot QLabel {{ color: {t.text}; background: transparent; }}
-    #studioTitle {{ font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }}
-    #studioHeading {{ font-size: 15px; font-weight: 700; }}
+    #studioTitle {{ font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }}
+    #studioHeading {{ font-size: 17px; font-weight: 700; }}
+    #studioHero {{ font-size: 30px; font-weight: 700; }}
+    #studioNavTitle {{ font-size: 24px; font-weight: 700; }}
     #studioCaption {{ color: {t.faint}; font-size: 11px; font-weight: 600; letter-spacing: 0.4px; }}
-    #studioHint {{ color: {t.muted}; font-size: 12.5px; }}
+    #studioHint {{ color: {t.muted}; font-size: 13px; }}
     #studioStatus {{ color: {t.faint}; font-size: 11px; padding: 0 4px; }}
     #studioScore {{ font-size: 14px; font-weight: 600; }}
     #studioDeckTitle {{ font-size: 13.5px; font-weight: 700; }}
@@ -40,8 +42,8 @@ def studio_sheet(t: Theme) -> str:
     }}
     #studioModelLink:hover {{ color: {t.accent}; }}
     #studioIcon {{
-        background: transparent; border: none; border-radius: {r(12)}px;
-        color: {t.muted}; font-size: 14px; min-width: 26px; min-height: 26px; padding: 0px;
+        background: transparent; border: none; border-radius: {r(10)}px;
+        color: {t.muted}; font-size: 15px; min-width: 26px; min-height: 26px; padding: 0px;
     }}
     #studioIcon:hover {{ background: {t.tool_hover}; color: {t.text}; }}
 
@@ -50,12 +52,12 @@ def studio_sheet(t: Theme) -> str:
     }}
     #studioTab {{
         border: none; background: transparent; color: {t.muted};
-        padding: 5px 8px; font-size: 12px; font-weight: 600;
+        padding: 6px 12px; font-size: 12.5px; font-weight: 600;
     }}
     #studioTab:checked {{ color: {t.accent_text}; }}
 
     #studioComposer {{
-        background: {row}; border: 1px solid {chip_edge}; border-radius: {r(14)}px;
+        background: {t.window}; border: 1px solid {t.border}; border-radius: {r(14)}px;
     }}
     #studioComposer:focus-within {{ border-color: {t.accent}; }}
     #studioChip {{
@@ -92,30 +94,30 @@ def studio_sheet(t: Theme) -> str:
     #studioActionMain:hover, #studioActionOpt:hover {{ background: {hover}; }}
     #studioActionMain:pressed {{ background: {t.accent_fill}; color: {t.accent_text}; }}
     #studioAct {{
-        background: transparent; border: none; border-radius: {r(8)}px;
-        color: {t.faint}; padding: 3px 7px; font-size: 12px; font-weight: 600;
+        background: {t.control}; border: 1px solid {t.control_border}; border-radius: {r(9)}px;
+        color: {t.text}; padding: 6px 12px; font-size: 12px; font-weight: 500;
     }}
-    #studioAct:hover {{ background: {hover}; color: {t.text}; }}
+    #studioAct:hover {{ background: {t.hover}; border-color: {t.accent}; }}
 
     #studioUser {{
-        background: {t.accent_fill}; border-radius: {r(14)}px;
+        background: {t.group}; border: 1px solid {t.border}; border-radius: {r(16)}px;
         border-bottom-right-radius: {r(4)}px;
     }}
-    #studioUserText {{ color: {t.accent_text}; font-size: 13px; }}
-    #studioUserMeta {{ color: {t.accent_text}; font-size: 11px; }}
-    #studioAnswer {{ background: transparent; border: none; font-size: 13px; color: {t.text}; }}
+    #studioUserText {{ color: {t.text}; font-size: 13.5px; }}
+    #studioUserMeta {{ color: {t.faint}; font-size: 11px; }}
+    #studioAnswer {{ background: transparent; border: none; font-size: 14px; color: {t.text}; }}
     #studioError {{
         background: {row}; border: 1px solid {wrong}; border-radius: {r(12)}px;
     }}
     #studioErrorText {{ font-size: 12.5px; }}
 
     #studioInput {{
-        background: transparent; border: none; color: {t.text}; font-size: 13px;
+        background: transparent; border: none; color: {t.text}; font-size: 13.5px;
         selection-background-color: {t.selection};
     }}
     #studioSend {{
-        background: {t.accent}; color: white; border: none; border-radius: {r(15)}px;
-        font-size: 14px; font-weight: 700;
+        background: {t.accent}; color: white; border: none; border-radius: {r(10)}px;
+        font-size: 15px; font-weight: 700;
     }}
     #studioSend:hover {{ background: {t.accent_text if not t.dark else t.accent}; }}
 
@@ -125,7 +127,9 @@ def studio_sheet(t: Theme) -> str:
     #studioFlash {{ border-color: {chip_edge}; }}
     #studioPast {{ background: {t.group}; border: 1px solid {t.border}; border-radius: {r(12)}px; }}
     #studioPast:hover {{ border-color: {t.accent}; }}
-    #studioFlash #studioAnswer {{ font-size: 15px; }}
+    #studioFlash {{ border-radius: {r(22)}px; }}
+    #studioFlash #studioAnswer {{ font-size: 19px; }}
+    #studioFaceCaption {{ color: {t.faint}; font-size: 11.5px; font-weight: 600; letter-spacing: 1.2px; }}
     #studioDivider {{ background: {t.border}; }}
     #studioStageRow {{ background: {row}; border-radius: {r(10)}px; }}
     #studioField, #studioSearch, #studioCombo {{
@@ -161,11 +165,30 @@ def studio_sheet(t: Theme) -> str:
     #studioChoice[mark="right"] {{ border: 2px solid {right}; color: {t.text}; }}
     #studioChoice[mark="wrong"] {{ border: 2px solid {wrong}; color: {t.text}; }}
     #studioChoice:disabled {{ color: {t.muted}; }}
-    #studioGrade {{ padding: 6px 4px; }}
+    #studioGrade {{ padding: 8px 14px; font-size: 13px; }}
     #studioGrade[grade="again"] {{ border-color: {wrong}; }}
     #studioGrade[grade="good"] {{ border-color: {right}; }}
     #studioTile {{ text-align: left; }}
     #studioTile[connected="true"], #studioTile[found="true"] {{ border-color: {right}; }}
+
+    #studioNav {{ background: transparent; border: none; border-right: 1px solid {t.border}; }}
+    #studioAside {{ background: transparent; border: none; border-left: 1px solid {t.border}; }}
+    #studioNavCaption {{ color: {t.faint}; font-size: 12px; font-weight: 600; padding: 4px 10px; }}
+    #studioAside #studioNavCaption {{ padding: 4px 0; }}
+    #studioNavRow {{ background: transparent; border: none; border-radius: {r(10)}px; }}
+    #studioNavRow:hover {{ background: {hover}; }}
+    #studioNavRowTitle {{ font-size: 13.5px; font-weight: 500; }}
+    #studioRoot QLabel#studioBadge {{
+        background: {t.accent_fill}; color: {t.accent_text}; border-radius: {r(8)}px;
+        padding: 2px 8px; font-size: 11.5px; font-weight: 600;
+    }}
+    #studioMaterial {{
+        background: {t.group}; border: 1px solid {t.border}; border-radius: {r(12)}px;
+    }}
+    #studioMaterial[auto="true"] {{ border-color: {t.accent}; }}
+    #studioRoot QLabel#studioTileGlyph {{
+        background: {t.window}; border-radius: {r(9)}px; color: {t.accent}; font-size: 16px;
+    }}
 
     #studioProgress {{ background: {t.border}; border: none; border-radius: {r(2)}px; }}
     #studioProgress::chunk {{ background: {t.accent}; border-radius: {r(2)}px; }}
