@@ -319,13 +319,13 @@ def _paste_icon(size: int = 18, *, dark: bool = False) -> QIcon:
     return QIcon(pix)
 
 
-def _fill_icon(size: int = 18, *, dark: bool = False) -> QIcon:
+def _fill_icon(size: int = 18, *, dark: bool = False, color: str | None = None) -> QIcon:
     """A square with a tinted inside: what Fill does to a shape."""
     pix = blank_pixmap(size)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    tint = QColor(accent("border"))
-    tint.setAlpha(110)
+    tint = QColor(color or accent("border"))
+    tint.setAlpha(170 if color else 110)
     painter.setPen(_line_pen(_ink(dark), 1.5))
     painter.setBrush(tint)
     painter.drawRoundedRect(QRectF(3.0, 3.0, 12.0, 12.0), 2.5, 2.5)
@@ -839,6 +839,8 @@ class ToolBar(QWidget):
     eraser_mode_changed = Signal(str)
     # Fill (True) or empty (False) the closed shapes the select tool holds.
     fill_toggled = Signal(bool)
+    # A fill colour for the held shapes; None is each shape's own colour.
+    fill_color_picked = Signal(object)
     undo_requested = Signal()
     redo_requested = Signal()
     # Several steps at once, picked from the history under ↶ / ↷.
@@ -969,6 +971,7 @@ class ToolBar(QWidget):
             has_menu = ttype in {
                 ToolType.PEN,
                 ToolType.HIGHLIGHTER,
+                ToolType.ERASER,
                 ToolType.SELECT,
                 ToolType.TEXT,
             }
@@ -1040,11 +1043,21 @@ class ToolBar(QWidget):
 
         # Only while the select tool holds ink; enabled when some of it is a
         # closed shape.
-        self._fill_btn = QToolButton()
+        self._fill_btn = _MenuChevronToolButton()
+        self._fill_color: str | None = None
         self._fill_btn.setIcon(_fill_icon(dark=self._icons_dark))
         self._fill_btn.setIconSize(QSize(18, 18))
+        self._fill_btn.setFixedSize(46, 38)
         self._fill_btn.setCheckable(True)
         self._fill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._fill_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self._fill_btn.setProperty("hasDropMenu", "true")
+        self._menu_tool_buttons.append(self._fill_btn)
+        fill_menu = GlassMenu(self._fill_btn)
+        fill_menu.aboutToShow.connect(
+            lambda: (fill_menu.clear(), self._add_fill_color_actions(fill_menu))
+        )
+        self._fill_btn.setMenu(fill_menu)
         # Through a lambda: handed emit itself, PySide connects the
         # argument-less clicked() overload and the bool never arrives.
         self._fill_btn.clicked.connect(lambda checked: self.fill_toggled.emit(checked))
@@ -1855,6 +1868,9 @@ class ToolBar(QWidget):
             fill.setEnabled(self._fill_btn.isEnabled())
             fill.triggered.connect(self._fill_btn.click)
             menu.addAction(fill)
+            colours = add_glass_submenu(menu, "Fill colour")
+            colours.setEnabled(self._fill_btn.isEnabled())
+            self._add_fill_color_actions(colours)
         if "insert" in self._collapsed:
             self._add_insert_actions(add_glass_submenu(menu, "Insert"))
         if "ruler" in self._collapsed:
@@ -1955,7 +1971,7 @@ class ToolBar(QWidget):
             self._layout_btn.setIcon(_layout_icon(dark=dark))
             self._insert_btn.setIcon(_insert_icon(dark=dark))
             self._paste_btn.setIcon(_paste_icon(dark=dark))
-            self._fill_btn.setIcon(_fill_icon(dark=dark))
+            self._fill_btn.setIcon(_fill_icon(dark=dark, color=self._fill_color))
         if hasattr(self, "_width_minus"):
             self._width_minus.setIcon(_step_icon(False, dark=dark))
             self._width_plus.setIcon(_step_icon(True, dark=dark))
@@ -2284,8 +2300,9 @@ class ToolBar(QWidget):
         self._update_text_control_visibility()
         self._update_auto_color_visibility()
 
-    def set_selection_fill(self, filled: bool | None) -> None:
-        """Whether the held shapes are filled; None when none can be."""
+    def set_selection_fill(self, filled: bool | None, color: str | None = None) -> None:
+        """Whether the held shapes are filled (None when none can be), and in
+        which colour (None: each in its own)."""
         blocker = QSignalBlocker(self._fill_btn)
         self._fill_btn.setChecked(bool(filled))
         del blocker
@@ -2293,8 +2310,41 @@ class ToolBar(QWidget):
         self._fill_btn.setToolTip(
             "Fill: only closed shapes can be filled"
             if filled is None
-            else "Fill: tint the inside of the selected shapes"
+            else "Fill: tint the inside of the selected shapes. "
+            "The arrow picks a colour of its own for it."
         )
+        self._fill_color = color if filled else None
+        self._fill_btn.setIcon(
+            _fill_icon(dark=self._icons_dark, color=self._fill_color)
+        )
+
+    def _add_fill_color_actions(self, menu: QMenu) -> None:
+        current = QColor(self._fill_color).name() if self._fill_color else None
+        own = QAction("Same as outline", menu)
+        own.setCheckable(True)
+        own.setChecked(self._fill_btn.isChecked() and current is None)
+        own.triggered.connect(lambda: self.fill_color_picked.emit(None))
+        menu.addAction(own)
+        menu.addSeparator()
+        for name, color in self.COLOR_CHOICES:
+            action = QAction(_color_icon(color, 18), name, menu)
+            action.setCheckable(True)
+            action.setChecked(QColor(color).name() == current)
+            action.triggered.connect(
+                lambda checked, c=color: self.fill_color_picked.emit(c)
+            )
+            menu.addAction(action)
+        menu.addSeparator()
+        custom = QAction("Custom…", menu)
+        custom.triggered.connect(self._pick_custom_fill_color)
+        menu.addAction(custom)
+
+    def _pick_custom_fill_color(self) -> None:
+        color = QColorDialog.getColor(
+            QColor(self._fill_color or self._current_color), self
+        )
+        if color.isValid():
+            self.fill_color_picked.emit(color.name())
 
     def set_selection_text_size(self, size: float) -> None:
         self._selection_size_btn.setText(f"{size:g}")

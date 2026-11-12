@@ -34,7 +34,8 @@ class Stroke:
         base_width: Base pen width in scene units.  The rendered width
                     at any point equals ``base_width * point.pressure``.
         tool:       Which tool produced this ("pen", "highlighter").
-        filled:     A closed stroke's inside is tinted with its colour.
+        filled:     A closed stroke's inside is tinted.
+        fill_color: The tint, when it is not the stroke's own colour.
         created_at: Unix timestamp of creation.
     """
 
@@ -50,6 +51,7 @@ class Stroke:
     # rotation continues from where the last one left off instead of from 0.
     rotation: float = 0.0
     filled: bool = False
+    fill_color: str | None = None
     parent_uid: str | None = None
     created_at: float = field(default_factory=time.time)
 
@@ -89,6 +91,8 @@ class Stroke:
         }
         if self.filled:
             d["filled"] = True
+        if self.fill_color:
+            d["fill_color"] = self.fill_color
         d["points"] = [(p.x, p.y, p.pressure, p.timestamp) for p in self.points]
         return d
 
@@ -103,6 +107,7 @@ class Stroke:
             shape=d.get("shape"),
             rotation=float(d.get("rotation", 0.0)),
             filled=bool(d.get("filled", False)),
+            fill_color=d.get("fill_color") or None,
             parent_uid=d.get("parent_uid"),
             created_at=d.get("created_at", 0.0),
         )

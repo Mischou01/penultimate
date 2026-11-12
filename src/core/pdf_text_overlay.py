@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QGraphicsObject
 
+from . import pdf_highlights
 from .accent import accent
 from .spell_checker import normalize_url
 
@@ -41,6 +42,8 @@ class PdfTextOverlayItem(QGraphicsObject):
 
         self._selection_start = -1
         self._selection_end = -1
+        # The colour a selection is drawn in when it previews a highlight.
+        self._selection_tint: str | None = None
 
         # Paint-only: the select tool's "PDF Text" mode drives it, so every other
         # tool reaches the page underneath.
@@ -186,14 +189,15 @@ class PdfTextOverlayItem(QGraphicsObject):
                     (top - bottom) * scale_y,
                 )
             )
-        colour = QColor(accent("border"))
+        colour = QColor(self._selection_tint or accent("border"))
         colour.setAlpha(90)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(colour)
         painter.drawPath(band.simplified())
 
-    def select_from(self, index: int) -> None:
+    def select_from(self, index: int, tint: str | None = None) -> None:
         self._selection_start = self._selection_end = index
+        self._selection_tint = tint
         self.update()
 
     def extend_selection_to(self, scene_pos: QPointF) -> None:
@@ -229,7 +233,38 @@ class PdfTextOverlayItem(QGraphicsObject):
     def clear_selection(self):
         self._selection_start = -1
         self._selection_end = -1
+        self._selection_tint = None
         self.update()
+
+    # ── Highlights ───────────────────────────────────────────────────
+
+    def _highlight_rects(self, start: int, end: int) -> list[list[float]]:
+        """The lines of [start, end] as fractions of the page, from its top left."""
+        w, h = float(self.pdf_width or 1.0), float(self.pdf_height or 1.0)
+        return [
+            [
+                round(left / w, 5),
+                round((h - top) / h, 5),
+                round((right - left) / w, 5),
+                round((top - bottom) / h, 5),
+            ]
+            for left, bottom, right, top in self._line_boxes(start, end)
+        ]
+
+    def highlight_selection(self, color: str) -> bool:
+        """Mark the selected text in *color* — or unmark it, if it all wears it."""
+        scene = self.scene()
+        start = min(self._selection_start, self._selection_end)
+        end = max(self._selection_start, self._selection_end)
+        if scene is None or start < 0 or end >= self.char_count:
+            return False
+        card = self.media_item_graphics
+        media = card.media_item
+        marks = pdf_highlights.toggled(
+            media.highlights, media.page_index, start, end, color, self._highlight_rects
+        )
+        self.clear_selection()
+        return pdf_highlights.apply(scene, card, marks, "Highlight PDF text")
 
 
 def describe_link(link: PdfLink) -> str:

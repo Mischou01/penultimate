@@ -98,6 +98,25 @@ def set_filled(scene: Any, items: Iterable[Any], filled: bool) -> bool:
     return True
 
 
+def set_fill_color(scene: Any, items: Iterable[Any], color: str | None) -> bool:
+    """Fill the closed strokes among *items* in *color*; None is their own."""
+    patches: list[Patch] = []
+    for item in fillable(items):
+        stroke = item.stroke
+        before = {"filled": stroke.filled, "fill_color": stroke.fill_color}
+        after = {"filled": True, "fill_color": color}
+        if before != after:
+            patches.append(Patch(STROKE, stroke, before, after))
+            stroke.filled, stroke.fill_color = True, color
+            item.set_color(stroke.color)  # re-resolves the fill with it
+    if not patches:
+        return False
+    scene.push_command(
+        ChangeItems(patches, text=f"Fill {_count(len(patches), 'shape')}")
+    )
+    return True
+
+
 # ── Text boxes ───────────────────────────────────────────────────────
 
 

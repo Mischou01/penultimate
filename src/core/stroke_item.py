@@ -1306,7 +1306,8 @@ class StrokeItem(QGraphicsItem):
         if self.stroke.tool == "highlighter":
             self._color.setAlpha(90)
         self._brush = QBrush(self._color)
-        fill = QColor(self._color)
+        own = self.stroke.fill_color
+        fill = QColor(theme_ink(own, dark)) if own else QColor(self._color)
         fill.setAlpha(FILL_ALPHA)
         self._fill_brush = QBrush(fill)
 

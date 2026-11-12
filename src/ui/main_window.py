@@ -457,6 +457,7 @@ class MainWindow(
         self._toolbar.select_style_changed.connect(self._on_select_style_changed)
         self._toolbar.eraser_mode_changed.connect(self._on_eraser_mode_changed)
         self._toolbar.fill_toggled.connect(self._on_fill_toggled)
+        self._toolbar.fill_color_picked.connect(self._on_fill_color_picked)
         self._toolbar.highlighter_mode_changed.connect(
             self._on_highlighter_mode_changed
         )
@@ -793,6 +794,9 @@ class MainWindow(
         scene.ruler_center_changed.connect(self._on_ruler_center_changed)
         scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
         scene.pdf_text_requested.connect(self._open_pdf_text_selector)
+        scene.pdf_highlight_requested.connect(
+            lambda overlay: overlay.highlight_selection(self._highlighter_color)
+        )
         scene.page_title_changed.connect(self._on_scene_page_title_changed)
         scene.add_page_below_requested.connect(self._on_add_page_below_requested)
         scene.remove_last_sheet_requested.connect(

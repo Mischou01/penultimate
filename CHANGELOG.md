@@ -17,7 +17,13 @@ the git history and are summaries rather than complete lists.
 - Closed shapes can be filled. Select a rectangle, ellipse, triangle or a
   loop you drew by hand and press Fill next to the colour swatch. The inside
   gets a see-through tint of the shape's colour, so anything written inside
-  stays readable.
+  stays readable. The arrow beside Fill picks a colour of its own for the
+  inside, so a shape can have a green outline and an orange fill.
+- PDF text can be highlighted. Select it in the select tool's PDF Text mode
+  and press Ctrl+H or right-click ▸ Highlight Selected Text, or drag over it
+  with the highlighter in Text mode (a click marks a word). The mark takes
+  the highlighter's colour and moves with the PDF. Marking the same text
+  again takes it off, and so does right-click ▸ Remove Highlight.
 - Ask about a selection: with the AI Studio on, the selection's pill has an
   Ask button. A small card opens beside what you selected: pick Explain,
   Summarize or Key terms, or type your own question. The answer stays next
@@ -45,6 +51,14 @@ the git history and are summaries rather than complete lists.
   and PDF Text mode lassoes when you drag away from the text.
 
 ### Fixed
+- The eraser's button had a menu (Whole strokes / Partial) but no arrow to
+  show it.
+- The right-click menu on a PDF looked like a plain system menu. It matches
+  the app's other menus now, with the text actions first.
+- kDrive sync no longer reports a copy "from another device" when this device
+  was the only one editing. It happened when a page was saved again while
+  its upload was still on the way: the next sync took the upload for someone
+  else's edit, and could do so again right after you discarded the copy.
 - On a HiDPI screen the pen, highlighter, eraser and laser cursors sat a few
   pixels down and to the right of where the ink landed. They are centred on
   the pointer again.

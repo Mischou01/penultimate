@@ -12,12 +12,13 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtGui import QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QMenu, QStyle
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QStyle
 from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
 
 from .glass_dialog import glass_number
 from ..model.media_item import MediaItem
-from . import pdf_render, tikz_render
+from . import pdf_highlights, pdf_render, tikz_render
+from .glass_menu import GlassMenu
 from .spell_checker import normalize_url
 
 if TYPE_CHECKING:
@@ -50,6 +51,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.media_item = media_item
         self._sync_in_progress = False
         self._text_overlay = None
+        # (page, width, height) the painted highlight paths were built for.
+        self._highlight_paths: tuple[tuple, list] | None = None
 
         # PDF pages render lazily off the GUI thread: the first paint (i.e.
         # first time the card is actually visible) queues a render sized to
@@ -559,6 +562,20 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         finally:
             self._sync_in_progress = False
 
+    def highlights_changed(self) -> None:
+        self._highlight_paths = None
+        self.update()
+
+    def highlight_at(self, pos) -> dict | None:
+        """The highlight under an item-local point."""
+        rect = self.boundingRect()
+        return pdf_highlights.at(
+            self.media_item.highlights,
+            self.media_item.page_index,
+            pos.x() / rect.width(),
+            pos.y() / rect.height(),
+        )
+
     def select_all_pdf_text(self) -> str:
         if self.media_item.kind != "pdf":
             return ""
@@ -628,6 +645,17 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         else:
             painter.drawPixmap(rect.toRect(), self._placeholder_pixmap())
 
+        if self.media_item.highlights:
+            key = (self.media_item.page_index, rect.width(), rect.height())
+            if self._highlight_paths is None or self._highlight_paths[0] != key:
+                self._highlight_paths = (
+                    key,
+                    pdf_highlights.paths(self.media_item.highlights, key[0], rect),
+                )
+            painter.setPen(Qt.PenStyle.NoPen)
+            for tint, path in self._highlight_paths[1]:
+                painter.fillPath(path, tint)
+
         # Keyed off its own flag, not _suppress_interactive_foreground: the
         # render buffer suppresses the foreground but must keep the badge, or
         # it would blink out during every pan.
@@ -646,8 +674,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if event is None:
             return
 
-        menu = QMenu()
         if self.media_item.kind == "pdf":
+            menu = GlassMenu()
             page_label = f"Page {self.media_item.page_index + 1}/{max(1, self.media_item.pdf_page_count)}"
             header = menu.addAction(page_label)
             header.setEnabled(False)
@@ -664,14 +692,21 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                     f"Go to Linked Page ({link.page_index + 1})"
                 )
                 menu.addSeparator()
-            jump_action = menu.addAction("Go to PDF Page...")
-            menu.addSeparator()
             selected_text = overlay.get_selected_text() if overlay else ""
+            highlight = self.highlight_at(event.pos())
+            highlight_action = (
+                menu.addAction("Highlight Selected Text") if selected_text else None
+            )
+            unhighlight_action = (
+                menu.addAction("Remove Highlight") if highlight is not None else None
+            )
             copy_selected_action = (
                 menu.addAction("Copy Selected Text") if selected_text else None
             )
             copy_action = menu.addAction("Copy Page Text")
-            selector_action = menu.addAction("Open Text Selector")
+            selector_action = menu.addAction("Show Page Text…")
+            menu.addSeparator()
+            jump_action = menu.addAction("Go to PDF Page…")
             menu.addSeparator()
             # Entries a feature of the window adds (the AI Studio), when it is on.
             extras_for = getattr(self._scene_typed(), "context_extras", None)
@@ -685,10 +720,23 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             delete_all_action = menu.addAction("Delete Entire PDF")
 
             chosen = menu.exec(event.screenPos())
+            # Nothing owns a parentless menu (see TextBoxItem._exec_menu).
+            menu.deleteLater()
             if chosen is None:
                 return
 
             scene_obj = self._scene_typed()
+            if chosen == highlight_action and scene_obj is not None:
+                scene_obj.pdf_highlight_requested.emit(overlay)
+                return
+            if chosen == unhighlight_action and scene_obj is not None:
+                pdf_highlights.apply(
+                    scene_obj,
+                    self,
+                    [h for h in self.media_item.highlights if h is not highlight],
+                    "Remove highlight",
+                )
+                return
             if chosen in extras:
                 extras[chosen]()
                 return

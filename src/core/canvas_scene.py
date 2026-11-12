@@ -237,6 +237,9 @@ class CanvasScene(QGraphicsScene):
     ruler_angle_changed = Signal(float)
     media_changed = Signal()
     pdf_text_requested = Signal(object, str)
+    # A PDF card's menu asking for its selected text to be highlighted; the
+    # window knows the highlighter's colour.
+    pdf_highlight_requested = Signal(object)
     page_title_changed = Signal(str)
     add_page_below_requested = Signal(str)
     remove_last_sheet_requested = Signal()
@@ -2164,6 +2167,7 @@ class CanvasScene(QGraphicsScene):
             item.setPos(obj.x, obj.y)
             item.setRotation(obj.rotation)
             item.set_display_size(obj.width, obj.height)
+            item.highlights_changed()
 
     # ── History ──────────────────────────────────────────────────────
 

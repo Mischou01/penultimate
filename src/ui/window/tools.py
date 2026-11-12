@@ -18,6 +18,7 @@ from ...core.restyle import (
     fillable,
     highlight_boxes,
     restyle_strokes,
+    set_fill_color,
     set_filled,
     restyle_text_boxes,
     text_box_style,
@@ -488,7 +489,8 @@ class ToolsMixin:
             self._toolbar.set_current_width(strokes[0].stroke.base_width)
             shapes = fillable(strokes)
             self._toolbar.set_selection_fill(
-                all(s.stroke.filled for s in shapes) if shapes else None
+                all(s.stroke.filled for s in shapes) if shapes else None,
+                shapes[0].stroke.fill_color if shapes else None,
             )
         if boxes:
             color, size = text_box_style(boxes[0])
@@ -499,6 +501,12 @@ class ToolsMixin:
     def _on_fill_toggled(self, filled: bool) -> None:
         items = self._selection_held()
         if items and set_filled(self._scene, items, filled):
+            self._view.current_tool().refresh_handles()
+        self._sync_toolbar_to_selection()
+
+    def _on_fill_color_picked(self, color: str | None) -> None:
+        items = self._selection_held()
+        if items and set_fill_color(self._scene, items, color):
             self._view.current_tool().refresh_handles()
         self._sync_toolbar_to_selection()
 
@@ -523,8 +531,8 @@ class ToolsMixin:
 
         Typing, it toggles the highlight on the selected words — or, with none
         selected, on what is typed next, as Bold does. With whole boxes
-        selected it marks them whole. With nothing to mark it picks up the
-        highlighter for typed text.
+        selected it marks them whole, and with PDF text selected it marks
+        that. With nothing to mark it picks up the highlighter for text.
         """
         color = self._highlighter_color
         item = self._scene.active_text_item()
@@ -537,6 +545,9 @@ class ToolsMixin:
         items = self._selection_held()
         if text_boxes(items):
             highlight_boxes(self._scene, items, color)
+            return
+        mark_pdf = getattr(self._view.current_tool(), "highlight_pdf_text", None)
+        if callable(mark_pdf) and mark_pdf(color):
             return
         if self._highlighter_mode != "text":
             self._on_highlighter_mode_changed("text")

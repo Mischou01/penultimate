@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 
+from ..pdf_text_overlay import PdfTextOverlayItem, pdf_text_at
+from ..qt_compat import is_deleted
 from ..restyle import highlight_color, highlight_range
 from ..text_box_item import TextBoxItem, text_box_at
 from ..hidpi import pixmap_cursor
@@ -20,11 +22,11 @@ if TYPE_CHECKING:
 
 
 class HighlighterTool(PenTool):
-    """Translucent ink — or, in "text" mode, a highlight laid on typed words.
+    """Translucent ink — or, in "text" mode, a highlight laid on words.
 
-    Text mode draws nothing: a drag across a text box marks the characters it
-    passed over (a click, the word under it), and marking text that already
-    wears this colour takes the highlight off again.
+    Text mode draws nothing: a drag across a text box or a PDF's text marks
+    the characters it passed over (a click, the word under it), and marking
+    text that already wears this colour takes the highlight off again.
     """
 
     tool_type = ToolType.HIGHLIGHTER
@@ -56,6 +58,8 @@ class HighlighterTool(PenTool):
         self._text_anchor = 0
         self._text_end = 0
         self._text_painted = QRectF()
+        self._pdf_text: PdfTextOverlayItem | None = None
+        self._pdf_anchor = -1
 
     # ── Text mode ────────────────────────────────────────────────────
 
@@ -135,6 +139,12 @@ class HighlighterTool(PenTool):
         self._text_box = box
         if box is not None:
             self._text_anchor = self._text_end = self._text_offset(box, pos)
+            return
+        hit = pdf_text_at(self.scene, pos)
+        if hit is not None:
+            # The overlay's own selection is the preview, in this ink.
+            self._pdf_text, self._pdf_anchor = hit
+            self._pdf_text.select_from(self._pdf_anchor, tint=self.color)
 
     def on_move(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
@@ -145,6 +155,14 @@ class HighlighterTool(PenTool):
         if self._text_box is not None:
             self._text_end = self._text_offset(self._text_box, pos)
             self._repaint_text_mark()
+        elif self._pdf_alive() is not None:
+            self._pdf_text.extend_selection_to(pos)
+
+    def _pdf_alive(self) -> PdfTextOverlayItem | None:
+        # A re-render replaces the overlay under a drag.
+        if self._pdf_text is not None and is_deleted(self._pdf_text):
+            self._pdf_text = None
+        return self._pdf_text
 
     def on_release(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers
@@ -153,6 +171,13 @@ class HighlighterTool(PenTool):
             super().on_release(pos, pressure, modifiers)
             return
         box = self._text_box
+        overlay, self._pdf_text = self._pdf_alive(), None
+        if overlay is not None:
+            overlay.extend_selection_to(pos)
+            if len(overlay.get_selected_text()) <= 1:  # a click: the word
+                overlay.select_word_at(self._pdf_anchor)
+            overlay.highlight_selection(self.color)
+            return
         if box is None:
             return
         self._text_end = self._text_offset(box, pos)
@@ -171,6 +196,9 @@ class HighlighterTool(PenTool):
         if self._text_box is not None:
             self._text_box = None
             self._repaint_text_mark()
+        if self._pdf_alive() is not None:
+            self._pdf_text.clear_selection()
+            self._pdf_text = None
         super().deactivate()
 
     def _cursor_key(self, dpr: float) -> tuple | None:

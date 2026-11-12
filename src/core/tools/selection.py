@@ -269,6 +269,14 @@ class SelectTool(CanvasTool):
             return ""
         return overlay.get_selected_text()
 
+    def highlight_pdf_text(self, color: str) -> bool:
+        """Mark the selected PDF text in *color*. False with none selected."""
+        overlay = self._pdf_text_alive()
+        if overlay is None or not self.selected_pdf_text():
+            return False
+        overlay.highlight_selection(color)
+        return True
+
     def _clear_pdf_text(self) -> None:
         overlay = self._pdf_text_alive()
         if overlay is not None:
