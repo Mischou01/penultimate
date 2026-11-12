@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
 
+from .hidpi import pixmap_cursor
 from .tools import CanvasTool, KeyboardModifiers, ToolType
 
 if TYPE_CHECKING:
@@ -217,7 +218,7 @@ class LaserPointerTool(CanvasTool):
             painter.setBrush(CORE_COLOR)
             painter.drawEllipse(QPointF(size / 2, size / 2), 3.6, 3.6)
             painter.end()
-            self._cursor = QCursor(pm, size // 2, size // 2)
+            self._cursor = pixmap_cursor(pm, size / 2, size / 2)
         return self._cursor
 
     def on_press(

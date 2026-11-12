@@ -10,7 +10,7 @@ pixel ratio still works in points.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtGui import QCursor, QGuiApplication, QPixmap
 
 
 def screen_ratio() -> float:
@@ -26,3 +26,17 @@ def blank_pixmap(width: int, height: int | None = None) -> QPixmap:
     pix.setDevicePixelRatio(ratio)
     pix.fill(Qt.GlobalColor.transparent)
     return pix
+
+
+def pixmap_cursor(pixmap: QPixmap, hot_x: float, hot_y: float) -> QCursor:
+    """A cursor from *pixmap* whose hotspot is given in points.
+
+    Qt's xcb backend hands the hotspot to the X server untouched, where it
+    counts image pixels, so on a 2x screen a hotspot given in points lands
+    halfway to where it was meant and the cursor draws down-right of the
+    pointer. Every other backend scales it by the pixmap's ratio itself.
+    """
+    if QGuiApplication.platformName() == "xcb":
+        ratio = pixmap.devicePixelRatio()
+        hot_x, hot_y = hot_x * ratio, hot_y * ratio
+    return QCursor(pixmap, round(hot_x), round(hot_y))

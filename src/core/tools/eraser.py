@@ -10,6 +10,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
 
 from ...model.stroke import Point, Stroke
+from ..hidpi import pixmap_cursor
 from ..shape_recognition import CLOSED_SHAPES
 from ..stroke_item import StrokeItem
 from ..stroke_split import cut, densify
@@ -53,7 +54,7 @@ class EraserTool(CanvasTool):
         return (type(self).__name__, round(float(self.radius), 2), dpr)
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PySide6.QtGui import QCursor, QPixmap
+        from PySide6.QtGui import QPixmap
 
         size = max(4, int(self.radius * 2))
 
@@ -66,7 +67,7 @@ class EraserTool(CanvasTool):
         painter.setBrush(QColor(255, 255, 255, 150))
         painter.drawEllipse(1, 1, size - 2, size - 2)
         painter.end()
-        return QCursor(pm, size // 2, size // 2)
+        return pixmap_cursor(pm, size / 2, size / 2)
 
     def on_press(
         self, pos: QPointF, pressure: float, modifiers: KeyboardModifiers

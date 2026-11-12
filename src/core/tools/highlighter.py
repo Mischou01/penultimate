@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 
 from ..restyle import highlight_color, highlight_range
 from ..text_box_item import TextBoxItem, text_box_at
+from ..hidpi import pixmap_cursor
 from .base import KeyboardModifiers, ToolType, text_click_tolerance
 from .pen import PenTool
 
@@ -177,7 +178,7 @@ class HighlighterTool(PenTool):
         return None if key is None else (*key, self.scene.theme_is_dark)
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PySide6.QtGui import QCursor, QPixmap
+        from PySide6.QtGui import QPixmap
 
         size = max(6, min(int(self.width), 24))
         pm_size = size + 2
@@ -200,5 +201,4 @@ class HighlighterTool(PenTool):
         painter.setBrush(fill)
         painter.drawEllipse(QRectF(1, 1, size, size))
         painter.end()
-        hot = pm_size // 2
-        return QCursor(pm, hot, hot)
+        return pixmap_cursor(pm, pm_size / 2, pm_size / 2)

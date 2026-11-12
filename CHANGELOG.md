@@ -45,6 +45,9 @@ the git history and are summaries rather than complete lists.
   and PDF Text mode lassoes when you drag away from the text.
 
 ### Fixed
+- On a HiDPI screen the pen, highlighter, eraser and laser cursors sat a few
+  pixels down and to the right of where the ink landed. They are centred on
+  the pointer again.
 - PDF forms you filled in another program now show what you entered. Text
   fields, checkboxes and radio buttons used to come out blank.
 - The highlighter no longer slows down when you go back and forth over the

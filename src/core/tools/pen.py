@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from ...model.stroke import Point, Stroke
+from ..hidpi import pixmap_cursor
 from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import (
     DIRECTIONAL_SHAPES,
@@ -429,7 +430,7 @@ class PenTool(CanvasTool):
         )
 
     def _build_cursor(self, dpr: float) -> QCursor:
-        from PySide6.QtGui import QCursor, QPixmap
+        from PySide6.QtGui import QPixmap
 
         size = max(3, min(int(self.width) + 1, 20))
         pm_size = size + 2
@@ -443,8 +444,7 @@ class PenTool(CanvasTool):
         painter.setBrush(QColor(self._ink_color()))
         painter.drawEllipse(1, 1, size, size)
         painter.end()
-        hot = pm_size // 2
-        return QCursor(pm, hot, hot)
+        return pixmap_cursor(pm, pm_size / 2, pm_size / 2)
 
     def _clear_hold_state(self) -> None:
         self._hold_timer.stop()
