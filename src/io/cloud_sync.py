@@ -122,6 +122,11 @@ class SyncState:
     # The last agreed text of each workspace.json/section.json: the base the
     # three-way merge needs when both sides changed one.
     bases: dict[str, str] = field(default_factory=dict)
+    # Uploads that went out without being agreed on: the file was saved again
+    # on its way, or the answer never came back. ``{"d": digest, "r": rev}`` of
+    # what was sent, so that finding it in the cloud next round reads as our
+    # own earlier save and not as another device's edit.
+    sent: dict[str, dict] = field(default_factory=dict)
     last_sync: float = 0.0
     last_error: str = ""
 
@@ -138,6 +143,7 @@ class SyncState:
             config=dict(data.get("config") or {}),
             files=dict(data.get("files") or {}),
             bases=dict(data.get("bases") or {}),
+            sent=dict(data.get("sent") or {}),
             last_sync=float(data.get("last_sync") or 0.0),
             last_error=str(data.get("last_error") or ""),
         )
@@ -148,6 +154,7 @@ class SyncState:
             "config": self.config,
             "files": self.files,
             "bases": self.bases,
+            "sent": self.sent,
             "last_sync": self.last_sync,
             "last_error": self.last_error,
         }
@@ -159,6 +166,7 @@ class SyncState:
     def forget_files(self) -> None:
         self.files.clear()
         self.bases.clear()
+        self.sent.clear()
 
 
 # ── One round ────────────────────────────────────────────────────────
@@ -257,15 +265,19 @@ class _Round:
     def _forget(self, rel: str) -> None:
         self.state.files.pop(rel, None)
         self.state.bases.pop(rel, None)
+        self.state.sent.pop(rel, None)
 
     # The moves
     def upload(self, rel: str) -> RemoteFile | None:
         before = self.local.get(rel)
+        sent = self.state.sent[rel] = {"d": digest(self.root / rel), "r": None}
         entry = self.remote.put(rel, self.root / rel)
         if sync.file_stamp(self.root / rel) != before:
             # Saved again while it was on its way: the next round sends it.
+            sent["r"] = entry.rev
             self.report.deferred.append(rel)
             return None
+        self.state.sent.pop(rel, None)
         self._record(rel, entry)
         self.report.uploaded += 1
         return entry
@@ -319,11 +331,24 @@ class _Round:
         self._forget(rel)
         self.report.deleted_there += 1
 
+    def sent_by_us(self, rel: str, entry: RemoteFile, fetched: Path | None = None) -> bool:
+        """What the cloud holds is an upload of ours that was never recorded."""
+        sent = self.state.sent.get(rel)
+        if not sent:
+            return False
+        if sent.get("r") is not None and sent["r"] == entry.rev:
+            return True
+        return fetched is not None and sent.get("d") is not None and sent["d"] == digest(fetched)
+
     def both_changed(self, rel: str, entry: RemoteFile) -> None:
         temp = self.fetch_temp(rel, entry)
         if digest(temp) == self.local_digest(rel):
             temp.unlink(missing_ok=True)
             self._record(rel, entry)
+            return
+        if self.sent_by_us(rel, entry, temp):
+            temp.unlink(missing_ok=True)
+            self.upload(rel)
             return
         if _is_merged(rel):
             base_text = self.state.bases.get(rel)
@@ -459,6 +484,10 @@ def _settle(r: _Round, rel: str, there: RemoteFile | None) -> None:
 
     local_changed = here and (base is None or r.local_digest(rel) != base.get("d"))
     remote_changed = there is not None and (base is None or there.rev != base.get("r"))
+    if here and remote_changed and r.sent_by_us(rel, there):
+        # Our own save, sent while a newer one was being written: the cloud is
+        # behind us, not ahead.
+        local_changed, remote_changed = True, False
 
     if here and there is not None:
         if local_changed and remote_changed:
