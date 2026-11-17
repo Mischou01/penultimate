@@ -34,10 +34,11 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextListFormat,
 )
-from .qt_compat import hand_clipboard_back, is_deleted
+from .qt_compat import hand_clipboard_back, is_deleted, parent_item
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
 from . import motion, paint_stats
+from .canvas_audit import CanvasAudit
 
 from ..model.media_item import MediaItem
 from ..model.page import (
@@ -263,6 +264,8 @@ class CanvasScene(QGraphicsScene):
         super().__init__(parent)
         self.current_page: Page | None = None
         self.sceneRectChanged.connect(self._fit_index_to_rect)
+        self._audit = CanvasAudit(self)
+        self.stroke_added.connect(self._audit.schedule)
         # The selected text box, if any — asked on every hover, and finding it
         # meant walking selectedItems(), which is every stroke of a big lasso.
         self._selected_box: TextBoxItem | None = None
@@ -468,6 +471,7 @@ class CanvasScene(QGraphicsScene):
         # stroke loaded zoomed-in must drop the device cache), even if none
         # needs simplification.
         self.schedule_stroke_simplification()
+        self._audit.schedule()
         self.page_loaded.emit()
 
     @staticmethod
@@ -657,6 +661,11 @@ class CanvasScene(QGraphicsScene):
         if not rects:
             return None
         return rects[0].united(rects[-1])
+
+    @property
+    def connections_row(self) -> PageMetadataItem | None:
+        """The chips under the page title, where this scene shows a title."""
+        return self._page_metadata_item
 
     def refresh_page_connections(self) -> None:
         page = self.current_page
@@ -1861,6 +1870,16 @@ class CanvasScene(QGraphicsScene):
         return self._theme_is_dark
 
     @property
+    def pdf_night(self) -> tuple[str, str]:
+        """The (paper, ink) a PDF page is redrawn in on a dark page.
+
+        A step lighter than the paper it lies on, so the sheet still has an
+        edge.
+        """
+        paper = QColor(self._theme_colors["page_fill"]).lighter(118)
+        return paper.name(), self._theme_colors["text_default"]
+
+    @property
     def text_ink(self) -> str:
         """What text with no colour of its own is drawn in."""
         return self._theme_colors["text_default"]
@@ -2300,6 +2319,18 @@ class CanvasScene(QGraphicsScene):
                 seen_ids.add(iid)
                 selected.append(item)
 
+        # Ink and text drawn on a card leave with it. Left behind they were
+        # out of the scene but still in the page: undo brought the card back
+        # bare, and a reload put them back with nothing under them.
+        chosen = set(selected)
+        for item in list(selected):
+            if isinstance(item, MediaGraphicsItem):
+                selected.extend(
+                    child
+                    for child in item.childItems()
+                    if isinstance(child, StrokeItem | TextBoxItem) and child not in chosen
+                )
+
         indexes: dict[str, dict[Any, int]] = {}
         entries: list[Entry] = []
         orphans: list[StrokeItem | TextBoxItem | MediaGraphicsItem] = []
@@ -2379,7 +2410,7 @@ class CanvasScene(QGraphicsScene):
             if isinstance(item, StrokeItem):
                 stroke_data = item.stroke.to_dict()
                 stroke_data["parent_uid"] = None
-                if item.parentItem() is not None:
+                if parent_item(item) is not None:
                     points = []
                     for point in item.stroke.points:
                         scene_point = item.mapToScene(QPointF(point.x, point.y))
@@ -2738,7 +2769,7 @@ class CanvasScene(QGraphicsScene):
 
         selected = set(items)
         for item in items:
-            parent = item.parentItem()
+            parent = parent_item(item)
             # A selected parent already carries its children along.
             if moved and (parent is None or parent not in selected):
                 # Ink attached to a PDF/image lives in that item's coordinates,

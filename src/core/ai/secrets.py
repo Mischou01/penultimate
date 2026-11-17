@@ -254,13 +254,13 @@ def set_key(provider: Provider, key: str, *, allow_file: bool = False) -> bool:
 
 
 def forget_all() -> None:
-    """Every key this app saved (the kDrive token too), from the keyring and the file. For uninstalling."""
+    """Every key this app saved (sync's tokens too), from the keyring and the file. For uninstalling."""
     from ..preferences import get_pref
     from .providers import PRESETS, load
 
-    from ..cloud_sync_controller import kdrive_provider
+    from ..cloud_sync_controller import keyring_entries
 
-    for provider in (*PRESETS, *load(str(get_pref("ai_providers"))), kdrive_provider()):
+    for provider in (*PRESETS, *load(str(get_pref("ai_providers"))), *keyring_entries().values()):
         set_key(provider, "")
     key_file().unlink(missing_ok=True)
 

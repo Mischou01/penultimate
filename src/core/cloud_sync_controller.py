@@ -23,40 +23,71 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ..io import kdrive
+from ..io import gdrive, kdrive
 from ..io.cloud_sync import Report, SyncError, SyncState, scan, sync_once
-from ..io.kdrive import KDrive, KDriveError, KDriveFolder
+from ..io.drive import DriveError, DriveFolder, find_or_make_dir
+from ..io.gdrive import GDrive
+from ..io.kdrive import KDrive
 from . import platform_paths
 from .preferences import get_pref
 
+LABELS = {"kdrive": "kDrive", "gdrive": "Google Drive"}
 
 
-# ── The token ────────────────────────────────────────────────────────
-# Kept by the AI keys' store, under its own name. Imported only when wanted:
+# ── The tokens ───────────────────────────────────────────────────────
+# Kept by the AI keys' store, under their own names. Imported only when wanted:
 # with the Studio off the window must not load anything of core.ai.
 
 
-def kdrive_provider():
-    """The keyring entry the token lives under, beside the AI keys."""
+def keyring_entries() -> dict:
+    """The keyring entries sync keeps beside the AI keys, by name.
+
+    kDrive's is its API token; Google Drive's is the refresh token a sign-in
+    left, with the OAuth client it was made for in an entry of its own.
+    """
     from .ai.providers import Provider
 
-    return Provider(
-        "kdrive", "Infomaniak kDrive", "kdrive", kdrive.API,
-        key_env="PENULTIMATE_KDRIVE_TOKEN", key_url=kdrive.TOKEN_URL,
-    )
+    return {
+        "kdrive": Provider(
+            "kdrive", "Infomaniak kDrive", "kdrive", kdrive.API,
+            key_env="PENULTIMATE_KDRIVE_TOKEN", key_url=kdrive.TOKEN_URL,
+        ),
+        "gdrive": Provider("gdrive", "Google Drive", "gdrive", gdrive.API),
+        "gdrive-client": Provider(
+            "gdrive-client", "Google Drive client", "gdrive", gdrive.API,
+            key_url=gdrive.CLIENT_URL,
+        ),
+    }
 
 
-def saved_token() -> str:
+def saved_token(name: str = "kdrive") -> str:
     from .ai import secrets
 
-    return secrets.get_key(kdrive_provider())
+    return secrets.get_key(keyring_entries()[name])
 
 
-def store_token(token: str, *, allow_file: bool = False) -> bool:
+def store_token(token: str, *, allow_file: bool = False, name: str = "kdrive") -> bool:
     """False: no keyring, so ask before *allow_file*. An empty token forgets it."""
     from .ai import secrets
 
-    return secrets.set_key(kdrive_provider(), token, allow_file=allow_file)
+    return secrets.set_key(keyring_entries()[name], token, allow_file=allow_file)
+
+
+def saved_client() -> gdrive.Client | None:
+    return gdrive.parse_client(saved_token("gdrive-client"))
+
+
+def open_drive(config: dict) -> KDrive | GDrive:
+    """The drive a notebook's link names, signed in with what the keyring holds."""
+    if config.get("provider") == "gdrive":
+        client, token = saved_client(), saved_token("gdrive")
+        if client is None or not token:
+            raise SyncError("Not signed in to Google Drive. Connect again in Settings.")
+        return GDrive(client, token)
+    token = saved_token()
+    if not token:
+        raise SyncError("No kDrive token saved. Connect again in Settings.")
+    return KDrive(token, int(config["drive_id"]))
 
 
 def token_file() -> Path:
@@ -129,6 +160,11 @@ class CloudSync(QObject):
         return self._state is not None and bool(self._state.config.get("folder_id"))
 
     @property
+    def provider(self) -> str:
+        """Which drive the open notebook syncs with; "" when it doesn't."""
+        return self._state.config.get("provider", "kdrive") if self.configured else ""
+
+    @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
@@ -148,14 +184,14 @@ class CloudSync(QObject):
         self.sync_now()
         self.changed.emit()
 
-    def link(self, drive_id: int, folder: dict) -> None:
+    def link(self, drive_id: int, folder: dict, provider: str = "kdrive") -> None:
         """Mirror the open notebook to *folder*, which already holds it.
 
         For a copy of the notebook that lost its link: the first round settles
         the two by content, so nothing is downloaded again that is already here.
         """
         self.configure({
-            "provider": "kdrive",
+            "provider": provider,
             "drive_id": drive_id,
             "folder_id": folder["id"],
             "folder_label": f"Penultimate/{folder['name']}",
@@ -194,10 +230,10 @@ class CloudSync(QObject):
             result, error = None, None
             try:
                 result = question()
-            except KDriveError as exc:
+            except DriveError as exc:
                 error = exc
             except Exception as exc:  # noqa: BLE001 - said, not raised
-                error = KDriveError(f"Something went wrong ({exc}).")
+                error = DriveError(f"Something went wrong ({exc}).")
             try:
                 self._answered.emit(then, result, error)
             except RuntimeError:
@@ -258,18 +294,14 @@ class CloudSync(QObject):
                 self._again = False
             report, error = None, ""
             try:
-                token = saved_token()
-                if not token:
-                    raise SyncError("No kDrive token saved. Connect again in Settings.")
-                drive = KDrive(token, int(state.config["drive_id"]))
                 report = sync_once(
                     root,
-                    KDriveFolder(drive, int(state.config["folder_id"])),
+                    DriveFolder(open_drive(state.config), state.config["folder_id"]),
                     state,
                     None if tracked else (lambda done, total: self._tell_progress(root, done, total)),
                     self.before_overwrite,
                 )
-            except (SyncError, KDriveError) as exc:
+            except (SyncError, DriveError) as exc:
                 error = str(exc)
             except Exception as exc:  # noqa: BLE001 - the round must never take the app down
                 error = f"Sync stopped: {exc}"
@@ -310,7 +342,7 @@ class CloudSync(QObject):
     def status(self) -> str:
         if not self.configured:
             return "Not syncing."
-        label = self._state.config.get("folder_label") or "kDrive"
+        label = self._state.config.get("folder_label") or LABELS[self.provider]
         if self.running:
             return f"Syncing with {label}…"
         if self._state.last_error:
@@ -324,14 +356,20 @@ class CloudSync(QObject):
 def connect_account(token: str, drive_id: int) -> tuple[KDrive, dict]:
     """Check *token* against *drive_id*; the drive and its "Penultimate" folder.
 
-    Blocks on the network. Raises KDriveError with something sayable.
+    Blocks on the network. Raises DriveError with something sayable.
     """
     drive = KDrive(token, drive_id)
     space = kdrive.private_space(drive) or {"id": 1}
-    return drive, kdrive.find_or_make_dir(drive, space["id"], "Penultimate")
+    return drive, find_or_make_dir(drive, space["id"], "Penultimate")
 
 
-def notebook_folder(drive: KDrive, parent_id: int, name: str, uid: str | None) -> tuple[int, str]:
+def connect_gdrive(client: gdrive.Client, refresh_token: str) -> tuple[GDrive, dict]:
+    """The same for a Google account: its Drive and the "Penultimate" folder on it."""
+    drive = GDrive(client, refresh_token)
+    return drive, find_or_make_dir(drive, "root", "Penultimate")
+
+
+def notebook_folder(drive, parent_id, name: str, uid: str | None) -> tuple[int | str, str]:
     """The folder under *parent_id* for the notebook *uid*, and its name.
 
     One named *name* that already holds this very notebook is where it synced
@@ -347,7 +385,7 @@ def notebook_folder(drive: KDrive, parent_id: int, name: str, uid: str | None) -
             return drive.make_dir(parent_id, label)["id"], label
         if uid is not None and remote_notebook_uid(drive, taken[label]) == uid:
             return taken[label], label
-    raise KDriveError(f"Too many folders called “{name}” on kDrive.")
+    raise DriveError(f"Too many folders called “{name}” on {LABELS[drive.provider]}.")
 
 
 def local_copy(uid: str) -> str | None:
@@ -365,7 +403,9 @@ def local_copy(uid: str) -> str | None:
     return path
 
 
-def prepare_clone(home: Path, drive_id: int, folder: dict, uid: str) -> tuple[Path, SyncState]:
+def prepare_clone(
+    home: Path, drive_id: int, folder: dict, uid: str, provider: str = "kdrive"
+) -> tuple[Path, SyncState]:
     """A new empty folder in *home* for the remote notebook *folder*, linked to it.
 
     A download of it that stopped part way is taken up where it stopped
@@ -389,7 +429,7 @@ def prepare_clone(home: Path, drive_id: int, folder: dict, uid: str) -> tuple[Pa
     state = SyncState(
         state_path(uid),
         config={
-            "provider": "kdrive",
+            "provider": provider,
             "drive_id": drive_id,
             "folder_id": folder["id"],
             "folder_label": f"Penultimate/{folder['name']}",
@@ -400,7 +440,7 @@ def prepare_clone(home: Path, drive_id: int, folder: dict, uid: str) -> tuple[Pa
     return target, state
 
 
-def remote_notebooks(drive: KDrive, parent_id: int) -> list[dict]:
+def remote_notebooks(drive, parent_id) -> list[dict]:
     """The folders under *parent_id*, by name."""
     return sorted(
         (item for item in drive.children(parent_id) if item.get("type") == "dir"),
@@ -408,7 +448,7 @@ def remote_notebooks(drive: KDrive, parent_id: int) -> list[dict]:
     )
 
 
-def remote_notebook_uid(drive: KDrive, folder_id: int) -> str | None:
+def remote_notebook_uid(drive, folder_id) -> str | None:
     """The uid in a remote notebook folder's workspace.json, or None."""
     entry = next(
         (item for item in drive.children(folder_id) if item.get("name") == "workspace.json"),

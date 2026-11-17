@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtCore import QPoint, QRect, QTimer
 from PySide6.QtGui import QColor
 
 from ...core.preferences import get_pref, set_pref
-from ..page_map import FloatingPageMap, PageMapSource, PageMapWidget
+from ..page_map import CORNERS, FloatingPageMap, PageMapSource, PageMapWidget
 
 PAGE_MAP_MODES = ("off", "sidebar", "auto", "always")
 
@@ -21,6 +21,9 @@ class PageMapMixin:
         self._sidebar.set_page_map(self._sidebar_map)
         self._floating_map = FloatingPageMap(self._page_map_source, self)
         self._floating_map.set_allowed(self._floating_map_allowed)
+        self._floating_map.corner_chosen.connect(
+            lambda corner: set_pref("page_map_corner", corner)
+        )
         # A pinned map has to come back when whatever hid it goes away — a
         # card closing, a talk ending — and those have no single exit to hang
         # this on. Asking twice a second costs nothing.
@@ -70,12 +73,15 @@ class PageMapMixin:
 
     def _position_page_map(self) -> None:
         viewport = self._view.viewport()
-        # On the sidebar's side: it is where the map lives when the sidebar is
-        # out, so that is where the eye looks for it.
-        right = self._sidebar_side == "right"
-        x = viewport.width() - _CORNER_GAP if right else _CORNER_GAP
-        corner = viewport.mapTo(self, QPoint(x, viewport.height() - _CORNER_GAP))
-        self._floating_map.set_anchor(corner, right)
+        bounds = QRect(viewport.mapTo(self, QPoint()), viewport.size()).adjusted(
+            _CORNER_GAP, _CORNER_GAP, -_CORNER_GAP, -_CORNER_GAP
+        )
+        corner = str(get_pref("page_map_corner"))
+        if corner not in CORNERS:
+            # Until it is put somewhere, on the sidebar's side: that is where
+            # the map lives when the sidebar is out, so where the eye looks.
+            corner = "br" if self._sidebar_side == "right" else "bl"
+        self._floating_map.set_corner(bounds, corner)
 
     def _apply_page_map_theme(self, theme) -> None:
         card = QColor(theme.toolbar)

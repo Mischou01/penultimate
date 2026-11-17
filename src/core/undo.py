@@ -89,8 +89,9 @@ class AddItems(Command):
     text: str = "Add"
 
     def redo(self, canvas: Canvas, page: Any) -> None:
-        # Ascending, so each index is meaningful by the time it is used.
-        for entry in sorted(self.entries, key=lambda e: e.index):
+        # Ascending, so each index is meaningful by the time it is used. Media
+        # first: ink drawn on a card is rebuilt as its child, so needs it there.
+        for entry in sorted(self.entries, key=lambda e: (e.kind != MEDIA, e.index)):
             canvas.insert_model(page, entry.kind, entry.obj, entry.index)
 
     def undo(self, canvas: Canvas, page: Any) -> None:

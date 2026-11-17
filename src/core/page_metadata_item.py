@@ -293,14 +293,44 @@ class PageMetadataItem(QGraphicsObject):
         )
 
     # ── interaction ──────────────────────────────────────────────────
-    def _chip_at(self, pos: QPointF) -> int:
+    def chip_at(self, pos: QPointF, slop: float = 0.0) -> int:
+        """Index of the chip at *pos*, or -1. *slop* widens each chip by that
+        much for a pen or a finger; the nearest one wins where they overlap."""
+        best, best_distance = -1, slop
         for index, chip in enumerate(self._chips):
-            if chip.rect.contains(pos):
+            rect = chip.rect
+            if rect.contains(pos):
                 return index
-        return -1
+            dx = max(rect.left() - pos.x(), 0.0, pos.x() - rect.right())
+            dy = max(rect.top() - pos.y(), 0.0, pos.y() - rect.bottom())
+            distance = max(dx, dy)
+            if distance < best_distance:
+                best, best_distance = index, distance
+        return best
+
+    def set_pressed(self, pos: QPointF | None, slop: float = 0.0) -> None:
+        """Light the chip a pen or finger is holding down — neither hovers, so
+        nothing else would — or put it out again with None."""
+        if pos is None:
+            if self._hover_index != -1:
+                self._hover_index, self._hover_close = -1, False
+                self.update()
+            return
+        self._update_hover(self._onto_chip(pos, slop))
+
+    def _onto_chip(self, pos: QPointF, slop: float) -> QPointF:
+        """*pos* moved onto the chip it is within *slop* of."""
+        index = self.chip_at(pos, slop)
+        if index < 0:
+            return pos
+        rect = self._chips[index].rect
+        return QPointF(
+            min(max(pos.x(), rect.left()), rect.right() - 1e-3),
+            min(max(pos.y(), rect.top()), rect.bottom() - 1e-3),
+        )
 
     def _update_hover(self, pos: QPointF) -> None:
-        index = self._chip_at(pos)
+        index = self.chip_at(pos)
         over_close = False
         if index >= 0:
             chip = self._chips[index]
@@ -339,10 +369,11 @@ class PageMetadataItem(QGraphicsObject):
         else:
             event.ignore()
 
-    def activate_at(self, pos: QPointF) -> bool:
+    def activate_at(self, pos: QPointF, slop: float = 0.0) -> bool:
         """Act on the chip under *pos*; False if there isn't one."""
+        pos = self._onto_chip(pos, slop)
         self._update_hover(pos)
-        index = self._chip_at(pos)
+        index = self.chip_at(pos)
         if index < 0:
             return False
         chip = self._chips[index]

@@ -350,8 +350,8 @@ FILES = TourChapter(
             title="Sync",
             body=(
                 "To use a notebook on several devices, keep its folder in "
-                "Syncthing, Dropbox or Nextcloud, or connect kDrive in ≡ ▸ "
-                "Settings ▸ Saving & Sharing. If a page was changed in two "
+                "Syncthing, Dropbox or Nextcloud, or connect kDrive or Google "
+                "Drive in ≡ ▸ Settings ▸ Saving & Sharing. If a page was changed in two "
                 "places, both versions are kept."
             ),
             target="toolbar.settings",

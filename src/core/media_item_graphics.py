@@ -25,6 +25,9 @@ if TYPE_CHECKING:
     from .canvas_scene import CanvasScene
 
 
+# Stacked below strokes and text boxes (z 0), above the paper.
+MEDIA_Z = -1.0
+
 # PDF pages are rasterised to about this headroom above their on-screen pixel
 # size, so zooming up to ~2x stays crisp without a re-render. (The paint LOD
 # excludes devicePixelRatio; the headroom also absorbs fractional scaling.)
@@ -40,6 +43,15 @@ _RERENDER_DEBOUNCE_MS = 220
 # Pre-invert the flag rather than negating a Python enum per call — the same
 # trick StrokeItem uses (see stroke_item._STATE_NOT_SELECTED).
 _STATE_NOT_SELECTED = ~QStyle.StateFlag.State_Selected
+
+# Whether PDF pages follow a dark theme. One switch for every scene there is
+# (panes, thumbnails, previews), so it lives here and not on any one of them.
+_dark_pdfs = True
+
+
+def set_dark_pdfs(on: bool) -> None:
+    global _dark_pdfs
+    _dark_pdfs = bool(on)
 
 
 class MediaGraphicsItem(QGraphicsPixmapItem):
@@ -59,6 +71,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         # the card, and the result is swapped in when ready.
         self._render_gen = 0
         self._requested_px_width = 0.0
+        self._requested_night: pdf_render.Night | None = None
         self._rendered_px_width = 0.0
         self._deferred_px_width = 0.0
         self._render_failed = False
@@ -73,6 +86,8 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self._svg_data: bytes | None = None
         self._svg_key: tuple[float, str | None] | None = None
 
+        # What the raster up now was drawn for; see _night.
+        self._raster_night: pdf_render.Night | None = None
         if media_item.kind == "pdf":
             self._base_pixmap = QPixmap()
         else:
@@ -83,6 +98,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
+        # Under the ink, always. A page load builds media first, so without
+        # this a card pasted onto existing writing covered it until the next
+        # reload put it back underneath.
+        self.setZValue(MEDIA_Z)
         self.setAcceptHoverEvents(True)
         # No device cache. It was here so a pan blitted the cached device-size
         # raster instead of smooth-scaling the base pixmap every frame — a job
@@ -273,6 +292,22 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
 
     # ── Async PDF rendering ─────────────────────────────────────────
 
+    def _night(self) -> pdf_render.Night | None:
+        """The paper and ink a PDF page takes on a dark page, else None.
+
+        A page left white there glares, and ink written over it in the theme's
+        own colour is white on white.
+        """
+        scene_obj = self._scene_typed()
+        if not _dark_pdfs or not getattr(scene_obj, "theme_is_dark", False):
+            return None
+        return scene_obj.pdf_night
+
+    def _take_raster(self, image: QImage, night: pdf_render.Night | None) -> None:
+        self._base_pixmap = QPixmap.fromImage(image)
+        self._rendered_px_width = float(self._base_pixmap.width())
+        self._raster_night = night
+
     def _consider_pdf_render(
         self,
         painter: QPainter,
@@ -293,6 +328,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         # something forced a live redraw.
         if getattr(scene_obj, "_is_offscreen_render_target", False):
             return  # rendered once into a pixmap: sync path only
+        if self._requested_px_width > 0.0 and self._requested_night != self._night():
+            # The theme changed under it; the old picture stays up meanwhile.
+            self._request_pdf_render(self._requested_px_width)
+            return
         lod = 1.0
         if option is not None:
             lod = option.levelOfDetailFromTransform(painter.worldTransform())
@@ -323,6 +362,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self._render_gen += 1
         gen = self._render_gen
         self._requested_px_width = target_px_width
+        self._requested_night = night = self._night()
         self._deferred_px_width = 0.0
 
         ref = weakref.ref(self)
@@ -335,7 +375,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             item = ref()
             if item is None or is_deleted(item):
                 return
-            item._apply_pdf_render(gen, result)
+            item._apply_pdf_render(gen, result, night)
 
         pdf_render.request_render(
             self._pdf_cache_key(),
@@ -346,9 +386,15 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             extract_text=self._text_overlay is None,
             stale=stale,
             deliver=deliver,
+            night=night,
         )
 
-    def _apply_pdf_render(self, gen: int, result: pdf_render.RenderResult) -> None:
+    def _apply_pdf_render(
+        self,
+        gen: int,
+        result: pdf_render.RenderResult,
+        night: pdf_render.Night | None = None,
+    ) -> None:
         if gen != self._render_gen:
             return  # superseded by a newer request
         if result.error or result.image is None:
@@ -357,8 +403,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 self.update()
             return
         self._render_failed = False
-        self._base_pixmap = QPixmap.fromImage(result.image)
-        self._rendered_px_width = float(self._base_pixmap.width())
+        self._take_raster(result.image, night)
         if result.page_count > 0:
             self.media_item.pdf_page_count = max(1, result.page_count)
         if result.text_data is not None and self._text_overlay is None:
@@ -386,9 +431,11 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         """
         self.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         if self.media_item.kind == "pdf":
+            night = self._night()
             if (
                 not self._base_pixmap.isNull()
                 and self._rendered_px_width >= _EXPORT_TARGET_PX_W
+                and self._raster_night == night
             ):
                 return
             result = pdf_render.render_page_sync(
@@ -397,10 +444,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 self.media_item.source_path,
                 self.media_item.page_index,
                 _EXPORT_TARGET_PX_W,
+                night=night,
             )
             if result.image is not None and not result.error:
-                self._base_pixmap = QPixmap.fromImage(result.image)
-                self._rendered_px_width = float(self._base_pixmap.width())
+                self._take_raster(result.image, night)
                 if result.page_count > 0:
                     self.media_item.pdf_page_count = max(1, result.page_count)
         elif self._svg_data is not None:
@@ -426,17 +473,18 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             return
         if not self._base_pixmap.isNull():
             return
+        night = self._night()
         result = pdf_render.render_page_sync(
             self._pdf_cache_key(),
             self._resolve_source_bytes(),
             self.media_item.source_path,
             self.media_item.page_index,
             max(target_px_width, _MIN_TARGET_PX_W),
+            night=night,
         )
         if result.error or result.image is None:
             return
-        self._base_pixmap = QPixmap.fromImage(result.image)
-        self._rendered_px_width = float(self._base_pixmap.width())
+        self._take_raster(result.image, night)
         if result.page_count > 0:
             self.media_item.pdf_page_count = max(1, result.page_count)
 

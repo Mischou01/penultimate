@@ -18,6 +18,8 @@ Four entry points cover every prompt in the app:
 
 from __future__ import annotations
 
+import html
+import re
 from typing import Any, Sequence
 
 from PySide6.QtCore import (
@@ -30,6 +32,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRectF,
     QSize,
+    QTimer,
     QUrl,
     Qt,
 )
@@ -156,6 +159,23 @@ def open_containing_folder(path: str) -> bool:
     return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(folder or ".")))
 
 
+# A web address in a prompt's words, up to the punctuation that closes the
+# sentence round it.
+_URL = re.compile(r"https?://[^\s<>\"]+[^\s<>\".,;:!?)…]")
+
+
+def _with_links(words: str, colour: str) -> str:
+    """*words* as rich text, each web address in them a link."""
+    parts, end = [], 0
+    for found in _URL.finditer(words):
+        url = html.escape(found.group())
+        parts.append(html.escape(words[end : found.start()]))
+        parts.append(f'<a href="{url}" style="color: {colour};">{url}</a>')
+        end = found.end()
+    parts.append(html.escape(words[end:]))
+    return "".join(parts).replace("\n", "<br>")
+
+
 class _PathButton(QPushButton):
     """The written file's path, elided to fit and clickable to open its folder.
 
@@ -231,6 +251,9 @@ class GlassDialog(QWidget):
         self._spin: QSpinBox | None = None
         self._text: QLineEdit | None = None
         self._path_button: _PathButton | None = None
+        # Labels with a web address in them, and their words: the link takes
+        # its colour from the theme, so the text is made in _apply_theme.
+        self._linked: list[tuple[QLabel, str]] = []
         self._default_button: QPushButton | None = None
         self._checks: list[QCheckBox] = []
         #: Each of *options*' ticks as it stands. A plain list on purpose: the
@@ -323,17 +346,22 @@ class GlassDialog(QWidget):
         heading.setWordWrap(True)
         inner.addWidget(heading)
 
-        if message:
-            body = QLabel(message, card)
-            body.setObjectName("dlgMessage")
-            body.setWordWrap(True)
-            inner.addWidget(body)
-
-        if detail:
-            note = QLabel(detail, card)
-            note.setObjectName("dlgDetail")
-            note.setWordWrap(True)
-            inner.addWidget(note)
+        for words, name in ((message, "dlgMessage"), (detail, "dlgDetail")):
+            if not words:
+                continue
+            label = QLabel(words, card)
+            label.setObjectName(name)
+            label.setWordWrap(True)
+            if _URL.search(words):
+                # An address somebody is told to go to: one click, not a
+                # retyping. The rest can be dragged over and copied.
+                label.setOpenExternalLinks(True)
+                label.setTextInteractionFlags(
+                    Qt.TextInteractionFlag.TextSelectableByMouse
+                    | Qt.TextInteractionFlag.LinksAccessibleByMouse
+                )
+                self._linked.append((label, words))
+            inner.addWidget(label)
 
         if path:
             opener = _PathButton(card, path)
@@ -684,6 +712,9 @@ class GlassDialog(QWidget):
         self._tint = t.card_tint(212, 206)
         title_color = accent if self._tone == "warning" else text
 
+        for label, words in self._linked:
+            label.setText(_with_links(words, accent))
+
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#glassDialog, QWidget#glassCard {{ background: transparent; }}
@@ -897,6 +928,39 @@ def glass_confirm(
             cancel_value=False,
         )
     )
+
+
+def glass_wait(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    detail: str = "",
+    start,
+    cancel: str = "Cancel",
+) -> bool:
+    """Stay up, with only a way out, while something goes on elsewhere.
+
+    *start* is called once the prompt is up and handed a function that takes
+    it down again, to call on the GUI thread when the wait is over. False if
+    the user left first.
+    """
+    host = parent.window() if parent is not None else None
+    if host is None or not host.isVisible():
+        loop = QEventLoop()
+        QTimer.singleShot(0, lambda: start(loop.quit))
+        loop.exec()
+        return True
+    dialog = GlassDialog(
+        host,
+        title=title,
+        message=message,
+        detail=detail,
+        buttons=[(cancel, False, "ghost")],
+        cancel_value=False,
+    )
+    QTimer.singleShot(0, lambda: start(lambda: dialog._pick(True)))
+    return bool(dialog.exec())
 
 
 def glass_gauntlet(

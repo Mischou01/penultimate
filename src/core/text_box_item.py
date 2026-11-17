@@ -78,7 +78,7 @@ from .math_object import (
     iter_equations,
 )
 from .glass_menu import GlassMenu, add_glass_submenu
-from .qt_compat import hand_clipboard_back
+from .qt_compat import hand_clipboard_back, parent_item
 from .render_buffer import repaint_cached
 from .text_damage import EditDamage
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
@@ -2515,7 +2515,7 @@ class TextBoxItem(QGraphicsTextItem):
         cap = self._AUTO_MAX_WIDTH
         # An offset box measures its own edge against the page along a rotated
         # axis, which this simple subtraction can't express; leave it to the cap.
-        if abs(self.rotation()) > 0.01 or self.parentItem() is not None:
+        if abs(self.rotation()) > 0.01 or parent_item(self) is not None:
             return cap
         canvas = canvas_of(self)
         bounds = canvas.page_bounds_rect() if canvas is not None else None

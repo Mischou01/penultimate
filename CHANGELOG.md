@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-11-17
+
+Tested on Fedora 44 only.
+
 ### Added
 - A partial eraser: pick Partial from the eraser's menu and it erases only
   the part of a line under it, not the whole stroke. What's left either side
@@ -30,6 +34,13 @@ the git history and are summaries rather than complete lists.
   to your notes, with Simpler, Make cards and Put on the page under it, and
   carries on in the Studio from the button at the top. Nothing is sent until
   you ask.
+- Sync with Google Drive. Settings ▸ Saving & Sharing ▸ Sync ▸ Google Drive
+  connects a notebook to a Penultimate folder on your Drive, the same way
+  kDrive does: you sign in to Google in your browser, and the app can reach
+  only the files it puts there itself. Open a notebook… brings one down on
+  another computer. It needs an OAuth client of your own from the Google
+  Cloud Console (a client ID and secret, asked for once). Desktop only for
+  now.
 
 ### Changed
 - Settings now cover the whole window instead of floating in a card over the
@@ -49,8 +60,80 @@ the git history and are summaries rather than complete lists.
   the Studio back where it was.
 - The select tool always draws a lasso. The Rect and Ellipse styles are gone,
   and PDF Text mode lassoes when you drag away from the text.
+- PDF pages turn dark on a dark theme, so writing over them stays readable;
+  colours keep their hue, and photographs on the page are left exactly as
+  they are. Settings ▸ Appearance ▸ Dark PDFs turns it off.
+- The floating page map can be carried to another corner by the handle on
+  its top edge.
+- The chips under a page's title and the + under a sheet can be tapped
+  with the pen or a finger, under any tool. The pen used to write over
+  them and a finger only moved the page. They act when you lift, so a
+  press you drag away from does nothing, and the + keeps a tappable size
+  when the page is zoomed far out.
+- A web address in a prompt, such as where to make a kDrive token or a
+  Google client, is a link you can click, and the prompt's text can be
+  selected and copied.
+- The preview on Settings ▸ Appearance now shows what that page can't
+  show on itself: a panel floating over a page in the Glass or Plain
+  style and density you pick, the sidebar on its side, and the page map
+  where it will sit. Changing Motion replays the panel arriving at that
+  speed. Before, it only repeated the theme and accent the whole window
+  already wears.
+- A selected line, arrow or curve shows a box around it, like any other
+  selection. It is still reshaped by the two round handles on its ends.
+- Autosave, version history and how long deleted pages are kept are set
+  right on Settings ▸ Saving & Sharing. They used to be behind an Open…
+  button that closed Settings and put a card over the page.
+- Keyboard shortcuts opened from Settings open on top of Settings, and
+  closing them leaves you where you were.
+- The Start page's Today card has been reworked. It now runs across the
+  page under New page and Search, with the to-dos on the left and the
+  schedule on the right, and the recent pages come after it. In a narrow
+  window the schedule goes under the to-dos as before.
+  - A long to-do wraps onto as many lines as it needs instead of being cut
+    off at the card's edge. Click it to edit it in place; Enter keeps the
+    change, Esc drops it. To-dos you haven't done come first, and the
+    heading counts what's left.
+  - Drag an event in the schedule to move it, or drag its top or bottom
+    edge to make it longer or shorter, in 15-minute steps.
+  - Clicking an event renames it in a proper field over the event. Typing
+    a time in front of the title ("9-10:30 Gym") still sets its times.
+  - The card grows with the list, the "earlier" and "later" notes no
+    longer sit on an hour line or an event, clicking one jumps to those
+    events, and Back to now returns to the present hour.
+- When the app crashes outright, what it was doing at that moment is saved
+  and shows up in crash.log at the next launch, and warnings that used to
+  go only to a terminal are kept in warnings.log. Both sit in the app's
+  data folder.
 
 ### Fixed
+- Ink no longer disappears from the page while you work. Strokes could drop
+  off the screen at random moments, often several at once, and came back
+  after a restart. They were never lost from the file. The cause was in the
+  Qt binding, which could hand a stroke over to be cleaned up while it was
+  still on the page.
+- In split view, pinching on the touchpad zooms in where your fingers are
+  again, not at a spot off to the side.
+- Writing no longer disappears under a pasted picture. A picture or PDF
+  pasted onto existing ink covered it until the app was restarted; pictures
+  now always sit under the writing, as they already did after a restart.
+- Deleting a picture now deletes the writing on it too, and undo brings both
+  back. Before, the writing vanished from the screen but stayed in the page,
+  so undo brought the picture back bare and a restart put the writing back
+  without the picture under it.
+- Resizing a selection by a corner handle no longer jumps in size. Moving
+  the pointer sideways while pulling outwards could flip it from growing to
+  shrinking over a pixel or two; the corner now slides smoothly along its
+  diagonal towards the pointer.
+- Panning with one finger no longer zooms at the same time. A finger whose
+  lift the system lost could stay on record as still touching, so a later
+  one-finger pan worked like a pinch against it until a menu was opened. A
+  touch that hasn't moved for a few seconds while another one moves is now
+  ignored.
+- Dragging a page or section in the sidebar carried a solid black box.
+  The dragged row is now see-through, so the marker and the rows under it
+  stay visible.
+- The Saving & Sharing page in Settings was headed "Saving && Sharing".
 - The eraser's button had a menu (Whole strokes / Partial) but no arrow to
   show it.
 - The right-click menu on a PDF looked like a plain system menu. It matches
@@ -67,6 +150,13 @@ the git history and are summaries rather than complete lists.
 - The highlighter no longer slows down when you go back and forth over the
   same spot. Each new bit of a stroke used to redraw everything already
   drawn, so long strokes kept getting slower.
+- An empty selection box could stay on the page, in blue, where it could
+  not be moved, deleted or dismissed until the page was reopened. It was
+  left behind after rotating a selection and then switching tools.
+- Rotating a selection no longer spins it when the pointer passes close to
+  the middle of the selection. The turn slows down there instead.
+- After changing a page's format, parts of the old format could stay on
+  screen around the page until you zoomed.
 
 ## [0.23.0] — 2026-10-30
 

@@ -421,32 +421,12 @@ class HistoryMixin:
         if location is not None:
             self._open_history_panel(*location)
 
-    # ── History settings panel ───────────────────────────────────────
-    def _open_history_settings_panel(self) -> None:
-        self._dismiss_settings()
-        self._show_canvas()
-        if self._history_settings_panel is None:
-            from ...ui.history_settings_panel import HistorySettingsPanel
-
-            panel = HistorySettingsPanel(self._view.viewport())
-            panel.hide()
-            panel.closed.connect(self._on_history_settings_closed)
-            panel.autosave_changed.connect(self._set_autosave_interval)
-            panel.interval_changed.connect(self._on_history_interval_changed)
-            panel.retention_changed.connect(
-                lambda days: self._set_history_pref("history_retention_days", days)
-            )
-            panel.budget_changed.connect(
-                lambda mb: self._set_history_pref("history_max_mb", mb)
-            )
-            panel.external_toggled.connect(self._on_history_external_toggled)
-            panel.snapshot_now_requested.connect(self._on_snapshot_now)
-            panel.trash_retention_changed.connect(self._on_trash_retention_changed)
-            self._history_settings_panel = panel
-
-        panel = self._history_settings_panel
-        panel.set_theme(self._theme)
-        panel.set_options(
+    # ── History settings (Settings ▸ Saving & Sharing) ──────────────
+    def _push_history_options(self) -> None:
+        window = self._settings_window
+        if window is None:
+            return
+        window.set_history_options(
             autosave_ms=self._autosave_interval_ms,
             interval_min=self._history.interval_min,
             retention_days=int(get_pref("history_retention_days")),
@@ -454,15 +434,7 @@ class HistoryMixin:
             external=self._history.external,
             trash_retention_days=self._trash_retention_days(),
         )
-        self._present_overlay(panel, self._position_history_settings_panel)
         self._refresh_history_status()
-
-    def _position_history_settings_panel(self) -> None:
-        self._center_card(self._history_settings_panel, 240)
-
-    def _on_history_settings_closed(self) -> None:
-        self._release_overlay_filter()
-        self._return_focus_to_canvas()
 
     def _set_history_pref(self, key: str, value: int) -> None:
         set_pref(key, value)
@@ -496,27 +468,27 @@ class HistoryMixin:
 
     def _refresh_history_status(self) -> None:
         """The "what is this costing me" line: the honest answer, measured."""
-        panel = self._history_settings_panel
+        panel = self._settings_window
         if panel is None:
             return
         if not self.current_workspace_path:
-            panel.set_status("Open a notebook to store versions.")
+            panel.set_history_status("Open a notebook to store versions.")
             return
         if not self._history.enabled:
-            panel.set_status("History is off. No versions are being stored.")
+            panel.set_history_status("History is off. No versions are being stored.")
             return
         usage = self._history.usage()
         if usage is None:
-            panel.set_status("")
+            panel.set_history_status("")
             return
         entries, used = usage
         if not entries:
-            panel.set_status("No versions stored yet.")
+            panel.set_history_status("No versions stored yet.")
             return
         from ...ui.trash_panel import format_age
 
         kept = "1 snapshot" if len(entries) == 1 else f"{len(entries)} snapshots"
-        panel.set_status(
+        panel.set_history_status(
             f"Last saved {format_age(entries[0]['created_at'])} · "
             f"{kept} kept · using {_format_bytes(used)}"
         )

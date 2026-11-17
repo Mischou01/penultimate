@@ -63,9 +63,6 @@ _CAPTION_H = 46.0
 _ACTION_H = 40.0
 _LOGO_SCALE = 0.5
 _MAIN_MAX = 3 * THUMB.width() + 2 * _GAP
-_COL_GAP = 24.0
-_TODAY_W = 330.0
-_TODAY_MIN_H = 440.0
 # The part of the logo's 300-unit design box the animation actually uses.
 _LOGO_TOP, _LOGO_BOTTOM = 52.0, 214.0
 
@@ -94,6 +91,7 @@ class StartPage(EmptyStateView):
         self._scroll_y = 0.0
         self._max_scroll = 0.0
         self._today = TodayPanel(self)
+        self._today.wanted_height_changed.connect(self._on_today_height)
 
     # ── Content ──────────────────────────────────────────────────────
 
@@ -163,21 +161,13 @@ class StartPage(EmptyStateView):
         self._place_today()
 
     def _layout(self) -> _Layout:
-        """Where everything goes. Wide: the Today card is a column of its own;
-        narrow: it comes after the actions and the recent pages give way."""
+        """Where everything goes, top to bottom: the page to continue, the
+        actions, the Today card across the column, then the recent pages."""
         W, H = float(self.width()), float(self.height())
-        # Beside the Today card the grid keeps three columns if it can, two if not.
-        side_room = W - 64.0 - _COL_GAP - _TODAY_W
-        wide = side_room >= 2 * THUMB.width() + _GAP
-        if wide:
-            cols = 3 if side_room >= _MAIN_MAX else 2
-            main_w = cols * THUMB.width() + (cols - 1) * _GAP
-        else:
-            room = max(THUMB.width(), W - 64.0)
-            cols = max(1, min(3, int((room + _GAP) // (THUMB.width() + _GAP))))
-            main_w = max(cols * THUMB.width() + (cols - 1) * _GAP, min(room, 460.0))
-        content_w = main_w + (_COL_GAP + _TODAY_W if wide else 0.0)
-        left = (W - content_w) * 0.5
+        room = max(THUMB.width(), W - 64.0)
+        cols = max(1, min(3, int((room + _GAP) // (THUMB.width() + _GAP))))
+        main_w = max(cols * THUMB.width() + (cols - 1) * _GAP, min(room, 460.0))
+        left = (W - main_w) * 0.5
 
         logo_h = (_LOGO_BOTTOM - _LOGO_TOP) * _LOGO_SCALE
         header_h = logo_h + 8.0 + 48.0 + 28.0
@@ -188,18 +178,12 @@ class StartPage(EmptyStateView):
         recent = len(self._entries) - 1
 
         recent_h = lambda rows: 32.0 + 30.0 + rows * row_h - _GAP if rows else 0.0  # noqa: E731
-        if wide:
-            # As many rows as fit; the Today card matches the column's height.
-            rows = min(2, max(0, -(-recent // cols)))
-            while rows > 1 and fixed + recent_h(rows) > room:
-                rows -= 1
-            main_h = fixed + recent_h(rows)
-            today_h = max(main_h, _TODAY_MIN_H)
-            body_h = today_h
-        else:
-            rows = min(1, max(0, recent))
-            today_h = _TODAY_MIN_H
-            body_h = fixed + 24.0 + today_h + recent_h(rows)
+        # One row of recent pages, two if the window has the room.
+        today_h = float(self._today.wanted_height(main_w))
+        rows = min(2, max(0, -(-recent // cols)))
+        while rows > 1 and fixed + 24.0 + today_h + recent_h(rows) > room:
+            rows -= 1
+        body_h = fixed + 24.0 + today_h + recent_h(rows)
 
         # Too tall for the window: it scrolls rather than squeezing the card.
         total = header_h + body_h
@@ -219,11 +203,8 @@ class StartPage(EmptyStateView):
         w = (main_w - (n - 1) * 10.0) / n
         out.actions = [QRectF(left + i * (w + 10.0), y, w, _ACTION_H) for i in range(len(self._actions))]
         y += _ACTION_H
-        if wide:
-            out.today = QRectF(left + main_w + _COL_GAP, top + header_h, _TODAY_W, today_h)
-        else:
-            out.today = QRectF(left, y + 24.0, main_w, today_h)
-            y += 24.0 + today_h
+        out.today = QRectF(left, y + 24.0, main_w, today_h)
+        y += 24.0 + today_h
         if rows:
             grid_w = cols * THUMB.width() + (cols - 1) * _GAP
             gx = left + (main_w - grid_w) * 0.5
@@ -242,6 +223,10 @@ class StartPage(EmptyStateView):
         s = self._scale()
         w, h = self._BOX_W * s, self._BOX_H * s
         return QRectF((self.width() - w) * 0.5, self._layout().top - _LOGO_TOP * s, w, h)
+
+    def _on_today_height(self) -> None:
+        self._place_today()
+        self.update()  # the card behind it is painted here
 
     def _place_today(self) -> None:
         rect = self._layout().today

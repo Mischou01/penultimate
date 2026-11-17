@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QColor, QImage
 
 _PYPDFIUM2_UNSET = object()
 _PYPDFIUM2 = _PYPDFIUM2_UNSET
@@ -70,6 +70,10 @@ class PdfTextData:
     links: list[PdfLink] = field(default_factory=list)
 
 
+# The (paper, ink) colour names a page is redrawn in for a dark theme.
+Night = tuple[str, str]
+
+
 @dataclass
 class RenderResult:
     image: QImage | None
@@ -77,6 +81,9 @@ class RenderResult:
     page_size: tuple[float, float]
     text_data: PdfTextData | None
     error: str | None = None
+    # Where the page's photographs are, as an alpha plane the size of *image*
+    # (a numpy array). Only looked for when the page is to be redrawn dark.
+    pictures: object | None = None
 
 
 @dataclass
@@ -89,6 +96,7 @@ class _Job:
     extract_text: bool
     stale: Callable[[], bool]
     deliver: Callable[[RenderResult], None]
+    night: Night | None = None
 
 
 def _document(key: str, source_bytes: bytes | None, source_path: str | None):
@@ -132,6 +140,7 @@ def _render_locked(
     page_index: int,
     target_px_width: float,
     extract_text: bool,
+    find_pictures: bool = False,
 ) -> RenderResult:
     import pypdfium2.raw as pypdfium2_raw
 
@@ -178,9 +187,165 @@ def _render_locked(
                 textpage.close()
             text_data = PdfTextData(boxes, text or "", pt_w, pt_h, links)
 
-        return RenderResult(image, page_count, (pt_w, pt_h), text_data)
+        pictures = _pictures(page, scale) if find_pictures else None
+        if pictures is not None and pictures.shape != (image.height(), image.width()):
+            pictures = None
+        return RenderResult(image, page_count, (pt_w, pt_h), text_data, pictures=pictures)
     finally:
         page.close()
+
+
+# How much of an image has to be as light as paper for it to be a scan or a
+# figure, and how much of one with holes in it has to be paper or ink for it to
+# be line art. Either is the page's own content and turns dark with it.
+_PAPER_SHARE = 0.75
+_LINE_ART_SHARE = 0.9
+_FORM_DEPTH = 8
+
+
+def _pictures(page, scale: float):
+    """Where the page's photographs show, as an alpha plane; None without any.
+
+    Lock must be held. Turning lightness over suits text and drawings, but a
+    photograph comes out as its own negative, so those are found here and left
+    alone. The page is drawn once more with everything but its images switched
+    off, onto nothing: what that leaves is exactly where they show, cropped and
+    see-through as the page has them. The switching is undone before returning.
+    """
+    import numpy as np
+    import pypdfium2.raw as raw
+
+    set_active = getattr(raw, "FPDFPageObj_SetIsActive", None)
+    if set_active is None:
+        return None  # an older pdfium: every image turns with the page
+    images: list[tuple[object, tuple]] = []
+    hidden: list[object] = []
+
+    def walk(count, get, holder, forms: tuple) -> None:
+        for index in range(count(holder)):
+            obj = get(holder, index)
+            kind = raw.FPDFPageObj_GetType(obj)
+            if kind == raw.FPDF_PAGEOBJ_FORM and len(forms) < _FORM_DEPTH:
+                walk(raw.FPDFFormObj_CountObjects, raw.FPDFFormObj_GetObject, obj, (obj, *forms))
+            elif kind == raw.FPDF_PAGEOBJ_IMAGE:
+                images.append((obj, forms))
+            else:
+                hidden.append(obj)
+
+    walk(raw.FPDFPage_CountObjects, raw.FPDFPage_GetObject, page.raw, ())
+    if not images:
+        return None
+
+    def images_alone():
+        bitmap = page.render(
+            scale=scale,
+            fill_color=(0, 0, 0, 0),
+            force_bitmap_format=raw.FPDFBitmap_BGRA,
+            draw_annots=False,
+            may_draw_forms=False,
+        )
+        rows = np.frombuffer(bitmap.buffer, np.uint8).reshape(bitmap.height, bitmap.stride)
+        return rows[:, : bitmap.width * 4].reshape(bitmap.height, bitmap.width, 4)
+
+    def box(obj, forms: tuple) -> tuple[int, int, int, int]:
+        """The image's bounds in pixels. Roomy for a cropped one: its crop is not in them."""
+        left, bottom, right, top = (ctypes.c_float() for _ in range(4))
+        raw.FPDFPageObj_GetBounds(obj, left, bottom, right, top)
+        corners = [(x.value, y.value) for x in (left, right) for y in (bottom, top)]
+        for form in forms:  # innermost first: its matrix places what it holds
+            m = raw.FS_MATRIX()
+            raw.FPDFPageObj_GetMatrix(form, m)
+            corners = [(m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) for x, y in corners]
+        xs, ys = [], []
+        for x, y in corners:
+            px, py = ctypes.c_int(), ctypes.c_int()
+            raw.FPDF_PageToDevice(page.raw, 0, 0, width, height, 0, x, y, px, py)
+            xs.append(px.value)
+            ys.append(py.value)
+        return max(0, min(xs)), max(0, min(ys)), min(width, max(xs)), min(height, max(ys))
+
+    def page_content(obj, forms: tuple) -> bool:
+        x0, y0, x1, y1 = box(obj, forms)
+        step = 1 + max(x1 - x0, y1 - y0) // 512
+        part = alone[y0:y1:step, x0:x1:step]
+        shown = part[..., 3] >= 250
+        colours = part[shown][:, :3]
+        if not len(colours):
+            return True  # nothing of it shows
+        light = float((colours.min(axis=1) >= 200).mean())
+        if len(colours) >= 0.95 * shown.size:
+            return light >= _PAPER_SHARE
+        ink = float((colours.max(axis=1) <= 64).mean())
+        return light + ink >= _LINE_ART_SHARE
+
+    for obj in hidden:
+        set_active(obj, False)
+    try:
+        alone = images_alone()
+        height, width = alone.shape[:2]
+        content = [obj for obj, forms in images if page_content(obj, forms)]
+        if len(content) == len(images):
+            return None
+        if content:
+            for obj in content:
+                set_active(obj, False)
+            hidden += content
+            alone = images_alone()
+        alpha = alone[..., 3].copy()
+    finally:
+        for obj in hidden:
+            set_active(obj, True)
+    return alpha if alpha.any() else None
+
+
+def night_image(image: QImage, paper: QColor, ink: QColor, pictures=None) -> QImage:
+    """*image* as it reads on a dark page: white becomes *paper*, black *ink*.
+
+    Lightness is turned over and hue kept, so a red curve in a figure is still
+    red; a plain inversion would make it cyan. Adding ``255 - max - min`` to
+    every channel is exactly that flip in HSL. *pictures* is the alpha plane
+    from :func:`_pictures`: where it is set the page keeps the colours it has.
+    """
+    import numpy as np
+
+    src = image.convertToFormat(QImage.Format.Format_RGB32)
+    width, height = src.width(), src.height()
+    pixels = np.frombuffer(src.constBits(), np.uint8).reshape(
+        height, src.bytesPerLine()
+    )[:, : width * 4].reshape(height, width, 4)
+    # Channel by channel: numpy reduces along a length-3 axis very slowly.
+    blue, green, red = (pixels[..., channel] for channel in range(3))
+    shift = np.maximum(np.maximum(blue, green), red).astype(np.int16)
+    shift += np.minimum(np.minimum(blue, green), red)
+    np.subtract(255, shift, out=shift)
+    out = np.empty((height, width, 4), np.uint8)
+    out[..., 3] = 255
+    ends = zip(
+        (paper.blue(), paper.green(), paper.red()),
+        (ink.blue(), ink.green(), ink.red()),
+    )
+    for channel, (low, high) in enumerate(ends):
+        ramp = np.linspace(low, high, 256).round().astype(np.uint8)
+        np.take(ramp, pixels[..., channel] + shift, out=out[..., channel])
+    if pictures is not None:
+        # Only the rows and columns a picture reaches: most of a page has none.
+        rows, cols = np.flatnonzero(pictures.any(axis=1)), np.flatnonzero(pictures.any(axis=0))
+        area = np.s_[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+        alpha = pictures[area][..., None].astype(np.uint16)
+        mixed = pixels[area][..., :3] * alpha + out[area][..., :3] * (255 - alpha)
+        out[area][..., :3] = (mixed + 127) // 255
+    return QImage(
+        out.data, width, height, width * 4, QImage.Format.Format_RGB32
+    ).copy()
+
+
+def _in_theme(result: RenderResult, night: Night | None) -> RenderResult:
+    if night is not None and result.image is not None:
+        result.image = night_image(
+            result.image, QColor(night[0]), QColor(night[1]), result.pictures
+        )
+    result.pictures = None
+    return result
 
 
 def _page_links(doc, page, textpage) -> list[PdfLink]:
@@ -270,14 +435,16 @@ def render_page_sync(
     target_px_width: float,
     *,
     extract_text: bool = False,
+    night: Night | None = None,
 ) -> RenderResult:
     """Blocking render for export and other must-have-it-now paths."""
     try:
         with _LOCK:
-            return _render_locked(
+            result = _render_locked(
                 key, source_bytes, source_path, page_index,
-                target_px_width, extract_text,
+                target_px_width, extract_text, night is not None,
             )
+        return _in_theme(result, night)
     except Exception as exc:
         return RenderResult(None, 0, (0.0, 0.0), None, error=str(exc))
 
@@ -342,7 +509,11 @@ def _worker_loop() -> None:
                         job.page_index,
                         job.target_px_width,
                         job.extract_text,
+                        job.night is not None,
                     )
+                # Here and not where it lands: a full page is tens of
+                # milliseconds the GUI thread would spend mid-scroll.
+                result = _in_theme(result, job.night)
             except Exception as exc:
                 result = RenderResult(None, 0, (0.0, 0.0), None, error=str(exc))
             dispatcher = _dispatcher
@@ -410,6 +581,7 @@ def request_render(
     extract_text: bool,
     stale: Callable[[], bool],
     deliver: Callable[[RenderResult], None],
+    night: Night | None = None,
 ) -> None:
     submit(
         _Job(
@@ -421,5 +593,6 @@ def request_render(
             extract_text=extract_text,
             stale=stale,
             deliver=deliver,
+            night=night,
         )
     )

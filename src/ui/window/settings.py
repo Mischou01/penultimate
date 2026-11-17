@@ -17,6 +17,7 @@ from PySide6.QtGui import QDesktopServices
 from ...core import motion
 from ...core.glass_dialog import glass_confirm, glass_warn
 from ...core.glass_popup import glass_density
+from ...core.media_item_graphics import set_dark_pdfs
 from ...core.paper_background import set_ruling_strength
 from ...core.preferences import get_pref, set_pref
 
@@ -54,9 +55,20 @@ class SettingsMixin:
         window = SettingsWindow(self.centralWidget())
         window.hide()
         window.closed.connect(self._on_settings_window_closed)
-        window.history_settings_requested.connect(self._open_history_settings_panel)
+        window.autosave_interval_changed.connect(self._set_autosave_interval)
+        window.snapshot_interval_changed.connect(self._on_history_interval_changed)
+        window.history_retention_changed.connect(
+            lambda days: self._set_history_pref("history_retention_days", days)
+        )
+        window.history_budget_changed.connect(
+            lambda mb: self._set_history_pref("history_max_mb", mb)
+        )
+        window.history_external_toggled.connect(self._on_history_external_toggled)
+        window.snapshot_now_requested.connect(self._on_snapshot_now)
+        window.trash_retention_changed.connect(self._on_trash_retention_changed)
         window.antialiasing_toggled.connect(self._on_antialiasing_toggled)
         window.smooth_images_toggled.connect(self._on_smooth_images_toggled)
+        window.dark_pdfs_toggled.connect(self._on_dark_pdfs_toggled)
         window.render_mode_changed.connect(self._on_render_mode_changed)
         window.page_layout_changed.connect(self._on_page_layout_changed)
         window.stroke_recognition_mode_changed.connect(
@@ -255,6 +267,13 @@ class SettingsMixin:
         set_pref("antialiasing", enabled)
         self._refresh_canvas_settings()
 
+    def _on_dark_pdfs_toggled(self, enabled: bool) -> None:
+        set_pref("dark_pdfs", enabled)
+        set_dark_pdfs(enabled)
+        for pane in self._panes:
+            pane.scene.update()  # each PDF card asks for its page again
+        self._page_map_source.invalidate()
+
     def _on_smooth_images_toggled(self, enabled: bool) -> None:
         self._smooth_images_enabled = enabled
         set_pref("smooth_images", enabled)
@@ -340,6 +359,7 @@ class SettingsMixin:
         window.set_motion_mode(self._motion_mode)
         window.set_grid_strength(self._grid_strength)
         window.set_note_font(self._note_font)
+        window.set_dark_pdfs(bool(get_pref("dark_pdfs")))
         window.set_render_options(
             antialiasing=self._antialiasing_enabled,
             smooth_images=self._smooth_images_enabled,
@@ -365,6 +385,7 @@ class SettingsMixin:
         self._push_ai_state()
         self._push_publish_state()
         self._push_cloud_state()
+        self._push_history_options()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
         self._push_update_status()
 

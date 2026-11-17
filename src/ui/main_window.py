@@ -44,6 +44,7 @@ from ..core.glass_popup import (
     set_ui_style,
 )
 from ..core import crash_guard, motion
+from ..core.media_item_graphics import set_dark_pdfs
 from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted
@@ -111,7 +112,6 @@ from ..ui.window_style import window_sheet
 if TYPE_CHECKING:
     from ..ui.graph_plotter import GraphPlotterWindow
     from ..ui.history_panel import HistoryPanel
-    from ..ui.history_settings_panel import HistorySettingsPanel
     from ..ui.graph_view import GraphWindow
     from ..ui.settings_popup import SettingsPopup
     from ..ui.settings_window import SettingsWindow
@@ -340,7 +340,6 @@ class MainWindow(
         self._studio_expanded = False  # filling the window in place of the canvas
         self._trash_panel: TrashPanel | None = None
         self._history_panel: HistoryPanel | None = None
-        self._history_settings_panel: HistorySettingsPanel | None = None
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
         self._history_thumb_queue: list[str] = []
         self._thumb_scene: CanvasScene | None = None
@@ -585,6 +584,7 @@ class MainWindow(
         # ── Rendering state ──────────────────────────────────────────
         self._antialiasing_enabled = get_pref("antialiasing")
         self._smooth_images_enabled = get_pref("smooth_images")
+        set_dark_pdfs(bool(get_pref("dark_pdfs")))
         self._render_mode = get_pref("render_mode")
         if self._render_mode not in ("buffered", "compatibility"):
             # Carried over from the three-way partial-update ladder the render
@@ -950,7 +950,6 @@ class MainWindow(
             self._shortcuts_panel,
             self._trash_panel,
             self._history_panel,
-            self._history_settings_panel,
         ):
             # A panel outlives its viewport only if something deleted the pane
             # it was sitting on without moving it off first — a bug, but one
@@ -1182,8 +1181,13 @@ class MainWindow(
         super().keyPressEvent(a0)
 
     def _open_shortcuts_dialog(self) -> None:
-        self._dismiss_settings()
-        self._show_canvas()
+        # Asked for from Settings, it opens over Settings and closing it lands
+        # back there, rather than sending you out to the page.
+        settings = self._settings_window
+        over_settings = settings is not None and settings.is_open()
+        self._hide_settings_popup()
+        if not over_settings:
+            self._show_canvas()
         if self._shortcuts_panel is None:
             from ..ui.shortcuts_dialog import ShortcutsPanel
 
@@ -1192,6 +1196,9 @@ class MainWindow(
             )
             self._shortcuts_panel.hide()
             self._shortcuts_panel.closed.connect(self._on_shortcuts_closed)
+        if over_settings and self._shortcuts_panel.parent() is not self.centralWidget():
+            # Above the settings window, which covers the canvas viewport.
+            self._shortcuts_panel.setParent(self.centralWidget())
         self._shortcuts_panel.set_theme(self._theme)
         self._present_overlay(self._shortcuts_panel, self._position_shortcuts_panel)
 
@@ -1231,7 +1238,6 @@ class MainWindow(
         self._position_voice_setup()
         self._position_trash_panel()
         self._position_history_panel()
-        self._position_history_settings_panel()
         self._position_settings_window()
         self._position_presentation_panel()
         self._position_pacing_bar()
@@ -1320,7 +1326,7 @@ class MainWindow(
         """
         if panel is None or not panel.isVisible():
             return
-        viewport = self._view.viewport()
+        viewport = panel.parentWidget()
         if height is None:
             height = max(panel.preferred_card_height(), floor)
         width = width or panel.CARD_W
@@ -1361,6 +1367,13 @@ class MainWindow(
         geo = panel.card_geometry()  # viewport coords — the panel is a viewport child
         if geo.width() <= 0 or geo.height() <= 0:
             return
+        if panel.parent() is self.centralWidget():  # over Settings, not a page
+            # Flat, not frosted: rows of settings text blurred through the
+            # card read as smudges under the card's own rows.
+            flat = QPixmap(geo.size())
+            flat.fill(QColor(self._theme.window))
+            panel.set_backdrop(flat)
+            return
         dpr = panel.devicePixelRatioF()
         snap = QPixmap(round(geo.width() * dpr), round(geo.height() * dpr))
         snap.setDevicePixelRatio(dpr)
@@ -1394,7 +1407,6 @@ class MainWindow(
             self._shortcuts_panel,
             self._trash_panel,
             self._history_panel,
-            self._history_settings_panel,
             self._presentation_panel,
             self._presentation_minimap,
             self._save_panel,
@@ -1419,7 +1431,6 @@ class MainWindow(
                 self._shortcuts_panel,
                 self._trash_panel,
                 self._history_panel,
-                self._history_settings_panel,
                 self._presentation_minimap,
                 self._save_panel,
                 self._rehearsal_panel,
@@ -1451,6 +1462,11 @@ class MainWindow(
             for panel in self._open_overlays():
                 if panel is focused or panel.isAncestorOf(focused):
                     return
+        settings = self._settings_window
+        if settings is not None and settings.is_open():
+            if focused is None or not settings.isAncestorOf(focused):
+                settings.setFocus()  # or its Esc never arrives
+            return
         self._view.setFocus()
 
     def eventFilter(self, obj, event) -> bool:
@@ -1840,7 +1856,6 @@ class MainWindow(
                 self._voice_setup,
                 self._trash_panel,
                 self._history_panel,
-                self._history_settings_panel,
                 self._tour,
                 self._recap,
                 self._recap_offer,

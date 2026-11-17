@@ -15,19 +15,28 @@ and hands it to whoever registered — the window, which saves what is open and
 then says so — on the next turn of the event loop rather than inside the call
 that failed, because that call is usually a paint or an event handler Qt is in
 the middle of, and a dialog opened from inside one re-enters it.
+
+Two quieter records sit beside the crash log. A segfault ends the process
+before any Python runs, so ``faulthandler`` writes the stacks from the signal
+handler into ``fault.log``, folded into the crash log at the next launch. And
+Qt's own warnings, with Python's, go to ``warnings.log``: they only ever reach
+stderr, which nobody sees when the app is started from its icon.
 """
 
 from __future__ import annotations
 
+import faulthandler
+import re
 import sys
 import threading
+import warnings
 import traceback
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 
-from PySide6.QtCore import QCoreApplication, QStandardPaths, QTimer
+from PySide6.QtCore import QCoreApplication, QStandardPaths, QtMsgType, QTimer, qInstallMessageHandler
 
 #: A page that fails to paint fails again on every frame. Each distinct
 #: traceback is written down and reported once; identical ones after that are
@@ -39,6 +48,9 @@ _MAX_REPORTS = 3
 #: Enough to hold a session's worth of failures without growing forever.
 _MAX_LOG_BYTES = 256 * 1024
 
+#: Distinct warnings written per session; past this the log would only be noise.
+_MAX_WARNINGS = 100
+
 Handler = Callable[[str, str], None]
 
 _handlers: list[Handler] = []
@@ -46,6 +58,11 @@ _seen: set[str] = set()
 _reports = 0
 _in_hook = False
 _previous_hook: Callable | None = None
+_warnings_seen: set[str] = set()
+_previous_showwarning: Callable | None = None
+# faulthandler writes to the descriptor from inside the signal handler, so the
+# file has to be open, and stay open, before anything goes wrong.
+_fault_file = None
 
 
 def log_path() -> Path:
@@ -55,6 +72,14 @@ def log_path() -> Path:
     )
     base = Path(root) if root else Path.home() / ".penultimate"
     return base / "crash.log"
+
+
+def fault_path() -> Path:
+    return log_path().with_name("fault.log")
+
+
+def warnings_path() -> Path:
+    return log_path().with_name("warnings.log")
 
 
 def on_crash(handler: Handler) -> None:
@@ -74,6 +99,65 @@ def install() -> None:
     _previous_hook = sys.excepthook
     sys.excepthook = _hook
     threading.excepthook = _thread_hook
+    _install_fault_handler()
+    _install_warning_hooks()
+
+
+def _install_fault_handler() -> None:
+    global _fault_file
+    path = fault_path()
+    try:
+        if path.exists() and path.stat().st_size:
+            when = datetime.fromtimestamp(path.stat().st_mtime)
+            text = path.read_text(encoding="utf-8", errors="replace")
+            _write(f"fatal signal in the previous run\n{text}", when=when)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _fault_file = path.open("w", encoding="utf-8")
+        faulthandler.enable(_fault_file, all_threads=True)
+    except (OSError, ValueError):
+        pass
+
+
+def _install_warning_hooks() -> None:
+    global _previous_showwarning
+    qInstallMessageHandler(_qt_message)
+    _previous_showwarning = warnings.showwarning
+    warnings.showwarning = _show_warning
+
+
+def _note_warning(text: str) -> None:
+    # Coordinates, sizes and addresses differ every time; the warning does not.
+    key = re.sub(r"0x[0-9a-fA-F]+|\d+", "#", text)
+    if key in _warnings_seen or len(_warnings_seen) >= _MAX_WARNINGS:
+        return
+    _warnings_seen.add(key)
+    _write(text + "\n", warnings_path())
+
+
+def _qt_message(mode: QtMsgType, context, message: str) -> None:
+    # An exception escaping a message handler aborts the process.
+    try:
+        # Installing a handler silences Qt's default output; keep it.
+        sys.stderr.write(message + "\n")
+        if mode not in (QtMsgType.QtDebugMsg, QtMsgType.QtInfoMsg):
+            where = f" ({context.file}:{context.line})" if context.file else ""
+            # A Qt warning raised by a Python call is only findable by who made it.
+            stack = "".join(traceback.format_stack(limit=8)[:-1])
+            _note_warning(
+                f"Qt {mode.name.removeprefix('Qt').removesuffix('Msg')}: {message}{where}"
+                + (f"\n{stack.rstrip()}" if stack else "")
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _show_warning(message, category, filename, lineno, file=None, line=None) -> None:
+    if _previous_showwarning is not None:
+        _previous_showwarning(message, category, filename, lineno, file, line)
+    try:
+        _note_warning(f"{category.__name__}: {message} ({filename}:{lineno})")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _fingerprint(kind: type[BaseException], tb: TracebackType | None) -> str:
@@ -88,8 +172,9 @@ def _fingerprint(kind: type[BaseException], tb: TracebackType | None) -> str:
     return f"{kind.__name__}@{where}"
 
 
-def _write(text: str) -> None:
-    path = log_path()
+def _write(text: str, path: Path | None = None, when: datetime | None = None) -> None:
+    path = path or log_path()
+    when = when or datetime.now()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Truncating beats rotating here: the file is read by a person who was
@@ -97,7 +182,7 @@ def _write(text: str) -> None:
         if path.exists() and path.stat().st_size > _MAX_LOG_BYTES:
             path.unlink()
         with path.open("a", encoding="utf-8") as log:
-            log.write(f"\n=== {datetime.now().isoformat(timespec='seconds')} ===\n")
+            log.write(f"\n=== {when.isoformat(timespec='seconds')} ===\n")
             log.write(text)
     except OSError:
         pass  # a crash report that cannot be saved must not become a crash
@@ -184,5 +269,6 @@ def _reset_for_tests() -> None:
     global _reports, _in_hook
     _handlers.clear()
     _seen.clear()
+    _warnings_seen.clear()
     _reports = 0
     _in_hook = False

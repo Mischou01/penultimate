@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Collection
+from types import SimpleNamespace
 
 from PySide6.QtCore import (
+    QEasingCurve,
     QRect,
     QRectF,
     QSignalBlocker,
     Qt,
     QTimer,
     QUrl,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -62,13 +66,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import mcp_presence
+from ..core import mcp_presence, motion
 from .overlay_panel import OverlayPanel
 from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import emoji_family, font_stack_css
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
-from ..core.glass_popup import css_radius
+from ..core.glass_popup import blur_pixmap, css_radius, mean_color, paint_glass, tinted
+from ..core.hidpi import blank_pixmap
+from ..core.island import paint_shadow
 from ..core.glass_slider import GlassSlider
 from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
@@ -92,9 +98,63 @@ SYNC_STOPS = [
     ("15 min", 900),
     ("30 min", 1800),
 ]
+# (label, stored value). "Off"/"Forever" are the zero sentinels the preferences
+# already use; they sit at the end of the ramp they belong to.
+AUTOSAVE_STOPS = [
+    ("Off", 0),
+    ("15 sec", 15_000),
+    ("30 sec", 30_000),
+    ("60 sec", 60_000),
+    ("2 min", 120_000),
+]
+SNAPSHOT_STOPS = [
+    ("Off", 0),
+    ("5 min", 5),
+    ("10 min", 10),
+    ("15 min", 15),
+    ("30 min", 30),
+    ("60 min", 60),
+]
+RETENTION_STOPS = [
+    ("1 day", 1),
+    ("3 days", 3),
+    ("7 days", 7),
+    ("14 days", 14),
+    ("30 days", 30),
+    ("90 days", 90),
+]
+BUDGET_STOPS = [
+    ("100 MB", 100),
+    ("250 MB", 250),
+    ("500 MB", 500),
+    ("1 GB", 1024),
+    ("2 GB", 2048),
+]
+TRASH_STOPS = [
+    ("7 days", 7),
+    ("14 days", 14),
+    ("30 days", 30),
+    ("90 days", 90),
+    ("Forever", 0),
+]
+# The drives sync reaches: (provider, name, what happens, what forgetting the
+# account is called there).
+CLOUD_DRIVES = [
+    (
+        "kdrive",
+        "Infomaniak kDrive",
+        "The notebook is copied to a Penultimate folder on your kDrive.",
+        "Forget token",
+    ),
+    (
+        "gdrive",
+        "Google Drive",
+        "The notebook is copied to a Penultimate folder on your Google Drive.",
+        "Sign out",
+    ),
+]
 # Drives sync can reach later: (name, what it is). Rows only, for now.
 PLANNED_DRIVES = [
-    ("Google Drive", "Your Google account's Drive."),
     ("Dropbox", "Your Dropbox."),
     ("WebDAV", "Nextcloud, ownCloud, or a server of your own such as a Raspberry Pi."),
 ]
@@ -288,21 +348,76 @@ class _Page(QWidget):
 
 
 class _LookPreview(QWidget):
-    """A thumbnail of the app in the theme, accent and glass being picked, so
-    a look can be judged without leaving Settings."""
+    """A small copy of the app showing what Settings cannot show on itself.
+
+    Settings is one flat surface that sits where the sidebar and the page
+    would be, so it has no glass panel to see through, no sidebar to move and
+    no page map. This draws them: a panel floating over a page (through the
+    real glass painter, so Plain, Clear, Frosted and Dense look as they will),
+    the sidebar on its side, the page map where it will sit, and the panel
+    arriving again at the chosen speed when Motion changes.
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(280, 176)
         self._theme = build(dark=True)
+        self._side = "left"
+        self._map = "auto"
+        self._scene: QPixmap | None = None  # everything under the panel
+        self._frost: QPixmap | None = None  # the blurred piece behind the panel
+        self._frost_mean: QColor | None = None
+        self._arrival = 1.0
+        self._arrive = QVariantAnimation(self)
+        self._arrive.setStartValue(0.0)
+        self._arrive.setEndValue(1.0)
+        self._arrive.setEasingCurve(QEasingCurve.Type.OutCubic)
+        motion.timed(self._arrive, 420)
+        self._arrive.valueChanged.connect(self._on_arrival)
 
     def set_theme(self, theme: Theme) -> None:
         self._theme = theme
+        self.refresh()
+
+    def set_layout(self, *, side: str | None = None, page_map: str | None = None) -> None:
+        self._side = side or self._side
+        self._map = page_map or self._map
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Redraw from the live glass settings, which are global."""
+        self._scene = None
         self.update()
 
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+    def replay(self) -> None:
+        """Bring the panel in again, at the speed Motion is set to."""
+        self._arrive.stop()
+        if self._arrive.duration() <= 0:  # Motion is off: it is simply there
+            self._arrival = 1.0
+            self.update()
+            return
+        self._arrive.start()
+
+    def _on_arrival(self, value) -> None:
+        self._arrival = float(value)
+        self.update()
+
+    def _panel_rect(self) -> QRectF:
+        paper = self._paper_rect()
+        return QRectF(paper.right() - 118, paper.y() + 44, 108, 50).adjusted(0.5, 0.5, -0.5, -0.5)
+
+    def _side_rect(self) -> QRectF:
+        x = 10.0 if self._side == "left" else self.width() - 78.0
+        return QRectF(x, 40, 68, self.height() - 50)
+
+    def _paper_rect(self) -> QRectF:
+        x = 86.0 if self._side == "left" else 10.0
+        return QRectF(x, 40, self.width() - 96, self.height() - 50)
+
+    def _paint_scene(self) -> QPixmap:
         t = self._theme
-        p = QPainter(self)
+        pix = blank_pixmap(self.width(), self.height())
+        p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(QColor(t.border), 1.0))
@@ -321,7 +436,7 @@ class _LookPreview(QWidget):
         for i in range(3):
             p.drawRoundedRect(QRectF(bar.x() + 38 + i * 20, bar.y() + 7, 14, 8), 4, 4)
 
-        side = QRectF(10, 40, 68, frame.height() - 50)
+        side = self._side_rect()
         p.setBrush(QColor(t.toolbar))
         p.drawRoundedRect(side, 10, 10)
         p.setBrush(QColor(t.accent_fill))
@@ -336,7 +451,7 @@ class _LookPreview(QWidget):
                 2.5,
             )
 
-        paper = QRectF(86, 40, frame.width() - 96, frame.height() - 50)
+        paper = self._paper_rect()
         p.setBrush(QColor(t.card))
         p.drawRoundedRect(paper, 6, 6)
         font = QFont(SANS)
@@ -356,22 +471,75 @@ class _LookPreview(QWidget):
         for i in range(6):
             sign = -1 if i % 2 == 0 else 1
             wave.quadTo(x0 + span * (i + 0.5), y0 + sign * amp * 2, x0 + span * (i + 1), y0)
-            amp *= 0.62
+            amp *= 0.82
         p.setBrush(Qt.BrushStyle.NoBrush)
         pen = QPen(QColor(t.accent), 2.0)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.drawPath(wave)
 
-        # A floating panel, at whatever opacity the glass setting gives one.
-        card = QRectF(paper.right() - 84, paper.bottom() - 46, 76, 38)
-        p.setPen(QPen(t.pill_edge, 1.0))
-        p.setBrush(t.card_tint())
-        p.drawRoundedRect(card, 8, 8)
+        # Bold marks right where the panel floats: a highlighted word and a
+        # line of ink, so how much shows through it can actually be seen.
+        under = self._panel_rect()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(line)
-        p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 10, 44, 5), 2.5, 2.5)
-        p.drawRoundedRect(QRectF(card.x() + 8, card.y() + 22, 30, 5), 2.5, 2.5)
+        p.setBrush(QColor(t.accent))
+        p.drawRoundedRect(QRectF(under.x() + 50, under.y() + 6, 46, 16), 4, 4)
+        p.setBrush(QColor(t.text))
+        p.drawRoundedRect(QRectF(under.x() + 14, under.bottom() - 15, 70, 6), 3, 3)
+
+        # The page map: in the sidebar, or floating in the page's corner
+        # (fainter when it only shows while you move).
+        if self._map != "off":
+            if self._map == "sidebar":
+                spot = QRectF(side.x() + 8, side.bottom() - 34, side.width() - 16, 26)
+            else:
+                spot = QRectF(paper.right() - 40, paper.bottom() - 30, 32, 22)
+            p.setOpacity(0.5 if self._map == "auto" else 1.0)
+            p.setPen(QPen(QColor(t.border), 1.0))
+            p.setBrush(QColor(t.toolbar))
+            p.drawRoundedRect(spot, 4, 4)
+            p.setPen(QPen(QColor(t.accent), 1.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(spot.x() + 5, spot.y() + 4, spot.width() * 0.4, spot.height() * 0.45), 2, 2)
+            p.setOpacity(1.0)
+        p.end()
+        return pix
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        t = self._theme
+        if self._scene is None:
+            self._scene = self._paint_scene()
+            ratio = self._scene.devicePixelRatio()
+            rect = self._panel_rect()
+            piece = self._scene.copy(
+                round(rect.x() * ratio), round(rect.y() * ratio),
+                round(rect.width() * ratio), round(rect.height() * ratio),
+            )
+            piece.setDevicePixelRatio(ratio)
+            # A panel this small over a page this small: the app's radius
+            # would wash the whole piece out to one colour.
+            self._frost = blur_pixmap(piece, radius=3.0)
+            self._frost_mean = mean_color(self._frost)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.drawPixmap(0, 0, self._scene)
+
+        # A floating panel, through the same painter the real ones use.
+        panel = self._panel_rect()
+        k = self._arrival
+        p.setOpacity(min(1.0, k * 1.6))
+        p.translate(0.0, -(1.0 - k) * 14.0)
+        paint_shadow(p, panel, 9.0, t.dark)
+        paint_glass(p, panel, 9.0, self._frost, tinted(t.card_tint(), self._frost_mean), t.dark)
+        p.setPen(Qt.PenStyle.NoPen)
+        ink = QColor(t.text)
+        ink.setAlpha(150)
+        p.setBrush(ink)
+        p.drawRoundedRect(QRectF(panel.x() + 10, panel.y() + 12, 56, 5), 2.5, 2.5)
+        ink.setAlpha(80)
+        p.setBrush(ink)
+        p.drawRoundedRect(QRectF(panel.x() + 10, panel.y() + 24, 80, 4), 2, 2)
+        p.drawRoundedRect(QRectF(panel.x() + 10, panel.y() + 33, 46, 4), 2, 2)
         p.end()
 
 
@@ -404,7 +572,9 @@ class _Hit(QFrame):
 class _StopsSlider(QWidget):
     """A slider that snaps to named stops, the current one named beside it.
 
-    Reports a stop when let go (or on a key), not on every step of a drag.
+    Reports a stop when let go (or on a key), not on every step of a drag:
+    dragging "keep versions for" down to a day would otherwise prune the whole
+    store on the way past.
     """
 
     def __init__(self, stops: list[tuple[str, int]], on_commit) -> None:
@@ -412,6 +582,7 @@ class _StopsSlider(QWidget):
         self._labels = [label for label, _ in stops]
         self._values = [value for _, value in stops]
         self._on_commit = on_commit
+        self._last: int | None = None
         line = QHBoxLayout(self)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(10)
@@ -423,16 +594,26 @@ class _StopsSlider(QWidget):
         self._slider.sliderReleased.connect(self._commit)
         line.addWidget(self._slider)
         self._label = QLabel(self._labels[0], self)
-        self._label.setMinimumWidth(QFontMetrics(self._label.font()).horizontalAdvance("30 min") + 8)
+        metrics = QFontMetrics(self._label.font())
+        self._label.setMinimumWidth(
+            max(metrics.horizontalAdvance(label) for label in self._labels) + 8
+        )
         line.addWidget(self._label)
 
     def set_theme(self, track: QColor, fill: QColor, dark: bool) -> None:
         self._slider.set_theme(track, fill, dark)
 
     def set_value(self, value: int) -> None:
-        index = min(range(len(self._values)), key=lambda i: abs(self._values[i] - value))
+        if value in self._values:
+            index = self._values.index(value)
+        else:
+            # A value from an older build lands on the nearest real duration;
+            # the zero sentinel is a mode, not a neighbour.
+            real = [i for i, v in enumerate(self._values) if v > 0]
+            index = min(real, key=lambda i: abs(self._values[i] - value))
         with QSignalBlocker(self._slider):
             self._slider.setValue(index)
+        self._last = self._values[index]
         self._label.setText(self._labels[index])
 
     def _moved(self, index: int) -> None:
@@ -441,7 +622,10 @@ class _StopsSlider(QWidget):
             self._commit()
 
     def _commit(self) -> None:
-        self._on_commit(self._values[self._slider.value()])
+        value = self._values[self._slider.value()]
+        if value != self._last:
+            self._last = value
+            self._on_commit(value)
 
 
 class _Row(QWidget):
@@ -496,9 +680,16 @@ class SettingsWindow(OverlayPanel):
     """Every preference, one category at a time, over the whole window."""
 
 
-    history_settings_requested = Signal()
+    autosave_interval_changed = Signal(int)  # milliseconds; 0 is off
+    snapshot_interval_changed = Signal(int)  # minutes; 0 is off
+    history_retention_changed = Signal(int)  # days
+    history_budget_changed = Signal(int)  # megabytes
+    history_external_toggled = Signal(bool)
+    snapshot_now_requested = Signal()
+    trash_retention_changed = Signal(int)  # days; 0 keeps forever
     antialiasing_toggled = Signal(bool)
     smooth_images_toggled = Signal(bool)
+    dark_pdfs_toggled = Signal(bool)
     alignment_guides_toggled = Signal(bool)
     start_page_on_launch_toggled = Signal(bool)
     render_mode_changed = Signal(str)  # "buffered" | "compatibility"
@@ -534,11 +725,12 @@ class SettingsWindow(OverlayPanel):
     ai_provider_removed = Signal(str)  # provider id
     mcp_read_only_toggled = Signal(bool)
     mcp_add_to_claude_requested = Signal()
-    cloud_connect_requested = Signal()
+    # The three with a str say which drive: "kdrive" or "gdrive".
+    cloud_connect_requested = Signal(str)
     cloud_sync_now_requested = Signal()
     cloud_disconnect_requested = Signal()
-    cloud_open_requested = Signal()
-    cloud_forget_requested = Signal()
+    cloud_open_requested = Signal(str)
+    cloud_forget_requested = Signal(str)
     cloud_interval_changed = Signal(int)  # seconds
     publish_requested = Signal()
     publish_preview_requested = Signal()
@@ -739,7 +931,7 @@ class SettingsWindow(OverlayPanel):
     def _add_page(self, uid: str, label: str, build) -> None:
         scroll, page = self._scrolling_page()
         layout = page.layout()
-        heading = QLabel(label.replace("&", "&&"), page)
+        heading = QLabel(label, page)
         heading.setProperty("pageTitle", True)
         layout.addWidget(heading)
         note = CATEGORY_NOTES.get(uid, "")
@@ -1166,18 +1358,21 @@ class SettingsWindow(OverlayPanel):
         line.setContentsMargins(0, 4, 0, 4)
         line.setSpacing(22)
         self._preview = _LookPreview(showcase)
+        self.motion_mode_changed.connect(self._replay_preview)
         line.addWidget(self._preview)
         words = QVBoxLayout()
         words.setSpacing(6)
-        caption = QLabel("Live preview", showcase)
+        caption = QLabel("Preview", showcase)
         caption.setProperty("group", True)
         words.addWidget(caption)
         words.addWidget(
             self._wrapping(
                 self._hint(
                     showcase,
-                    "Theme, accent and glass show here as you pick them, so a "
-                    "look can be judged before you go back to your notes.",
+                    "What this page can't show on itself: how much shows through "
+                    "a panel over your notes, which side the sidebar is on and "
+                    "where the page map sits. Changing Motion replays the panel "
+                    "arriving at that speed.",
                 )
             )
         )
@@ -1196,6 +1391,15 @@ class SettingsWindow(OverlayPanel):
                 self._theme_mode_buttons,
                 self.theme_mode_changed,
             ),
+        )
+        self._dark_pdfs_btn = self._switch(self.dark_pdfs_toggled)
+        self._row(
+            look,
+            "Dark PDFs",
+            "On a dark theme PDF pages turn dark too, so what you write over "
+            "them stays readable. Colours keep their hue, and photos stay as "
+            "they are.",
+            self._dark_pdfs_btn,
         )
         self._row(
             look,
@@ -1271,7 +1475,8 @@ class SettingsWindow(OverlayPanel):
             placement,
             "Page map",
             "Where the view is on the page. With the sidebar folded it can "
-            "float in a corner while you move, or stay there.",
+            "float in a corner while you move, or stay there. Drag the "
+            "floating map by the handle on its top edge to another corner.",
             self._segmented(
                 [
                     ("Off", "off"),
@@ -1709,18 +1914,68 @@ class SettingsWindow(OverlayPanel):
         )
 
     def _build_saving(self, page: QWidget, layout: QVBoxLayout) -> None:
-        # Autosave and version history answer the same question — when does
-        # the work reach the disk — and both are ranges rather than modes, so
-        # they live together as sliders in HistorySettingsPanel.
         saving = self._group(page, layout, "Saving")
-        button = self._chip(None, "Open…")
-        button.clicked.connect(self.history_settings_requested.emit)
+        self._autosave_slider = self._stops_slider(
+            AUTOSAVE_STOPS, self.autosave_interval_changed
+        )
         self._row(
             saving,
-            "Autosave & version history",
-            "How often the notebook is saved and versioned, and how long old "
-            "versions and deleted pages are kept.",
-            button,
+            "Save changes every",
+            "How long unsaved work can sit before it is written to the notebook "
+            "folder. Off saves only when you ask (Ctrl+S).",
+            self._autosave_slider,
+        )
+
+        history = self._group(
+            page,
+            layout,
+            "Version history",
+            "Snapshots are copies of the whole notebook, taken while you work. "
+            "Open a page's history from the sidebar to restore one.",
+        )
+        self._snapshot_slider = self._stops_slider(
+            SNAPSHOT_STOPS, self.snapshot_interval_changed
+        )
+        self._row(
+            history,
+            "Snapshot every",
+            "The shortest gap between two snapshots while the notebook has "
+            "unsaved changes. Off stores nothing.",
+            self._snapshot_slider,
+        )
+        self._retention_slider = self._stops_slider(
+            RETENTION_STOPS, self.history_retention_changed
+        )
+        self._row(history, "Keep versions for", "", self._retention_slider)
+        self._budget_slider = self._stops_slider(
+            BUDGET_STOPS, self.history_budget_changed
+        )
+        self._row(
+            history,
+            "Disk budget",
+            "The oldest snapshots are dropped once the store passes this size.",
+            self._budget_slider,
+        )
+        self._history_external_btn = self._switch(self.history_external_toggled)
+        self._row(
+            history,
+            "Store outside the notebook",
+            "Keep versions in your data folder instead of the notebook folder, "
+            "so they never sync with the notebook.",
+            self._history_external_btn,
+        )
+        snapshot_btn = self._chip(None, "Snapshot now")
+        snapshot_btn.clicked.connect(self.snapshot_now_requested.emit)
+        self._history_status = self._wrapping(self._hint(None, ""))
+        self._row(history, "Stored versions", "", snapshot_btn, below=(self._history_status,))
+
+        deleted = self._group(page, layout, "Recently deleted")
+        self._trash_slider = self._stops_slider(TRASH_STOPS, self.trash_retention_changed)
+        self._row(
+            deleted,
+            "Keep deleted pages for",
+            "After that they are removed for good.",
+            self._trash_slider,
         )
 
         syncing = self._group(
@@ -1730,33 +1985,34 @@ class SettingsWindow(OverlayPanel):
             "Keep this notebook the same on your other computers and your phone. "
             "It syncs on opening and closing, on Sync now, and at the interval below.",
         )
-        self._cloud_connect_btn = self._chip(None, "Connect…")
-        self._cloud_connect_btn.clicked.connect(self.cloud_connect_requested.emit)
-        self._cloud_sync_btn = self._chip(None, "Sync now")
-        self._cloud_sync_btn.clicked.connect(self.cloud_sync_now_requested.emit)
-        self._cloud_disconnect_btn = self._chip(None, "Stop syncing")
-        self._cloud_disconnect_btn.clicked.connect(self.cloud_disconnect_requested.emit)
-        self._cloud_forget_btn = self._chip(None, "Forget token")
-        self._cloud_forget_btn.clicked.connect(self.cloud_forget_requested.emit)
-        open_btn = self._chip(None, "Open a notebook…")
-        open_btn.setToolTip("Download a notebook another device put on kDrive, and keep it in sync")
-        open_btn.clicked.connect(self.cloud_open_requested.emit)
-        self._cloud_status = self._wrapping(self._hint(None, ""))
-        self._row(
-            syncing,
-            "Infomaniak kDrive",
-            "The notebook is copied to a Penultimate folder on your kDrive.",
-            below=(
-                self._cloud_status,
-                self._buttons(
-                    self._cloud_connect_btn,
-                    self._cloud_sync_btn,
-                    open_btn,
-                    self._cloud_disconnect_btn,
-                    self._cloud_forget_btn,
+        self._cloud_rows: dict[str, SimpleNamespace] = {}
+        for provider, name, what, forget in CLOUD_DRIVES:
+            row = SimpleNamespace(
+                status=self._wrapping(self._hint(None, "")),
+                connect=self._chip(None, "Connect…"),
+                sync=self._chip(None, "Sync now"),
+                open=self._chip(None, "Open a notebook…"),
+                disconnect=self._chip(None, "Stop syncing"),
+                forget=self._chip(None, forget),
+            )
+            row.connect.clicked.connect(lambda _=False, p=provider: self.cloud_connect_requested.emit(p))
+            row.sync.clicked.connect(self.cloud_sync_now_requested.emit)
+            row.open.setToolTip(
+                f"Download a notebook another device put on {name}, and keep it in sync"
+            )
+            row.open.clicked.connect(lambda _=False, p=provider: self.cloud_open_requested.emit(p))
+            row.disconnect.clicked.connect(self.cloud_disconnect_requested.emit)
+            row.forget.clicked.connect(lambda _=False, p=provider: self.cloud_forget_requested.emit(p))
+            self._row(
+                syncing,
+                name,
+                what,
+                below=(
+                    row.status,
+                    self._buttons(row.connect, row.sync, row.open, row.disconnect, row.forget),
                 ),
-            ),
-        )
+            )
+            self._cloud_rows[provider] = row
         for name, what in PLANNED_DRIVES:
             soon = self._chip(None, "Coming later")
             soon.setEnabled(False)
@@ -1916,19 +2172,49 @@ class SettingsWindow(OverlayPanel):
         self._mcp_message.setText(text)
         self._mcp_message.setVisible(bool(text))
 
-    def set_cloud_state(
-        self, status: str, *, configured: bool, running: bool, has_token: bool, interval_s: int
+    def set_history_options(
+        self,
+        *,
+        autosave_ms: int,
+        interval_min: int,
+        retention_days: int,
+        budget_mb: int,
+        external: bool,
+        trash_retention_days: int,
     ) -> None:
-        """Push the sync's status; nothing here is remembered."""
-        self._cloud_status.setText(status)
+        self._autosave_slider.set_value(autosave_ms)
+        self._snapshot_slider.set_value(interval_min)
+        self._retention_slider.set_value(retention_days)
+        self._budget_slider.set_value(budget_mb)
+        self._trash_slider.set_value(trash_retention_days)
+        with QSignalBlocker(self._history_external_btn):
+            self._history_external_btn.setChecked(external)
+
+    def set_history_status(self, text: str) -> None:
+        """The live "what history is costing you" line."""
+        self._history_status.setText(text)
+
+    def set_cloud_state(
+        self, status: str, *, provider: str, running: bool, signed_in: Collection[str], interval_s: int
+    ) -> None:
+        """Push the sync's status; nothing here is remembered.
+
+        *provider* is the drive the open notebook syncs with ("" when none),
+        *signed_in* the drives this computer holds an account for.
+        """
         self._cloud_interval.set_value(interval_s)
-        # Without a token a linked notebook can't sync either: Connect asks
-        # for one and picks the same folder up again.
-        self._cloud_connect_btn.setVisible(not configured or not has_token)
-        self._cloud_sync_btn.setVisible(configured)
-        self._cloud_sync_btn.setEnabled(not running)
-        self._cloud_disconnect_btn.setVisible(configured)
-        self._cloud_forget_btn.setVisible(has_token)
+        for name, row in self._cloud_rows.items():
+            linked = name == provider
+            row.status.setText(status if linked else "")
+            row.status.setVisible(linked)
+            # A notebook syncs with one drive at a time. Without an account
+            # its link can't sync either: Connect asks for one and picks the
+            # same folder up again.
+            row.connect.setVisible(not provider or (linked and name not in signed_in))
+            row.sync.setVisible(linked)
+            row.sync.setEnabled(not running)
+            row.disconnect.setVisible(linked)
+            row.forget.setVisible(name in signed_in)
 
     def set_publish_state(
         self,
@@ -2132,6 +2418,7 @@ class SettingsWindow(OverlayPanel):
             del blocker
         # Plain has no glass to thin or thicken.
         self._glass_density_row.set_shown(style != "plain")
+        self._preview.refresh()
 
     def set_glass_density(self, density: str) -> None:
         button = self._glass_density_buttons.get(density)
@@ -2139,6 +2426,7 @@ class SettingsWindow(OverlayPanel):
             blocker = QSignalBlocker(button)
             button.setChecked(True)
             del blocker
+        self._preview.refresh()
 
     def set_accent(self, value: str) -> None:
         self._accent = value
@@ -2161,6 +2449,10 @@ class SettingsWindow(OverlayPanel):
 
     def set_motion_mode(self, mode: str) -> None:
         self._check(self._motion_buttons, mode)
+
+    def _replay_preview(self) -> None:
+        # A tick on, once the host has taken the new speed.
+        QTimer.singleShot(0, self._preview.replay)
 
     def set_grid_strength(self, strength: float) -> None:
         nearest = min(self._grid_strength_buttons, key=lambda s: abs(s - strength))
@@ -2205,6 +2497,7 @@ class SettingsWindow(OverlayPanel):
             blocker = QSignalBlocker(button)
             button.setChecked(True)
             del blocker
+        self._preview.set_layout(page_map=mode)
 
     def set_sidebar_side(self, side: str) -> None:
         button = self._sidebar_side_buttons.get(side)
@@ -2212,6 +2505,12 @@ class SettingsWindow(OverlayPanel):
             blocker = QSignalBlocker(button)
             button.setChecked(True)
             del blocker
+        self._preview.set_layout(side=side)
+
+    def set_dark_pdfs(self, on: bool) -> None:
+        blocker = QSignalBlocker(self._dark_pdfs_btn)
+        self._dark_pdfs_btn.setChecked(on)
+        del blocker
 
     def set_render_options(self, antialiasing: bool, smooth_images: bool) -> None:
         blocker_aa = QSignalBlocker(self._antialias_btn)

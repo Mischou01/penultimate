@@ -30,7 +30,7 @@ from typing import Callable, Protocol
 
 from . import agenda, sync
 from .history import HISTORY_DIR_NAME
-from .kdrive import RemoteFile
+from .drive import RemoteFile
 
 STATE_VERSION = 1
 _WORKSPACE = "workspace.json"

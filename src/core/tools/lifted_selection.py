@@ -20,6 +20,8 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import QGraphicsItem, QStyle, QStyleOptionGraphicsItem
 
+from ..qt_compat import parent_item
+
 # Larger than this (in device pixels, against the viewport's own) and the move
 # renders live as before: the picture would cost more memory than it saves.
 _MAX_VIEWPORTS = 2.0
@@ -137,7 +139,7 @@ class LiftedSelection:
         opacity = 1.0
         while item is not None:
             opacity *= self._opacity.get(item, item.opacity())
-            item = item.parentItem()
+            item = parent_item(item)
         return opacity
 
 
@@ -145,5 +147,5 @@ def _is_within(item: QGraphicsItem, roots: set[QGraphicsItem]) -> bool:
     while item is not None:
         if item in roots:
             return True
-        item = item.parentItem()
+        item = parent_item(item)
     return False

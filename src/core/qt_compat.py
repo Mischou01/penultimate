@@ -35,6 +35,22 @@ def is_deleted(obj: object) -> bool:
         return False
 
 
+def parent_item(item):
+    """``item.parentItem()``, without handing *item* over to Python.
+
+    PySide6 (6.11) declares ``parentItem()`` as making the item a child of
+    whatever it returns, and when that is None it records the item as owned by
+    Python. The next time nothing in Python holds its wrapper, the item is
+    deleted: gone from the scene and the screen while the page still holds its
+    model, back on the next load. That is how ink vanished. ``topLevelItem()``
+    carries no such rule, and with a real parent the rule is harmless. Call this
+    instead of ``parentItem()``, always (a test holds the source to it).
+    """
+    if item.topLevelItem() is item:
+        return None
+    return item.parentItem()
+
+
 _clipboard_release_armed = False
 
 

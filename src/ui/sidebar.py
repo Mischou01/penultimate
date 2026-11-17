@@ -523,10 +523,13 @@ class _PillTreeWidget(QTreeWidget):
         p = QPainter(card)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         palette = self.palette()
-        base = QColor(palette.color(palette.ColorRole.Base))
-        base.setAlphaF(0.92)
+        # See-through, so the row under it, the marker and the rows parting
+        # stay in view. A wash of the accent, not the palette's Base: the
+        # sidebar is glass, and its Base is black behind a clear stylesheet.
+        wash = QColor(accent("bg"))
+        wash.setAlphaF(0.45)
         p.setPen(QPen(QColor(accent("border")), 1.2))
-        p.setBrush(base)
+        p.setBrush(wash)
         p.drawRoundedRect(
             QRectF(0.6, 0.6, width - 1.2, rect.height() - 1.2),
             _ROW_RADIUS,

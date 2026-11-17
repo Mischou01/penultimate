@@ -18,7 +18,7 @@ from .. import align_guides
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
 from ..pdf_text_overlay import PdfTextOverlayItem, pdf_link_at, pdf_text_at
-from ..qt_compat import is_deleted
+from ..qt_compat import is_deleted, parent_item
 from ..stroke_item import StrokeItem
 from ..text_box_item import TextBoxItem, text_box_at
 from .base import (
@@ -306,17 +306,17 @@ class SelectTool(CanvasTool):
         self._remove_lasso_visual()
         overlay = self._overlay_alive()
         if overlay is not None:
-            try:
-                # A drag holds its result on the items and only writes it back
-                # to the models on release, so an interrupted one (switching
-                # tools with the pen still down) has to be closed out here or
-                # the move is lost on the next save.
-                if self._transforming:
+            if self._transforming:
+                try:
+                    # A drag holds its result on the items and only writes it
+                    # back to the models on release, so an interrupted one
+                    # (switching tools with the pen still down) has to be
+                    # closed out here or the move is lost on the next save.
                     overlay.end_interaction()
                     self._repaint_guides(overlay)
-                _remove_overlay_item(self.scene, overlay)
-            except RuntimeError:
-                pass
+                except RuntimeError:
+                    pass  # something it held is gone; the handles still go
+            _remove_overlay_item(self.scene, overlay)
             self._overlay = None
         self._lasso_points.clear()
         self._transforming = False
@@ -594,7 +594,7 @@ class SelectTool(CanvasTool):
             QTransform(),
         ):
             if type(item).__name__ == "PdfTextOverlayItem":
-                item = item.parentItem()
+                item = parent_item(item)
             if isinstance(
                 item, (StrokeItem, TextBoxItem, MediaGraphicsItem)
             ) and self._item_matches_area_selection(item, select_path):
@@ -625,7 +625,7 @@ class SelectTool(CanvasTool):
             QTransform(),
         ):
             if type(item).__name__ == "PdfTextOverlayItem":
-                item = item.parentItem()
+                item = parent_item(item)
             if isinstance(item, (StrokeItem, TextBoxItem)):
                 precise_hits.append(item)
             elif isinstance(item, MediaGraphicsItem) and fallback_media is None:
@@ -668,7 +668,7 @@ class SelectTool(CanvasTool):
             QTransform(),
         ):
             if type(item).__name__ == "PdfTextOverlayItem":
-                item = item.parentItem()
+                item = parent_item(item)
             if isinstance(item, (StrokeItem, TextBoxItem)):
                 return item
 
@@ -676,7 +676,7 @@ class SelectTool(CanvasTool):
         best_distance = float("inf")
         for item in self.scene.items(search_rect):
             if type(item).__name__ == "PdfTextOverlayItem":
-                item = item.parentItem()
+                item = parent_item(item)
             if not isinstance(item, (StrokeItem, TextBoxItem)):
                 continue
             center = item.sceneBoundingRect().center()

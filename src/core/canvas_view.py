@@ -322,6 +322,10 @@ class CanvasView(QGraphicsView):
         # whether some open card is holding the canvas still anyway. The host
         # installs it; see set_navigation_guard.
         self._navigation_guard: Callable[[], bool] | None = None
+        # The on-page button a press came down on — see _page_button_at.
+        self._armed_button: tuple[str, int] | None = None
+        self._armed_slop_px = 0.0
+        self._button_touch_start: QPointF | None = None
         # A selection dragged off this canvas — see set_selection_handoff.
         self._selection_handoff: Callable[[CanvasView, QPoint], bool] | None = None
         self._selection_hover: Callable[[CanvasView, QPoint | None], None] | None = None
@@ -358,13 +362,16 @@ class CanvasView(QGraphicsView):
 
         self._ignore_touch_while_pen_active = True
         self._touch_active = False
-        self._touch_last_point_count = 0
+        self._touch_last_point_ids: tuple[int, ...] = ()
         self._touch_last_center_view_pos: QPointF | None = None
         self._touch_pinch_distance: float | None = None
         self._touch_pinch_reference: float | None = None
         self._touch_pinch_anchor_distance: float | None = None
         self._touch_pinch_active = False
         self._touch_ruler_drag = False
+        # Touch point id -> when it last moved. Outlives gestures on purpose:
+        # a ghost's age must carry over into the next one.
+        self._touch_point_moved_at: dict[int, float] = {}
         self._tablet_stroke_active = False
         self._last_tablet_activity_ts = 0.0
         self._last_cursor_view_pos: QPoint | None = None
@@ -426,6 +433,9 @@ class CanvasView(QGraphicsView):
     # reordered or one was dropped, not that the hand moved that fast.
     _TOUCH_PINCH_SANE_RATIO = (0.5, 2.0)
     _TOUCH_PAN_DEADZONE_PX = 2.5
+    # A point Qt still reports but which has not moved for this long is a
+    # finger whose lift never arrived, not a finger. See _live_touch_points.
+    _TOUCH_GHOST_STILL_SEC = 3.0
     # Upper zoom bound.  Past ~400% the live-drawing repaint area grows fast for
     # little benefit, so it's capped here (clamps both ctrl+scroll and pinch).
     # Presenting raises it via set_max_zoom: nobody draws while a small frame is
@@ -966,12 +976,17 @@ class CanvasView(QGraphicsView):
         # of one trailing timer tick later.
         self._pan_coalescer.flush_now()
         self._touch_active = False
-        self._touch_last_point_count = 0
+        self._touch_last_point_ids: tuple[int, ...] = ()
         self._touch_last_center_view_pos = None
         self._reset_pinch_tracking()
         if self._touch_ruler_drag:
             self._touch_ruler_drag = False
             self._end_ruler_drag()
+        # Only a finger's own press: the pen may be holding a button down
+        # while palm rejection sends every touch through here.
+        if self._button_touch_start is not None:
+            self._button_touch_start = None
+            self._release_page_button(None)
 
     def _reset_pinch_tracking(self) -> None:
         self._touch_pinch_distance = None
@@ -1066,15 +1081,51 @@ class CanvasView(QGraphicsView):
             <= self._TABLET_TOUCH_SUPPRESS_WINDOW_SEC
         )
 
-    def _handle_touch_event(self, event: QTouchEvent) -> bool:
-        points = [
-            point
-            for point in event.points()
+    def _touch_view_pos(self, point) -> QPointF:
+        """Where a touch point is on the viewport.
+
+        Never ``position()``: QGraphicsView shows a TouchBegin to the scene
+        first, and the scene rewrites every point into the local coordinates of
+        the items under the finger before the event climbs back up to here. So
+        only a gesture's first event came in wrong — a stroke started wherever
+        those local numbers pointed and was joined to the finger by a straight
+        line, and a tap never landed near its own lift.
+        """
+        return QPointF(self.viewport().mapFromGlobal(point.globalPosition()))
+
+    def _live_touch_points(self, event: QTouchEvent) -> list:
+        """The points of *event* that are fingers on the glass right now.
+
+        Leaves out lifted fingers, and ghosts: a finger whose release never
+        reached Qt (lost to a popup's or another window's grab) stays in every
+        touch event after it, standing still. One real finger then reads as a
+        pinch against it, so the page pans at half speed and zooms as it goes,
+        until something makes Qt flush its touch points. An event only comes
+        when some point changed, so a point that has sat still this long while
+        others moved is not a finger.
+        """
+        now = time.monotonic()
+        moved_at = self._touch_point_moved_at
+        if event.type() == QEvent.Type.TouchCancel:
+            moved_at.clear()
+        points = []
+        for point in event.points():
+            pid = point.id()
             # QEventPoint.State, never Qt.TouchPointState: PySide6 enums of
             # different classes never compare equal, so that spelling matched
             # nothing and a lifted finger was still counted as down.
-            if point.state() != QEventPoint.State.Released
-        ]
+            state = point.state()
+            if state == QEventPoint.State.Released:
+                moved_at.pop(pid, None)
+                continue
+            if state != QEventPoint.State.Stationary or pid not in moved_at:
+                moved_at[pid] = now
+            if now - moved_at[pid] < self._TOUCH_GHOST_STILL_SEC:
+                points.append(point)
+        return points
+
+    def _handle_touch_event(self, event: QTouchEvent) -> bool:
+        points = self._live_touch_points(event)
         event_type = event.type()
 
         if self._should_suppress_touch_for_tablet_activity():
@@ -1104,6 +1155,8 @@ class CanvasView(QGraphicsView):
 
         if self._placing is not None:
             self._track_placing_tap(event)
+        elif not self._touch_ruler_drag:
+            self._track_button_tap(event)
         if not points:
             self._reset_touch_state()
             event.accept()
@@ -1116,8 +1169,11 @@ class CanvasView(QGraphicsView):
         self._touch_active = True
 
         point_count = len(points)
-        if point_count != self._touch_last_point_count:
-            self._touch_last_point_count = point_count
+        # Which fingers, not just how many: one dropped as a ghost while
+        # another lands would otherwise pan by the jump between them.
+        point_ids = tuple(sorted(p.id() for p in points))
+        if point_ids != self._touch_last_point_ids:
+            self._touch_last_point_ids = point_ids
             self._touch_last_center_view_pos = None
             self._reset_pinch_tracking()
             # A second finger turns the gesture into a pan/pinch: let go of the
@@ -1157,7 +1213,9 @@ class CanvasView(QGraphicsView):
             if step is not None:
                 self._apply_zoom_factor(step, anchor_view_pos=center)
         else:
-            self._pan_to_touch_anchor(points[0].position(), immediate=False)
+            # A finger on a button it may yet tap holds the page still.
+            if self._button_touch_start is None:
+                self._pan_to_touch_anchor(points[0].position(), immediate=False)
             self._reset_pinch_tracking()
 
         if event_type in {QEvent.Type.TouchEnd, QEvent.Type.TouchCancel}:
@@ -1329,6 +1387,14 @@ class CanvasView(QGraphicsView):
 
     def _on_scene_changed(self, regions) -> None:
         if self._render_buffer is not None:
+            # A whole-scene update arrives as the scene rect, but the buffer
+            # also holds what lies outside it: the surround of a sheet, or
+            # what a page that reached further left there before a format
+            # change shrank the scene.
+            whole = self._scene.sceneRect()
+            if any(region.contains(whole) for region in regions):
+                self._render_buffer.invalidate(None)
+                return
             # Qt reports a box under edit whole for each keystroke; the box
             # knows which lines it actually repainted.
             item = self._scene.focusItem()
@@ -1722,9 +1788,7 @@ class CanvasView(QGraphicsView):
             self._mark_tablet_activity(stroke_active=True)
             # The ruler handles come first: a pen tap on one moves the ruler
             # rather than inking, exactly as a click does.
-            if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
-                self._is_drawing = True
-                self._tool.on_press(pos, pressure, a0.modifiers())
+            self._pen_down(pos, pressure, a0.modifiers())
             a0.accept()
         elif etype == QEvent.Type.TabletMove:
             if self._ruler_drag_active():
@@ -1745,28 +1809,29 @@ class CanvasView(QGraphicsView):
                 self._end_zoom_preview()
                 self._set_pen_ring(a0.position(), False)
                 self._mark_tablet_activity(stroke_active=True)
-                if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
-                    self._is_drawing = True
-                    self._tool.on_press(pos, pressure, a0.modifiers())
+                self._pen_down(pos, pressure, a0.modifiers())
                 a0.accept()
                 return
             # While the barrel button holds left at the X level, tip contact
             # sends no press/release events — only a pressure edge.
-            if self._phantom_left_hold and self._is_drawing != (pressure > 0.0):
+            pen_is_down = self._is_drawing or self._armed_button is not None
+            if self._phantom_left_hold and pen_is_down != (pressure > 0.0):
                 if pressure > 0.0:
                     self._end_zoom_preview()
                     self._set_pen_ring(a0.position(), False)
                     self._mark_tablet_activity(stroke_active=True)
-                    if not self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
-                        self._is_drawing = True
-                        self._tool.on_press(pos, pressure, a0.modifiers())
+                    self._pen_down(pos, pressure, a0.modifiers())
                 else:
-                    self._tool.on_release(pos, pressure, a0.modifiers())
-                    self._is_drawing = False
+                    if self._is_drawing:
+                        self._tool.on_release(pos, pressure, a0.modifiers())
+                        self._is_drawing = False
+                    self._release_page_button(pos)
                     self._mark_tablet_activity(stroke_active=False)
                 a0.accept()
                 return
-            if self._is_drawing:
+            if self._armed_button is not None:
+                pass  # held on a button: neither ink nor a hovering pen
+            elif self._is_drawing:
                 self._mark_tablet_activity(stroke_active=True)
                 self._tool.on_move(pos, pressure, a0.modifiers())
                 self._track_selection_handoff(a0.globalPosition().toPoint())
@@ -1784,12 +1849,160 @@ class CanvasView(QGraphicsView):
                     self._tool.on_release(pos, pressure, a0.modifiers())
                 self._is_drawing = False
             self._end_ruler_drag(pos)
+            self._release_page_button(pos)
             self._mark_tablet_activity(stroke_active=False)
             self._apply_tool_cursor(view_pos)
             self._set_pen_ring(a0.position(), self._pen_ring_visible_at(pos))
             a0.accept()
         else:
             super().tabletEvent(a0)
+
+    # ── Buttons on the page ──────────────────────────────────────────
+    #
+    # The chips under the title and the add-sheet button are pressed the same
+    # way by the mouse, the pen and a finger, whatever the tool: coming down on
+    # one arms it, and lifting while still on it fires it. So a pen never inks
+    # a button, and a finger that turns out to be panning never trips one.
+
+    _BUTTON_SLOP_PX_PEN = 6.0
+    _BUTTON_SLOP_PX_TOUCH = 12.0
+    # The add-sheet button is drawn in page units and shrinks with the zoom;
+    # what answers a press is never smaller than this across.
+    _BUTTON_MIN_PX = 32.0
+    _BUTTON_TAP_SLOP_PX = 14.0  # further than this and a finger is panning
+
+    def _page_button_at(
+        self, scene_pos: QPointF, slop_px: float = 0.0
+    ) -> tuple[str, int] | None:
+        zoom = max(self._zoom_factor, 1e-6)
+        slop = slop_px / zoom
+        chips = self._scene.connections_row
+        if chips is not None and chips.isVisible():
+            index = chips.chip_at(chips.mapFromScene(scene_pos), slop)
+            if index >= 0:
+                return ("chip", index)
+        rect = self._scene.add_page_button_rect()
+        if rect is not None:
+            grow = slop + max(0.0, (self._BUTTON_MIN_PX / zoom - rect.width()) / 2.0)
+            if rect.adjusted(-grow, -grow, grow, grow).contains(scene_pos):
+                return ("add-sheet", 0)
+        return None
+
+    def _arm_page_button(self, scene_pos: QPointF, slop_px: float = 0.0) -> bool:
+        """Take a press that came down on a button. False: it is the tool's."""
+        self._armed_button = key = self._page_button_at(scene_pos, slop_px)
+        self._armed_slop_px = slop_px
+        if key is None:
+            return False
+        self._scene.finalize_active_text_item(clear_selection=False)
+        chips = self._scene.connections_row
+        if key[0] == "chip" and chips is not None:
+            chips.set_pressed(chips.mapFromScene(scene_pos), slop_px / self._zoom_factor)
+        return True
+
+    def _release_page_button(self, scene_pos: QPointF | None) -> bool:
+        """End a press a button took, firing the button if it ends there too.
+
+        *scene_pos* None lets go without firing. False: no button had it.
+        """
+        key, self._armed_button = self._armed_button, None
+        if key is None:
+            return False
+        fire = (
+            scene_pos is not None
+            and self._page_button_at(scene_pos, self._armed_slop_px) == key
+        )
+        if key[0] == "chip":
+            chips = self._scene.connections_row
+            if fire and chips is not None:
+                chips.activate_at(
+                    chips.mapFromScene(scene_pos),
+                    self._armed_slop_px / self._zoom_factor,
+                )
+            # Asked again: following a link has put another page's row here.
+            chips = self._scene.connections_row
+            if chips is not None:
+                chips.set_pressed(None)
+        elif fire:
+            at = self._view_pos(scene_pos).toPoint()
+            self._open_add_sheet_menu(self.viewport().mapToGlobal(at))
+        return True
+
+    def _pen_down(
+        self, pos: QPointF, pressure: float, modifiers: Qt.KeyboardModifier
+    ) -> None:
+        """The tip is on the page: the ruler's handles and the page's buttons
+        take it before the tool does."""
+        self._armed_button = None
+        if self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
+            return
+        if self._arm_page_button(pos, self._BUTTON_SLOP_PX_PEN):
+            return
+        self._is_drawing = True
+        self._tool.on_press(pos, pressure, modifiers)
+
+    def _track_button_tap(self, event: QTouchEvent) -> None:
+        """A finger pans the page; one that lifts where it landed taps."""
+        all_points = event.points()
+        etype = event.type()
+        if etype == QEvent.Type.TouchBegin:
+            self._release_page_button(None)
+            self._button_touch_start = None
+            if len(all_points) == 1:
+                at = self._touch_view_pos(all_points[0])
+                if self._arm_page_button(
+                    self._scene_pos(at), self._BUTTON_SLOP_PX_TOUCH
+                ):
+                    self._button_touch_start = at
+            return
+        start = self._button_touch_start
+        if start is None:
+            return
+        at = self._touch_view_pos(all_points[0]) if len(all_points) == 1 else None
+        if (
+            at is None
+            or etype == QEvent.Type.TouchCancel
+            or (at - start).manhattanLength() > self._BUTTON_TAP_SLOP_PX
+        ):
+            self._button_touch_start = None
+            self._release_page_button(None)
+        elif etype == QEvent.Type.TouchEnd:
+            self._button_touch_start = None
+            self._release_page_button(self._scene_pos(at))
+
+    def _open_add_sheet_menu(self, global_pos: QPoint) -> None:
+        from .glass_menu import GlassMenu
+
+        menu = GlassMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        scene = self._scene
+
+        def add_sheet_action(label: str, layout_value: str) -> None:
+            menu.addAction(label).triggered.connect(
+                lambda checked=False: scene.add_page_below_requested.emit(layout_value)
+            )
+
+        add_sheet_action("Add Sheet (Same Format)", "")
+        menu.addSeparator()
+        add_sheet_action("Add A4 Sheet", "a4")
+        add_sheet_action("Add A5 Sheet", "a5")
+        add_sheet_action("Add Letter Sheet", "letter")
+        add_sheet_action("Add Legal Sheet", "legal")
+
+        current_page = scene.current_page
+        if current_page is not None:
+            menu.addSeparator()
+            if current_page.sheet_count > 1:
+                menu.addAction("Remove Last Sheet").triggered.connect(
+                    lambda checked=False: scene.remove_last_sheet_requested.emit()
+                )
+            else:
+                menu.addAction("Delete This Page…").triggered.connect(
+                    lambda checked=False: scene.delete_current_page_requested.emit()
+                )
+        # Shown, not exec'd: the tap that opens it may be a pen's or a finger's,
+        # and a nested event loop inside either's event strands the gesture.
+        menu.popup(global_pos)
 
     # ── Mouse fallback ───────────────────────────────────────────────
 
@@ -1850,42 +2063,7 @@ class CanvasView(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self.mapToScene(event.position().toPoint())
 
-            button_rect = self._scene.add_page_button_rect()
-            if button_rect is not None and button_rect.contains(pos):
-                from .glass_menu import GlassMenu
-
-                menu = GlassMenu(self)
-
-                def add_sheet_action(label: str, layout_value: str) -> None:
-                    action = menu.addAction(label)
-                    action.triggered.connect(
-                        lambda checked=False, value=layout_value: (
-                            self._scene.add_page_below_requested.emit(value)
-                        )
-                    )
-
-                add_sheet_action("Add Sheet (Same Format)", "")
-                menu.addSeparator()
-                add_sheet_action("Add A4 Sheet", "a4")
-                add_sheet_action("Add A5 Sheet", "a5")
-                add_sheet_action("Add Letter Sheet", "letter")
-                add_sheet_action("Add Legal Sheet", "legal")
-
-                current_page = self._scene.current_page
-                if current_page is not None:
-                    menu.addSeparator()
-                    if current_page.sheet_count > 1:
-                        remove_sheet_action = menu.addAction("Remove Last Sheet")
-                        remove_sheet_action.triggered.connect(
-                            lambda checked=False: self._scene.remove_last_sheet_requested.emit()
-                        )
-                    else:
-                        delete_page_action = menu.addAction("Delete This Page…")
-                        delete_page_action.triggered.connect(
-                            lambda checked=False: self._scene.delete_current_page_requested.emit()
-                        )
-
-                menu.exec(event.globalPosition().toPoint())
+            if self._arm_page_button(pos):
                 event.accept()
                 return
 
@@ -1991,6 +2169,9 @@ class CanvasView(QGraphicsView):
 
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self.mapToScene(event.position().toPoint())
+            if self._arm_page_button(pos):
+                event.accept()
+                return
             # Inside an open editing session the item's own handler is the
             # better one: it re-opens an equation under the cursor, and failing
             # that Qt selects the word — which is what a double-click in text
@@ -2072,6 +2253,12 @@ class CanvasView(QGraphicsView):
 
         if self._ruler_drag_active() and event.button() == Qt.MouseButton.LeftButton:
             self._end_ruler_drag(self.mapToScene(event.position().toPoint()))
+            event.accept()
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton and self._release_page_button(
+            self._scene_pos(event.position())
+        ):
             event.accept()
             return
 
@@ -2560,7 +2747,11 @@ class CanvasView(QGraphicsView):
                 ):
                     event.accept()
                     return True
-                anchor_view_pos = event.position()
+                # Not position(): Qt hands a touchpad gesture to the widget under
+                # the pointer without mapping it there, so in a pane that does
+                # not start at the window's corner the zoom anchored off to one
+                # side of the fingers.
+                anchor_view_pos = self.viewport().mapFromGlobal(event.globalPosition())
                 self._apply_zoom_factor(1.0 + event.value(), anchor_view_pos)
                 self._apply_tool_cursor(anchor_view_pos.toPoint())
                 event.accept()

@@ -22,6 +22,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -60,6 +61,10 @@ _ARRIVE_SPRING = (0.46, 0.74)  # grows out of its corner, settles past 1 and bac
 _LEAVE_SPRING = (0.3, 1.0)  # leaves quicker than it came, without a bounce
 _LIFT_SPRING = (0.28, 0.7)
 _LIFT_SCALE = 0.025  # hovered, the card is this much bigger
+_SETTLE_SPRING = (0.42, 0.8)  # let go of, it swings into the nearest corner
+_GRIP_SIZE = (26.0, 4.0)  # the handle the card is carried by
+_GRIP_REACH = (48.0, 18.0)  # how much of the top edge answers for it
+CORNERS = ("tl", "tr", "bl", "br")
 _SHADOW_ROOM = 12.0  # the floating card's margin for its shadow and its bounce
 _SIDEBAR_MIN_H, _SIDEBAR_MAX_H = 84, 168
 _CARD_RADIUS = 12.0
@@ -577,7 +582,13 @@ class FloatingPageMap(PageMapWidget):
     as one layer and faded as one, so the card never shows its own insides
     through itself on the way in or out. A child of the window rather than of
     the viewport: a scroll would otherwise drag it along with the canvas.
+
+    It sits in a corner of the canvas and can be carried to another by the
+    handle on its top edge: the rest of the card is the map, where a drag
+    moves the view.
     """
+
+    corner_chosen = Signal(str)  # dropped in a corner of CORNERS
 
     _AREA = 190.0 * 124.0  # the map's own area, whatever shape the page is
     _ASPECTS = (0.62, 2.1)  # past these a page is letterboxed instead
@@ -586,8 +597,13 @@ class FloatingPageMap(PageMapWidget):
 
     def __init__(self, source: PageMapSource, parent: QWidget) -> None:
         super().__init__(source, parent, card=True)
-        self._anchor = QPoint()
-        self._anchor_right = False
+        self._bounds = QRect()
+        self._corner = "bl"
+        # Where the card is, as a distance from where its corner puts it:
+        # held, it follows the pointer; let go of, it springs back to zero.
+        self._stray = [Spring(0.0, *_SETTLE_SPRING) for _ in range(2)]
+        self._carry: QPointF | None = None  # pointer to top-left, while held
+        self._over_grip = False
         self.setFixedSize(self._size_for(1.5))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -608,14 +624,25 @@ class FloatingPageMap(PageMapWidget):
     def _opacity(self) -> float:
         return min(1.0, max(0.0, self._presence.value))
 
-    def set_anchor(self, corner: QPoint, right: bool) -> None:
-        """Pin the card's bottom-left (or bottom-right) corner to *corner*."""
-        self._anchor, self._anchor_right = QPoint(corner), right
+    def set_corner(self, bounds: QRect, corner: str) -> None:
+        """Keep the card in *corner* of *bounds*, the canvas in window terms."""
+        self._bounds = QRect(bounds)
+        if self._carry is None:
+            self._corner = corner if corner in CORNERS else "bl"
         self._place()
 
+    def _rest(self, corner: str) -> QPoint:
+        bounds = self._bounds
+        x = bounds.right() + 1 - self.width() if "r" in corner else bounds.left()
+        y = bounds.top() if "t" in corner else bounds.bottom() + 1 - self.height()
+        return QPoint(x, y)
+
     def _place(self) -> None:
-        x = self._anchor.x() - (self.width() if self._anchor_right else 0)
-        self.move(x, self._anchor.y() - self.height())
+        rest = self._rest(self._corner)
+        self.move(
+            rest.x() + round(self._stray[0].value),
+            rest.y() + round(self._stray[1].value),
+        )
 
     def _size_for(self, aspect: float) -> QSize:
         low, high = self._ASPECTS
@@ -661,6 +688,8 @@ class FloatingPageMap(PageMapWidget):
     def fade_out(self) -> None:
         if self._pinned or self.underMouse() or self._drag_offset is not None:
             return
+        if self._carry is not None:
+            return
         self._presence.tune(*_LEAVE_SPRING)
         self._presence.target = 0.0
         self._ticker.kick()
@@ -683,6 +712,14 @@ class FloatingPageMap(PageMapWidget):
                 spring.snap(spring.target)
             else:
                 moving = True
+        if self._carry is None and any(s.value != s.target for s in self._stray):
+            for spring in self._stray:
+                spring.step(dt)
+                if spring.at_rest(0.3):
+                    spring.snap(spring.target)
+                else:
+                    moving = True
+            self._place()
         if self._presence.target == 0.0 and self._presence.value <= 0.0:
             self.hide()
             return False
@@ -705,15 +742,92 @@ class FloatingPageMap(PageMapWidget):
         if not self._pinned:
             self._idle.start()
 
+    # ── carrying it to another corner ──
+    def _grip_rect(self) -> QRectF:
+        card = self._card_rect()
+        width, height = _GRIP_REACH
+        return QRectF(card.center().x() - width / 2.0, card.top(), width, height)
+
+    def _nearest_corner(self) -> str:
+        middle = self.geometry().center()
+        centre = self._bounds.center()
+        return ("t" if middle.y() < centre.y() else "b") + (
+            "l" if middle.x() < centre.x() else "r"
+        )
+
+    def _drop(self) -> None:
+        """Let go: swing into the nearest corner from wherever it was left."""
+        self._carry = None
+        corner = self._nearest_corner()
+        here, rest = self.pos(), self._rest(corner)
+        self._corner = corner
+        for spring, gap in zip(self._stray, (here.x() - rest.x(), here.y() - rest.y())):
+            spring.value, spring.target = float(gap), 0.0
+        self._ticker.kick()
+        self.corner_chosen.emit(corner)
+
     def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e.button() == Qt.MouseButton.LeftButton and self._grip_rect().contains(
+            e.position()
+        ):
+            self._carry = e.globalPosition() - QPointF(self.mapToGlobal(QPoint()))
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._set_lift(1.0)
+            e.accept()
+            return
         super().mousePressEvent(e)
         self._set_lift(-0.7)
 
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if self._carry is not None:
+            parent = self.parentWidget()
+            spot = parent.mapFromGlobal((e.globalPosition() - self._carry).toPoint())
+            room = self._bounds.adjusted(0, 0, -self.width() + 1, -self.height() + 1)
+            spot.setX(min(max(spot.x(), room.left()), max(room.left(), room.right())))
+            spot.setY(min(max(spot.y(), room.top()), max(room.top(), room.bottom())))
+            rest = self._rest(self._corner)
+            for spring, gap in zip(self._stray, (spot.x() - rest.x(), spot.y() - rest.y())):
+                spring.snap(gap)
+            self._place()
+            e.accept()
+            return
+        if self._drag_offset is None:
+            over = self._grip_rect().contains(e.position())
+            if over != self._over_grip:
+                self._over_grip = over
+                self.setCursor(
+                    Qt.CursorShape.OpenHandCursor
+                    if over
+                    else Qt.CursorShape.PointingHandCursor
+                )
+        super().mouseMoveEvent(e)
+
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if self._carry is not None:
+            self._drop()
         super().mouseReleaseEvent(e)
+        self._over_grip = False
         self._set_lift(1.0 if self.underMouse() else 0.0)
         if not self._pinned and not self.underMouse():
             self._idle.start()
+
+    def paint_into(self, p: QPainter) -> None:
+        super().paint_into(p)
+        # The handle shows while the pointer is on the card, the only time it
+        # can be used; at rest the map is just the map.
+        show = 1.0 if self._carry is not None else min(1.0, max(0.0, self._lift.value))
+        if show <= 0.0:
+            return
+        width, height = _GRIP_SIZE
+        card = self._card_rect()
+        pill = QRectF(
+            card.center().x() - width / 2.0, card.top() + _PAD + 3.0, width, height
+        )
+        p.setOpacity(show)
+        p.setPen(QPen(QColor(0, 0, 0, 90), 1.0))  # an edge, so it reads on any page
+        p.setBrush(QColor(255, 255, 255, 230))
+        p.drawRoundedRect(pill.adjusted(-0.5, -0.5, 0.5, 0.5), 2.5, 2.5)
+        p.setOpacity(1.0)
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         opacity = self._opacity
@@ -731,7 +845,10 @@ class FloatingPageMap(PageMapWidget):
         scale = self._FROM_SCALE + (1.0 - self._FROM_SCALE) * presence
         scale *= 1.0 + _LIFT_SCALE * self._lift.value
         card = self._card_rect()
-        corner = QPointF(card.right() if self._anchor_right else card.left(), card.bottom())
+        corner = QPointF(
+            card.right() if "r" in self._corner else card.left(),
+            card.top() if "t" in self._corner else card.bottom(),
+        )
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         p.setOpacity(opacity)

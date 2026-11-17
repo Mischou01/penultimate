@@ -150,7 +150,8 @@ class QuickAsk(QWidget):
             ]
         else:
             chips = [
-                (study.ACTIONS_BY_ID[a].label, lambda a=a: self._run(a))
+                # clicked(bool) would fill a lone default argument with False.
+                (study.ACTIONS_BY_ID[a].label, lambda _checked=False, a=a: self._run(a))
                 for a in ("explain", "summarize", "terms")
                 if a in study.ACTIONS_BY_ID
             ]

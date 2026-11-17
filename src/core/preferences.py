@@ -60,6 +60,9 @@ _SPEC: dict[str, tuple[object, type]] = {
     # Page map: "off", "sidebar" (only there), "auto" (also floats over the
     # canvas while it moves, with the sidebar folded), "always" (floats, pinned).
     "page_map": ("auto", str),
+    # The floating map's corner: "tl", "tr", "bl", "br", or "" for the bottom
+    # corner on the sidebar's side until it is dragged somewhere.
+    "page_map_corner": ("", str),
     # How fast panels, menus and the page map move: a key of core.motion.MODES.
     "motion": ("normal", str),
     # How dark the grid, dots and lines on the paper are against it: 1.0 is the
@@ -67,6 +70,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "grid_strength": (1.0, float),
     "antialiasing": (True, bool),
     "smooth_images": (True, bool),
+    # PDF pages turn dark on a dark theme, as the paper round them does.
+    "dark_pdfs": (True, bool),
     # "buffered" | "compatibility". Both repaint the whole viewport every frame
     # — see CanvasView; this only picks whether the render buffer composes it.
     # Supersedes the older three-way ladder and "full_redraw", which is still

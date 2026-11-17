@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import math
 import time
+from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 from .. import align_guides
 from ..canvas_of import canvas_of
 from ..preferences import get_pref
+from ..qt_compat import is_deleted, parent_item
 from ...model.stroke import Point
 from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import DIRECTIONAL_SHAPES
@@ -51,6 +53,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
     _EDGE_TICK = 14.0
     # Below the frame, because the action pill has the space above it.
     _ROTATE_OFFSET = 22.0
+    # Shortest lever a rotate drag is measured against — see _turn_swept_to.
+    _ROTATE_MIN_LEVER = 28.0
     _ROTATE_KNOB = 22.0
     # The action pill: copy and delete, a deliberate gap and a hairline apart
     # so one can't be hit for the other.
@@ -109,7 +113,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         # Model geometry as it stood when the drag began, for undo.
         self._before: list[tuple[str, Any, dict[str, Any]]] = []
         self._pivot = QPointF()
-        self._base_angle = 0.0
+        self._turn_from = QPointF()
         self._current_angle = 0.0
         self._interacting = False
         self._group_base_angle = 0.0
@@ -125,7 +129,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._copied_flash = QTimer()
         self._copied_flash.setSingleShot(True)
         self._copied_flash.setInterval(self._COPIED_FLASH_MS)
-        self._copied_flash.timeout.connect(self.update)
+        self._copied_flash.timeout.connect(self._on_timer(self.update))
         self._start_overlay_scene_transform = QTransform()
         self._raw_angle = 0.0
         self._snap_candidate: float | None = None
@@ -134,7 +138,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._snap_progress = 0.0
         self._snap_timer = QTimer()
         self._snap_timer.setInterval(self._SNAP_TICK_MS)
-        self._snap_timer.timeout.connect(self._on_snap_tick)
+        self._snap_timer.timeout.connect(self._on_timer(self._on_snap_tick))
         # Scale factors the preview last drew, so the release bakes that same
         # transform (a rotate leaves these at 1.0).
         self._current_scale: tuple[float, float] = (1.0, 1.0)
@@ -158,6 +162,23 @@ class SelectionOverlayItem(QGraphicsPathItem):
         # until the first step of a move, and for selections it cannot carry.
         self.lifted: LiftedSelection | None = None
         self._lift_tried = False
+
+    def _on_timer(self, slot: Callable[[], None]) -> Callable[[], None]:
+        """*slot*, for a timer that can outlive the handles it belongs to.
+
+        A page reload deletes this item with the rest of the scene while the
+        tool, and so the timers, still hold it; the tick then lands on an
+        object that is gone.
+        """
+
+        def fire() -> None:
+            if is_deleted(self):
+                self._copied_flash.stop()
+                self._snap_timer.stop()
+            else:
+                slot()
+
+        return fire
 
     def _screen_scale(self) -> float:
         """Scene units per screen pixel, from the view this overlay is shown in."""
@@ -193,6 +214,22 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 QRectF(center.x() - reach, center.y() - reach, reach * 2.0, reach * 2.0)
             )
         return rect
+
+    def _set_interacting(self, interacting: bool) -> None:
+        """Start or stop being mid-drag.
+
+        A turn in flight wears the dial, which reaches well past the frame and
+        is part of the bounding rect only then — so Qt hears of the change
+        before it happens. Its index files an item under the rect it last
+        reported and takes it back out from under the rect it reports *now*:
+        shrink unannounced and the removal misses, and once the handles are
+        taken off the page the scene goes on painting them — in the fallback
+        colours of an item with no scene, where nothing can grab or remove
+        them.
+        """
+        if interacting != self._interacting:
+            self.prepareGeometryChange()
+            self._interacting = interacting
 
     def set_targets(
         self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
@@ -438,15 +475,20 @@ class SelectionOverlayItem(QGraphicsPathItem):
         scale = self._scale
         frame = self._frame
         endpoints = any(key in self._ENDPOINTS for key in self._handles)
-        if not endpoints:
-            # A line's box is mostly empty paper either side of it; tinting it
-            # would colour what was never selected.
-            tint = QColor(accent)
-            tint.setAlphaF(self._TINT_ALPHA)
-            radius = self._FRAME_RADIUS * scale
+        tint = QColor(accent)
+        tint.setAlphaF(self._TINT_ALPHA)
+        radius = self._FRAME_RADIUS * scale
+        if endpoints:
+            # No brackets: a line is reshaped by its ends, and corners that
+            # look grabbable but aren't would mislead. A hairline still shows
+            # what is held.
+            edge = QColor(accent)
+            edge.setAlphaF(0.45)
+            painter.setPen(self._screen_pen(edge, 1.0))
+        else:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(tint)
-            painter.drawRoundedRect(frame, radius, radius)
+        painter.setBrush(tint)
+        painter.drawRoundedRect(frame, radius, radius)
 
         if endpoints:
             painter.setPen(self._screen_pen(accent, 1.6))
@@ -815,6 +857,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         frame is adding to or taking from the selection, not moving it.
         """
         pos = self.mapFromScene(scene_pos)
+        self._set_interacting(False)  # a drag that never saw its release
         self._mode = None
         if not grab_handles:
             if not self._frame.contains(pos):
@@ -827,14 +870,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._targets = []
             self.hide()
             self._mode = "delete"
-            self._interacting = False
             return True
         elif self._ask_button.contains(scene_pos):
             ask = getattr(self.scene(), "ask_about_selection", None)
             if callable(ask):
                 ask()
             self._mode = "ask"
-            self._interacting = False
             return True
         elif self._copy_button.contains(scene_pos):
             canvas = canvas_of(self)
@@ -843,7 +884,6 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._copied_flash.start()
             self.update()
             self._mode = "copy"
-            self._interacting = False
             return True
         if self._mode is None:
             for key, rect in self._handles.items():
@@ -921,7 +961,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 # resized — so a resize re-strokes the ink per frame instead.
                 # Ink attached to a selected image is excluded either way: it
                 # follows that item's own size, not a transform.
-                parent = item.parentItem()
+                parent = parent_item(item)
                 if self._mode == "rotate" and (
                     parent is None or parent not in targets
                 ):
@@ -940,15 +980,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._clear_snap_state()
         self._raw_angle = 0.0
         self._scene_pivot = self.mapToScene(self._pivot)
-        self._base_angle = math.atan2(
-            scene_pos.y() - self._scene_pivot.y(),
-            scene_pos.x() - self._scene_pivot.x(),
-        )
+        self._turn_from = scene_pos
         self._current_angle = 0.0
         if self._mode in self._ENDPOINTS:
             self._start_endpoint_drag(scene_pos)
         self._gather_align_targets()
-        self._interacting = True
+        self._set_interacting(True)
         self._lift_tried = False
         _bypass_render_buffer(self.scene(), "selection-drag", True)
         return True
@@ -970,7 +1007,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 return
             if any(not isinstance(child, StrokeItem) for child in item.childItems()):
                 return
-            parent = item.parentItem()
+            parent = parent_item(item)
             if parent is None or parent not in targets:
                 roots.append(item)
         self.lifted = LiftedSelection.lift(views[0], [*roots, self])
@@ -1013,7 +1050,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         for item in scene.items(visible):
             if not item.isVisible() or not self._is_align_target(item):
                 continue
-            parent = item.parentItem()
+            parent = parent_item(item)
             if item in selected or (parent is not None and parent in selected):
                 continue
             self._align_rects.append(
@@ -1183,11 +1220,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return
 
         if self._mode == "rotate":
-            angle = math.atan2(
-                scene_pos.y() - self._scene_pivot.y(),
-                scene_pos.x() - self._scene_pivot.x(),
-            )
-            self._raw_angle = angle - self._base_angle
+            self._raw_angle += self._turn_swept_to(scene_pos)
             self._current_angle = self._resolve_rotation(self._raw_angle, shift)
             self._apply_transform()
             return
@@ -1200,13 +1233,34 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._current_scale = (sx, sy)
         self._apply_transform(scale_x=sx, scale_y=sy)
 
+    def _turn_swept_to(self, scene_pos: QPointF) -> float:
+        """The turn (radians) the pointer's step to *scene_pos* makes.
+
+        Read off the pointer's bearing from the pivot, a pixel of travel beside
+        the pivot is a quarter turn and one across it is half: a drag that cut
+        through the middle spun the selection. So the lever is never taken as
+        shorter than ``_ROTATE_MIN_LEVER`` — out past that the selection
+        follows the pointer exactly, inside it the turn slows instead of
+        whipping round.
+        """
+        pivot = self._scene_pivot
+        was, self._turn_from = self._turn_from, scene_pos
+        ax, ay = was.x() - pivot.x(), was.y() - pivot.y()
+        bx, by = scene_pos.x() - pivot.x(), scene_pos.y() - pivot.y()
+        swept = math.radians(
+            _wrap_180(math.degrees(math.atan2(by, bx) - math.atan2(ay, ax)))
+        )
+        lever = min(math.hypot(ax, ay), math.hypot(bx, by))
+        floor = self._ROTATE_MIN_LEVER * self._scale
+        return swept * lever / floor if lever < floor else swept
+
     def _place_moved(self, dx: float, dy: float) -> None:
         # A move is a rigid translation, so it is expressed purely as item
         # positions: no ink is rebuilt and no model is touched while the
         # drag runs.  Models catch up once, in _bake_move_offsets().
         selected_set = set(self._targets)
         for item, data in self._start_data:
-            parent = item.parentItem()
+            parent = parent_item(item)
             if parent is not None and parent in selected_set:
                 continue
 
@@ -1337,7 +1391,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                 item.end_transform_preview()
         self.setPos(self._overlay_start_pos)
         self.setRotation(self._overlay_start_rotation)
-        self._interacting = False
+        self._set_interacting(False)
         self._mode = None
         self._start_data = []
         self._native_preview = set()
@@ -1350,7 +1404,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
     def end_interaction(self) -> None:
         was = self._mode
-        self._interacting = False
+        self._set_interacting(False)
         _bypass_render_buffer(self.scene(), "selection-drag", False)
         if was == "move":
             if self.lifted is not None:
@@ -1496,6 +1550,17 @@ class SelectionOverlayItem(QGraphicsPathItem):
         px, py = self._local_pivot.x(), self._local_pivot.y()
         dx = local_pos.x() - self._start_pos.x()
         dy = local_pos.y() - self._start_pos.y()
+        if self._mode in {"nw", "ne", "sw", "se"}:
+            # The corner slides along its diagonal to the point nearest the
+            # pointer. Taking whichever axis moved more instead flipped from
+            # growing to shrinking where one axis grew as the other shrank.
+            cx = (start.right() if "e" in self._mode else start.left()) - px
+            cy = (start.bottom() if "s" in self._mode else start.top()) - py
+            reach = cx * cx + cy * cy
+            if reach < 1e-12:
+                return (1.0, 1.0)
+            scale = max(0.1, 1.0 + (dx * cx + dy * cy) / reach)
+            return (scale, scale)
         sx = 1.0
         sy = 1.0
         if "e" in (self._mode or ""):
@@ -1516,18 +1581,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             if abs(denom) > 1e-6:
                 sy = (denom + dy) / denom
 
-        sx = max(0.1, sx)
-        sy = max(0.1, sy)
-
-        if self._mode in {"nw", "ne", "sw", "se"}:
-            if abs(sx - 1.0) > abs(sy - 1.0):
-                scale = sx
-            else:
-                scale = sy
-            sx = scale
-            sy = scale
-
-        return (sx, sy)
+        return (max(0.1, sx), max(0.1, sy))
 
     def _build_total_transform(
         self, scale_x: float = 1.0, scale_y: float = 1.0
@@ -1579,7 +1633,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
 
         selected_set = set(self._targets)
         for item, data in self._start_data:
-            parent = item.parentItem()
+            parent = parent_item(item)
             # Inherited transformations (Move, Rotate) handle children automatically.
             # Non-inherited transformations (Scale via width/height) require manual update of children
             # to maintain their relative scene-space positions and sizes.
