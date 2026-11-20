@@ -97,6 +97,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "start_page_on_launch": (True, bool),
     # A highlighter stroke started on typed words marks them instead of inking.
     "highlighter_snap": (True, bool),
+    # Colours picked in the colour picker, newest first, comma-joined.
+    "recent_colors": ("", str),
     # "erase" removes every stroke it touches; "partial" only the bits under it.
     "eraser_mode": ("erase", str),
     # The order of the icons in the toolbar's tool group, comma-joined ToolType

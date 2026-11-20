@@ -52,7 +52,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
-    QColorDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -71,6 +70,7 @@ from ..core import mcp_presence, motion
 from .overlay_panel import OverlayPanel
 from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import emoji_family, font_stack_css
+from ..core.glass_color import glass_color
 from ..core.glass_menu import GlassMenu, popup_below
 from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import blur_pixmap, css_radius, mean_color, paint_glass, tinted
@@ -1563,8 +1563,8 @@ class SettingsWindow(OverlayPanel):
         # The picker is the one place a colourway is not a preset, so seed it
         # with whatever is live rather than with the default.
         current = QColor(seed_for(self._accent))
-        chosen = QColorDialog.getColor(current, self, "Pick an accent colour")
-        if chosen.isValid():
+        chosen = glass_color(self, current, title="Accent colour")
+        if chosen is not None:
             self.accent_changed.emit(chosen.name())
         else:
             self.set_accent(self._accent)  # cancelled — put the check back

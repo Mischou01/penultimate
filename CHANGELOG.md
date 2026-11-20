@@ -9,6 +9,15 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+- Custom colours are picked in a colour picker of the app's own instead of
+  the system's dialog. It has a field for shade and brightness, a hue strip,
+  the old and new colour side by side (click the old one to go back), a hex
+  field that also takes names like "teal", and your recent colours. Its
+  eyedropper picks a colour from anywhere in the window, with a magnifier to
+  aim it. It's used for the pen, text and fill colours and for a custom accent
+  colour in Settings.
+
 ## [0.25.0] — 2026-11-20
 
 Tested on Fedora 44 only.

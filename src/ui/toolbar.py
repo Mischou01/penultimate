@@ -29,7 +29,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QColorDialog,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -46,6 +45,7 @@ from PySide6.QtWidgets import (
 from ..core import glass_tooltip
 from ..core.accent import accent
 from ..core.island import paint_island
+from ..core.glass_color import glass_color
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
 from ..core.glass_slider import GlassSlider
 from ..core.hidpi import blank_pixmap
@@ -2044,8 +2044,8 @@ class ToolBar(QWidget):
         self._sync_color_menu_checked()
 
     def _pick_custom_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._current_color), self)
-        if color.isValid():
+        color = glass_color(self, QColor(self._current_color))
+        if color is not None:
             self._set_color(color.name())
 
     # ── Text colour (independent from stroke colour) ────────────────
@@ -2105,8 +2105,8 @@ class ToolBar(QWidget):
         self.text_color_changed.emit(color)
 
     def _pick_custom_text_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self._shown_text_color()), self)
-        if color.isValid():
+        color = glass_color(self, QColor(self._shown_text_color()), title="Text colour")
+        if color is not None:
             self._set_text_color(color.name())
 
     def set_current_text_color(self, color: str) -> None:
@@ -2336,10 +2336,10 @@ class ToolBar(QWidget):
         menu.addAction(custom)
 
     def _pick_custom_fill_color(self) -> None:
-        color = QColorDialog.getColor(
-            QColor(self._fill_color or self._current_color), self
+        color = glass_color(
+            self, QColor(self._fill_color or self._current_color), title="Fill colour"
         )
-        if color.isValid():
+        if color is not None:
             self.fill_color_picked.emit(color.name())
 
     def set_selection_text_size(self, size: float) -> None:
