@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -39,6 +39,7 @@ from ...core import motion
 from ...core.glass_menu import GlassMenu, popup_below
 from ...core.sliding_pill import spring_curve
 from ...io import study_decks as sd
+from . import icons
 from .markdown_view import AnswerView
 
 _NEW_DECK = "__new__"
@@ -225,8 +226,11 @@ class CardsStaging(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
-        head = _label(f"{len(cards)} flashcards — untick or edit before keeping them", "studioCaption")
-        layout.addWidget(head)
+        head = QHBoxLayout()
+        head.addWidget(_label(f"{len(cards)} flashcards", "studioDeckTitle", wrap=False))
+        head.addStretch(1)
+        head.addWidget(_label("Untick or edit any before keeping them", "studioCaption", wrap=False))
+        layout.addLayout(head)
         for card in cards:
             row = QFrame(self)
             row.setObjectName("studioStageRow")
@@ -269,7 +273,7 @@ class CardsStaging(QFrame):
 
     def _update_button(self) -> None:
         count = sum(1 for check, *_ in self._rows if check.isChecked())
-        self._save.setText(f"Add {count}")
+        self._save.setText(f"Keep {count}")
         self._save.setEnabled(count > 0 and bool(self._workspace))
 
     def _keep(self) -> None:
@@ -301,7 +305,7 @@ class CardsStaging(QFrame):
             back.setReadOnly(True)
         self._deck.setEnabled(False)
         self._save.setEnabled(False)
-        self._save.setText(f"Added {added} to “{deck.title}”")
+        self._save.setText(f"Kept {added} in “{deck.title}”")
         self.saved.emit(deck.uid, added)
 
 
@@ -415,6 +419,72 @@ class QuizView(QFrame):
 # ── The Cards tab ────────────────────────────────────────────────────
 
 
+class _Pressable(QFrame):
+    clicked = Signal()
+    hovered = Signal(bool)
+
+    def __init__(self, name: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def enterEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        self.hovered.emit(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        self.hovered.emit(False)
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+
+class _Ring(QWidget):
+    """How much of everything is due, as an arc."""
+
+    def __init__(self, fraction: float, track: QColor, fill: QColor, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setFixedSize(38, 38)
+        self._fraction, self._track, self._fill = fraction, track, fill
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        p.setPen(QPen(self._track, 4))
+        p.drawEllipse(box)
+        pen = QPen(self._fill, 4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawArc(box, 90 * 16, -round(360 * 16 * max(0.04, min(1.0, self._fraction))))
+        p.end()
+
+
+class _Grade(_Pressable):
+    """A grade after the answer: the word, when the card comes back, its key."""
+
+    def __init__(self, name: str, key: str, parent: QWidget) -> None:
+        super().__init__("studioGrade", parent)
+        self.setProperty("grade", name.lower())
+        self.setFixedWidth(132)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(6, 11, 6, 9)
+        column.setSpacing(1)
+        self.name = _label(name, "studioGradeName", self, wrap=False)
+        self.name.setProperty("grade", name.lower())
+        self.when = _label("", "studioGradeWhen", self, wrap=False)
+        key_label = _label(key, "studioKey", self, wrap=False)
+        for widget in (self.name, self.when):
+            widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            column.addWidget(widget)
+        column.addSpacing(6)
+        column.addWidget(key_label, 0, Qt.AlignmentFlag.AlignHCenter)
+
+
 class CardsPage(QWidget):
     """Decks, and reviewing them."""
 
@@ -426,6 +496,7 @@ class CardsPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._workspace = ""
+        self._theme = None
         self._deck: sd.Deck | None = None
         self._queue: list[sd.Card] = []
         self._done = 0
@@ -446,6 +517,7 @@ class CardsPage(QWidget):
             ("2", lambda: self._grade(sd.HARD)),
             ("3", lambda: self._grade(sd.GOOD)),
             ("4", lambda: self._grade(sd.EASY)),
+            ("Esc", self._end_review),
         ):
             shortcut = QShortcut(QKeySequence(key), self._review_page)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -478,6 +550,12 @@ class CardsPage(QWidget):
         self._workspace = workspace or ""
         self.refresh()
 
+    def set_theme(self, theme) -> None:
+        self._theme = theme
+        icons.recolor(self, theme)
+        if self._stack.currentWidget() is self._list_page:
+            self.refresh()
+
     def refresh(self) -> None:
         column = self._decks_column
         while column.count():
@@ -485,57 +563,103 @@ class CardsPage(QWidget):
             if item.widget() is not None:
                 item.widget().hide()
                 item.widget().deleteLater()
+        column.setContentsMargins(2, 4, 6, 0)
+        column.setSpacing(2)
         decks = sd.list_decks(self._workspace) if self._workspace else []
         now = time.time()
-        total_due = 0
-        if not decks:
-            column.addWidget(
-                _label(
-                    "No decks yet.\n\nAsk for Flashcards on the Ask tab — from a page, "
-                    "a PDF you annotated, a selection or a snip — and keep the ones "
-                    "you like. They come back here on a schedule, just before you "
-                    "would forget them.",
-                    "studioHint",
-                )
-            )
-        for deck in decks:
-            due = sd.due_count(deck, now)
-            total_due += due
-            column.addWidget(self._deck_row(deck, due))
+        dues = [sd.due_count(deck, now) for deck in decks]
+        total_due = sum(dues)
+        column.addWidget(self._summary_card(decks, total_due, now))
+        column.addSpacing(18)
+        if decks:
+            caption = _label("DECKS", "studioCap", self, wrap=False)
+            caption.setContentsMargins(12, 0, 0, 6)
+            column.addWidget(caption)
+        for deck, due in zip(decks, dues):
+            column.addWidget(self._deck_row(deck, due, now))
         column.addStretch(1)
+        foot = _label("New cards come from Make cards under any answer.", "studioCaption", self)
+        foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        foot.setContentsMargins(0, 12, 0, 6)
+        column.addWidget(foot)
         self.counts_changed.emit(total_due)
         if self._stack.currentWidget() is not self._review_page:
             self._stack.setCurrentWidget(self._list_page)
 
-    def _deck_row(self, deck: sd.Deck, due: int) -> QWidget:
-        row = QFrame(self)
-        row.setObjectName("studioDeck")
-        layout = QVBoxLayout(row)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
-        layout.addWidget(_label(deck.title, "studioDeckTitle"))
-        new = sum(1 for c in deck.cards if c.is_new)
+    def _summary_card(self, decks: list[sd.Deck], due: int, now: float) -> QWidget:
+        card = QFrame(self)
+        card.setObjectName("studioHeroCard")
+        column = QVBoxLayout(card)
+        column.setContentsMargins(18, 18, 18, 18)
+        column.setSpacing(14)
+        line = QHBoxLayout()
+        line.setSpacing(14)
+        total = sum(len(d.cards) for d in decks)
+        if self._theme is not None and decks:
+            line.addWidget(_Ring(due / total if total else 0.0, QColor(self._theme.chip), QColor(self._theme.accent), card))
+        text = QVBoxLayout()
+        text.setSpacing(0)
+        if not decks:
+            title, sub = "No decks yet", "Ask for flashcards from a page, a PDF, a selection or a snip, and keep the ones you like. They come back here just before you would forget them."
+        elif due:
+            minutes = max(1, round(due * 0.5))
+            title = f"{due} card{'' if due == 1 else 's'} due"
+            sub = f"About {minutes} minute{'' if minutes == 1 else 's'}"
+        else:
+            upcoming = [c.due for d in decks for c in d.cards if c.due > now]
+            title = "All caught up"
+            sub = f"Next review in {sd.human_interval(min(upcoming) - now)}" if upcoming else "Nothing to review"
+        text.addWidget(_label(title, "studioHeroTitle", card, wrap=False))
+        text.addWidget(_label(sub, "studioCaption", card))
+        line.addLayout(text, 1)
+        column.addLayout(line)
+        if due:
+            review = _button("Review now", "studioPrimary", card)
+            review.setMinimumHeight(38)
+            review.clicked.connect(self.review_first_due)
+            column.addWidget(review)
+        return card
+
+    def _deck_row(self, deck: sd.Deck, due: int, now: float) -> QWidget:
+        row = _Pressable("studioDeck", self)
+        row.clicked.connect(lambda: self._browse(deck.uid))
+        row.setToolTip("Open the deck to read or edit its cards")
+        line = QHBoxLayout(row)
+        line.setContentsMargins(12, 9, 8, 9)
+        line.setSpacing(8)
+        text = QVBoxLayout()
+        text.setSpacing(0)
+        text.addWidget(_label(deck.title, "studioDeckTitle", row, wrap=False))
         count = len(deck.cards)
-        facts = [f"{due} due", f"{count} card" + ("" if count == 1 else "s")] + ([f"{new} new"] if new else [])
-        layout.addWidget(_label("  ·  ".join(facts), "studioCaption"))
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        review = _button("Review" if due else "Nothing due", "studioPrimary", row)
-        review.setEnabled(due > 0)
-        review.clicked.connect(lambda: self.start_review(deck.uid))
-        browse = _button("Cards", "studioBtn", row)
-        browse.clicked.connect(lambda: self._browse(deck.uid))
-        more = _button("⋯", "studioGhost", row)
-        more.setToolTip("Export")
+        pages = len({c.source_page for c in deck.cards if c.source_page})
+        facts = f"{count} card{'' if count == 1 else 's'}" + (f" · from {pages} page{'' if pages == 1 else 's'}" if pages else "")
+        text.addWidget(_label(facts, "studioCaption", row, wrap=False))
+        line.addLayout(text, 1)
+        if due:
+            badge = _label(f"{due} due", "studioDue", row, wrap=False)
+            review = _button(f"Review {due}", "studioMiniBtn", row)
+            review.clicked.connect(lambda: self.start_review(deck.uid))
+            review.hide()
+            line.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+            line.addWidget(review, 0, Qt.AlignmentFlag.AlignVCenter)
+            row.hovered.connect(lambda on: (review.setVisible(on), badge.setVisible(not on)))
+        else:
+            upcoming = [c.due for c in deck.cards if c.due > now]
+            when = f"Next in {sd.human_interval(min(upcoming) - now)}" if upcoming else "Up to date"
+            line.addWidget(_label(when, "studioCaption", row, wrap=False), 0, Qt.AlignmentFlag.AlignVCenter)
+        more = _button("", "studioIcon", row)
+        more.setFixedSize(28, 28)
+        more.setToolTip("Open, export, or put on a page")
+        if self._theme is not None:
+            icons.put(more, "more", self._theme, size=16)
         more.clicked.connect(lambda: self._deck_menu(more, deck.uid))
-        for b in (review, browse, more):
-            buttons.addWidget(b)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
+        line.addWidget(more, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
     def _deck_menu(self, anchor: QWidget, deck_uid: str) -> None:
         menu = GlassMenu(self)
+        browse = menu.addAction("Open the cards")
+        browse.triggered.connect(lambda: self._browse(deck_uid))
         anki = menu.addAction("Export for Anki…")
         anki.triggered.connect(lambda: self.export_requested.emit(deck_uid, "anki"))
         page = menu.addAction("Write onto a new page")
@@ -566,26 +690,34 @@ class CardsPage(QWidget):
         layout.setContentsMargins(0, 4, 0, 8)
         layout.setSpacing(14)
         top = QHBoxLayout()
-        back = _button("‹  Done", "studioBtn", page)
-        back.setFixedWidth(96)
-        back.clicked.connect(self._end_review)
-        top.addWidget(back)
+        top.setContentsMargins(14, 6, 6, 0)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        self._review_title = _label("", "studioDeckTitle", page, wrap=False)
+        self._counter = _label("", "studioCaption", page, wrap=False)
+        names.addWidget(self._review_title)
+        names.addWidget(self._counter)
+        holder = QWidget(page)
+        holder.setLayout(names)
+        holder.setFixedWidth(220)
+        top.addWidget(holder)
         top.addStretch(1)
-        middle = QVBoxLayout()
-        middle.setSpacing(8)
-        self._review_title = _label("", "studioHint", page, wrap=False)
-        self._review_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        middle.addWidget(self._review_title)
         self._progress = QProgressBar(page)
         self._progress.setObjectName("studioProgress")
         self._progress.setTextVisible(False)
-        self._progress.setFixedSize(300, 4)
-        middle.addWidget(self._progress, 0, Qt.AlignmentFlag.AlignHCenter)
-        top.addLayout(middle)
+        self._progress.setFixedSize(360, 4)
+        top.addWidget(self._progress, 0, Qt.AlignmentFlag.AlignVCenter)
         top.addStretch(1)
-        top.addSpacing(96)
+        done_box = QHBoxLayout()
+        done_box.addStretch(1)
+        back = _button("Done   Esc", "studioBtn", page)
+        back.clicked.connect(self._end_review)
+        done_box.addWidget(back)
+        done_holder = QWidget(page)
+        done_holder.setLayout(done_box)
+        done_holder.setFixedWidth(220)
+        top.addWidget(done_holder)
         layout.addLayout(top)
-        self._counter = self._review_title  # one line says both
 
         area, column = self._scroller()
         column.addStretch(1)
@@ -599,14 +731,14 @@ class CardsPage(QWidget):
         self._flip_effect.setEnabled(False)
         self._face_card.setGraphicsEffect(self._flip_effect)
         face = QVBoxLayout(self._face_card)
-        face.setContentsMargins(36, 30, 36, 30)
+        face.setContentsMargins(44, 36, 44, 30)
         face.setSpacing(14)
         self._face_caption = _label("QUESTION", "studioFaceCaption", self._face_card, wrap=False)
-        self._face_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._front = _answer(self._face_card)
         self._divider = QFrame(self._face_card)
         self._divider.setObjectName("studioDivider")
         self._divider.setFixedHeight(1)
+        self._back_caption = _label("ANSWER", "studioFaceCaption", self._face_card, wrap=False)
         self._back = _answer(self._face_card)
         self._source = _button("", "studioLink", self._face_card)
         self._source.clicked.connect(self._open_source)
@@ -614,8 +746,10 @@ class CardsPage(QWidget):
         face.addWidget(self._face_caption)
         face.addWidget(self._front)
         face.addWidget(self._divider)
+        face.addSpacing(4)
+        face.addWidget(self._back_caption)
         face.addWidget(self._back)
-        face.addWidget(self._source, 0, Qt.AlignmentFlag.AlignHCenter)
+        face.addWidget(self._source, 0, Qt.AlignmentFlag.AlignLeft)
         face.addStretch(1)
         holder.addStretch(0)
         holder.addWidget(self._face_card, 1)
@@ -627,20 +761,18 @@ class CardsPage(QWidget):
         # the eye should not have to travel to answer.
         controls = QHBoxLayout()
         controls.addStretch(1)
-        self._show_btn = _button("Show answer   ␣", "studioPrimary", page)
-        self._show_btn.setMinimumSize(220, 46)
+        self._show_btn = _button("Show answer    Space", "studioPrimary", page)
+        self._show_btn.setMinimumSize(240, 46)
         self._show_btn.clicked.connect(self._reveal)
         controls.addWidget(self._show_btn)
         self._grades = QWidget(page)
         grades = QHBoxLayout(self._grades)
         grades.setContentsMargins(0, 0, 0, 0)
         grades.setSpacing(10)
-        self._grade_buttons: dict[int, QPushButton] = {}
-        for grade, name in ((sd.AGAIN, "Again"), (sd.HARD, "Hard"), (sd.GOOD, "Good"), (sd.EASY, "Easy")):
-            button = _button(name, "studioGrade", self._grades)
-            button.setProperty("grade", name.lower())
-            button.setMinimumSize(96, 54)
-            button.clicked.connect(lambda _=False, g=grade: self._grade(g))
+        self._grade_buttons: dict[int, _Grade] = {}
+        for key, (grade, name) in enumerate(((sd.AGAIN, "Again"), (sd.HARD, "Hard"), (sd.GOOD, "Good"), (sd.EASY, "Easy")), 1):
+            button = _Grade(name, str(key), self._grades)
+            button.clicked.connect(lambda g=grade: self._grade(g))
             grades.addWidget(button)
             self._grade_buttons[grade] = button
         controls.addWidget(self._grades)
@@ -679,16 +811,15 @@ class CardsPage(QWidget):
             return
         self._summary.hide()
         self._face_card.show()
-        title = self._deck.title if self._deck is not None else ""
-        self._counter.setText(
-            f"{title}  ·  {self._done + 1} of {total}" + ("  ·  new card" if card.is_new else "")
-        )
+        self._review_title.setText(self._deck.title if self._deck is not None else "")
+        self._counter.setText(f"Card {self._done + 1} of {total}" + ("  ·  new" if card.is_new else ""))
         self._face_caption.setText("QUESTION")
         self._front.set_markdown(_face(card, back=False))
         self._divider.hide()
+        self._back_caption.hide()
         self._back.hide()
         self._source.setVisible(bool(card.source_page))
-        self._source.setText(f"From {card.source_label or 'the notes'} ›")
+        self._source.setText(f"From {card.source_label or 'the notes'}  ↗")
         self._show_btn.show()
         self._grades.hide()
 
@@ -699,16 +830,15 @@ class CardsPage(QWidget):
         self._show_btn.hide()
 
         def turn_over() -> None:
-            self._face_caption.setText("ANSWER")
             self._back.set_markdown(_face(card, back=True) or "_(no answer written)_")
             self._divider.show()
+            self._back_caption.show()
             self._back.show()
 
         flip(self._face_card, self._flip_effect, turn_over)
         preview = sd.preview(card)
         for grade, button in self._grade_buttons.items():
-            name = button.text().split("\n")[0]
-            button.setText(f"{name}\n{sd.human_interval(preview[grade])}")
+            button.when.setText(sd.human_interval(preview[grade]))
         self._grades.show()
 
     def _space(self) -> None:

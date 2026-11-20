@@ -71,6 +71,14 @@ def longest_text_run(notebook) -> int:
     return longest
 
 
+def has_table(notebook) -> bool:
+    return any(
+        "<table" in (box.html or "")
+        for page in _loaded_pages(notebook)
+        for box in page.text_boxes
+    )
+
+
 def next_tip(notebook, session: int) -> Tip | None:
     """The one tip worth showing right now, or None.
 
@@ -86,6 +94,8 @@ def next_tip(notebook, session: int) -> Tip | None:
         candidates.append(RELEVANCE_TIPS["search"])
     if count_connections(notebook) >= LINKS_FOR_GRAPH:
         candidates.append(RELEVANCE_TIPS["graph"])
+    if has_table(notebook):
+        candidates.append(RELEVANCE_TIPS["tables"])
     if longest_text_run(notebook) >= CHARS_FOR_SPELLCHECK:
         candidates.append(RELEVANCE_TIPS["spellcheck"])
 

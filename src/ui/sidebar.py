@@ -59,6 +59,7 @@ from ..core.sliding_pill import (
     paint_pill,
     spring_curve,
 )
+from ..core.morph_overlay import finish_running
 from ..core.smooth_scroll import attach_smooth_scrolling
 from ..model.notebook import Notebook
 from ..model.section import Section
@@ -982,13 +983,15 @@ class Sidebar(QWidget):
         self._notebook_tab_btn.setCheckable(True)
         self._notebook_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._notebook_tab_btn.clicked.connect(
-            lambda: self._set_view_mode("notebook")
+            lambda: self._set_view_mode("notebook", animate=True)
         )
         self._pages_tab_btn = QPushButton("Pages")
         self._pages_tab_btn.setObjectName("sidebarTab")
         self._pages_tab_btn.setCheckable(True)
         self._pages_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._pages_tab_btn.clicked.connect(lambda: self._set_view_mode("pages"))
+        self._pages_tab_btn.clicked.connect(
+            lambda: self._set_view_mode("pages", animate=True)
+        )
         self._view_group.addButton(self._notebook_tab_btn)
         self._view_group.addButton(self._pages_tab_btn)
         tabs_row.addWidget(self._notebook_tab_btn)
@@ -1198,8 +1201,12 @@ class Sidebar(QWidget):
             "sidebar.open_pages": self._open_list,
         }
 
-    def _set_view_mode(self, mode: str) -> None:
+    def _set_view_mode(self, mode: str, *, animate: bool = False) -> None:
         mode = "pages" if mode == "pages" else "notebook"
+        target = self._pages_view if mode == "pages" else self._tree_view
+        finish_running(self, "_view_swap")
+        if animate and self.isVisible() and self._stack.currentWidget() is not target:
+            self._swap_view(target, toward_right=mode == "pages")
         if mode == "pages":
             self._stack.setCurrentWidget(self._pages_view)
             self._pages_tab_btn.setChecked(True)
@@ -1209,6 +1216,37 @@ class Sidebar(QWidget):
         self._view_pill.sync()
         settings = QSettings("Penultimate", "NoteTaking")
         settings.setValue("sidebar_view_mode", mode)
+
+    def _swap_view(self, target: QWidget, *, toward_right: bool) -> None:
+        """Slide the old list out and the new one in, the way the pill went."""
+        from ..core.morph_overlay import (
+            Layer,
+            MorphOverlay,
+            hide_painting,
+            restore_painting,
+            snapshot,
+        )
+
+        stack = self._stack
+        before = snapshot(stack)
+        stack.setCurrentWidget(target)
+        if target.layout() is not None:
+            target.layout().activate()
+        after = snapshot(stack)
+        home = QRectF(stack.geometry())
+        d = -18.0 if toward_right else 18.0
+        hide_painting(stack)
+
+        def done() -> None:
+            self._view_swap = None
+            restore_painting(stack)
+
+        swap = MorphOverlay(self, stack.geometry(), response=0.32, on_done=done)
+        swap.add(Layer(before, home, home.translated(d, 0.0), (1.0, 0.0), (0.0, 0.55)))
+        swap.add(Layer(after, home.translated(-d, 0.0), home, (0.0, 1.0), (0.1, 0.8)))
+        self._view_swap = swap
+        swap.start()
+
 
     def open_pages_state(self) -> list[tuple[str, str]]:
         """Return the current open tabs as (section_uid, page_uid) pairs."""

@@ -835,7 +835,7 @@ class ToolBar(QWidget):
     width_changed = Signal(float)
     pen_style_changed = Signal(str)
     select_style_changed = Signal(str)
-    highlighter_mode_changed = Signal(str)
+    highlighter_snap_changed = Signal(bool)
     eraser_mode_changed = Signal(str)
     # Fill (True) or empty (False) the closed shapes the select tool holds.
     fill_toggled = Signal(bool)
@@ -902,8 +902,8 @@ class ToolBar(QWidget):
         # mistake rather than a mark-up, so that tool is solid, full stop.
         self._line_styles: dict[ToolType, str] = {ToolType.PEN: "solid"}
         self._select_style = "lasso"
-        self._highlighter_mode = "freehand"
-        self._highlighter_mode_actions: dict[str, QAction] = {}
+        self._highlighter_snap = True
+        self._highlighter_snap_action: QAction | None = None
         self._eraser_mode = "erase"
         self._eraser_mode_actions: dict[str, QAction] = {}
         # What the select tool is holding: (strokes, text boxes). The bar shows
@@ -1002,7 +1002,7 @@ class ToolBar(QWidget):
             if ttype == ToolType.PEN:
                 self._attach_line_style_menu(btn, ttype)
             elif ttype == ToolType.HIGHLIGHTER:
-                self._attach_highlighter_mode_menu(btn)
+                self._attach_highlighter_menu(btn)
             elif ttype == ToolType.ERASER:
                 self._attach_eraser_mode_menu(btn)
             elif ttype == ToolType.SELECT:
@@ -1911,12 +1911,6 @@ class ToolBar(QWidget):
             ToolType.SELECT,
             ToolType.LASER,
         }
-        # Nor does a highlight laid on typed words: it is as tall as the line.
-        if (
-            self._active_tool == ToolType.HIGHLIGHTER
-            and self._highlighter_mode == "text"
-        ):
-            width_mode = False
         # Only the tools that lay down ink carry a colour. The eraser takes it
         # away, laser never touches it, and text has its own swatch.
         color_mode = held_ink or self._active_tool in {
@@ -2215,13 +2209,21 @@ class ToolBar(QWidget):
         ):
             self._menu_tool_buttons.append(button)
 
-    def _attach_highlighter_mode_menu(self, button: QToolButton) -> None:
-        self._attach_mode_menu(
-            button,
-            [("Freehand", "freehand"), ("Text", "text")],
-            self._highlighter_mode_actions,
-            self._set_highlighter_mode_from_menu,
-        )
+    def _attach_highlighter_menu(self, button: QToolButton) -> None:
+        menu = GlassMenu(button)
+        action = QAction("Snap to text", menu)
+        action.setCheckable(True)
+        action.triggered.connect(self._set_highlighter_snap_from_menu)
+        menu.addAction(action)
+        self._highlighter_snap_action = action
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        button.setMenu(menu)
+        button.setProperty("hasDropMenu", "true")
+        if (
+            isinstance(button, _MenuChevronToolButton)
+            and button not in self._menu_tool_buttons
+        ):
+            self._menu_tool_buttons.append(button)
         self._sync_highlighter_menu_checked()
 
     def _attach_eraser_mode_menu(self, button: QToolButton) -> None:
@@ -2263,33 +2265,27 @@ class ToolBar(QWidget):
         self._sync_eraser_menu_checked()
 
     def _sync_highlighter_menu_checked(self) -> None:
-        for mode, action in self._highlighter_mode_actions.items():
+        action = self._highlighter_snap_action
+        if action is not None:
             blocker = QSignalBlocker(action)
-            action.setChecked(mode == self._highlighter_mode)
+            action.setChecked(self._highlighter_snap)
             del blocker
-        button = self._tool_buttons.get(ToolType.HIGHLIGHTER)
-        if button is not None:
-            kind = " for typed text" if self._highlighter_mode == "text" else ""
-            button.setToolTip(f"Highlighter tool{kind} (Ctrl+Shift+2)")
-        self._update_text_control_visibility()
 
-    def _set_highlighter_mode_from_menu(self, mode: str) -> None:
-        if mode not in self._highlighter_mode_actions:
-            return
-        changed = mode != self._highlighter_mode
+    def _set_highlighter_snap_from_menu(self, on: bool) -> None:
+        changed = on != self._highlighter_snap
         if changed:
-            self._highlighter_mode = mode
+            self._highlighter_snap = on
             self._sync_highlighter_menu_checked()
         if self._active_tool != ToolType.HIGHLIGHTER:
             self.sync_active_tool(ToolType.HIGHLIGHTER)
             self.tool_changed.emit(ToolType.HIGHLIGHTER)
         if changed:
-            self.highlighter_mode_changed.emit(mode)
+            self.highlighter_snap_changed.emit(on)
 
-    def set_highlighter_mode(self, mode: str) -> None:
-        if mode not in self._highlighter_mode_actions or mode == self._highlighter_mode:
+    def set_highlighter_snap(self, on: bool) -> None:
+        if on == self._highlighter_snap:
             return
-        self._highlighter_mode = mode
+        self._highlighter_snap = on
         self._sync_highlighter_menu_checked()
 
     def set_selection_kinds(self, strokes: bool, text: bool) -> None:

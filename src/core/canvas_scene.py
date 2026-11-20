@@ -237,7 +237,6 @@ class CanvasScene(QGraphicsScene):
     ruler_center_changed = Signal()
     ruler_angle_changed = Signal(float)
     media_changed = Signal()
-    pdf_text_requested = Signal(object, str)
     # A PDF card's menu asking for its selected text to be highlighted; the
     # window knows the highlighter's colour.
     pdf_highlight_requested = Signal(object)
@@ -249,6 +248,7 @@ class CanvasScene(QGraphicsScene):
     text_color_state_changed = Signal(str)  # caret/selection ink for toolbar
     navigation_requested = Signal(str, str)  # "page"|"tag"|"*_uid"|"url", target
     connection_add_requested = Signal(QPointF)  # scene anchor for the picker
+    plot_table_requested = Signal(object)  # a table_series.TableData
     content_changed = Signal()  # text edited/formatted — for save-status
     undo_availability_changed = Signal()  # undo/redo buttons enable state
     # A tool asking the window to hand the canvas to another one (ToolType).
@@ -990,9 +990,6 @@ class CanvasScene(QGraphicsScene):
 
     def notify_media_changed(self) -> None:
         self.media_changed.emit()
-
-    def request_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
-        self.pdf_text_requested.emit(media_item, text)
 
     def resolve_media_asset_bytes(self, media_item: MediaItem) -> bytes | None:
         page = self.current_page

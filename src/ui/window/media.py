@@ -12,18 +12,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QSize, QSizeF, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QDialog,
-    QDialogButtonBox,
-    QFileDialog,
-    QTextEdit,
-    QVBoxLayout,
-)
+from PySide6.QtWidgets import QFileDialog
 
 from ...core.canvas_view import CanvasView
 from ...core.glass_dialog import glass_choose, glass_info, glass_warn
-from ...core.glass_popup import css_radius
 from ...core.paste_ghost import PasteGhost, fit_image_size
 from ...core.undo import MEDIA
 from ...core.preferences import get_pref, set_pref
@@ -393,64 +385,6 @@ class MediaMixin:
             ),
             default=1,
         )
-
-    def _open_pdf_text_selector(self, media_item: MediaItem, text: str) -> None:
-        if not text:
-            glass_info(
-                self, "PDF Text", "No selectable text found on this page."
-            )
-            return
-
-        dialog = QDialog(self)
-        dialog.setWindowTitle(
-            f"PDF Text — Page {media_item.page_index + 1}/{max(1, media_item.pdf_page_count)}"
-        )
-        dialog.resize(780, 520)
-
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
-
-        editor = QTextEdit(dialog)
-        editor.setReadOnly(True)
-        editor.setPlainText(text)
-        t = self._theme
-        editor.setStyleSheet(
-            f"""
-            QTextEdit {{
-                border: 1px solid {t.border};
-                border-radius: {css_radius(10)}px;
-                background: {t.control};
-                color: {t.text};
-                padding: 10px;
-                selection-background-color: {t.selection};
-                selection-color: {t.text};
-            }}
-            """
-        )
-        layout.addWidget(editor)
-
-        wrap_toggle = QCheckBox("Wrap lines", dialog)
-        wrap_toggle.setChecked(True)
-        wrap_toggle.toggled.connect(
-            lambda checked: editor.setLineWrapMode(
-                QTextEdit.LineWrapMode.WidgetWidth
-                if checked
-                else QTextEdit.LineWrapMode.NoWrap
-            )
-        )
-        layout.addWidget(wrap_toggle)
-
-        buttons = QDialogButtonBox(dialog)
-        copy_all_btn = buttons.addButton(
-            "Copy All", QDialogButtonBox.ButtonRole.ActionRole
-        )
-        close_btn = buttons.addButton(QDialogButtonBox.StandardButton.Close)
-        copy_all_btn.clicked.connect(lambda: self._scene.copy_text_to_clipboard(text))
-        close_btn.clicked.connect(dialog.accept)
-        layout.addWidget(buttons)
-
-        dialog.exec()
 
     def _default_media_size(
         self, kind: str, path: str, *, page_index: int = 0

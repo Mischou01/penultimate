@@ -10,11 +10,14 @@ from typing import TYPE_CHECKING, Callable
 from PySide6.QtCore import QEvent as QtEvent
 from PySide6.QtCore import (
     QByteArray,
+    QEasingCurve,
     QPoint,
+    QPointF,
     QRect,
     QRectF,
     QSettings,
     QTimer,
+    QVariantAnimation,
 )
 from PySide6.QtGui import (
     QColor,
@@ -47,6 +50,7 @@ from ..core import crash_guard, motion
 from ..core.media_item_graphics import set_dark_pdfs
 from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, set_pref
+from ..core.morph_overlay import finish_running, snapshot
 from ..core.qt_compat import is_deleted
 from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
@@ -146,10 +150,16 @@ class SidebarHoverStrip(QWidget):
 
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._is_hovered = False
         self._is_sidebar_visible = True
         self._on_right = False
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        # 0 at rest, 1 under the pointer: the band and the handle follow it
+        # rather than switching, so the edge reads as something you pull.
+        self._glow = 0.0
+        self._glow_anim = QVariantAnimation(self)
+        motion.timed(self._glow_anim, 220)
+        self._glow_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._glow_anim.valueChanged.connect(self._on_glow)
 
     def set_sidebar_visible(self, visible: bool) -> None:
         self._is_sidebar_visible = visible
@@ -159,14 +169,22 @@ class SidebarHoverStrip(QWidget):
         self._on_right = on_right
         self.update()
 
-    def enterEvent(self, event) -> None:
-        self._is_hovered = True
+    def _hover_to(self, target: float) -> None:
+        self._glow_anim.stop()
+        self._glow_anim.setStartValue(self._glow)
+        self._glow_anim.setEndValue(target)
+        self._glow_anim.start()
+
+    def _on_glow(self, value) -> None:
+        self._glow = float(value)
         self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hover_to(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._is_hovered = False
-        self.update()
+        self._hover_to(0.0)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
@@ -177,51 +195,35 @@ class SidebarHoverStrip(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g = self._glow
+        cx, cy = self.width() / 2, self.height() / 2
 
-        center_y = self.height() / 2
-        center_x = self.width() / 2
+        if g > 0.0:
+            painter.fillRect(self.rect(), QColor(120, 120, 120, round(40 * g)))
 
-        if not self._is_hovered:
-            # Draw a subtle indicator line when not hovered so it's discoverable
-            painter.setPen(
-                QPen(
-                    QColor(150, 150, 150, 80),
-                    2.0,
-                    Qt.PenStyle.SolidLine,
-                    Qt.PenCapStyle.RoundCap,
-                )
-            )
-            painter.drawLine(
-                int(center_x), int(center_y - 15), int(center_x), int(center_y + 15)
-            )
-            return
-
-        color = QColor(120, 120, 120, 40)
-        painter.fillRect(self.rect(), color)
-
-        painter.setPen(
-            QPen(
-                QColor(120, 120, 120, 200),
-                2.0,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
-        )
-
-        # The chevron always points the way the sidebar would travel: outward
-        # to collapse it, back toward the canvas to bring it in.
-        tip = 2 if self._is_sidebar_visible == self._on_right else -2
-        path = QPainterPath()
-        path.moveTo(center_x - tip, center_y - 5)
-        path.lineTo(center_x + tip, center_y)
-        path.lineTo(center_x - tip, center_y + 5)
-        painter.drawPath(path)
-
-
-
-
-
+        # The resting line stretches and darkens as it gives way to the chevron.
+        if g < 1.0:
+            half = 15 + 6 * g
+            pen = QPen(QColor(150, 150, 150, round(80 + 60 * g)), 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setOpacity(1.0 - g)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx, cy - half), QPointF(cx, cy + half))
+        if g > 0.0:
+            pen = QPen(QColor(120, 120, 120, 200), 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setOpacity(g)
+            painter.setPen(pen)
+            # The chevron always points the way the sidebar would travel:
+            # outward to collapse it, back toward the canvas to bring it in.
+            tip = 2 if self._is_sidebar_visible == self._on_right else -2
+            reach = 3 + 2 * g
+            path = QPainterPath()
+            path.moveTo(cx - tip, cy - reach)
+            path.lineTo(cx + tip, cy)
+            path.lineTo(cx - tip, cy + reach)
+            painter.drawPath(path)
 
 
 
@@ -457,9 +459,7 @@ class MainWindow(
         self._toolbar.eraser_mode_changed.connect(self._on_eraser_mode_changed)
         self._toolbar.fill_toggled.connect(self._on_fill_toggled)
         self._toolbar.fill_color_picked.connect(self._on_fill_color_picked)
-        self._toolbar.highlighter_mode_changed.connect(
-            self._on_highlighter_mode_changed
-        )
+        self._toolbar.highlighter_snap_changed.connect(self._on_highlighter_snap_changed)
         self._toolbar.selection_text_size_changed.connect(
             lambda size: self._restyle_selection(text_size=size)
         )
@@ -576,7 +576,7 @@ class MainWindow(
             "ignore_touch_while_pen_active"
         )
         self._select_style = get_pref("select_style")
-        self._highlighter_mode = get_pref("highlighter_mode")
+        self._highlighter_snap = get_pref("highlighter_snap")
         self._eraser_mode = get_pref("eraser_mode")
         self._eraser_radius = get_pref("eraser_radius")
         self._current_tool_type = ToolType.PEN
@@ -664,7 +664,7 @@ class MainWindow(
 
         self._toolbar.set_pen_style(self._pen_style)
         self._toolbar.set_select_style(self._select_style)
-        self._toolbar.set_highlighter_mode(self._highlighter_mode)
+        self._toolbar.set_highlighter_snap(self._highlighter_snap)
         self._toolbar.set_eraser_mode(self._eraser_mode)
         self._toolbar.set_text_size(self._text_point_size)
         self._toolbar.set_current_color(self._pen_color)
@@ -793,7 +793,6 @@ class MainWindow(
         scene.selectionChanged.connect(self._selection_sync.start)
         scene.ruler_center_changed.connect(self._on_ruler_center_changed)
         scene.ruler_angle_changed.connect(self._on_ruler_angle_changed)
-        scene.pdf_text_requested.connect(self._open_pdf_text_selector)
         scene.pdf_highlight_requested.connect(
             lambda overlay: overlay.highlight_selection(self._highlighter_color)
         )
@@ -811,6 +810,7 @@ class MainWindow(
         scene.set_title_suggestion_provider(self._navigation.title_suggestions)
         scene.set_connection_resolver(self._navigation.connection_title)
         scene.connection_add_requested.connect(self._open_connections_picker)
+        scene.plot_table_requested.connect(self._plot_table)
         # Save-status: any stroke, media or text edit flags unsaved changes —
         # on the pane it happened in, which is the pane autosave will write.
         for signal in (scene.stroke_added, scene.media_changed, scene.content_changed):
@@ -1092,6 +1092,50 @@ class MainWindow(
             **resolvers(self._sidebar.tour_targets()),
         }
 
+    def _tour_stages(self) -> dict:
+        """What a tour step can open, and how it is put away again."""
+        from ..ui.settings_window import CATEGORIES
+
+        def close_settings() -> None:
+            if self._settings_window is not None and self._settings_window.is_open():
+                self._settings_window.close_animated()
+
+        def close_frames() -> None:
+            panel = self._presentation_panel
+            if panel is not None and panel.is_open():
+                panel.close_animated()
+
+        stages = {
+            f"settings:{uid}": (lambda uid=uid: self._open_settings_window(uid), close_settings)
+            for uid, _label in CATEGORIES
+        }
+        stages["search"] = (self._open_search, self._close_search)
+        stages["frames"] = (self._open_presentation_panel, close_frames)
+        stages["plotter"] = (self._open_graph_plotter, self._show_canvas)
+        return stages
+
+    def _tour_lookup(self, key: str) -> QRect | QWidget | None:
+        """Targets named on the fly: ``settings/<category>/<group title>``, and
+        the cards of the panels a stage opens (``search``, ``frames``)."""
+        kind, _, rest = key.partition("/")
+        if kind == "settings" and self._settings_window is not None:
+            category, _, titles = rest.partition("/")
+            united = QRect()
+            # "Ink+Pen buttons": one spotlight over neighbouring groups.
+            for title in titles.split("+"):
+                rect = self._settings_window.tour_group(category, title)
+                if rect is not None and not rect.isEmpty():
+                    united = united.united(rect)
+            if united.isEmpty():
+                return None
+            return united.translated(self._settings_window.mapTo(self, QPoint(0, 0)))
+        panels = {"search": self._search_panel, "frames": self._presentation_panel}
+        panel = panels.get(kind)
+        if panel is not None and panel.isVisible():
+            card = panel.card_geometry()  # in its parent's coordinates
+            return QRect(panel.parentWidget().mapTo(self, card.topLeft()), card.size())
+        return None
+
     def _page_heading_tour_rect(self) -> QRect | None:
         """The page title and its tag/link row, in window coordinates — or
         None while they are scrolled out of sight."""
@@ -1108,7 +1152,9 @@ class MainWindow(
         if self._tour is None:
             from ..ui.tour import TourController
 
-            self._tour = TourController(self, self._tour_targets())
+            self._tour = TourController(
+                self, self._tour_targets(), self._tour_stages(), self._tour_lookup
+            )
             self._tour.set_theme(self._theme)
             self._tour.finished.connect(self._view.setFocus)
         return self._tour
@@ -1260,9 +1306,13 @@ class MainWindow(
         # The panels this opens sit over the canvas, which a full-window Studio hides.
         if not keep_studio:
             self._set_studio_expanded(False)
+        leaving = self._center_stack.currentWidget()
+        tool_page = leaving is not None and leaving in (self._plotter_page, self._graph_view_page)
+        before = self._center_snapshot() if tool_page else None
         self._center_stack.setCurrentWidget(self._canvas_split)
         self._sync_start_page()
         self._sync_page_map()
+        self._play_center_transition(before, opening=False)
         # Every panel opens through here, which is where a panel left on the
         # other half's viewport catches up — see _reseat_overlays.
         self._reseat_overlays(closed=True)
@@ -1538,11 +1588,29 @@ class MainWindow(
         # A reveal in fullscreen is on loan for one errand, so it must not
         # become the arrangement the next windowed launch starts from.
         self._set_sidebar_visible(
-            not self._sidebar.isVisible(), persist=not self._is_fullscreen
+            not self._sidebar.isVisible(), persist=not self._is_fullscreen, animate=True
         )
 
-    def _set_sidebar_visible(self, visible: bool, *, persist: bool = True) -> None:
+    def _set_sidebar_visible(
+        self, visible: bool, *, persist: bool = True, animate: bool = False
+    ) -> None:
+        finish_running(self, "_sidebar_slide")
+        sidebar = self._sidebar
+        animate = (
+            animate
+            and visible != sidebar.isVisible()
+            and sidebar.parentWidget() is not None
+            and sidebar.window().isVisible()
+        )
+        if animate and not visible:
+            # Its last picture, taken while it still has a place to be drawn in.
+            picture, rect = snapshot(sidebar), sidebar.geometry()
         self._sidebar.setVisible(visible)
+        if animate:
+            if visible:
+                self._root_layout.activate()  # placed, so the picture has its size
+                picture, rect = snapshot(sidebar), sidebar.geometry()
+            self._slide_sidebar(visible, picture, rect)
         self._hover_strip.set_sidebar_visible(visible)
         self._sync_page_map()
         if persist:
@@ -1551,6 +1619,31 @@ class MainWindow(
             # The canvas just changed width under the floating dock; wait a tick
             # for the layout to settle before re-centring on it.
             QTimer.singleShot(0, self._reposition_dock)
+
+    def _slide_sidebar(self, showing: bool, picture: QPixmap, rect: QRect) -> None:
+        """Slide a picture of the island in or out while the canvas changes
+        width once underneath, rather than resizing it every frame."""
+        from ..core.morph_overlay import Layer, MorphOverlay, hide_painting, restore_painting
+
+        shift = 12.0 if self._sidebar_side == "right" else -12.0
+        home = QRectF(rect)
+        away = home.translated(shift, 0.0)
+        sidebar = self._sidebar
+        if showing:
+            hide_painting(sidebar)
+
+        def done() -> None:
+            self._sidebar_slide = None
+            restore_painting(sidebar)
+
+        span = home.united(away).toAlignedRect().adjusted(-1, 0, 1, 0)
+        slide = MorphOverlay(self._central, span, response=0.34, on_done=done)
+        if showing:
+            slide.add(Layer(picture, away, home, (0.0, 1.0), (0.0, 0.7)))
+        else:
+            slide.add(Layer(picture, home, away, (1.0, 0.0), (0.0, 0.7)))
+        self._sidebar_slide = slide
+        slide.start()
 
     # ── Fullscreen / floating dock ───────────────────────────────────
 
@@ -1561,6 +1654,7 @@ class MainWindow(
             self._enter_fullscreen()
 
     def _enter_fullscreen(self) -> None:
+        finish_running(self, "_sidebar_slide")
         if self._is_fullscreen:
             return
         self._pre_fullscreen_sidebar_visible = self._sidebar.isVisible()
@@ -1592,6 +1686,7 @@ class MainWindow(
         self._reposition_dock()
 
     def _exit_fullscreen(self) -> None:
+        finish_running(self, "_sidebar_slide")
         if not self._is_fullscreen:
             return
         self._is_fullscreen = False

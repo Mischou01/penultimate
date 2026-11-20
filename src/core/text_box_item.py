@@ -46,7 +46,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, note_font, text_commands, text_dpi, text_markdown
+from . import calc, note_font, table_series, text_commands, text_dpi, text_markdown
 from .canvas_of import canvas_of
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
@@ -69,13 +69,16 @@ from .math_model import (
     symbol_atom,
 )
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
-from .math_layout import LBox, layout_formula
+from .math_layout import LBox, layout_formula, slot_map
 from .math_object import (
     MathPainter,
     alignment_for,
     typing_format,
+    equation_font,
+    equation_html,
     equation_name,
     iter_equations,
+    placement,
 )
 from .glass_menu import GlassMenu, add_glass_submenu
 from .qt_compat import hand_clipboard_back, parent_item
@@ -125,6 +128,30 @@ class _Ghost(NamedTuple):
     origin: QPointF  # where its text starts, on the line's baseline
     rect: QRectF
     font: QFont
+
+
+class _FillGhost(NamedTuple):
+    """How a run typed into a table goes on, shown in the empty cells after it
+    until Tab or a tap keeps it."""
+
+    cells: tuple[tuple[int, int], ...]  # (row, column) of each empty cell
+    texts: tuple[str, ...]
+    origins: tuple[QPointF, ...]
+    rects: tuple[QRectF, ...]
+    font: QFont
+
+    def hit(self, pos: QPointF) -> bool:
+        return any(rect.contains(pos) for rect in self.rects)
+
+
+def _cell_text(cell) -> str:
+    cursor = cell.firstCursorPosition()
+    cursor.setPosition(
+        cell.lastCursorPosition().position(), QTextCursor.MoveMode.KeepAnchor
+    )
+    return cursor.selectedText()
+
+
 _MODIFIER_KEYS = frozenset(
     {
         Qt.Key.Key_Shift,
@@ -206,7 +233,7 @@ def canonical_html(html: str) -> str:
         cursor.setPosition(pos)
         cursor.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
         cursor.mergeCharFormat(plain)
-    return doc.toHtml()
+    return equation_html(doc)
 
 
 class TextBoxItem(QGraphicsTextItem):
@@ -263,6 +290,7 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_btn_hovered = False
         self._table_btn_pressed = False
         self._calc_ghost: _Ghost | None = None
+        self._fill_ghost: _FillGhost | None = None
         # (table, line index, edges at the press) while a column line is dragged.
         self._column_drag: tuple[QTextTable, int, list[float]] | None = None
         self.text_box = text_box
@@ -366,7 +394,7 @@ class TextBoxItem(QGraphicsTextItem):
         doc.contentsChanged.connect(self._schedule_sync)
         doc.contentsChanged.connect(self._auto_fit_width)
         # Also after the window's own Ctrl+Z, which never passes keyPressEvent.
-        doc.contentsChanged.connect(self._refresh_calc_ghost)
+        doc.contentsChanged.connect(self._refresh_ghosts)
         self._auto_fit_width()
 
         # Initialize spell checker (disabled by default)
@@ -514,6 +542,9 @@ class TextBoxItem(QGraphicsTextItem):
         self._reserve_equation_space(force=True)
         return True
 
+    def toHtml(self) -> str:  # noqa: N802 (Qt override)
+        return equation_html(cast(QTextDocument, self.document()))
+
     def setHtml(self, text: str) -> None:  # noqa: N802 (Qt override)
         super().setHtml(note_font.led_by_installed(text))
         self._keep_written_sizes()
@@ -610,7 +641,7 @@ class TextBoxItem(QGraphicsTextItem):
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self._last_tab_keypress_monotonic = 0.0
-        self._refresh_calc_ghost()
+        self._refresh_ghosts()
 
     def is_editing(self) -> bool:
         return bool(
@@ -1505,7 +1536,7 @@ class TextBoxItem(QGraphicsTextItem):
                 select_row = row
         popup.setCurrentRow(select_row)
 
-        # Anchor just below the equation glyph, mapped to the view's screen.
+        # Anchor just below the caret, mapped to the view's screen.
         doc = cast(QTextDocument, self.document())
         cursor = QTextCursor(doc)
         cursor.setPosition(pos)
@@ -1519,6 +1550,9 @@ class TextBoxItem(QGraphicsTextItem):
             if line.isValid():
                 x = block_rect.left() + line.cursorToX(pos_in_block)[0]
                 y = block_rect.top() + line.y() + line.height()
+        caret_x = self._math_caret_x(doc, pos)
+        if caret_x is not None:
+            x = caret_x
         view = scene_obj.views()[0]
         screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(QPointF(x, y))))
 
@@ -1538,6 +1572,24 @@ class TextBoxItem(QGraphicsTextItem):
         self._refresh_glass_backdrop(view, glass)
         if not glass.isVisible():
             glass.show()
+
+    def _math_caret_x(self, doc: QTextDocument, pos: int) -> float | None:
+        """The open formula's caret, in item x.
+
+        Laid out afresh: the geometry the last paint recorded is a keystroke
+        behind when the popup moves.
+        """
+        editor = self._math_editor
+        where = placement(doc, pos)
+        if editor is None or where is None:
+            return None
+        cursor = QTextCursor(doc)
+        cursor.setPosition(pos + 1)
+        box = self.equation_box(editor.equation_id, equation_font(cursor.charFormat()))
+        geo = slot_map(box).get(id(editor.cursor_row)) if box is not None else None
+        if geo is None or not geo.cursor_xs:
+            return None
+        return where[0] + geo.cursor_xs[min(editor.cursor_index, len(geo.cursor_xs) - 1)]
 
     def _refresh_glass_backdrop(self, view, glass: GlassPopup) -> None:
         """Snapshot the canvas region behind the glass, blur it, hand it over."""
@@ -1784,9 +1836,16 @@ class TextBoxItem(QGraphicsTextItem):
         ):
             self._accept_calc_ghost()
             event.accept()
+        elif (
+            self._fill_ghost is not None
+            and event.key() == Qt.Key.Key_Tab
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+        ):
+            self._accept_fill_ghost()
+            event.accept()
         else:
             self._key_press(event)
-        self._refresh_calc_ghost()
+        self._refresh_ghosts()
 
     def _key_press(self, event: QKeyEvent) -> None:  # noqa: C901
         # Normally the window's shortcut takes these (see sceneEvent); this is
@@ -2140,6 +2199,16 @@ class TextBoxItem(QGraphicsTextItem):
             ("Delete Column", text_commands.remove_table_column, table.columns() > 1),
             ("Delete Table", text_commands.delete_table, True),
         )
+        data = table_series.plot_data(
+            [[_cell_text(table.cellAt(r, c)) for c in range(table.columns())]
+             for r in range(table.rows())]
+        )
+        canvas = canvas_of(self)
+        if data is not None and canvas is not None:
+            menu.addAction("Plot Table").triggered.connect(
+                lambda _checked=False: canvas.plot_table_requested.emit(data)
+            )
+            menu.addSeparator()
         for entry in entries:
             if entry is None:
                 menu.addSeparator()
@@ -2327,7 +2396,12 @@ class TextBoxItem(QGraphicsTextItem):
             ghost = self._calc_ghost
             if ghost is not None and ghost.rect.contains(event.pos()):
                 self._accept_calc_ghost()
-                self._refresh_calc_ghost()
+                self._refresh_ghosts()
+                event.accept()
+                return
+            if self._fill_ghost is not None and self._fill_ghost.hit(event.pos()):
+                self._accept_fill_ghost()
+                self._refresh_ghosts()
                 event.accept()
                 return
             grab = self._column_line_at(event.pos())
@@ -2413,7 +2487,7 @@ class TextBoxItem(QGraphicsTextItem):
         super().mouseReleaseEvent(event)
         self._notify_format_change()
         self.sync_to_model()
-        self._refresh_calc_ghost()
+        self._refresh_ghosts()
 
     def keyReleaseEvent(self, event) -> None:
         super().keyReleaseEvent(event)
@@ -2644,15 +2718,21 @@ class TextBoxItem(QGraphicsTextItem):
         if self._table_handle is not None:
             reach = self._TABLE_HANDLE_GAP + self._TABLE_HANDLE_W
             rect.setLeft(min(rect.left(), -reach))
-        if self._calc_ghost is not None:
-            rect = rect.united(self._calc_ghost.rect)
+        for ghost in self._ghost_rects():
+            rect = rect.united(ghost)
         return rect
+
+    def _ghost_rects(self) -> list[QRectF]:
+        rects = [] if self._calc_ghost is None else [self._calc_ghost.rect]
+        if self._fill_ghost is not None:
+            rects.extend(self._fill_ghost.rects)
+        return rects
 
     # QGraphicsTextItem hit-tests against its own text rect, not boundingRect,
     # so without these the handle is painted but no click or hover finds it.
     def shape(self) -> QPainterPath:
         path = super().shape()
-        for extra in (self._table_handle, self._calc_ghost and self._calc_ghost.rect):
+        for extra in (self._table_handle, *self._ghost_rects()):
             if extra is not None:
                 path.addRect(extra)
         return path
@@ -2660,7 +2740,7 @@ class TextBoxItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return super().contains(point) or any(
             extra is not None and extra.contains(point)
-            for extra in (self._table_handle, self._calc_ghost and self._calc_ghost.rect)
+            for extra in (self._table_handle, *self._ghost_rects())
         )
 
     def placement_rect(self) -> QRectF:
@@ -2736,7 +2816,14 @@ class TextBoxItem(QGraphicsTextItem):
                     chars[pos - start] = "{" + model.to_latex() + "}"
         return "".join(chars), cursor.position()
 
-    def _ghost_for(self, answer: calc.Answer, pos: int) -> _Ghost | None:
+    def _ghost_at(
+        self, text: str, pos: int, *, gap: bool = False, aligned: bool = False
+    ) -> tuple[QPointF, QRectF, QFont] | None:
+        """Where *text* drawn faint at document position *pos* would sit.
+
+        *gap* leaves half a space first (after an equation); *aligned* follows
+        the block's alignment, for text standing in for a cell's content.
+        """
         doc = cast(QTextDocument, self.document())
         block = doc.findBlock(pos)
         layout = block.layout()
@@ -2751,16 +2838,42 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.setPosition(pos)
         font = typing_format(cursor.charFormat()).font().resolve(doc.defaultFont())
         metrics = text_dpi.metrics(font)
-        if self._math_editor is not None:
+        width = metrics.horizontalAdvance(text)
+        if gap:
             x += metrics.horizontalAdvance(" ") * 0.5
+        if aligned:
+            align = block.blockFormat().alignment()
+            if align & Qt.AlignmentFlag.AlignHCenter:
+                x -= width / 2
+            elif align & Qt.AlignmentFlag.AlignRight:
+                x -= width
         origin = QPointF(top.x() + x, top.y() + line.y() + line.ascent())
         rect = QRectF(
-            origin.x(),
-            origin.y() - metrics.ascent(),
-            metrics.horizontalAdvance(answer.text),
-            metrics.height(),
+            origin.x(), origin.y() - metrics.ascent(), width, metrics.height()
         ).adjusted(-1.0, -1.0, 1.0, 1.0)
-        return _Ghost(answer, origin, rect, font)
+        return origin, rect, font
+
+    def _ghost_for(self, answer: calc.Answer, pos: int) -> _Ghost | None:
+        placed = self._ghost_at(answer.text, pos, gap=self._math_editor is not None)
+        return None if placed is None else _Ghost(answer, *placed)
+
+    def _refresh_ghosts(self) -> None:
+        self._refresh_calc_ghost()
+        self._refresh_fill_ghost()
+
+    def _set_ghost(self, attr: str, ghost, rects) -> None:
+        """Swap in *ghost*, announcing the geometry if either spills out."""
+        old = getattr(self, attr)
+        if ghost == old:
+            return
+        old_rects = [] if old is None else rects(old)
+        new_rects = [] if ghost is None else rects(ghost)
+        bounds = self.text_bounds()
+        if any(not bounds.contains(r) for r in (*old_rects, *new_rects)):
+            self.prepareGeometryChange()
+        setattr(self, attr, ghost)
+        for rect in (*old_rects, *new_rects):
+            self.update(rect)
 
     def _refresh_calc_ghost(self) -> None:
         """Show the answer to a calculation the caret has just ended with "="."""
@@ -2770,16 +2883,7 @@ class TextBoxItem(QGraphicsTextItem):
             answer = calc.answer(found[0])
             if answer is not None:
                 ghost = self._ghost_for(answer, found[1])
-        old = self._calc_ghost
-        if ghost == old:
-            return
-        bounds = self.text_bounds()
-        if any(g is not None and not bounds.contains(g.rect) for g in (old, ghost)):
-            self.prepareGeometryChange()
-        self._calc_ghost = ghost
-        for g in (old, ghost):
-            if g is not None:
-                self.update(g.rect)
+        self._set_ghost("_calc_ghost", ghost, lambda g: [g.rect])
 
     def _accept_calc_ghost(self) -> None:
         ghost = self._calc_ghost
@@ -2794,23 +2898,114 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.insertText(ghost.answer.text, typing_format(cursor.charFormat()))
         self.setTextCursor(cursor)
 
-    def _paint_calc_ghost(self, painter: QPainter) -> None:
-        ghost = self._calc_ghost
+    # ── Table runs ───────────────────────────────────────────────────
+    def _fill_line(self) -> tuple[list[tuple[int, int]], list[str]] | None:
+        """The empty cells after the caret's run, and what would go in them.
+
+        Only with the caret at the end of a filled cell and nothing but empty
+        cells after it, along its row or else its column: a run that stops
+        short of the edge is someone's data, not a sequence left unfinished.
+        """
+        if not self.is_editing() or self._math_editor is not None:
+            return None
+        cursor = self.textCursor()
+        table = cursor.currentTable()
+        if table is None or cursor.hasSelection():
+            return None
+        cell = table.cellAt(cursor)
+        if not cell.isValid() or cursor.position() != cell.lastCursorPosition().position():
+            return None
+        row, column = cell.row(), cell.column()
+        lines = (
+            [(row, c) for c in range(table.columns())],
+            [(r, column) for r in range(table.rows())],
+        )
+        for line in lines:
+            texts = []
+            for r, c in line:
+                each = table.cellAt(r, c)
+                if (each.row(), each.column()) != (r, c) or each.rowSpan() * each.columnSpan() > 1:
+                    break
+                texts.append(_cell_text(each))
+            else:
+                at = line.index((row, column))
+                after = texts[at + 1 :]
+                if after and not any(text.strip() for text in after):
+                    filled = table_series.continue_run(texts[: at + 1], len(after))
+                    if filled:
+                        return line[at + 1 : at + 1 + len(filled)], filled
+        return None
+
+    def _refresh_fill_ghost(self) -> None:
+        ghost = None
+        found = self._fill_line()
+        if found is not None:
+            table = self.textCursor().currentTable()
+            placed = [
+                self._ghost_at(
+                    text, table.cellAt(r, c).firstCursorPosition().position(), aligned=True
+                )
+                for (r, c), text in zip(*found)
+            ]
+            if all(placed):
+                ghost = _FillGhost(
+                    tuple(found[0]),
+                    tuple(found[1]),
+                    tuple(p[0] for p in placed),
+                    tuple(p[1] for p in placed),
+                    placed[0][2],
+                )
+        self._set_ghost("_fill_ghost", ghost, lambda g: list(g.rects))
+
+    def _accept_fill_ghost(self) -> None:
+        ghost = self._fill_ghost
         if ghost is None:
             return
+
+        def fill(item: TextBoxItem, found: text_commands.TableAtCaret) -> bool:
+            cursor, table = found
+            fmt = typing_format(cursor.charFormat())
+            cursor.beginEditBlock()
+            for (r, c), text in zip(ghost.cells, ghost.texts):
+                cursor.setPosition(table.cellAt(r, c).firstCursorPosition().position())
+                cursor.insertText(text, fmt)
+            cursor.endEditBlock()
+            item.setTextCursor(table.cellAt(*ghost.cells[-1]).lastCursorPosition())
+            return True
+
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.edit_table(fill, label="Fill cells", item=self)
+            return
+        found = text_commands.table_at_caret(self)
+        if found is not None:
+            fill(self, found)
+
+    def _paint_ghost_text(
+        self, painter: QPainter, text: str, origin: QPointF, font: QFont
+    ) -> None:
         color = QColor(self.defaultTextColor())
         color.setAlphaF(_CALC_GHOST_ALPHA)
         # Laid out like the document's own text: drawText would size the
         # points for the device painted on, and the render buffer's isn't the
         # screen the document measured against.
-        layout = QTextLayout(ghost.answer.text, ghost.font, text_dpi.layout_device())
+        layout = QTextLayout(text, font, text_dpi.layout_device())
         layout.beginLayout()
         line = layout.createLine()
         layout.endLayout()
         painter.save()
         painter.setPen(color)
-        layout.draw(painter, QPointF(ghost.origin.x(), ghost.origin.y() - line.ascent()))
+        layout.draw(painter, QPointF(origin.x(), origin.y() - line.ascent()))
         painter.restore()
+
+    def _paint_ghosts(self, painter: QPainter) -> None:
+        ghost = self._calc_ghost
+        if ghost is not None:
+            self._paint_ghost_text(painter, ghost.answer.text, ghost.origin, ghost.font)
+        fill = self._fill_ghost
+        if fill is not None:
+            for text, origin in zip(fill.texts, fill.origins):
+                self._paint_ghost_text(painter, text, origin, fill.font)
 
     # ── Search match highlight ───────────────────────────────────────
     def search_match_rect(self, start: int, length: int) -> QRectF | None:
@@ -2937,7 +3132,7 @@ class TextBoxItem(QGraphicsTextItem):
         else:
             super().paint(painter, option, widget)
         self._paint_equations(painter, option)
-        self._paint_calc_ghost(painter)
+        self._paint_ghosts(painter)
 
         self._paint_search_flash(painter)
 

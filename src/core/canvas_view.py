@@ -11,8 +11,11 @@ Handles:
 from __future__ import annotations
 
 import os
+import sys
 import time
 import math
+import traceback
+import warnings
 from typing import Callable, cast
 
 # Opt-in cursor diagnostics: run with CURSOR_DEBUG=1 to trace which branch
@@ -170,12 +173,11 @@ class _PointerTargetWatch(QObject):
             app.removeEventFilter(self)
 
     def eventFilter(self, obj, event):
-        # Interpreter shutdown empties Python objects while Qt keeps delivering
-        # through the filters installed on the app, and an exception escaping a
-        # Qt virtual aborts the process — so nothing may escape here.
+        view = self._view
+        if view is None:
+            return False
         try:
-            view = self._view
-            if view is None or event.type() not in self._WATCHED:
+            if event.type() not in self._WATCHED:
                 return False
             if is_deleted(view):
                 self._detach()
@@ -193,8 +195,22 @@ class _PointerTargetWatch(QObject):
                     view._pointer_over_canvas = True
             else:
                 view._pointer_left_canvas()
-        except (AttributeError, RuntimeError):
-            self._view = None
+        except Exception as exc:
+            # Nothing may escape a Qt virtual: it aborts the process. Shutdown
+            # is the expected case — Python objects emptied while Qt still
+            # delivers — and only then does the watch let go. It used to let go
+            # on any error from the cursor code it calls, and for the pen, which
+            # sends no leave events, it is the only thing that takes the tool
+            # cursor down: one stray exception left the pen cursor over the
+            # toolbar and sidebar for the rest of the session.
+            if sys.is_finalizing() or is_deleted(view):
+                self._view = None
+            else:
+                warnings.warn(
+                    "cursor watch: " + "".join(traceback.format_exception(exc, limit=-4)),
+                    RuntimeWarning,
+                    stacklevel=1,
+                )
         return False
 
 
@@ -2914,6 +2930,12 @@ class CanvasView(QGraphicsView):
             event.accept()
         else:
             super().keyReleaseEvent(event)
+
+    def hideEvent(self, event) -> None:
+        # Hidden under a tool page or a closing pane, the canvas owns no pointer;
+        # the pen may not move again for a while to say so.
+        self._pointer_left_canvas()
+        super().hideEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._pointer_left_canvas()

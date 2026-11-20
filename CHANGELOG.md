@@ -9,6 +9,125 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-11-20
+
+Tested on Fedora 44 only.
+
+### Added
+- To-dos can be put in a different order. Hover one and drag it by the dots
+  on its left; the others slide out of the way. On a phone the dots are
+  always there. The order syncs, and a reorder on one device holds even if
+  the other device edited the list at the same time.
+- Events on the Today card have details. Right-click an event (hold it, on a
+  phone) to add a place, which opens in Google Maps, and notes of your own.
+  The details also set how an event repeats: daily, weekly, monthly or
+  yearly, or every few days, weeks, months or years. The right-click menu
+  can skip a repeating event for one day or delete the whole series.
+  Hovering an event shows its place and notes.
+- Tables continue a run of numbers. After three numbers along a row or
+  column, such as 0, 10, 20, the empty cells after them show the rest in
+  grey, and Tab or a tap fills them in as one undo step. Steady steps and
+  steady ratios both count, and so do numbers with text around them
+  ("Week 1", "10 %", "2,5 cm").
+- Plot Table, in a table's menu, opens its numbers in the graph plotter as
+  points: the first column of numbers is x, each further one a series, and
+  a header row names them. Line of best fit adds the least-squares line as
+  an expression and shows R².
+- The guided tour shows the real thing. Steps about settings open Settings
+  at the right page and light the group they describe; search and the frame
+  panel open for their steps, and the plotter for its own. A step that asks
+  you to click something rings it with a pulse and lets the click through,
+  and clicking moves the tour on. A chapter that ends in Settings leaves you
+  there. Long settings groups keep their top part lit so the card can sit
+  beside it.
+- The tour has a Tables step, the Pen chapter has separate Pen buttons and
+  Ink steps, and a new tip about table suggestions appears once a notebook
+  has a table.
+
+### Changed
+- The highlighter no longer has separate Freehand and Text modes. A stroke
+  that starts on the words of a text box or a PDF marks them, and a tap marks
+  one word. A stroke started anywhere else draws, and so does one that leaves
+  the text it started on, such as a circle around a word. "Snap to text" in
+  the highlighter's menu turns the marking off.
+- The graph plotter is rebuilt. Expressions are typed in the same equation
+  editor as text boxes, so `^` raises, `/` makes a fraction and `sin`, `ln`,
+  `sqrt` or `pi` turn into their symbols as you spell them; LaTeX can be
+  pasted in. Any other letter in an expression gets a slider, with a play
+  button that sweeps it. The plot follows the pointer with a read-out that
+  snaps to roots, turning points and intersections, and a click pins a
+  point's label. The selected curve's key points are listed beside it,
+  nearest first. Zoom, fit and home float on the plot, and the window,
+  grid and markers moved into a settings panel. The view glides instead of
+  jumping, and sliders animate the plot as they move.
+- Inserting a plot shows a preview first, with a size, a fixed or current
+  range, and a choice of legend, pinned labels, grid and a transparent
+  background. Plots can also be copied or saved as PNG or SVG.
+- Curve colours come from your accent colour and follow the theme.
+- 3D surfaces draw without matplotlib and are marked beta in the plot type
+  switch, still behind the experimental setting.
+- The sidebar slides in and out instead of popping, and the strip at the
+  window's edge lights up gradually when you point at it.
+- Switching the sidebar between Notebook and Pages slides the list across in
+  the direction you switched.
+- The graph view and the graph plotter grow into place when they open, and
+  shrink away when you go back to your notes.
+- Opening a page from the Start page grows its card into the page.
+- Picking a category in Settings fades the new page in, rising slightly,
+  instead of swapping it at once.
+- The AI Studio is redesigned so each thing has one place. What will be
+  sent is a row of chips inside the box you type in, and the open page's
+  chip has a menu to keep it when you change page. The model is a button in
+  the same box, and its list leads on to AI settings. An empty conversation
+  starts with six tiles (summarize, explain, flashcards, quiz, key terms,
+  check my notes) whose options show when you point at them, plus your last
+  few conversations; once you've asked something, the same actions are
+  behind the ✦ button. The header menu is gone. Filling the window, a left
+  column lists cards due and your conversations by day, and the material
+  column is gone. The latest answer always shows Put on the page, Make
+  cards, copy and ask again; older answers show them when you point at
+  them. The Cards tab shows how many cards are due on the tab itself and in
+  a summary at the top with Review now. Review shows question and answer
+  with their labels, and each grade shows when the card comes back and its
+  key; Esc ends a review. Connecting a model starts from a short list: a
+  recommended choice, the providers you may already use, the ones that run
+  on your computer, and the rest behind More.
+- Dragging an event to the top or bottom of the schedule scrolls the day
+  smoothly, so it can be moved to a time that isn't shown. Dragging the
+  hours themselves now scrolls smoothly too, not an hour at a time.
+- Clearing a repeating event's name takes away only today's occurrence, not
+  the whole series.
+
+### Fixed
+- Switching pages in Settings no longer jumps sideways at the end of the
+  fade, and the switch is quicker and steadier.
+- A to-do or event edited on another device could be lost if the change
+  synced in shortly before you changed the list here. The two are now merged.
+- The `\command` suggestions in an equation open under the caret. They used
+  to open under the start of the equation, far from where you were typing in
+  a long one.
+- An equation in a text box keeps the size you give it. It used to go back
+  to the box's size the next time the page opened; its colour went back
+  the same way.
+- Saving an event's details no longer fails. A place, notes or a new repeat
+  typed into the details card were lost when you pressed Save.
+- Opening or leaving the graph plotter no longer flashes white on a dark
+  theme.
+- A curve that ends where the function stops being defined now reaches its
+  end. `sin(x)^(x−3)` used to stop short of (π, 0), and the same went for
+  any curve that falls steeply into such an edge.
+- The plotter's read-out is easier to bring up and stays with the pointer.
+  A steep curve is as easy to catch as a flat one, and once caught, a curve
+  keeps following the pointer when it drifts a little off the line.
+- The pen's cursor no longer gets stuck showing over the toolbar and sidebar.
+  After certain errors it stopped being taken down when the pen left the
+  page, for the rest of the session. It now also goes away when the page is
+  hidden behind another view.
+
+### Removed
+- The PDF menu's "Show Page Text…" window. Select text on the page with the
+  select tool's PDF Text mode, or use "Copy Page Text".
+
 ## [0.24.0] — 2026-11-17
 
 Tested on Fedora 44 only.

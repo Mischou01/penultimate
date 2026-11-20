@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -55,6 +55,9 @@ class TourScrim(QWidget):
     HOLE_RADIUS = 14.0
     HOLE_PAD = 8.0
     MOVE_MS = 260
+    # One ring every half period, each growing this far out as it fades.
+    PULSE_MS = 1500
+    PULSE_REACH = 22.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -66,6 +69,17 @@ class TourScrim(QWidget):
         self._dark = False
         self._dim = 150
         self._cache: QPixmap | None = None
+        self._accent = QColor("#c96442")
+        self._pulse_phase: float | None = None
+
+        # Pointing something out, not motion: like a search flash, it keeps
+        # its own time whatever the Motion setting says.
+        self._pulse = QVariantAnimation(self)
+        self._pulse.setStartValue(0.0)
+        self._pulse.setEndValue(1.0)
+        self._pulse.setDuration(self.PULSE_MS)
+        self._pulse.setLoopCount(-1)
+        self._pulse.valueChanged.connect(self._on_pulse)
 
         # Sliding the hole between steps reads as one continuous spotlight
         # rather than a cut; without it the eye has to re-find the target.
@@ -74,10 +88,42 @@ class TourScrim(QWidget):
         self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide.valueChanged.connect(self._on_slide)
 
-    def set_theme(self, dark: bool) -> None:
+    def set_theme(self, dark: bool, accent: str | QColor | None = None) -> None:
+        if accent is not None:
+            self._accent = QColor(accent)
         if dark != self._dark:
             self._dark = dark
             self._invalidate()
+
+    def set_pulse(self, on: bool) -> None:
+        """Rings around the hole, and the hole takes clicks through to the app."""
+        if on == (self._pulse_phase is not None):
+            return
+        if on:
+            self._pulse_phase = 0.0
+            self._pulse.start()
+        else:
+            self._pulse.stop()
+            self._pulse_phase = None
+        self._sync_mask()
+        self.update()
+
+    def _on_pulse(self, value) -> None:
+        self._pulse_phase = float(value)
+        if not self._hole.isNull():
+            reach = self.PULSE_REACH + 4
+            self.update(self._hole.adjusted(-reach, -reach, reach, reach).toAlignedRect())
+
+    def _sync_mask(self) -> None:
+        if self._pulse_phase is None or self._hole.isNull():
+            self.clearMask()
+            return
+        # The hole's own rounded shape: a square cut would leave its corners
+        # undimmed.
+        path = QPainterPath()
+        path.addRoundedRect(self._hole, self.HOLE_RADIUS, self.HOLE_RADIUS)
+        hole = QRegion(path.toFillPolygon().toPolygon())
+        self.setMask(QRegion(self.rect()).subtracted(hole))
 
     def set_dim(self, alpha: int) -> None:
         """0 = no dimming (used by hands-on steps), 255 = blackout."""
@@ -106,10 +152,12 @@ class TourScrim(QWidget):
             self._slide.start()
             return
         self._hole = target
+        self._sync_mask()
         self._invalidate()
 
     def _on_slide(self, value) -> None:
         self._hole = QRectF(value)
+        self._sync_mask()
         self._invalidate()
 
     def _invalidate(self) -> None:
@@ -118,6 +166,7 @@ class TourScrim(QWidget):
 
     def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self._cache = None
+        self._sync_mask()
         super().resizeEvent(a0)
 
     def _render_cache(self) -> QPixmap:
@@ -151,7 +200,29 @@ class TourScrim(QWidget):
             return
         if self._cache is None:
             self._cache = self._render_cache()
-        QPainter(self).drawPixmap(0, 0, self._cache)
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._cache)
+        if self._pulse_phase is not None and not self._hole.isNull():
+            self._paint_rings(p)
+
+    def _paint_rings(self, p: QPainter) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for offset in (0.0, 0.5):
+            t = (self._pulse_phase + offset) % 1.0
+            grow = self.PULSE_REACH * (1 - (1 - t) ** 2)  # eases out
+            color = QColor(self._accent)
+            color.setAlphaF(0.85 * (1 - t))
+            p.setPen(QPen(color, 2.5 - 1.5 * t))
+            ring = self._hole.adjusted(-grow, -grow, grow, grow)
+            radius = self.HOLE_RADIUS + grow
+            p.drawRoundedRect(ring, radius, radius)
+        # A steady accent rim under the rings, so the target reads as "here"
+        # between beats as well.
+        rim = QColor(self._accent)
+        rim.setAlphaF(0.9)
+        p.setPen(QPen(rim, 2.0))
+        p.drawRoundedRect(self._hole, self.HOLE_RADIUS, self.HOLE_RADIUS)
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()  # swallow clicks aimed at the app behind us

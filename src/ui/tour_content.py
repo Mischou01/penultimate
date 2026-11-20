@@ -62,12 +62,14 @@ CORE = TourChapter(
             target="toolbar.ruler_history",
         ),
         TourStep(
-            title="Command palette",
+            title="Commands and settings",
             body=(
                 "Ctrl+K opens the command palette, where you can search for "
-                "any command or setting by name. The other parts of this tour "
-                "are under Guided tour in the ≡ menu at the top right."
+                "any command or setting by name. Settings and the other parts "
+                "of this tour are in the ≡ menu. Click it to finish."
             ),
+            target="toolbar.settings",
+            click=True,
             next_label="Start writing",
         ),
     ),
@@ -77,7 +79,7 @@ WRITING = TourChapter(
     uid="writing",
     title="Text and maths",
     chip="Writing",
-    summary="Text boxes, Markdown, lists, equations, calculations and spell check.",
+    summary="Text boxes, Markdown, equations, calculations, tables and spell check.",
     steps=(
         TourStep(
             title="Text boxes",
@@ -115,6 +117,17 @@ WRITING = TourChapter(
                 "Type a calculation followed by = and the result is shown in "
                 "grey after it. Press Tab to insert it. This works in plain "
                 "text and in equations."
+            ),
+        ),
+        TourStep(
+            title="Tables",
+            body=(
+                "Press Tab twice on an empty line to add a table, or "
+                "right-click and choose Insert Table. Tab moves to the next "
+                "cell. After three numbers in a row or column, such as 0, 10, "
+                "20, the rest is suggested in grey; Tab fills it in. Plot "
+                "Table, in the menu of the grip left of a row, opens the "
+                "numbers in the graph plotter."
             ),
         ),
         TourStep(
@@ -159,22 +172,32 @@ PEN = TourChapter(
         TourStep(
             title="Line styles and highlighting",
             body=(
-                "The pen's menu has solid, dashed and dotted lines. The "
-                "highlighter's menu switches between highlighting freehand and "
-                "highlighting typed text."
+                "The pen's menu has solid, dashed and dotted lines. Start a "
+                "highlighter stroke on typed text or a PDF's text and it marks "
+                "the words; start it anywhere else and it draws. Snap to text "
+                "can be turned off in the highlighter's menu."
             ),
             target="toolbar.pen_highlighter",
         ),
         TourStep(
-            title="Pen settings",
+            title="Pen buttons",
             body=(
                 "If your pen has buttons, holding one switches to another tool "
-                "until you release it; by default the eraser button erases and "
-                "the side button selects. ≡ ▸ Settings ▸ Writing sets the "
-                "buttons, along with stabilization (less shake), pressure "
-                "smoothing (more even line width) and when shapes snap."
+                "until you release it. By default the eraser button erases and "
+                "the side button selects; Settings ▸ Writing changes that."
             ),
-            target="toolbar.settings",
+            stage="settings:writing",
+            target="settings/writing/Pen buttons",
+        ),
+        TourStep(
+            title="Ink",
+            body=(
+                "Stabilization steadies a shaky line, pressure smoothing evens "
+                "out its width, and shape snapping sets when a stroke held "
+                "still at the end becomes a shape."
+            ),
+            stage="settings:writing",
+            target="settings/writing/Ink",
         ),
     ),
 )
@@ -183,7 +206,7 @@ CONTENT = TourChapter(
     uid="content",
     title="PDFs and images",
     chip="Media",
-    summary="Images, PDFs and the graph plotter.",
+    summary="Images, PDFs, the graph plotter and plotting tables.",
     steps=(
         TourStep(
             title="Adding files",
@@ -211,9 +234,11 @@ CONTENT = TourChapter(
             body=(
                 "Ctrl+P opens the plotter for functions, polar and parametric "
                 "curves. When you trace a curve, the cursor snaps to maxima, "
-                "minima, roots and intersections. The plot is inserted into "
-                "the page as a figure."
+                "minima, roots and intersections. A table's menu has Plot "
+                "Table, which shows its numbers here as points. Insert into "
+                "page adds the plot to the page as a figure."
             ),
+            stage="plotter",
         ),
     ),
 )
@@ -257,9 +282,11 @@ ORGANIZE = TourChapter(
             title="Search",
             body=(
                 "Ctrl+F searches all pages in the notebook. Click a result to "
-                "go to it. If handwriting search is turned on in ≡ ▸ Settings ▸ "
+                "go to it. If handwriting search is turned on in Settings ▸ "
                 "Features, handwritten notes are searched too."
             ),
+            stage="search",
+            target="search",
         ),
         TourStep(
             title="Two pages side by side",
@@ -293,10 +320,13 @@ PRESENT = TourChapter(
             title="Frames",
             body=(
                 "A presentation is a list of frames, which are saved views of "
-                "a page. Ctrl+Shift+P opens the frame panel; drag on the canvas "
-                "to add a frame. Each frame can have a title, speaker notes and "
-                "a time, and can replay its writing in the order it was drawn."
+                "a page. This is the frame panel (Ctrl+Shift+P); drag on the "
+                "canvas to add a frame. Each frame can have a title, speaker "
+                "notes and a time, and can replay its writing in the order it "
+                "was drawn."
             ),
+            stage="frames",
+            target="frames",
         ),
         TourStep(
             title="Presenting",
@@ -307,6 +337,7 @@ PRESENT = TourChapter(
                 "pointer. If you drew on a slide, you are asked whether to keep "
                 "it when you finish."
             ),
+            stage="frames",
         ),
         TourStep(
             title="Rehearsing and a second screen",
@@ -316,6 +347,7 @@ PRESENT = TourChapter(
                 "audience sees the slide and you see the next one, a clock and "
                 "your speaker notes."
             ),
+            stage="frames",
         ),
     ),
 )
@@ -324,15 +356,14 @@ FILES = TourChapter(
     uid="files",
     title="Saving and sharing",
     chip="Files",
-    summary="Autosave, history, sync, export, publishing and import.",
+    summary="Autosave, history, import, sync, export and publishing.",
     steps=(
         TourStep(
             title="Saving",
             body=(
-                "A notebook is a folder of ordinary files. It is saved "
-                "automatically at the interval set in ≡ ▸ Settings ▸ Saving & "
-                "Sharing. This dot is red while there are unsaved changes and "
-                "green once everything is saved."
+                "A notebook is a folder of ordinary files, saved automatically. "
+                "This dot is red while there are unsaved changes and green once "
+                "everything is saved."
             ),
             target="toolbar.saving",
         ),
@@ -347,26 +378,6 @@ FILES = TourChapter(
             target="sidebar.tree",
         ),
         TourStep(
-            title="Sync",
-            body=(
-                "To use a notebook on several devices, keep its folder in "
-                "Syncthing, Dropbox or Nextcloud, or connect kDrive or Google "
-                "Drive in ≡ ▸ Settings ▸ Saving & Sharing. If a page was changed in two "
-                "places, both versions are kept."
-            ),
-            target="toolbar.settings",
-        ),
-        TourStep(
-            title="Print, export and publish",
-            body=(
-                "Print… (Ctrl+Alt+P) and Export… (Ctrl+E) are in the ≡ menu; "
-                "export saves a PDF, PNG, SVG or web page. Publish to the web, "
-                "in ≡ ▸ Settings ▸ Saving & Sharing, puts a page, a section or "
-                "the notebook on GitHub Pages."
-            ),
-            target="toolbar.settings",
-        ),
-        TourStep(
             title="Importing notes",
             body=(
                 "Import notes from another app, in the command palette "
@@ -375,6 +386,27 @@ FILES = TourChapter(
                 "this notebook is changed."
             ),
         ),
+        TourStep(
+            title="Sync",
+            body=(
+                "To use a notebook on several devices, keep its folder in "
+                "Syncthing, Dropbox or Nextcloud, or connect kDrive or Google "
+                "Drive here, in Settings ▸ Saving & Sharing. If a page was "
+                "changed in two places, both versions are kept."
+            ),
+            stage="settings:saving",
+            target="settings/saving/Sync",
+        ),
+        TourStep(
+            title="Print, export and publish",
+            body=(
+                "Print… (Ctrl+Alt+P) and Export… (Ctrl+E) are in the ≡ menu; "
+                "export saves a PDF, PNG, SVG or web page. Publishing puts a "
+                "page, a section or the whole notebook on GitHub Pages."
+            ),
+            stage="settings:saving",
+            target="settings/saving/Publishing",
+        ),
     ),
 )
 
@@ -382,36 +414,48 @@ CUSTOMIZE = TourChapter(
     uid="customize",
     title="Settings",
     chip="Custom",
-    summary="Appearance, shortcuts and optional features.",
+    summary="Where settings are, appearance, optional features and shortcuts.",
     steps=(
+        TourStep(
+            title="Settings",
+            body=(
+                "Settings are in the ≡ menu, next to printing, export and the "
+                "keyboard shortcuts. Click ≡ to open them."
+            ),
+            target="toolbar.settings",
+            click=True,
+        ),
         TourStep(
             title="Appearance",
             body=(
-                "≡ ▸ Settings ▸ Appearance has the theme (light, dark or the "
-                "system's), the accent colour, glass or plain panels, and the "
-                "side the sidebar opens on. Black ink turns white in the dark "
-                "theme unless you picked black yourself."
+                "The theme (light, dark or the system's), glass or plain "
+                "panels and the accent colour. Changes show at once. Black ink "
+                "turns white in the dark theme unless you picked black "
+                "yourself. The search field at the top finds any setting by "
+                "name."
             ),
-            target="toolbar.settings",
-        ),
-        TourStep(
-            title="Keyboard shortcuts",
-            body=(
-                "≡ ▸ Customize Shortcuts lists every shortcut, and any of them "
-                "can be changed there."
-            ),
-            target="toolbar.settings",
+            stage="settings:appearance",
+            target="settings/appearance/Look",
         ),
         TourStep(
             title="Optional features",
             body=(
-                "Some features are off by default: handwriting search, the "
-                "voice assistant for dictation and spoken commands, 3D plots, "
-                "and the AI Studio for summaries, explanations and flashcards. "
-                "Turn them on in ≡ ▸ Settings ▸ Features and ≡ ▸ Settings ▸ AI. "
-                "Some download a model the first time."
+                "Some features are off by default: the voice assistant for "
+                "dictation and spoken commands, 3D surfaces in the plotter and "
+                "handwriting search. The AI Studio, for summaries, explanations and "
+                "flashcards, is under AI. Some download a model the first time."
             ),
-            target="toolbar.settings",
+            stage="settings:features",
+            target="settings/features/Experimental",
+        ),
+        TourStep(
+            title="Shortcuts and this tour",
+            body=(
+                "Help & About lists every keyboard shortcut, and any of them can "
+                "be changed. The other parts of this tour are here too."
+            ),
+            stage="settings:about",
+            target="settings/about/Help",
         ),
     ),
 )
@@ -457,6 +501,16 @@ RELEVANCE_TIPS = {
         body=(
             "Several of your pages now link to each other. Ctrl+G shows the "
             "pages and their links as a graph."
+        ),
+    ),
+    "tables": Tip(
+        uid="tables",
+        title="Numbers in tables",
+        body=(
+            "After three numbers in a row or column of a table, such as 0, 10, "
+            "20, the rest is suggested in grey and Tab fills it in. Plot Table, "
+            "in the menu of the grip left of a row, opens the numbers in the "
+            "graph plotter."
         ),
     ),
     "spellcheck": Tip(

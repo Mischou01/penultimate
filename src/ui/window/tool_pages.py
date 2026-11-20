@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import contextlib
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core import motion
 from ...core.glass_dialog import glass_choose, glass_info
 from ...core.island import paint_island
 from ...core.preferences import set_pref
+from ...core.morph_overlay import finish_running
 
 
 class ToolHeader(QWidget):
@@ -117,7 +119,58 @@ class ToolPagesMixin:
 
         self._graph_window.set_theme(self._theme)
         self._graph_window.build_graph(self._notebook, self.current_workspace_path or "")
+        before = self._center_snapshot()
         self._center_stack.setCurrentWidget(self._graph_view_page)
+        self._play_center_transition(before, opening=True)
+
+    def _center_snapshot(self) -> QPixmap | None:
+        """What the centre shows now, if a tool page is about to replace it
+        (or be replaced) on screen; None when there is nothing to animate."""
+        finish_running(self, "_center_transition")
+        if not self.isVisible() or motion.factor() <= 0.0:
+            return None
+        return self._center_grab()
+
+    def _center_grab(self) -> QPixmap:
+        # The window's stylesheet paints the background a tool page leaves
+        # see-through; grab() fills it with the palette colour instead (light
+        # on most desktops), which flashed over a dark theme.
+        stack = self._center_stack
+        dpr = stack.devicePixelRatioF()
+        picture = QPixmap(round(stack.width() * dpr), round(stack.height() * dpr))
+        picture.setDevicePixelRatio(dpr)
+        picture.fill(QColor(self._theme.window))
+        stack.render(picture, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        return picture
+
+    def _play_center_transition(self, before: QPixmap | None, *, opening: bool) -> None:
+        """A tool page grows in from just under full size over what was there,
+        and shrinks back away from the notes the same way."""
+        if before is None:
+            return
+        from ...core.morph_overlay import Layer, MorphOverlay
+
+        stack = self._center_stack
+        if stack.currentWidget().layout() is not None:
+            stack.currentWidget().layout().activate()
+        after = self._center_grab()
+        full = QRectF(stack.geometry())
+        inset = full.adjusted(
+            full.width() * 0.01, full.height() * 0.01, -full.width() * 0.01, -full.height() * 0.01
+        )
+
+        def done() -> None:
+            self._center_transition = None
+
+        overlay = MorphOverlay(self._central, stack.geometry(), response=0.34, on_done=done)
+        if opening:
+            overlay.add(Layer(before, full, full))
+            overlay.add(Layer(after, inset, full, (0.0, 1.0), (0.0, 0.7)))
+        else:
+            overlay.add(Layer(after, full, full))
+            overlay.add(Layer(before, full, inset, (1.0, 0.0), (0.0, 0.6)))
+        self._center_transition = overlay
+        overlay.start()
 
     def _on_graph_navigation_requested(self, section_uid: str, page_uid: str) -> None:
         self._sidebar.select_page(section_uid, page_uid)
@@ -139,7 +192,13 @@ class ToolPagesMixin:
             self._center_stack.addWidget(self._plotter_page)
 
         self._graph_plotter.set_theme(self._theme)
+        before = self._center_snapshot()
         self._center_stack.setCurrentWidget(self._plotter_page)
+        self._play_center_transition(before, opening=True)
+
+    def _plot_table(self, data) -> None:
+        self._open_graph_plotter()
+        self._graph_plotter.show_table_data(data)
 
     def _on_plot_insert_requested(self, path: str) -> None:
         import os

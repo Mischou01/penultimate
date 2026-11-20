@@ -3,7 +3,8 @@
 One file per notebook, in the notebook folder, so it travels with sync. The
 to-do list is a running one: an item stays until it is ticked, and a ticked
 item stays (struck through) for the rest of that day, then goes. Events belong
-to a day; only today's and later ones are kept.
+to a day; only today's and later ones are kept, and a repeating event for as
+long as it repeats.
 """
 
 from __future__ import annotations
@@ -27,6 +28,12 @@ class Todo:
     done_at: float = 0.0
     uid: str = field(default_factory=lambda: uuid.uuid4().hex)
     edited: float = field(default_factory=time.time)
+    # Where it sits in the list. A number of its own rather than the list's
+    # order, so a move on one device survives a merge with an edit on another.
+    rank: float = 0.0
+
+
+REPEATS = ("day", "week", "month", "year")
 
 
 @dataclass(frozen=True)
@@ -37,6 +44,37 @@ class Event:
     title: str
     uid: str = field(default_factory=lambda: uuid.uuid4().hex)
     edited: float = field(default_factory=time.time)
+    location: str = ""
+    notes: str = ""
+    # "" or one of REPEATS, every *every* of them from *day* on, except *skip*.
+    repeat: str = ""
+    every: int = 1
+    skip: tuple[str, ...] = ()
+
+    def occurs_on(self, day: date) -> bool:
+        if self.repeat not in REPEATS:
+            return day.isoformat() == self.day
+        if day.isoformat() in self.skip:
+            return False
+        first = date.fromisoformat(self.day)
+        if day < first:
+            return False
+        every = max(1, int(self.every))
+        if self.repeat in ("day", "week"):
+            step = every * (7 if self.repeat == "week" else 1)
+            return (day - first).days % step == 0
+        if self.repeat == "month":
+            months = (day.year - first.year) * 12 + day.month - first.month
+            return day.day == first.day and months % every == 0
+        # The 29th of February comes round in leap years only.
+        return (day.month, day.day) == (first.month, first.day) and (day.year - first.year) % every == 0
+
+    def repeat_words(self) -> str:
+        """"Every week", "Every 2 months"; "" when it does not repeat."""
+        if self.repeat not in REPEATS:
+            return ""
+        every = max(1, int(self.every))
+        return f"Every {self.repeat}" if every == 1 else f"Every {every} {self.repeat}s"
 
 
 @dataclass
@@ -48,18 +86,36 @@ class Agenda:
 
     def visible_todos(self, today: date | None = None) -> list[Todo]:
         today = today or date.today()
-        return [t for t in self.todos if not t.done_at or _day(t.done_at) >= today]
+        kept = [t for t in self.todos if not t.done_at or _day(t.done_at) >= today]
+        return sorted(kept, key=lambda t: t.rank)  # stable: unranked keep the file's order
 
     def events_on(self, day: date | None = None) -> list[Event]:
-        iso = (day or date.today()).isoformat()
-        return sorted((e for e in self.events if e.day == iso), key=lambda e: e.start)
+        day = day or date.today()
+        return sorted((e for e in self.events if e.occurs_on(day)), key=lambda e: e.start)
 
     # ── editing ──────────────────────────────────────────────────────
 
     def add_todo(self, text: str) -> Todo:
-        todo = Todo(text=text)
+        todo = Todo(text=text, rank=max((t.rank for t in self.todos), default=0.0) + 1.0)
         self.todos.append(todo)
         return todo
+
+    def move_todo(self, uid: str, before: str | None) -> None:
+        """Put *uid* just above *before*, or at the end with None."""
+        order = [t for t in self.visible_todos() if t.uid != uid]
+        if len({t.rank for t in self.todos}) < len(self.todos):
+            # Ranks that tie (older files have none) are spread out first. Not
+            # an edit: only the moved one's should win a merge.
+            ranks = {t.uid: float(i) for i, t in enumerate(self.visible_todos())}
+            self.todos = [replace(t, rank=ranks.get(t.uid, t.rank)) for t in self.todos]
+            order = [t for t in self.visible_todos() if t.uid != uid]
+        at = next((i for i, t in enumerate(order) if t.uid == before), len(order))
+        above = order[at - 1].rank if at > 0 else None
+        below = order[at].rank if at < len(order) else None
+        if above is None and below is None:
+            return
+        rank = below - 1.0 if above is None else above + 1.0 if below is None else (above + below) / 2
+        self._swap_todo(uid, rank=rank)
 
     def set_done(self, uid: str, done: bool) -> None:
         self._swap_todo(uid, done_at=time.time() if done else 0.0)
@@ -83,6 +139,16 @@ class Agenda:
     def remove_event(self, uid: str) -> None:
         self.events = [e for e in self.events if e.uid != uid]
 
+    def skip_day(self, uid: str, day: date | None = None) -> None:
+        """Leave one day out of a repeating event; a one-off goes altogether."""
+        event = next((e for e in self.events if e.uid == uid), None)
+        if event is None:
+            return
+        if event.repeat in REPEATS:
+            self.update_event(uid, skip=(*event.skip, (day or date.today()).isoformat()))
+        else:
+            self.remove_event(uid)
+
     def _swap_todo(self, uid: str, **changes) -> None:
         self.todos = [
             replace(t, edited=time.time(), **changes) if t.uid == uid else t for t in self.todos
@@ -93,10 +159,17 @@ class Agenda:
     def to_dict(self, today: date | None = None) -> dict:
         """What is saved: the past is left behind on the way out."""
         today = today or date.today()
+        iso = today.isoformat()
+        events = []
+        for e in self.events:
+            if e.day >= iso or e.repeat in REPEATS:
+                item = asdict(e)
+                item["skip"] = [d for d in e.skip if d >= iso]
+                events.append(item)
         return {
             "version": 1,
             "todos": [asdict(t) for t in self.visible_todos(today)],
-            "events": [asdict(e) for e in self.events if e.day >= today.isoformat()],
+            "events": events,
         }
 
     @classmethod
@@ -113,7 +186,10 @@ def _day(stamp: float) -> date:
 
 def _build(kind, item: dict):
     names = kind.__dataclass_fields__
-    return kind(**{k: v for k, v in item.items() if k in names})
+    values = {k: v for k, v in item.items() if k in names}
+    if "skip" in values:
+        values["skip"] = tuple(values["skip"] or ())
+    return kind(**values)
 
 
 _TIME = r"(\d{1,2})(?:[:.h](\d{2}))?\s*(am|pm)?"

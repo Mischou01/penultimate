@@ -380,6 +380,10 @@ class StartPage(EmptyStateView):
 
     # ── Input ────────────────────────────────────────────────────────
 
+    def card_rect(self, section_uid: str, page_uid: str) -> QRectF | None:
+        target = f"page:{section_uid}|{page_uid}"
+        return next((QRectF(r) for r, name in self._targets if name == target), None)
+
     def _target_at(self, pos: QPointF) -> str:
         for rect, target in self._targets:
             if rect.contains(pos):

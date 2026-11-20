@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QPoint,
     QRect,
     QRectF,
     QSignalBlocker,
@@ -75,6 +76,7 @@ from ..core.glass_popup import css_color as _css
 from ..core.glass_popup import blur_pixmap, css_radius, mean_color, paint_glass, tinted
 from ..core.hidpi import blank_pixmap
 from ..core.island import paint_shadow
+from ..core.morph_overlay import Layer, MorphOverlay, finish_running, hide_painting, restore_painting, snapshot
 from ..core.glass_slider import GlassSlider
 from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
@@ -769,11 +771,14 @@ class SettingsWindow(OverlayPanel):
         self._rows: list[_Row] = []
         #: (category, title, description, row) for every row, for the search.
         self._index: list[tuple[str, str, str, _Row]] = []
+        #: (category, group title) -> the group's heading and its box, for the tour.
+        self._groups: dict[tuple[str, str], tuple[QLabel, QFrame]] = {}
         self._building = ""
         self._rail_labels: dict[int, str] = {}
         self._compact = False
         self._return_to = "Back to notes"
         self._page_index = 0
+        self._page_swap: MorphOverlay | None = None
         self._ui_style_buttons: dict[str, QPushButton] = {}
         self._glass_density_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
@@ -949,7 +954,7 @@ class SettingsWindow(OverlayPanel):
         button.setCheckable(True)
         button.setMinimumHeight(40)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.clicked.connect(lambda _checked=False, i=index: self._show_index(i))
+        button.clicked.connect(lambda _checked=False, i=index: self._show_index(i, animate=True))
         self._rail_group.addButton(button)
         self._rail_layout.addWidget(button)
         self._rail_buttons[uid] = button
@@ -960,13 +965,21 @@ class SettingsWindow(OverlayPanel):
         button = self._rail_group.checkedButton()
         return button.geometry() if button is not None else None
 
-    def _show_index(self, index: int) -> None:
+    def _show_index(self, index: int, *, animate: bool = False) -> None:
+        finish_running(self, "_page_swap")
+        stack = self._stack
+        animate = (
+            animate and not self._compact and stack.isVisible() and stack.currentIndex() != index
+        )
+        before = snapshot(stack) if animate else None
         if self._search.text():
             with QSignalBlocker(self._search):
                 self._search.clear()
         self._page_index = index
-        self._stack.setCurrentIndex(index)
-        self._stack.widget(index).verticalScrollBar().setValue(0)
+        stack.setCurrentIndex(index)
+        stack.widget(index).verticalScrollBar().setValue(0)
+        if before is not None:
+            self._crossfade_pages(before)
         if self._compact:
             self._show_compact_page(True)
         # Arriving at About with nothing to show asks the host for a check. The
@@ -984,6 +997,58 @@ class SettingsWindow(OverlayPanel):
         # at the page is the moment to ask whether it is still being served.
         if index == self._rail_pages.get("saving"):
             self.publish_status_requested.emit()
+
+    def _crossfade_pages(self, before) -> None:
+        """The old page fades out where it was while the new one fades in,
+        painted from stills so the page lays out once."""
+        stack = self._stack
+        # A hidden stack page keeps whatever size it had when it was last
+        # current, and _Page re-centres by changing its margins, which only
+        # lays out on a later tick. The still has to be the settled page, or
+        # the fade ends with a jump sideways.
+        scroll = stack.currentWidget()
+        scroll.setGeometry(stack.rect())
+        page = scroll.widget()
+        page.resize(scroll.viewport().width(), page.height())
+        page.layout().activate()
+        after = snapshot(stack)
+        home = QRectF(stack.geometry())
+        hide_painting(stack)
+
+        def done() -> None:
+            self._page_swap = None
+            restore_painting(stack)
+
+        # No rise: a still drawn at a fractional offset is resampled, so its
+        # text goes soft while it moves and snaps sharp when the page returns.
+        swap = MorphOverlay(self, stack.geometry(), response=0.3, on_done=done, land_at=0.85)
+        swap.add(Layer(before, home, home, (1.0, 0.0), (0.0, 0.6)))
+        swap.add(Layer(after, home, home, (0.0, 1.0), (0.1, 0.85)))
+        self._page_swap = swap
+        swap.start()
+
+    def tour_group(self, category: str, title: str) -> QRect | None:
+        """The group *title* on *category*'s page, scrolled into view, as the
+        part of it on screen in this window's coordinates — or None while that
+        page is not the one showing."""
+        found = self._groups.get((category, title))
+        index = self._rail_pages.get(category)
+        if found is None or index is None or not self.isVisible():
+            return None
+        scroll = self._stack.widget(index)
+        if self._stack.currentWidget() is not scroll:
+            return None
+        label, box = found
+        if box.isHidden():
+            return None
+        scroll.ensureWidgetVisible(box, 0, 48)
+        scroll.ensureWidgetVisible(label, 0, 16)
+        viewport = scroll.viewport()
+        shown = QRect(viewport.mapTo(self, QPoint(0, 0)), viewport.size())
+        def placed(widget: QWidget) -> QRect:
+            return QRect(widget.mapTo(self, QPoint(0, 0)), widget.size())
+
+        return placed(label).united(placed(box)) & shown
 
     def show_category(self, uid: str) -> None:
         """Select a rail entry by id. Unknown ids leave the selection alone."""
@@ -1237,6 +1302,8 @@ class SettingsWindow(OverlayPanel):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.setSpacing(0)
         layout.addWidget(box)
+        if self._building:
+            self._groups[(self._building, title)] = (label, box)
         return rows
 
     def _row(
@@ -2165,6 +2232,7 @@ class SettingsWindow(OverlayPanel):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        finish_running(self, "_page_swap")
         self._mcp_presence_timer.stop()
 
     def set_mcp_message(self, text: str) -> None:

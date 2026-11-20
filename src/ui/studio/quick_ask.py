@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -26,6 +27,7 @@ from ...core.ai.context import ContextItem
 from ...core.emoji_font import font_stack_css
 from ...core.island import MARGIN, paint_island
 from ...core.theme import SANS, Theme
+from . import icons
 from .markdown_view import AnswerView, plain_math
 from .panel import StudioPanel, _button, _Composer, _label, _source_labels
 from .style import studio_sheet
@@ -78,15 +80,15 @@ class QuickAsk(QWidget):
         column.setSpacing(10)
 
         head = QHBoxLayout()
-        head.setSpacing(6)
-        spark = _label("✦", "quickSpark", wrap=False)
-        head.addWidget(spark)
+        head.setSpacing(2)
         what = "your selection" if len(self._items) <= 1 else "the selection"
         head.addWidget(_label(f"About {what}", "quickTitle", wrap=False))
         head.addStretch(1)
-        expand = _button("⤢", "studioIcon", "Carry on in the Studio")
+        expand = _button("", "studioIcon", "Carry on in the Studio")
+        expand.setProperty("icon_name", "expand")
         expand.clicked.connect(self._to_studio)
-        close = _button("✕", "studioIcon", "Close (Esc)")
+        close = _button("", "studioIcon", "Close (Esc)")
+        close.setProperty("icon_name", "close")
         close.clicked.connect(self.dismiss)
         for button in (expand, close):
             button.setFixedSize(28, 28)
@@ -124,12 +126,13 @@ class QuickAsk(QWidget):
         composer = QFrame(self)
         composer.setObjectName("studioComposer")
         row = QHBoxLayout(composer)
-        row.setContentsMargins(10, 4, 5, 4)
+        row.setContentsMargins(12, 4, 4, 4)
         row.setSpacing(4)
         self._input = _Composer(composer)
         self._input.setPlaceholderText("Ask about it…")
         self._input.submitted.connect(self._on_submit)
-        self._send_btn = _button("↑", "studioSend", "Send (Enter)")
+        self._input.textChanged.connect(lambda: self._update_send())
+        self._send_btn = _button("", "studioSend", "Send (Enter)")
         self._send_btn.setFixedSize(30, 30)
         self._send_btn.clicked.connect(self._on_send_clicked)
         row.addWidget(self._input, 1)
@@ -144,9 +147,9 @@ class QuickAsk(QWidget):
                 widget.deleteLater()
         if answered:
             chips = [
+                ("Put on the page", lambda: self.insert_requested.emit(plain_math(self._last_answer()))),
                 ("Simpler", lambda: self._send(_SIMPLER, "Simpler, please")),
                 ("Make cards", lambda: self.cards_requested.emit(self._last_answer())),
-                ("Put on the page", lambda: self.insert_requested.emit(plain_math(self._last_answer()))),
             ]
         else:
             chips = [
@@ -156,7 +159,10 @@ class QuickAsk(QWidget):
                 if a in study.ACTIONS_BY_ID
             ]
         for text, slot in chips:
-            chip = _button(text, "studioAct")
+            chip = _button(text, "studioMini")
+            if text == "Put on the page":
+                chip.setText(" " + text)
+                icons.put(chip, "insert", self._theme, size=14)
             chip.clicked.connect(slot)
             self._chips.addWidget(chip)
         self._chips.addStretch(1)
@@ -171,15 +177,32 @@ class QuickAsk(QWidget):
             + f"""
             #quickAsk QWidget {{ font-family: {font_stack_css(SANS)}; }}
             #quickAsk QLabel {{ color: {t.text}; background: transparent; }}
-            #quickAsk QLabel#quickSpark {{ color: {t.accent}; font-size: 15px; }}
-            #quickAsk QLabel#quickTitle {{ color: {t.muted}; font-size: 12.5px; font-weight: 600; }}
-            #quickAsk QLabel#quickQuestion {{ color: {t.muted}; font-size: 12.5px; font-weight: 600; }}
+            #quickAsk QLabel#quickTitle {{ color: {t.muted}; font-size: 12px; font-weight: 500; }}
+            #quickAsk QLabel#quickQuestion {{ color: {t.text}; font-size: 13px; font-weight: 600; }}
             #quickAsk QLabel#studioStatus {{ color: {t.faint}; }}
             """
         )
         for view in self.findChildren(AnswerView):
             view.set_ink(QColor(t.text), QColor(t.accent))
+        for button in self.findChildren(QPushButton):
+            name = button.property("icon_name")
+            if name:
+                icons.put(button, str(name), t, size=15)
+        icons.recolor(self, t)
+        self._update_send()
         self.update()
+
+    def _update_send(self) -> None:
+        busy = self._request is not None
+        idle = not busy and not self._input.toPlainText().strip()
+        self._send_btn.setProperty("busy", busy)
+        self._send_btn.setProperty("idle", idle)
+        self._send_btn.style().unpolish(self._send_btn)
+        self._send_btn.style().polish(self._send_btn)
+        if busy:
+            self._send_btn.setIcon(icons.icon("stop", self._theme.toolbar, 15))
+        else:
+            icons.put(self._send_btn, "send", self._theme, "" if idle else "on_accent", 15, 1.8)
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         p = QPainter(self)
@@ -288,8 +311,8 @@ class QuickAsk(QWidget):
         request.done.connect(lambda: self._finish(stopped=False))
         request.failed.connect(self._on_failed)
         self._request = request
-        self._send_btn.setText("■")
         self._send_btn.setToolTip("Stop")
+        self._update_send()
         request.start()
         self._fit()
 
@@ -346,8 +369,8 @@ class QuickAsk(QWidget):
         self._fit()
 
     def _reset_send(self) -> None:
-        self._send_btn.setText("↑")
         self._send_btn.setToolTip("Send (Enter)")
+        self._update_send()
 
     def _set_status(self, text: str) -> None:
         self._status.setText(text)

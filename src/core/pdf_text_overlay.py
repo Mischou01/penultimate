@@ -90,6 +90,16 @@ class PdfTextOverlayItem(QGraphicsObject):
 
         return best_idx
 
+    def char_rect(self, index: int) -> QRectF:
+        """Where character *index* sits, in item coordinates (empty if unknown)."""
+        if not 0 <= index < len(self._char_boxes):
+            return QRectF()
+        left, bottom, right, top = self._char_boxes[index]
+        sx, sy = self._get_scale_factors()
+        x0, x1 = min(left, right), max(left, right)
+        y0, y1 = min(bottom, top), max(bottom, top)
+        return QRectF(x0 * sx, (self.pdf_height - y1) * sy, (x1 - x0) * sx, (y1 - y0) * sy)
+
     def link_at(self, pos: QPointF) -> PdfLink | None:
         """The link under an item-local point, if a PDF link sits there."""
         if not self._links:

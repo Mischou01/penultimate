@@ -34,6 +34,7 @@ taking the ``eqn:`` namespace over is safe.
 from __future__ import annotations
 
 import math
+import re
 from typing import Iterator, Protocol
 
 from PySide6.QtCore import QRectF, Qt, QUrl
@@ -44,6 +45,7 @@ from PySide6.QtGui import (
     QImage,
     QPainter,
     QTextCharFormat,
+    QTextCursor,
     QTextDocument,
     QTextFormat,
 )
@@ -202,6 +204,43 @@ def _block_equations(block) -> Iterator[tuple[str, int, QTextCharFormat]]:
                 if eqid is not None:
                     yield eqid, frag.position(), fmt
         it += 1
+
+
+_EQN_IMG = re.compile(r'<img src="' + re.escape(EQN_SCHEME) + r'([^"]+)"[^>]*>')
+_SPAN_STYLE = re.compile(r'<span style="([^"]*)">x</span>')
+
+
+def equation_html(doc: QTextDocument) -> str:
+    """``doc.toHtml()``, keeping each equation's size, colour and font.
+
+    Qt writes no character style for an image, so a formula set to 12pt came
+    back at the box's size on the next load. Wrapped in a span, the marker
+    inherits the style again when the html is read.
+    """
+    html = doc.toHtml()
+    styles = {eqid: _char_style(doc, fmt) for eqid, _pos, fmt in iter_equations(doc)}
+    if not any(styles.values()):
+        return html
+
+    def wrap(m: re.Match) -> str:
+        style = styles.get(m.group(1))
+        return f'<span style="{style}">{m.group(0)}</span>' if style else m.group(0)
+
+    return _EQN_IMG.sub(wrap, html)
+
+
+def _char_style(doc: QTextDocument, fmt: QTextCharFormat) -> str:
+    """The span style Qt would write for text in *fmt*, against *doc*'s defaults."""
+    probe = QTextDocument()
+    probe.setDefaultFont(doc.defaultFont())
+    plain = QTextCharFormat()
+    plain.merge(fmt.toCharFormat())
+    plain.clearProperty(QTextFormat.Property.ObjectType)
+    plain.clearProperty(QTextFormat.Property.ImageName)
+    plain.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignNormal)
+    QTextCursor(probe).insertText("x", plain)
+    m = _SPAN_STYLE.search(probe.toHtml())
+    return m.group(1).strip() if m else ""
 
 
 class MathHost(Protocol):

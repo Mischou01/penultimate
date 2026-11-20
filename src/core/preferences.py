@@ -95,8 +95,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     # A launch after a long break opens on the Start page; off, it opens the
     # page you were last on.
     "start_page_on_launch": (True, bool),
-    # "freehand" draws translucent ink; "text" marks typed words instead.
-    "highlighter_mode": ("freehand", str),
+    # A highlighter stroke started on typed words marks them instead of inking.
+    "highlighter_snap": (True, bool),
     # "erase" removes every stroke it touches; "partial" only the bits under it.
     "eraser_mode": ("erase", str),
     # The order of the icons in the toolbar's tool group, comma-joined ToolType
@@ -135,8 +135,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "recap_offered_year": (0, int),
     # Experimental. Both default to **off**, and off has to mean absent rather
     # than merely hidden: the assistant holds the microphone and wants a 670 MB
-    # model, and 3D surfaces pull in a matplotlib toolkit and a heavier render
-    # path than anything else in a notes app. Neither should arrive unasked.
+    # model, and 3D surfaces are a beta with a heavier render path than
+    # anything else in a notes app. Neither should arrive unasked.
     "experimental_voice": (False, bool),
     "experimental_3d_plots": (False, bool),
     # Reading the handwriting on every page so Ctrl+F can find it. Off for the

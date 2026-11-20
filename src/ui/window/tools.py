@@ -189,10 +189,10 @@ class ToolsMixin:
         self._toolbar.set_select_style(style)
         self._apply_tool()
 
-    def _on_highlighter_mode_changed(self, mode: str) -> None:
-        self._highlighter_mode = mode
-        set_pref("highlighter_mode", mode)
-        self._toolbar.set_highlighter_mode(mode)
+    def _on_highlighter_snap_changed(self, on: bool) -> None:
+        self._highlighter_snap = on
+        set_pref("highlighter_snap", on)
+        self._toolbar.set_highlighter_snap(on)
         self._apply_tool()
 
     def _on_eraser_mode_changed(self, mode: str) -> None:
@@ -341,7 +341,7 @@ class ToolsMixin:
                 shape_recognition_mode=self._stroke_recognition_mode,
                 stabilization_strength=self._pen_stabilization_strength,
                 pressure_smoothing_strength=self._pressure_smoothing_strength,
-                mode=self._highlighter_mode,
+                snap_to_text=self._highlighter_snap,
             )
         if tt == ToolType.ERASER:
             if self._eraser_mode == "partial":
@@ -549,6 +549,6 @@ class ToolsMixin:
         mark_pdf = getattr(self._view.current_tool(), "highlight_pdf_text", None)
         if callable(mark_pdf) and mark_pdf(color):
             return
-        if self._highlighter_mode != "text":
-            self._on_highlighter_mode_changed("text")
+        if not self._highlighter_snap:
+            self._on_highlighter_snap_changed(True)
         self._switch_tool(ToolType.HIGHLIGHTER)

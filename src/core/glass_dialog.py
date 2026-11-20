@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -87,6 +88,7 @@ __all__ = [
     "glass_text",
     "glass_choose",
     "glass_number",
+    "glass_form",
 ]
 
 CARD_W = 400
@@ -235,6 +237,7 @@ class GlassDialog(QWidget):
         verify_label: str = "",
         options: Sequence[tuple[str, bool]] = (),
         secret: bool = False,
+        body: QWidget | None = None,
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -280,6 +283,11 @@ class GlassDialog(QWidget):
         )
         if secret and self._text is not None:
             self._text.setEchoMode(QLineEdit.EchoMode.Password)
+        # A caller's own fields, between the words and the buttons.
+        self._body = body
+        if body is not None:
+            inner = self._card.layout()
+            inner.insertWidget(inner.count() - 1, body)
         self._apply_theme(theme)
         self._fit_actions()
 
@@ -571,6 +579,7 @@ class GlassDialog(QWidget):
             or self._text
             or self._spin
             or self._list
+            or self._body
             or self._default_button
             or self
         )
@@ -593,6 +602,10 @@ class GlassDialog(QWidget):
             app.aboutToQuit.disconnect(self._on_app_quit)
         self.hide()
         result = self._result
+        if self._body is not None:
+            # The caller reads its fields back after this returns: they must
+            # not go down with the card.
+            self._body.setParent(None)
         # Deleted here rather than left on the queue. A prompt outlives its own
         # exec() only as a pending DeferredDelete, and whichever loop turns next
         # is the one that runs it — including the nested loop of the *next*
@@ -688,7 +701,11 @@ class GlassDialog(QWidget):
                 if key == Qt.Key.Key_Escape:
                     self._pick(self._cancel_value)
                     return True
-                if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                # In a box of several lines Return is a new line; Ctrl+Return answers.
+                multiline = isinstance(a0, QPlainTextEdit) or isinstance(a0.parent(), QPlainTextEdit)
+                if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and not (
+                    multiline and not a1.modifiers() & Qt.KeyboardModifier.ControlModifier
+                ):
                     self._accept_default()
                     return True
             return False
@@ -768,6 +785,15 @@ class GlassDialog(QWidget):
                 selection-background-color: {accent}; selection-color: #fffaf6;
             }}
             QLineEdit#dlgField:focus {{ border-color: {accent}; }}
+            QPlainTextEdit#dlgField {{
+                background: {css_color(hover_fill)};
+                border: 1px solid {css_color(hover_edge)};
+                border-radius: {r(8)}px; color: {text};
+                padding: 3px 5px; font-size: 13px;
+                selection-background-color: {accent}; selection-color: #fffaf6;
+            }}
+            QPlainTextEdit#dlgField:focus {{ border-color: {accent}; }}
+            QLabel#dlgCaption {{ color: {muted}; font-size: 11px; font-weight: 600; }}
             QPushButton {{
                 font-size: 13px; padding: 0px 16px; border-radius: {r(10)}px;
             }}
@@ -790,6 +816,14 @@ class GlassDialog(QWidget):
             QPushButton#dlgGhost:hover {{
                 color: {text}; background: {css_color(hover_fill)};
                 border-color: {css_color(hover_edge)};
+            }}
+            QPushButton#dlgChip {{
+                background: transparent; border: 1px solid {border}; color: {muted};
+                font-size: 12px; padding: 0px 10px; border-radius: {r(13)}px;
+            }}
+            QPushButton#dlgChip:hover {{ color: {text}; border-color: {css_color(hover_edge)}; }}
+            QPushButton#dlgChip:checked {{
+                background: {accent}; border-color: {accent}; color: #fffaf6; font-weight: 600;
             }}
             QPushButton#dlgPath {{
                 background: {css_color(hover_fill)};
@@ -1033,6 +1067,25 @@ def glass_options(
     )
     states = dialog.option_states
     return dialog.exec(), states
+
+
+def glass_form(
+    parent: QWidget | None,
+    title: str,
+    body: QWidget,
+    *,
+    buttons: Sequence[tuple[str, Any, str]],
+    cancel_value: Any = None,
+) -> Any:
+    """Ask with fields of the caller's own (*body*, read back by the caller
+    once this returns) and *buttons*. Return or the primary button answers."""
+    host = parent.window() if parent is not None else None
+    if host is None or not host.isVisible():
+        body.deleteLater()
+        return cancel_value
+    return GlassDialog(
+        host, title=title, body=body, buttons=buttons, cancel_value=cancel_value
+    ).exec()
 
 
 def glass_choose(

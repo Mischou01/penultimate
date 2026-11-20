@@ -752,7 +752,6 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                 menu.addAction("Copy Selected Text") if selected_text else None
             )
             copy_action = menu.addAction("Copy Page Text")
-            selector_action = menu.addAction("Show Page Text…")
             menu.addSeparator()
             jump_action = menu.addAction("Go to PDF Page…")
             menu.addSeparator()
@@ -824,15 +823,6 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
                     copy = getattr(scene_obj, "copy_text_to_clipboard", None)
                     if callable(copy):
                         copy(text)
-                return
-            if chosen == selector_action and scene_obj is not None:
-                text = self.select_all_pdf_text()
-                if text:
-                    request_selector = getattr(
-                        scene_obj, "request_pdf_text_selector", None
-                    )
-                    if callable(request_selector):
-                        request_selector(self.media_item, text)
                 return
             if chosen == delete_this_action and scene_obj is not None:
                 delete_selected = getattr(scene_obj, "delete_selected_items", None)

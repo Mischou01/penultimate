@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF
+from PySide6.QtGui import QColor, QKeySequence, QPixmap
+
+from ...core import motion
 
 from ...core.page_dates import edited_at
 from ...core.page_export import build_export_scene, page_thumbnail
@@ -92,12 +94,56 @@ class StartPageMixin:
         )
 
     def _open_from_start(self, section_uid: str, page_uid: str) -> None:
+        morph = self._begin_start_morph(section_uid, page_uid)
         section = self._notebook.find_section(section_uid)
         if section is not None and section.hidden:
             # A daily page: its section is not in the sidebar's tree to select.
             self._on_page_selected(section_uid, page_uid)
         else:
             self._sidebar.select_page(section_uid, page_uid)
+        if morph is not None:
+            self._play_start_morph(*morph)
+
+    def _begin_start_morph(self, section_uid: str, page_uid: str):
+        """Cover the Start page with its own picture before the page opens
+        under it, so the card can grow into the page from where it sat."""
+        start = self._start_page
+        if not (self.isVisible() and start.isVisible() and motion.factor() > 0.0):
+            return None
+        card = start.card_rect(section_uid, page_uid)
+        if card is None:
+            return None
+        from ...core.morph_overlay import Layer, MorphOverlay
+
+        viewport = self._view.viewport()
+        origin = viewport.mapTo(self._central, QPoint(0, 0))
+        area = QRect(origin, viewport.size())
+        full = QRectF(area)
+        picture = start.grab()
+        dpr = picture.devicePixelRatio()
+        card_picture = picture.copy(
+            QRectF(card.x() * dpr, card.y() * dpr, card.width() * dpr, card.height() * dpr).toAlignedRect()
+        )
+        card_picture.setDevicePixelRatio(dpr)
+        ground = QPixmap(1, 1)
+        ground.fill(QColor(start._bg))
+        morph = MorphOverlay(self._central, area, response=0.46, damping=0.86)
+        # The ground hides the opened page for the whole flight: once the card
+        # has landed it is pixel for pixel the page, so lifting it shows nothing.
+        morph.add(Layer(ground, full, full))
+        morph.add(Layer(picture, full, full, (1.0, 0.0), (0.0, 0.4)))
+        return morph, card.translated(QPointF(origin)), card_picture, full
+
+    def _play_start_morph(self, morph, card: QRectF, card_picture: QPixmap, full: QRectF) -> None:
+        from ...core.morph_overlay import Layer
+
+        if self._scene.current_page is None or self._start_page.isVisible():
+            morph.finish()  # nothing opened to grow into
+            return
+        page = self._view.viewport().grab()
+        morph.add(Layer(page, card, full, (0.0, 1.0), (0.0, 0.3)))
+        morph.add(Layer(card_picture, card, full, (1.0, 0.0), (0.05, 0.4)))
+        morph.start()
 
     def _on_start_action(self, action_id: str) -> None:
         if action_id == "new_page":
