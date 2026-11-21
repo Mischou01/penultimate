@@ -9,6 +9,8 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-11-21
+
 ### Added
 - A small pixel pill beside the save square shows what runs in the
   background: handwriting being read (it fills as pages are read and lights
