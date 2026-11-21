@@ -906,6 +906,8 @@ class Sidebar(QWidget):
     move_page_requested = Signal(str, str, int)
     print_page_requested = Signal(str, str)  # section_uid, page_uid
     print_section_requested = Signal(str)  # section_uid
+    publish_page_requested = Signal(str, str)  # section_uid, page_uid
+    publish_section_requested = Signal(str)  # section_uid
     delete_empty_sections_requested = Signal()
     save_template_requested = Signal(str, str)  # section_uid, page_uid
     # section_uid, the page to insert after, template uid
@@ -2031,6 +2033,12 @@ class Sidebar(QWidget):
                             self.print_section_requested.emit(uid)
                         )
                     )
+                    publish_action = menu.addAction("Publish to Web…")
+                    publish_action.triggered.connect(
+                        lambda checked=False, uid=section_uid: (
+                            self.publish_section_requested.emit(uid)
+                        )
+                    )
 
                     menu.addSeparator()
                     delete_action = menu.addAction("Delete Section…")
@@ -2093,6 +2101,12 @@ class Sidebar(QWidget):
                     print_action.triggered.connect(
                         lambda checked=False, sid=section_uid, pid=page_uid: (
                             self.print_page_requested.emit(sid, pid)
+                        )
+                    )
+                    publish_action = menu.addAction("Publish to Web…")
+                    publish_action.triggered.connect(
+                        lambda checked=False, sid=section_uid, pid=page_uid: (
+                            self.publish_page_requested.emit(sid, pid)
                         )
                     )
 

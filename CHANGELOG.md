@@ -17,6 +17,11 @@ the git history and are summaries rather than complete lists.
   details, click to go where it's explained. It stays out of sight when
   nothing is running, and re-reading the page you just edited or a quick sync
   check doesn't bring it up.
+- Right-click a page or a section in the sidebar and choose "Publish to
+  Web…" to publish just that page or section, without opening it first. A
+  section brings its subsections along, both from there and from Publish in
+  Settings. Since every publish replaces the whole site, the last question
+  before publishing now says so when something is already published.
 
 ### Fixed
 - A tooltip in the graph view, or on a row in a list, goes away once the

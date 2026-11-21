@@ -180,11 +180,13 @@ class ExportMixin:
             glass_info(self, dialog_title, "There are no pages to publish.")
             return None
 
+        # Subsections come along, as they do when a section is printed.
+        branch = self._section_tree_pages(section.uid) if section is not None else []
         choices: list[tuple[str, str]] = []
         if page is not None:
             choices.append(("This page", "page"))
-        if section is not None and len(section.pages) > 1:
-            choices.append((f"This section ({len(section.pages)})", "section"))
+        if len(branch) > 1:
+            choices.append((f"This section ({len(branch)})", "section"))
         choices.append((f"Whole notebook ({len(all_pages)})", "notebook"))
 
         scope = glass_choose(
@@ -199,8 +201,8 @@ class ExportMixin:
             return None
         if scope == "page" and page is not None:
             return [page]
-        if scope == "section" and section is not None:
-            return list(section.pages)
+        if scope == "section" and branch:
+            return branch
 
         # The whole notebook is the one scope that can publish something the
         # user has forgotten is in there, so it is asked about twice.
@@ -254,8 +256,21 @@ class ExportMixin:
             path=str(index),
         )
 
-    def _publish_to_web(self) -> None:
-        """Build the chosen pages and push them to GitHub Pages."""
+    def _on_publish_page_requested(self, section_uid: str, page_uid: str) -> None:
+        page = self._workspace.find_page(section_uid, page_uid)
+        if page is not None:
+            self._publish_to_web([page])
+
+    def _on_publish_section_requested(self, section_uid: str) -> None:
+        self._publish_to_web(self._section_tree_pages(section_uid))
+
+    def _publish_to_web(self, pages: list[Page] | None = None) -> None:
+        """Build *pages*, or the ones asked for, and push them to GitHub Pages."""
+        if pages is not None:
+            self._scene.sync_text_items_to_model()
+            if not pages:
+                glass_info(self, "Publish", "There are no pages to publish.")
+                return
         if not has_gh():
             glass_warn(
                 self,
@@ -279,7 +294,8 @@ class ExportMixin:
             glass_info(self, "Publish", "A publish is already running.")
             return
 
-        pages = self._publish_scope_pages("Publish")
+        if pages is None:
+            pages = self._publish_scope_pages("Publish")
         if pages is None:
             return
 
@@ -302,6 +318,13 @@ class ExportMixin:
                 f"Anyone with the link can read them: {target.url}\n"
                 f"The files go to a {'private' if private else 'public'} "
                 f"repository, {target.slug}."
+                # Every publish is the whole site, so a single page takes the
+                # place of a notebook published before it.
+                + (
+                    "\nThis replaces what is published there now."
+                    if get_pref("publish_last_url")
+                    else ""
+                )
             ),
             confirm="Publish",
             destructive=False,

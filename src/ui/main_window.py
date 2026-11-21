@@ -544,6 +544,10 @@ class MainWindow(
         self._sidebar.print_section_requested.connect(
             self._on_print_section_requested
         )
+        self._sidebar.publish_page_requested.connect(self._on_publish_page_requested)
+        self._sidebar.publish_section_requested.connect(
+            self._on_publish_section_requested
+        )
         self._sidebar.page_renamed.connect(self._on_page_renamed)
         self._sidebar.section_renamed.connect(self._on_section_renamed)
         self._sidebar.delete_empty_sections_requested.connect(
