@@ -19,6 +19,9 @@ the git history and are summaries rather than complete lists.
   check doesn't bring it up.
 
 ### Fixed
+- A tooltip in the graph view, or on a row in a list, goes away once the
+  pointer moves off what it describes, instead of hanging around until the
+  pointer leaves the whole view.
 - Saving with Ctrl+S no longer briefly freezes the canvas. It used to write
   every page held in memory again, changed or not — half a second after a
   search through the whole notebook — and now writes only what changed. A

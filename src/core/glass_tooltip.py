@@ -82,6 +82,8 @@ _WATCHED = (
         QEvent.Type.Leave,
         QEvent.Type.Hide,
         QEvent.Type.ToolTip,
+        QEvent.Type.MouseMove,
+        QEvent.Type.HoverMove,
     }
 )
 
@@ -245,6 +247,14 @@ class _Tips(QObject):
             self._entered, self._entered_at = a0, time.monotonic()
         elif etype == QEvent.Type.ToolTip:
             return self._on_help(a0, a1)
+        elif etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+            # A graph node or a list row is one spot in a widget, and leaving
+            # the spot is not leaving the widget: ask again what is under the
+            # pointer, and call the tip off once it is something else.
+            if a0 is self._target and self._text:
+                text, _widget = _tip_text(a0, a1.position().toPoint())
+                if text != self._text:
+                    self.dismiss()
         elif etype in _DISMISS:
             self.dismiss()
         elif etype in (QEvent.Type.Leave, QEvent.Type.Hide) and a0 is self._target:
