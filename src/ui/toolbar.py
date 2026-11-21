@@ -52,6 +52,7 @@ from ..core.hidpi import blank_pixmap
 from ..core.preferences import get_pref, set_pref
 from ..core.qt_compat import is_deleted
 from ..core.sliding_pill import SlidingPill
+from .activity_pill import Activity, ActivityPill
 from ..core.spell_checker import available_languages, resolve_language
 from ..core.text_commands import THEME_INK
 from ..core.tools import ToolType
@@ -866,6 +867,8 @@ class ToolBar(QWidget):
     pdf_insert_requested = Signal()
     paste_requested = Signal()
     settings_requested = Signal()
+    # The background activity pill was clicked: the activity's key.
+    activity_clicked = Signal(str)
     studio_requested = Signal()
     fullscreen_toggle_requested = Signal()
 
@@ -1301,6 +1304,9 @@ class ToolBar(QWidget):
         )
         layout.addWidget(self._zoom_label)
 
+        self._activity_pill = ActivityPill()
+        self._activity_pill.clicked.connect(self.activity_clicked)
+        layout.addWidget(self._activity_pill)
         self._save_indicator = _SaveStatusIndicator()
         layout.addWidget(self._save_indicator)
 
@@ -2569,6 +2575,10 @@ class ToolBar(QWidget):
 
     def set_unsaved(self, unsaved: bool) -> None:
         self._save_indicator.set_unsaved(unsaved)
+
+    def set_activities(self, activities: list[Activity]) -> None:
+        """What runs in the background, most important first; [] = nothing."""
+        self._activity_pill.set_activities(activities)
 
     def set_update_available(self, available: bool) -> None:
         """Mark (or unmark) the burger button — an update is waiting inside."""

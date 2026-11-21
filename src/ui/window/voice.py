@@ -70,6 +70,7 @@ class VoiceMixin:
             card = VoiceSetupCard(size, self)
             card.dismissed.connect(self._hide_voice_setup)
             card.ready.connect(self._on_voice_model_ready)
+            card.download_progress.connect(self._refresh_activity)
             self._voice_setup = card
         else:
             card.set_size(size)
@@ -79,6 +80,7 @@ class VoiceMixin:
         card.raise_()
         self._position_voice_setup()
         card.play_in()
+        self._refresh_activity()
 
     def _hide_voice_setup(self) -> None:
         # Only the card goes away. A download already running is on the worker
@@ -86,6 +88,7 @@ class VoiceMixin:
         # halfway through because the explanation was in the way would be rude.
         if self._voice_setup is not None:
             self._voice_setup.hide()
+            self._refresh_activity()
 
     def _on_voice_model_ready(self) -> None:
         self._hide_voice_setup()

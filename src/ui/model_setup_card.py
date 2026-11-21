@@ -117,6 +117,9 @@ class ModelSetupCard(TourCard):
 
     dismissed = Signal()
     ready = Signal()
+    #: Bytes fetched and expected, ticking while a download runs — hidden or
+    #: not; (0, 0) once it ends.
+    download_progress = Signal(int, int)
 
     CARD_W = 320
 
@@ -236,6 +239,7 @@ class ModelSetupCard(TourCard):
 
     def _refresh_progress(self) -> None:
         done, total = self.OFFER.backend.download_progress()
+        self.download_progress.emit(done, total)
         if total <= 0:
             # Between the click and the first byte there is a round trip to work
             # out what to fetch. Saying so beats a bar sitting at zero.
@@ -249,6 +253,7 @@ class ModelSetupCard(TourCard):
     def _on_finished(self, error: object) -> None:
         self._poll.stop()
         self._downloading = False
+        self.download_progress.emit(0, 0)
         if isinstance(error, str) and error:
             self._show_failure(error)
             return

@@ -109,6 +109,7 @@ class InkSearchMixin:
             card = HandwritingSetupCard(size, self)
             card.dismissed.connect(self._hide_handwriting_setup)
             card.ready.connect(self._on_handwriting_model_ready)
+            card.download_progress.connect(self._refresh_activity)
             self._handwriting_setup = card
         card.set_size(size)
         card.set_needs_install(not installed)
@@ -117,6 +118,7 @@ class InkSearchMixin:
         card.raise_()
         self._position_handwriting_setup()
         card.play_in()
+        self._refresh_activity()
 
     def _position_handwriting_setup(self) -> None:
         card = self._handwriting_setup
@@ -133,6 +135,7 @@ class InkSearchMixin:
         # the worker, exactly as the voice card's "Hide" behaves.
         if self._handwriting_setup is not None:
             self._handwriting_setup.hide()
+            self._refresh_activity()
 
     def _on_handwriting_model_ready(self) -> None:
         self._hide_handwriting_setup()
@@ -140,6 +143,7 @@ class InkSearchMixin:
 
     def _on_ink_progress(self, done: int, total: int) -> None:
         self._push_handwriting_state(done=done, total=total)
+        self._refresh_activity()
 
     def _on_ink_state(self, state: str) -> None:
         if state == "needs_model" and self._handwriting_enabled:
@@ -147,6 +151,7 @@ class InkSearchMixin:
 
             handwriting.check_ready(self._on_handwriting_ready)
         self._push_handwriting_state()
+        self._refresh_activity()
 
     def _on_page_indexed(self, page_uid: str) -> None:
         if self._ink_reader is not None:

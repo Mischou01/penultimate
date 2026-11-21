@@ -72,6 +72,7 @@ from ..model.page import (
     Page,
 )
 from ..core.presentation import PresentationController
+from .window.activity import ActivityMixin
 from .window.assistant import AssistantAccessMixin
 from .window.cloud_sync import CloudSyncMixin
 from .window.export import ExportMixin
@@ -251,6 +252,7 @@ class MainWindow(
     StudioMixin,
     YearInInkMixin,
     WelcomeMixin,
+    ActivityMixin,
     QMainWindow,
 ):
     """The composition root: builds the window and wires its parts together.
@@ -494,6 +496,7 @@ class MainWindow(
         QApplication.clipboard().dataChanged.connect(self._sync_paste_pill)
         self._sync_paste_pill()
         self._toolbar.settings_requested.connect(self._open_settings_popup)
+        self._toolbar.activity_clicked.connect(self._on_activity_clicked)
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
         # Stylus side-button hold → temporary tool; release restores the
@@ -645,6 +648,7 @@ class MainWindow(
         # ── The same folder, mirrored to a cloud drive by the app itself ──
         self._cloud = CloudSync(self)
         self._cloud.changed.connect(self._push_cloud_state)
+        self._cloud.changed.connect(self._refresh_activity)
         # What another device is about to overwrite stays in this one's history.
         self._cloud.before_overwrite = lambda: self._history.snapshot(SYNC_LABEL)
 

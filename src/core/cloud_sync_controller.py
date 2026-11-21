@@ -169,6 +169,11 @@ class CloudSync(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     @property
+    def error(self) -> str:
+        """Why the last round failed; "" once one succeeds."""
+        return self._state.last_error if self.configured else ""
+
+    @property
     def config(self) -> dict:
         return dict(self._state.config) if self._state is not None else {}
 

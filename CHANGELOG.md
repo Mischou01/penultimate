@@ -9,6 +9,21 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- A small pixel pill beside the save square shows what runs in the
+  background: handwriting being read (it fills as pages are read and lights
+  up when done), a model downloading after you hid its card, a sync moving
+  files, and a sync that failed (red, until it works again). Hover for
+  details, click to go where it's explained. It stays out of sight when
+  nothing is running, and re-reading the page you just edited or a quick sync
+  check doesn't bring it up.
+
+### Fixed
+- Saving with Ctrl+S no longer briefly freezes the canvas. It used to write
+  every page held in memory again, changed or not — half a second after a
+  search through the whole notebook — and now writes only what changed. A
+  save that fails (a full disk, a missing drive) now says so, as autosave does.
+
 ### Changed
 - Custom colours are picked in a colour picker of the app's own instead of
   the system's dialog. It has a field for shade and brightness, a hue strip,

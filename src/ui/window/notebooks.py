@@ -134,12 +134,15 @@ class NotebookMixin:
         return str(notes_root)
 
     def _save(self) -> None:
-        if self.current_workspace_path:
-            self._scene.sync_text_items_to_model()
-            save_workspace(self.current_workspace_path, self._notebook)
-            self._mark_clean()
-        else:
+        if not self.current_workspace_path:
             self._save_as()
+            return
+        # What autosave would write, now: the open pages if they changed, and
+        # the notebook's metadata. Every other loaded page was written when it
+        # was left, which quitting relies on too. Re-serialising them all
+        # froze the canvas — 50 ms with a few pages loaded, half a second
+        # once a whole-notebook search had loaded every one.
+        self._autosave()
 
     def _save_as(self) -> None:
         self._scene.sync_text_items_to_model()
