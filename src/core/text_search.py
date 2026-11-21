@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import html as _html
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # Qt's toHtml() prefixes a <head><style>…</style></head> block; its CSS text
@@ -60,6 +61,10 @@ def fold(text: str) -> tuple[str, list[int]]:
     worse failure than the false positives ignoring them can invent ("no tes"
     matching "notes"). Search is allowed to be generous; this is where it is.
 
+    Accents go too, and ß becomes ss. The recogniser drops an umlaut's dots
+    more often than any other mark, and "für" must still find the "fur" it
+    read.
+
     Returns the folded string alongside, for each of its characters, the index
     it came from in *text*, so a hit can still be highlighted on the real words
     rather than on an approximation of them.
@@ -69,8 +74,14 @@ def fold(text: str) -> tuple[str, list[int]]:
     for index, char in enumerate(text):
         if not char.isalnum():
             continue
-        folded.append(char.lower())
-        origins.append(index)
+        if char.isascii():
+            folded.append(char.lower())
+            origins.append(index)
+            continue
+        for part in unicodedata.normalize("NFKD", char.casefold()):
+            if part.isalnum():
+                folded.append(part)
+                origins.append(index)
     return "".join(folded), origins
 
 
@@ -199,11 +210,13 @@ def _search_ink(lines, folded_needle: str, max_errors: int = 0):
     """
     first = None
     total = 0
+    entries = []
     for line in lines:
         text = str(line.get("text") or "")
         if not text:
             continue
         folded, origins = fold(text)
+        entries.append((line, folded, origins))
         if max_errors:
             span = approximate_find(folded, folded_needle, max_errors)
             if span is None:
@@ -220,6 +233,20 @@ def _search_ink(lines, folded_needle: str, max_errors: int = 0):
         while idx != -1:
             total += 1
             idx = folded.find(folded_needle, idx + len(folded_needle))
+    # A phrase that runs on to the next line. The index keeps lines in reading
+    # order, so a line and the one after it are where a sentence wraps.
+    for (line, folded, origins), (_next, after, _o) in zip(entries, entries[1:]):
+        joined = folded + after
+        if max_errors:
+            span = approximate_find(joined, folded_needle, max_errors)
+        else:
+            idx = joined.find(folded_needle, max(0, len(folded) - len(folded_needle) + 1))
+            span = (idx, idx + len(folded_needle)) if idx != -1 else None
+        if span is None or not span[0] < len(folded) < span[1]:
+            continue  # wholly on one line, and counted there already
+        total += 1
+        if first is None:
+            first = _in_text(line, origins, span[0], len(folded))
     if first is None:
         return None, 0, 0, total
     return first[0], first[1], first[2], total

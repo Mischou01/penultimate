@@ -19,6 +19,18 @@ the git history and are summaries rather than complete lists.
   colour in Settings.
 - The sidebar opens over the page instead of pushing it aside, so the page
   no longer jumps sideways when you open or close it.
+- Handwriting search reads far more of your notes. Lines written close
+  together used to be skipped entirely; they are read now, and so are
+  formulas next to an integral sign or a large bracket. A letter with a long
+  tail no longer shrinks the rest of its line until it can't be read, and
+  shading is no longer read as words. On a test notebook the share of
+  handwriting that gets read went from about half to nearly nine tenths.
+- Handwriting search ignores accents and umlauts ("für" finds a "fur" the
+  recogniser read), and finds a phrase that runs on to the next line.
+- Recognised handwriting no longer contains stray Chinese or Japanese
+  characters, which formulas and arrows used to come back as.
+- Notebooks with handwriting search on are read again once in the
+  background, so existing pages pick all this up.
 
 ## [0.25.0] — 2026-11-20
 

@@ -46,7 +46,7 @@ MODEL_REPO = "PaddlePaddle/PP-OCRv6_medium_rec_onnx"
 #: Stamped into every index entry. Bump it whenever the model or the way pages
 #: are drawn for it changes: an entry read by a different model is not stale in
 #: any way the page file can show, so this is the only thing that can say so.
-MODEL_ID = "ppocrv6-medium-rec/fp32"
+MODEL_ID = "ppocrv6-medium-rec/fp32/lines2-latin"
 
 # The weights and the label list. The repo's fourth file, inference.json, is the
 # Paddle graph the ONNX was exported *from* — 222 KB nothing here can read.
@@ -63,6 +63,21 @@ _THREADS = max(1, (os.cpu_count() or 4) // 2)
 #: its width left to follow. Colour, pen width and pressure are already gone by
 #: the time a crop gets here — ink_lines.py draws flat black on white.
 _LINE_HEIGHT = 48
+
+#: The characters a line may come back in. The model reads Chinese and Japanese
+#: too — sixteen thousand of its eighteen thousand labels — and a structural
+#: formula or an arrow it is unsure of came back as 一, 十 or の. Latin, Greek,
+#: punctuation, arrows and maths are what notes here are written in.
+_ALLOWED_RANGES = (
+    (0x20, 0x7E),
+    (0xA0, 0x24F),  # Latin-1 and Latin Extended
+    (0x370, 0x3FF),  # Greek
+    (0x1E00, 0x1EFF),  # Latin Extended Additional
+    (0x2010, 0x205E),  # dashes, quotes, bullets, primes
+    (0x2070, 0x20CF),  # super- and subscripts, currency
+    (0x2100, 0x214F),  # letterlike: ℃, ℝ, ℏ
+    (0x2190, 0x22FF),  # arrows, mathematical operators
+)
 
 #: The export's own dynamic-shape hints, in the widths they allow a line.
 _MIN_WIDTH = 320
@@ -271,6 +286,8 @@ class _Model:
     input_name: str
     #: CTC label → the character it stands for.
     charset: list[str]
+    #: Per label, whether it may be read at all (see _ALLOWED_RANGES).
+    allowed: np.ndarray
 
 
 def _read_charset(path: Path, yaml) -> list[str]:
@@ -327,6 +344,7 @@ def _load_model_locked() -> _Model | None:
             session=session,
             input_name=session.get_inputs()[0].name,
             charset=charset,
+            allowed=_allowed_labels(charset),
         )
     except Exception as exc:
         _model_error = str(exc) or "The handwriting model could not be loaded"
@@ -334,6 +352,17 @@ def _load_model_locked() -> _Model | None:
     _model_error = None
     _model = model
     return _model
+
+
+def _allowed_labels(charset: list[str]) -> np.ndarray:
+    def allowed(label: str) -> bool:
+        return all(
+            any(low <= ord(ch) <= high for low, high in _ALLOWED_RANGES) for ch in label
+        )
+
+    mask = np.array([allowed(label) for label in charset], dtype=bool)
+    mask[0] = True  # the blank
+    return mask
 
 
 # ── Inference ────────────────────────────────────────────────────────
@@ -380,6 +409,10 @@ def _decode(model: _Model, probabilities: np.ndarray) -> Recognition:
     two ``l``s in "still" — survives because the model puts a blank between
     them, which is the whole point of having one.
     """
+    # A label that may not be read never wins a step; the likeliest one that may
+    # does. Its own probability is the confidence, so a step the model wanted to
+    # spend on 十 comes out as an unsure "+" rather than a sure one.
+    probabilities = np.where(model.allowed, probabilities, 0.0)
     labels = probabilities.argmax(axis=-1)
     scores = probabilities.max(axis=-1)
     characters: list[str] = []
