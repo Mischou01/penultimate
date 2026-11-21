@@ -17,6 +17,8 @@ the git history and are summaries rather than complete lists.
   eyedropper picks a colour from anywhere in the window, with a magnifier to
   aim it. It's used for the pen, text and fill colours and for a custom accent
   colour in Settings.
+- The sidebar opens over the page instead of pushing it aside, so the page
+  no longer jumps sideways when you open or close it.
 
 ## [0.25.0] — 2026-11-20
 

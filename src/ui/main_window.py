@@ -402,6 +402,10 @@ class MainWindow(
         body.setSpacing(0)
         self._body = body
         self._sidebar_side = get_pref("sidebar_side")
+        # The sidebar floats over the canvas beside the hover strip rather than
+        # taking a column of the layout, so opening it never shifts the page.
+        self._sidebar.setParent(central)
+        self._hover_strip.installEventFilter(self)
         self._apply_sidebar_side()
         self._set_sidebar_visible(not get_pref("sidebar_collapsed"), persist=False)
         root_layout.addLayout(body)
@@ -1523,6 +1527,8 @@ class MainWindow(
         etype = event.type()
         if obj is self._view.viewport() and etype == QtEvent.Type.Resize:
             self._position_overlays()
+        if obj is self._hover_strip and etype in (QtEvent.Type.Resize, QtEvent.Type.Move):
+            self._place_sidebar()
         # Pressing in a pane is what makes it the one everything else means.
         # Here rather than on focus, and before the view sees the press, so the
         # tool, the undo stack and the page menus are already the right pane's
@@ -1606,23 +1612,27 @@ class MainWindow(
             # Its last picture, taken while it still has a place to be drawn in.
             picture, rect = snapshot(sidebar), sidebar.geometry()
         self._sidebar.setVisible(visible)
+        if visible:
+            self._place_sidebar()
+            sidebar.raise_()
+            if self._is_fullscreen:
+                self._toolbar.raise_()  # the floating dock stays on top
         if animate:
             if visible:
-                self._root_layout.activate()  # placed, so the picture has its size
                 picture, rect = snapshot(sidebar), sidebar.geometry()
             self._slide_sidebar(visible, picture, rect)
         self._hover_strip.set_sidebar_visible(visible)
         self._sync_page_map()
         if persist:
             set_pref("sidebar_collapsed", not visible)
-        if self._is_fullscreen:
-            # The canvas just changed width under the floating dock; wait a tick
-            # for the layout to settle before re-centring on it.
-            QTimer.singleShot(0, self._reposition_dock)
+
+    def _place_sidebar(self) -> None:
+        strip, sidebar = self._hover_strip.geometry(), self._sidebar
+        x = strip.left() - sidebar.width() if self._sidebar_side == "right" else strip.right() + 1
+        sidebar.setGeometry(x, strip.top(), sidebar.width(), strip.height())
 
     def _slide_sidebar(self, showing: bool, picture: QPixmap, rect: QRect) -> None:
-        """Slide a picture of the island in or out while the canvas changes
-        width once underneath, rather than resizing it every frame."""
+        """Slide a picture of the island in or out over the canvas."""
         from ..core.morph_overlay import Layer, MorphOverlay, hide_painting, restore_painting
 
         shift = 12.0 if self._sidebar_side == "right" else -12.0
@@ -1904,7 +1914,7 @@ class MainWindow(
 
     def _apply_sidebar_side(self) -> None:
         on_right = self._sidebar_side == "right"
-        order = [self._hover_strip, self._sidebar, self._center_stack]
+        order = [self._hover_strip, self._center_stack]
         # The Studio docks on the side the sidebar does not.
         if self._studio is not None:
             order.append(self._studio)
@@ -1915,6 +1925,7 @@ class MainWindow(
             self._body.removeWidget(widget)
             self._body.addWidget(widget, 1 if widget is self._center_stack else 0)
         self._hover_strip.set_on_right(on_right)
+        self._place_sidebar()
 
     # ── Theming ──────────────────────────────────────────────────────
 
