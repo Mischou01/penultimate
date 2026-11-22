@@ -1,0 +1,179 @@
+package org.penultimate.render.media
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import kotlinx.serialization.json.JsonArray
+import org.penultimate.format.json.Py
+import org.penultimate.format.model.MediaItem
+import org.penultimate.render.Palette
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * An image or a PDF page card. Its picture is decoded off the main thread at
+ * a resolution that suits the zoom it was asked for, and redrawn sharper when
+ * the zoom grows past it. Until it arrives, a plain card stands in.
+ */
+class MediaDrawable(
+    private val item: MediaItem,
+    private val notebook: File,
+    private val loader: MediaLoader,
+    private val onReady: () -> Unit,
+) {
+    private val rect = RectF(item.x.toFloat(), item.y.toFloat(), (item.x + item.width).toFloat(), (item.y + item.height).toFloat())
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    @Volatile private var bitmap: Bitmap? = null
+    @Volatile private var bitmapScale = 0f
+    @Volatile private var bitmapDark = false
+    @Volatile private var pending = false
+    @Volatile private var failed = false
+
+    /** Scene-space box, for culling (rotation is ignored; boxes are rarely turned far). */
+    val bounds: RectF = RectF(rect).apply { inset(-rect.width() * 0.2f, -rect.height() * 0.2f) }
+
+    fun draw(canvas: Canvas, scale: Float, palette: Palette) {
+        canvas.save()
+        canvas.rotate(item.rotation.toFloat(), rect.left, rect.top)
+        val bmp = bitmap
+        if (bmp != null) {
+            canvas.drawBitmap(bmp, null, rect, paint)
+        } else {
+            paint.style = Paint.Style.FILL
+            paint.color = if (palette.dark) 0xFF33332F.toInt() else 0xFFF1EEE4.toInt()
+            canvas.drawRect(rect, paint)
+        }
+        drawHighlights(canvas)
+        canvas.restore()
+        request(scale, palette)
+    }
+
+    private fun drawHighlights(canvas: Canvas) {
+        val marks = item.highlights.filter { (Py.toInt(it["page"]) ?: -1L).toInt() == item.pageIndex }
+        if (marks.isEmpty()) return
+        paint.style = Paint.Style.FILL
+        for (mark in marks) {
+            paint.color = Palette.parse(Py.string(mark["color"]) ?: "#ffd34d")
+            paint.alpha = 90
+            for (r in (mark["rects"] as? JsonArray).orEmpty()) {
+                val v = (r as? JsonArray)?.mapNotNull { Py.toFloat(it) } ?: continue
+                if (v.size < 4) continue
+                val l = rect.left + v[0].toFloat() * rect.width()
+                val t = rect.top + v[1].toFloat() * rect.height()
+                canvas.drawRect(l, t, l + v[2].toFloat() * rect.width(), t + v[3].toFloat() * rect.height(), paint)
+            }
+        }
+    }
+
+    /** Ask for a picture at least as sharp as [scale] needs, if we don't have one. */
+    private fun request(scale: Float, palette: Palette) {
+        if (pending || failed) return
+        val want = min(MAX_SCALE, max(1f, scale))
+        if (bitmap != null && bitmapDark == palette.dark && bitmapScale >= want * 0.75f) return
+        val file = item.assetPath?.let { File(notebook, it) } ?: return
+        if (!file.isFile) return // may arrive later with a sync; the card stands in
+        pending = true
+        val target = want * 1.25f
+        val w = max(1, (rect.width() * target).roundToInt())
+        val h = max(1, (rect.height() * target).roundToInt())
+        loader.submit {
+            val picture = try {
+                if (item.kind == "pdf") loader.renderPdf(file, item.pageIndex, w, h) else loader.decodeImage(file, w, h)
+            } catch (e: Exception) {
+                null
+            }
+            if (picture == null) failed = true
+            else {
+                bitmap = if (palette.dark && item.kind == "pdf") night(picture, palette) else picture
+                bitmapScale = target
+                bitmapDark = palette.dark
+            }
+            pending = false
+            onReady()
+        }
+    }
+
+    companion object {
+        /** Device px per scene unit a picture is never decoded beyond. */
+        const val MAX_SCALE = 4f
+
+        /**
+         * A PDF page as it reads on dark paper (desktop: `pdf_render.night_image`):
+         * lightness turned over, hue kept, white becoming the paper colour.
+         */
+        fun night(src: Bitmap, palette: Palette): Bitmap {
+            val w = src.width
+            val h = src.height
+            val px = IntArray(w * h)
+            src.getPixels(px, 0, w, 0, 0, w, h)
+            val paper = palette.pageFill
+            val ink = 0xFFE8E5DC.toInt()
+            val ramps = Array(3) { ch ->
+                val shift = 16 - 8 * ch
+                val low = (paper shr shift) and 0xFF
+                val high = (ink shr shift) and 0xFF
+                IntArray(256) { v -> (low + (high - low) * v / 255.0).roundToInt() }
+            }
+            for (i in px.indices) {
+                val c = px[i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val flip = 255 - max(r, max(g, b)) - min(r, min(g, b))
+                px[i] = Color.rgb(ramps[0][r + flip], ramps[1][g + flip], ramps[2][b + flip])
+            }
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
+    }
+}
+
+/** Decodes pictures on one background thread; keeps each PDF open once. */
+class MediaLoader {
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "media").apply { isDaemon = true } }
+    private val pdfs = ConcurrentHashMap<String, PdfRenderer>()
+
+    fun submit(task: () -> Unit) {
+        executor.execute(task)
+    }
+
+    fun decodeImage(file: File, width: Int, height: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= width && bounds.outHeight / (sample * 2) >= height) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /** Runs on the loader thread only: PdfRenderer allows one open page at a time. */
+    fun renderPdf(file: File, index: Int, width: Int, height: Int): Bitmap? {
+        val renderer = pdfs.getOrPut(file.path) {
+            PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+        }
+        if (index !in 0 until renderer.pageCount) return null
+        renderer.openPage(index).use { page ->
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            return bitmap
+        }
+    }
+
+    fun close() {
+        executor.execute {
+            pdfs.values.forEach { runCatching { it.close() } }
+            pdfs.clear()
+        }
+        executor.shutdown()
+    }
+}

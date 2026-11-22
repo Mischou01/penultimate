@@ -1,0 +1,112 @@
+package org.penultimate.render
+
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.text.TextPaint
+import org.penultimate.format.model.Page
+import org.penultimate.format.model.PageGeometry
+import org.penultimate.format.model.PageGeometry.isColumn
+import org.penultimate.render.ink.InkDrawable
+import org.penultimate.render.media.MediaDrawable
+import org.penultimate.render.media.MediaLoader
+import org.penultimate.render.paper.PaperPainter
+import org.penultimate.render.text.Fonts
+import org.penultimate.render.text.TextDrawable
+import java.io.File
+
+/**
+ * Everything drawn for one page, stacked as the desktop stacks it
+ * (`CanvasScene.load_page`): media cards at the bottom, each carrying the ink
+ * and text drawn onto it in its own coordinates; then free ink; then free text.
+ */
+class PageScene(
+    val page: Page,
+    notebook: File,
+    private val fonts: Fonts,
+    loader: MediaLoader,
+    onChanged: () -> Unit,
+) {
+    private class Card(val media: MediaDrawable, val transform: Matrix, val ink: List<InkDrawable>, val texts: List<TextDrawable>)
+
+    private val paper = PaperPainter()
+    private val inkPaint = Paint()
+    private val cards: List<Card>
+    private val ink: List<InkDrawable>
+    private val texts: List<TextDrawable>
+    private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = fonts.face(600, false)
+        textSize = TextDrawable.pt(18.0)
+    }
+
+    init {
+        val byMedia = page.mediaItems.associateBy { it.uid }
+        val strokesOn = page.strokes.groupBy { s -> s.parentUid?.takeIf { it in byMedia } }
+        val textsOn = page.textBoxes.groupBy { t -> t.parentUid?.takeIf { it in byMedia } }
+        cards = page.mediaItems.map { m ->
+            Card(
+                MediaDrawable(m, notebook, loader, onChanged),
+                Matrix().apply { setRotate(m.rotation.toFloat()); postTranslate(m.x.toFloat(), m.y.toFloat()) },
+                strokesOn[m.uid].orEmpty().map { InkDrawable(it) },
+                textsOn[m.uid].orEmpty().map { TextDrawable(it, fonts) },
+            )
+        }
+        ink = strokesOn[null].orEmpty().map { InkDrawable(it) }
+        texts = textsOn[null].orEmpty().map { TextDrawable(it, fonts) }
+    }
+
+    /** Where there is something to look at, in scene units: paper, title and every item. */
+    val contentBounds: RectF by lazy {
+        val box = RectF(titleBox())
+        PageGeometry.sheetRects(page).forEach { box.union(it.x.toFloat(), it.y.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
+        if (page.layout.isColumn) PageGeometry.templateSize(page)?.let { box.union(0f, 0f, it.first.toFloat(), it.second.toFloat()) }
+        ink.forEach { box.union(it.bounds) }
+        texts.forEach { box.union(it.bounds) }
+        cards.forEach { box.union(it.media.bounds) }
+        box
+    }
+
+    /** The paper's own extent left to right, when it has edges (fixed sheets, A4/A5 column). */
+    val paperSpan: Pair<Float, Float>? get() {
+        val sheets = PageGeometry.sheetRects(page)
+        if (sheets.isNotEmpty()) return sheets.minOf { it.x }.toFloat() to sheets.maxOf { it.right }.toFloat()
+        if (page.layout.isColumn) return PageGeometry.templateSize(page)?.let { 0f to it.first.toFloat() }
+        return null
+    }
+
+    /** Draw the [visible] scene rect; the canvas already maps scene units to the screen at [scale]. */
+    fun draw(canvas: Canvas, visible: RectF, scale: Float, palette: Palette) {
+        paper.draw(canvas, page, visible, scale, palette)
+        drawTitle(canvas, palette)
+        for (card in cards) {
+            if (!RectF.intersects(card.media.bounds, visible)) continue
+            card.media.draw(canvas, scale, palette)
+            if (card.ink.isEmpty() && card.texts.isEmpty()) continue
+            canvas.save()
+            canvas.concat(card.transform)
+            card.ink.forEach { it.draw(canvas, palette, inkPaint) }
+            card.texts.forEach { it.draw(canvas, palette) }
+            canvas.restore()
+        }
+        for (stroke in ink) if (RectF.intersects(stroke.bounds, visible)) stroke.draw(canvas, palette, inkPaint)
+        for (text in texts) if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
+    }
+
+    private fun titleBox(): RectF {
+        val (anchor, centred) = PageGeometry.contentAnchor(page)
+        val w = titlePaint.measureText(page.title)
+        val x = if (centred) anchor.toFloat() - w / 2 else anchor.toFloat()
+        return RectF(x, TITLE_TOP, x + w, TITLE_TOP + 41f)
+    }
+
+    private fun drawTitle(canvas: Canvas, palette: Palette) {
+        val box = titleBox()
+        titlePaint.color = palette.text
+        canvas.drawText(page.title, box.left, box.top - titlePaint.fontMetrics.ascent + 4f, titlePaint)
+    }
+
+    companion object {
+        private const val TITLE_TOP = 34f
+    }
+}

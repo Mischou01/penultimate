@@ -15,6 +15,31 @@ import java.time.ZoneId
  */
 class Agenda private constructor(val todos: List<JsonObject>, val events: List<JsonObject>) {
 
+    /** To-dos shown on [today]: open ones and those ticked today, by rank. */
+    fun visibleTodos(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<JsonObject> =
+        (toJson(today, zone)["todos"] as JsonArray).map { it as JsonObject }
+
+    /** Events on [day], by start time (`Event.occurs_on`). */
+    fun eventsOn(day: LocalDate): List<JsonObject> = events.filter { occursOn(it, day) }
+        .sortedBy { Py.toInt(it["start"]) ?: 0L }
+
+    private fun occursOn(e: JsonObject, day: LocalDate): Boolean {
+        val first = Py.string(e["day"])?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return false
+        val repeat = Py.string(e["repeat"])
+        if (repeat !in REPEATS) return day == first
+        if ((e["skip"] as? JsonArray).orEmpty().any { Py.string(it) == day.toString() }) return false
+        if (day < first) return false
+        val every = maxOf(1L, Py.toInt(e["every"]) ?: 1L)
+        return when (repeat) {
+            "day", "week" -> java.time.temporal.ChronoUnit.DAYS.between(first, day) % (every * if (repeat == "week") 7 else 1) == 0L
+            "month" -> {
+                val months = (day.year - first.year) * 12L + day.monthValue - first.monthValue
+                day.dayOfMonth == first.dayOfMonth && months % every == 0L
+            }
+            else -> day.monthValue == first.monthValue && day.dayOfMonth == first.dayOfMonth && (day.year - first.year) % every == 0L
+        }
+    }
+
     /** What the desktop writes for this agenda on [today]. */
     fun toJson(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): JsonObject {
         val iso = today.toString()

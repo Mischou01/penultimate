@@ -48,7 +48,7 @@ jobs:
         run: ./gradlew :format:test
 
   apk:
-    name: Debug APKs
+    name: Render tests and debug APKs
     needs: format
     runs-on: ubuntu-latest
     steps:
@@ -61,7 +61,7 @@ jobs:
       # The runner has the Android SDK (ANDROID_HOME), so settings include :app.
       - name: Build
         working-directory: android
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :render:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v7
         with:
           name: penultimate-debug-apks

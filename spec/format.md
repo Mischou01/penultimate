@@ -301,6 +301,20 @@ file: 34 px margin + 41 px title line + 10 px gap + 22 px connections row +
 - Exact drawing (colours, Cornell margins, staves, zoom levels) lives in
   `src/core/paper_background.py`, the authority for how each one looks.
 
+### 5.4 Stacking, and items drawn onto media
+
+The desktop draws a page in this order (`CanvasScene.load_page`):
+1. Media items, in list order, each with the strokes and text boxes whose
+   `parent_uid` names it drawn on top of it.
+2. Every other stroke, in list order.
+3. Every other text box, in list order.
+
+An item with a `parent_uid` is in its media item's coordinates: move it to the
+media item's (`x`, `y`) and turn it by the media item's `rotation`. There is
+no scaling and no clipping. A `parent_uid` naming no media item on the page is
+ignored, and the item is placed on the page as it is. This is common: a PDF
+annotated by hand has every stroke on it parented to the card.
+
 ---
 
 ## 6. Strokes
@@ -312,9 +326,9 @@ file: 34 px margin + 41 px title line + 10 px gap + 22 px connections row +
 | `base_width` | float | required | Width at pressure 1 |
 | `tool` | str | `"pen"` | `pen` or `highlighter` |
 | `line_style` | str | `"solid"` | `solid`, `dashed`, `dotted` |
-| `shape` | str \| null | `null` | Set when the stroke was snapped to a shape (`line`, `arrow`, `rectangle`, `ellipse`, …). The points already hold the geometry; render from the points |
+| `shape` | str \| null | `null` | Set when the stroke was snapped to a shape: `line`, `arrow`, `double_arrow`, `axes`, `triangle`, `rectangle`, `ellipse`, `curve`, `curved_arrow`. Changes how it is drawn (below) |
 | `rotation` | float | `0.0` | Total turn already applied to the points. Bookkeeping only; do not rotate again |
-| `parent_uid` | str \| null | `null` | |
+| `parent_uid` | str \| null | `null` | The media item it was drawn onto: its points are then in that item's coordinates (§5.4) |
 | `created_at` | float | `0.0` | |
 | `filled` | bool | `false` | **Written only when true.** The closed centre line's inside is tinted |
 | `fill_color` | str | — | **Written only when set.** Tint colour if not the stroke's own |
@@ -323,15 +337,33 @@ file: 34 px margin + 41 px title line + 10 px gap + 22 px connections row +
 **Key order as written:** `uid, color, base_width, tool, line_style, shape,
 rotation, parent_uid, created_at, [filled], [fill_color], points`.
 
-**Rendering rules the phone must match:**
-- **Width:** `base_width × pressure` at each point. A single point is a dot.
+**Rendering rules the phone must match** (`src/core/stroke_item.py`; the numbers
+for every sample stroke are in `spec/render/strokes.json`, written by
+`spec/make_render_golden.py`):
+- **Centre line:** centripetal Catmull-Rom (alpha 0.5) through the points, one
+  cubic per segment; two points give a straight cubic.
+- **Width:** each point paints `base_width × (0.75 + 0.25 × pressure)`, at least
+  0.4. That profile is smoothed by a moving average over ±8 points, and the
+  line is stroked in overlapping chunks of 18 spans (advancing 14), each at its
+  chunk's average width, with round caps and joins.
+- **A single point** is a dot of radius `max(max(base_width × pressure, 0.4) / 2, 0.6)`.
+- **Snapped shapes** use one width, `base_width × (0.75 + 0.25 × average pressure)`:
+  - `line`: first point to last.
+  - `arrow` / `double_arrow`: first to last point, with an open V head at the end
+    (and the start). Head length `min(max(0.24 × length, 2.4 × width + 6), 0.55 × length, 44)`,
+    barbs at 27°.
+  - `axes`: points are arm A's tip, the origin, arm B's tip; each arm gets a head.
+  - `triangle`, `rectangle`, `ellipse`: a closed polygon through the points.
+  - `curve` / `curved_arrow`: a smooth spline at constant width; `curved_arrow`
+    adds a head along the last stretch of the curve.
 - **Theme ink:** `#000000` and `#ffffff` mean "the default ink" and follow the
   theme (black on light paper, white on dark). A colour deliberately picked as
   black or white is stored as `#010101` or `#fefefe`.
 - **Highlighter:** drawn in its colour at alpha **90/255**.
 - **Fill:** the tint is alpha **70/255** of `fill_color`, or of the stroke colour.
-- **Dashes:** dashed = 6 on, 4 off; dotted = 1.2 on, 3.2 off. Both are in units
-  of pen width, at the stroke's average pressure, with round caps.
+- **Dashes:** dashed = 6 on, 4 off; dotted = 1.2 on, 3.2 off, in units of pen
+  width. The pen is `base_width × average raw pressure` (at least 0.4), drawn
+  along the centre line with round caps.
 - **Smoothing** is the desktop's adaptive Catmull-Rom with round caps
   (`stroke_item.py`, `_bezier_spans`).
 
@@ -345,7 +377,7 @@ rotation, parent_uid, created_at, [filled], [fill_color], points`.
 | `x`, `y`, `width`, `height` | float | `0.0`, `0.0`, `220.0`, `80.0` | Scene units |
 | `rotation` | float | `0.0` | Degrees clockwise around (`x`, `y`), the top-left corner. Text starts at (`x`, `y`) with no margin |
 | `html` | str | `""` | Qt rich text, §7.1 |
-| `parent_uid` | str \| null | `null` | |
+| `parent_uid` | str \| null | `null` | The media item it sits on: `x`, `y` are then in that item's coordinates (§5.4) |
 | `auto_width` | bool | **`false` when missing** | True: the box widens to fit its text (cap 520 px) instead of wrapping at `width`. New boxes are written with `true` |
 | `created_at`, `modified_at` | float | `0.0` | |
 | `equations` | {id: tree} | `{}` | **Written only when non-empty.** §8 |

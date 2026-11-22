@@ -39,6 +39,9 @@ class Stroke private constructor(val json: JsonObject, val extras: Map<String, J
     val filled: Boolean get() = json.containsKey("filled")
     val fillColor: String? get() = Py.string(json["fill_color"])
 
+    /** The media card this was drawn onto; its points are then in the card's coordinates. */
+    val parentUid: String? get() = Py.string(json["parent_uid"])
+
     /** `[x, y, pressure, t]` per point, always four values. */
     val points: JsonArray get() = json["points"] as JsonArray
 
@@ -103,6 +106,9 @@ class TextBox private constructor(val json: JsonObject, val extras: Map<String, 
     val html: String get() = Py.string(json["html"]) ?: ""
     val autoWidth: Boolean get() = Py.truthy(json["auto_width"])
     val equations: JsonObject get() = json["equations"] as? JsonObject ?: JsonObject(emptyMap())
+
+    /** The media card this sits on; x and y are then in the card's coordinates. */
+    val parentUid: String? get() = Py.string(json["parent_uid"])
 
     fun toJson(withExtras: Boolean = true): JsonObject = appendExtras(json, extras, withExtras)
 

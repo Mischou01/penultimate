@@ -1,0 +1,300 @@
+package org.penultimate.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.page.PageView
+import org.penultimate.format.io.Notebook
+import org.penultimate.format.io.PageRef
+import org.penultimate.format.io.Section
+import org.penultimate.format.json.Py
+import org.penultimate.format.model.Agenda
+import org.penultimate.render.PageScene
+import org.penultimate.render.Palette
+import org.penultimate.render.media.MediaLoader
+import org.penultimate.render.text.Fonts
+import java.text.DateFormat
+import java.time.LocalDate
+import java.util.Date
+
+private sealed interface Screen {
+    data object Home : Screen
+    data class OfSection(val uid: String) : Screen
+    data class OfPage(val ref: PageRef, val from: Screen) : Screen
+}
+
+@Composable
+fun App(store: NotebookStore) {
+    var book by remember { mutableStateOf<Notebook?>(null) }
+    var agenda by remember { mutableStateOf<Agenda?>(null) }
+    var missing by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            if (!store.exists()) missing = true
+            else {
+                book = store.read()
+                agenda = store.agenda()
+            }
+        }
+    }
+
+    val current = screen
+    BackHandler(enabled = current != Screen.Home) {
+        screen = when (current) {
+            is Screen.OfPage -> current.from
+            else -> Screen.Home
+        }
+    }
+
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        val nb = book
+        when {
+            missing -> NoNotebook(store)
+            nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            current is Screen.Home -> Home(nb, agenda, onSection = { screen = Screen.OfSection(it) }, onPage = { screen = Screen.OfPage(it, Screen.Home) })
+            current is Screen.OfSection -> nb.sections.firstOrNull { it.uid == current.uid }?.let { s ->
+                SectionScreen(nb, s, onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
+                    onPage = { screen = Screen.OfPage(it, current) })
+            }
+            current is Screen.OfPage -> PageScreen(store, current.ref, onBack = { screen = current.from })
+        }
+    }
+}
+
+@Composable
+private fun NoNotebook(store: NotebookStore) {
+    Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Penultimate", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+        Text("No notebook on this phone yet. Sync comes next; until then, copy one in:", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("android/tools/push_notebook.sh <notebook>", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+// ── Home ─────────────────────────────────────────────────────────────
+
+@Composable
+private fun Home(book: Notebook, agenda: Agenda?, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+    val today = LocalDate.now()
+    val recent = remember(book) {
+        book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
+            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(6)
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        item {
+            Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 20.dp))
+        }
+        if (agenda != null) item { Today(agenda, today) }
+        if (recent.isNotEmpty()) {
+            item { Label("Recent") }
+            items(recent) { (ref, section) -> PageRow(ref, section.title) { onPage(ref) } }
+        }
+        item { Label("Sections") }
+        items(book.sections.filter { !it.hidden && it.parentUid == null }) { s ->
+            SectionRow(s, book) { onSection(s.uid) }
+        }
+    }
+}
+
+@Composable
+private fun Today(agenda: Agenda, today: LocalDate) {
+    val events = agenda.eventsOn(today)
+    val todos = agenda.visibleTodos(today)
+    if (events.isEmpty() && todos.isEmpty()) return
+    Card {
+        Text("Today", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        for (e in events) {
+            val start = Py.toInt(e["start"]) ?: 0L
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text("%02d:%02d".format(start / 60, start % 60), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.width(56.dp))
+                Column {
+                    Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium)
+                    Py.string(e["location"])?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        for (t in todos) TodoLine(t)
+    }
+}
+
+@Composable
+private fun TodoLine(todo: JsonObject) {
+    val done = (Py.toFloat(todo["done_at"]) ?: 0.0) > 0.0
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+        Box(
+            Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
+                .background(if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(Py.string(todo["text"]) ?: "", color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+// ── Section ──────────────────────────────────────────────────────────
+
+@Composable
+private fun SectionScreen(book: Notebook, section: Section, onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+    val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
+    LazyColumn(
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        item { BackButton(onBack, Modifier.padding(top = 12.dp)) }
+        item {
+            Column {
+                Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
+                Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                Text("${section.pages.size} pages" + if (children.isNotEmpty()) " · ${children.size} sections" else "",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        items(children) { s -> SectionRow(s, book) { onSection(s.uid) } }
+        items(section.pages) { ref -> PageRow(ref, null) { onPage(ref) } }
+    }
+}
+
+// ── Page ─────────────────────────────────────────────────────────────
+
+@Composable
+private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx()).toFloat() }
+    var scene by remember(ref) { mutableStateOf<PageScene?>(null) }
+    var view by remember { mutableStateOf<PageView?>(null) }
+    val loader = remember(ref) { MediaLoader() }
+    val fonts = remember { Fonts(context.assets) }
+
+    LaunchedEffect(ref) {
+        scene = withContext(Dispatchers.Default) {
+            val t0 = System.nanoTime()
+            val page = ref.load()
+            val t1 = System.nanoTime()
+            PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }.also {
+                android.util.Log.d("Penultimate", "page ${ref.uid}: read ${(t1 - t0) / 1_000_000} ms, scene ${(System.nanoTime() - t1) / 1_000_000} ms")
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(ref) { onDispose { loader.close() } }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { PageView(it).also { v -> view = v } }, modifier = Modifier.fillMaxSize()) { v ->
+            v.palette = if (dark) Palette.DARK else Palette.LIGHT
+            scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.statusBarsPadding().padding(12.dp),
+        ) {
+            BackButton(onBack)
+            Spacer(Modifier.width(8.dp))
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp) {
+                Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
+            }
+        }
+        if (scene == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
+    }
+}
+
+// ── Pieces ───────────────────────────────────────────────────────────
+
+@Composable
+private fun Card(content: @Composable () -> Unit) {
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp)) { content() }
+    }
+}
+
+@Composable
+private fun Label(text: String) {
+    Text(text.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun PageRow(ref: PageRef, sectionTitle: String?, onClick: () -> Unit) {
+    val edited = ref.header.modifiedAt.takeIf { it > 0 }?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date((it * 1000).toLong())) }
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(sectionTitle, edited).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SectionRow(section: Section, book: Notebook, onClick: () -> Unit) {
+    val subsections = book.sections.count { it.parentUid == section.uid && !it.hidden }
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+            Spacer(Modifier.width(14.dp))
+            Text(section.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("${section.pages.size}" + if (subsections > 0) " · $subsections ▸" else "", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
+        modifier = modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack)) {
+        Box(contentAlignment = Alignment.Center) { Text("‹", style = MaterialTheme.typography.headlineSmall, color = Color.Unspecified) }
+    }
+}
