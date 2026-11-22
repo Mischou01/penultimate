@@ -141,6 +141,25 @@ def handwriting(label: str, x0: float, y0: float, *, width: float = 140.0, n: in
     return points
 
 
+def shape_strokes():
+    """One stroke per snapped shape the desktop draws from fixed geometry."""
+    from src.model.stroke import Point
+
+    def pts(*xy, pressure=0.6):
+        return [Point(x, y, pressure, 0.0) for x, y in xy]
+
+    return [
+        stroke("s:shape:double_arrow", pts((300, 500), (420, 540)), color="#3d3929", shape="double_arrow"),
+        stroke("s:shape:axes", pts((300, 560), (300, 680), (440, 680)), color="#3d3929", shape="axes", base_width=1.5),
+        stroke("s:shape:triangle", pts((480, 680), (540, 580), (600, 680)), color="#c96442", shape="triangle"),
+        stroke("s:shape:rectangle", pts((620, 580), (720, 580), (720, 660), (620, 660)), color="#c96442",
+               shape="rectangle", filled=True),
+        stroke("s:shape:curve", pts((300, 720), (340, 690), (390, 740), (440, 700)), color="#6f8f68", shape="curve"),
+        stroke("s:shape:curved_arrow", pts((480, 720), (520, 700), (560, 760), (620, 730), pressure=0.9),
+               color="#6f8f68", shape="curved_arrow", base_width=3.0),
+    ]
+
+
 def stroke(label: str, points, **fields):
     from src.model.stroke import Stroke
 
@@ -392,6 +411,7 @@ def build_notebook(target: Path) -> None:
             fill_color="#6f8f68",
             rotation=15.0,
         ),
+        *shape_strokes(),
     ]
 
     # Analysis (nested under Mathe): lists, checklist, table.

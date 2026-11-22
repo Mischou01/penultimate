@@ -1403,6 +1403,205 @@
          0.0
         ]
        ]
+      },
+      {
+       "uid": "62da6e997eb9",
+       "color": "#3d3929",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "double_arrow",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         300,
+         500,
+         0.6,
+         0.0
+        ],
+        [
+         420,
+         540,
+         0.6,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "2cbc02ab0da2",
+       "color": "#3d3929",
+       "base_width": 1.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "axes",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         300,
+         560,
+         0.6,
+         0.0
+        ],
+        [
+         300,
+         680,
+         0.6,
+         0.0
+        ],
+        [
+         440,
+         680,
+         0.6,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "886c51d2aa43",
+       "color": "#c96442",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "triangle",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         480,
+         680,
+         0.6,
+         0.0
+        ],
+        [
+         540,
+         580,
+         0.6,
+         0.0
+        ],
+        [
+         600,
+         680,
+         0.6,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "a17f9cd3bb0e",
+       "color": "#c96442",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "rectangle",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "filled": true,
+       "points": [
+        [
+         620,
+         580,
+         0.6,
+         0.0
+        ],
+        [
+         720,
+         580,
+         0.6,
+         0.0
+        ],
+        [
+         720,
+         660,
+         0.6,
+         0.0
+        ],
+        [
+         620,
+         660,
+         0.6,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "36245df2d1db",
+       "color": "#6f8f68",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "curve",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         300,
+         720,
+         0.6,
+         0.0
+        ],
+        [
+         340,
+         690,
+         0.6,
+         0.0
+        ],
+        [
+         390,
+         740,
+         0.6,
+         0.0
+        ],
+        [
+         440,
+         700,
+         0.6,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "21db95064da9",
+       "color": "#6f8f68",
+       "base_width": 3.0,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "curved_arrow",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         480,
+         720,
+         0.9,
+         0.0
+        ],
+        [
+         520,
+         700,
+         0.9,
+         0.0
+        ],
+        [
+         560,
+         760,
+         0.9,
+         0.0
+        ],
+        [
+         620,
+         730,
+         0.9,
+         0.0
+        ]
+       ]
       }
      ],
      "text_boxes": [],

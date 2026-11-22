@@ -1,0 +1,20 @@
+"""spec/render/strokes.json is what the desktop's stroke code computes today.
+
+When this fails, the desktop's ink geometry moved: run
+``spec/make_render_golden.py`` and commit the result with the change, and the
+Kotlin renderer's tests will say what the phone has to follow.
+"""
+
+import importlib.util
+import json
+
+import pytest
+
+pytestmark = pytest.mark.skipif(importlib.util.find_spec("PySide6") is None, reason="needs PySide6")
+
+
+def test_stroke_geometry_is_current():
+    import make_render_golden
+
+    committed = json.loads(make_render_golden.OUT.read_text(encoding="utf-8"))
+    assert make_render_golden.build() == committed

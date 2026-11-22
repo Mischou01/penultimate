@@ -30,5 +30,5 @@ val hasAndroidSdk = System.getenv("ANDROID_HOME") != null ||
     System.getenv("ANDROID_SDK_ROOT") != null ||
     file("local.properties").let { it.exists() && it.readText().contains("sdk.dir") }
 if (hasAndroidSdk) {
-    include(":app")
+    include(":render", ":app")
 }
