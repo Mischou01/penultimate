@@ -1,0 +1,1954 @@
+{
+ "today": "2026-11-23",
+ "uid": "b53bcf919f24",
+ "title": "Fixture",
+ "created_at": 1786360000.0,
+ "modified_at": 1794999940.0,
+ "sections": [
+  {
+   "uid": "ead4ba21caf4",
+   "title": "Mathe",
+   "created_at": 1794136000.0,
+   "modified_at": 1794992800.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "e615126c3c36",
+   "pages": [
+    {
+     "uid": "36a954296732",
+     "title": "Integralrechnung",
+     "layout": "a4_infinite",
+     "background": "dot_grid",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [
+      "klausur",
+      "analysis"
+     ],
+     "links": [
+      {
+       "kind": "page",
+       "uid": "9e04e9a6e223"
+      },
+      {
+       "kind": "section",
+       "uid": "e4d6bb41560f"
+      }
+     ],
+     "strokes": [
+      {
+       "uid": "011a09aa7562",
+       "color": "#c96442",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         60.0,
+         697.4852605162097,
+         0.7707,
+         0.0
+        ],
+        [
+         66.08695652173913,
+         703.4955896049216,
+         0.8191,
+         0.012
+        ],
+        [
+         72.17391304347827,
+         707.0381671928751,
+         0.8454,
+         0.024
+        ],
+        [
+         78.26086956521739,
+         707.4211263134465,
+         0.8483,
+         0.036
+        ],
+        [
+         84.34782608695652,
+         706.3569611159179,
+         0.8278,
+         0.048
+        ],
+        [
+         90.43478260869566,
+         706.0759534900435,
+         0.7849,
+         0.06
+        ],
+        [
+         96.52173913043478,
+         707.0864068979467,
+         0.7214,
+         0.072
+        ],
+        [
+         102.6086956521739,
+         707.6695288138769,
+         0.6405,
+         0.084
+        ],
+        [
+         108.69565217391303,
+         705.57907679007,
+         0.5458,
+         0.096
+        ],
+        [
+         114.78260869565219,
+         700.3650716521803,
+         0.442,
+         0.108
+        ],
+        [
+         120.86956521739131,
+         694.1460835563751,
+         0.3662,
+         0.12
+        ],
+        [
+         126.95652173913044,
+         690.0658466591218,
+         0.4736,
+         0.132
+        ],
+        [
+         133.04347826086956,
+         689.7920457170385,
+         0.5752,
+         0.144
+        ],
+        [
+         139.1304347826087,
+         692.2980531746094,
+         0.6661,
+         0.156
+        ],
+        [
+         145.2173913043478,
+         695.0000620265909,
+         0.7422,
+         0.168
+        ],
+        [
+         151.30434782608694,
+         696.1749241879418,
+         0.7999,
+         0.18
+        ],
+        [
+         157.39130434782606,
+         696.4293504947776,
+         0.8364,
+         0.192
+        ],
+        [
+         163.4782608695652,
+         697.8870900089138,
+         0.8499,
+         0.204
+        ],
+        [
+         169.56521739130437,
+         701.879943962027,
+         0.84,
+         0.216
+        ],
+        [
+         175.6521739130435,
+         707.3193674986621,
+         0.8069,
+         0.228
+        ],
+        [
+         181.73913043478262,
+         711.3068677555111,
+         0.7524,
+         0.24
+        ],
+        [
+         187.82608695652175,
+         711.481020677289,
+         0.6789,
+         0.252
+        ],
+        [
+         193.91304347826087,
+         707.9913203020118,
+         0.59,
+         0.264
+        ],
+        [
+         200.0,
+         703.3139293488886,
+         0.4897,
+         0.276
+        ]
+       ]
+      },
+      {
+       "uid": "c2a719b0356d",
+       "color": "#c96442",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         220.0,
+         693.1887775422286,
+         0.7707,
+         0.0
+        ],
+        [
+         223.91304347826087,
+         693.9843699184618,
+         0.8191,
+         0.012
+        ],
+        [
+         227.82608695652175,
+         693.7500718025037,
+         0.8454,
+         0.024
+        ],
+        [
+         231.7391304347826,
+         692.3649863543689,
+         0.8483,
+         0.036
+        ],
+        [
+         235.65217391304347,
+         691.8088923020323,
+         0.8278,
+         0.048
+        ],
+        [
+         239.56521739130434,
+         694.2352637531413,
+         0.7849,
+         0.06
+        ],
+        [
+         243.47826086956522,
+         699.7431154625309,
+         0.7214,
+         0.072
+        ],
+        [
+         247.3913043478261,
+         705.933759594398,
+         0.6405,
+         0.084
+        ],
+        [
+         251.30434782608697,
+         709.7132351312507,
+         0.5458,
+         0.096
+        ],
+        [
+         255.2173913043478,
+         709.7441751355734,
+         0.442,
+         0.108
+        ],
+        [
+         259.1304347826087,
+         707.3522438733667,
+         0.3662,
+         0.12
+        ],
+        [
+         263.04347826086956,
+         705.1026192296627,
+         0.4736,
+         0.132
+        ],
+        [
+         266.95652173913044,
+         704.3862426970234,
+         0.5752,
+         0.144
+        ],
+        [
+         270.8695652173913,
+         704.2433931952307,
+         0.6661,
+         0.156
+        ],
+        [
+         274.7826086956522,
+         702.4907053306005,
+         0.7422,
+         0.168
+        ],
+        [
+         278.69565217391306,
+         698.0784709053994,
+         0.7999,
+         0.18
+        ],
+        [
+         282.60869565217394,
+         692.4580314758533,
+         0.8364,
+         0.192
+        ],
+        [
+         286.52173913043475,
+         688.6412703968941,
+         0.8499,
+         0.204
+        ],
+        [
+         290.4347826086956,
+         688.7573628430249,
+         0.84,
+         0.216
+        ],
+        [
+         294.3478260869565,
+         692.3038343466229,
+         0.8069,
+         0.228
+        ],
+        [
+         298.2608695652174,
+         696.6683595401502,
+         0.7524,
+         0.24
+        ],
+        [
+         302.17391304347825,
+         699.4325175294748,
+         0.6789,
+         0.252
+        ],
+        [
+         306.0869565217391,
+         700.3542576904786,
+         0.59,
+         0.264
+        ],
+        [
+         310.0,
+         701.2428421189143,
+         0.4897,
+         0.276
+        ]
+       ]
+      },
+      {
+       "uid": "9484582c9587",
+       "color": "#000000",
+       "base_width": 1.8,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         60.0,
+         768.1836768414312,
+         0.35,
+         0.0
+        ],
+        [
+         63.58974358974359,
+         768.7785234268755,
+         0.4139,
+         0.012
+        ],
+        [
+         67.17948717948718,
+         768.4327480865247,
+         0.4768,
+         0.024
+        ],
+        [
+         70.76923076923077,
+         766.8500233306611,
+         0.5376,
+         0.036
+        ],
+        [
+         74.35897435897436,
+         764.0664431583091,
+         0.5953,
+         0.048
+        ],
+        [
+         77.94871794871796,
+         760.4647645067037,
+         0.649,
+         0.06
+        ],
+        [
+         81.53846153846155,
+         756.6746638645751,
+         0.6978,
+         0.072
+        ],
+        [
+         85.12820512820512,
+         753.391138219198,
+         0.7409,
+         0.084
+        ],
+        [
+         88.71794871794872,
+         751.1707502688071,
+         0.7775,
+         0.096
+        ],
+        [
+         92.3076923076923,
+         750.2729074597576,
+         0.8072,
+         0.108
+        ],
+        [
+         95.8974358974359,
+         750.5982424072205,
+         0.8293,
+         0.12
+        ],
+        [
+         99.48717948717949,
+         751.7435324719602,
+         0.8436,
+         0.132
+        ],
+        [
+         103.07692307692308,
+         753.1534728836361,
+         0.8497,
+         0.144
+        ],
+        [
+         106.66666666666666,
+         754.3172048889909,
+         0.8477,
+         0.156
+        ],
+        [
+         110.25641025641025,
+         754.9427318244797,
+         0.8375,
+         0.168
+        ],
+        [
+         113.84615384615384,
+         755.050202468165,
+         0.8193,
+         0.18
+        ],
+        [
+         117.43589743589743,
+         754.9528317718926,
+         0.7934,
+         0.192
+        ],
+        [
+         121.02564102564102,
+         755.1325552485488,
+         0.7602,
+         0.204
+        ],
+        [
+         124.61538461538461,
+         756.0534076073689,
+         0.7203,
+         0.216
+        ],
+        [
+         128.2051282051282,
+         757.9769348005964,
+         0.6743,
+         0.228
+        ],
+        [
+         131.7948717948718,
+         760.8434745110178,
+         0.623,
+         0.24
+        ],
+        [
+         135.3846153846154,
+         764.2610221668133,
+         0.5672,
+         0.252
+        ],
+        [
+         138.97435897435898,
+         767.6071028602095,
+         0.5078,
+         0.264
+        ],
+        [
+         142.56410256410257,
+         770.2108536975504,
+         0.4458,
+         0.276
+        ],
+        [
+         146.15384615384616,
+         771.5552987609991,
+         0.3823,
+         0.288
+        ],
+        [
+         149.74358974358975,
+         771.4327732392186,
+         0.3817,
+         0.3
+        ],
+        [
+         153.33333333333331,
+         770.0020086856692,
+         0.4453,
+         0.312
+        ],
+        [
+         156.9230769230769,
+         767.7282870955861,
+         0.5073,
+         0.324
+        ],
+        [
+         160.5128205128205,
+         765.2272115860741,
+         0.5666,
+         0.336
+        ],
+        [
+         164.1025641025641,
+         763.0648223423082,
+         0.6225,
+         0.348
+        ],
+        [
+         167.69230769230768,
+         761.5811565629934,
+         0.6738,
+         0.36
+        ],
+        [
+         171.28205128205127,
+         760.7960757492947,
+         0.7199,
+         0.372
+        ],
+        [
+         174.87179487179486,
+         760.4280773694461,
+         0.7599,
+         0.384
+        ],
+        [
+         178.46153846153845,
+         760.0183825763024,
+         0.7931,
+         0.396
+        ],
+        [
+         182.05128205128204,
+         759.1168421690151,
+         0.8191,
+         0.408
+        ],
+        [
+         185.64102564102564,
+         757.4652164832539,
+         0.8374,
+         0.42
+        ],
+        [
+         189.23076923076923,
+         755.1142567301523,
+         0.8476,
+         0.432
+        ],
+        [
+         192.82051282051282,
+         752.43345176044,
+         0.8498,
+         0.444
+        ],
+        [
+         196.4102564102564,
+         750.0087216858751,
+         0.8437,
+         0.456
+        ],
+        [
+         200.0,
+         748.4614269285181,
+         0.8295,
+         0.468
+        ]
+       ]
+      },
+      {
+       "uid": "8848091375c3",
+       "color": "#ffd34d",
+       "base_width": 14.0,
+       "tool": "highlighter",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         72.0,
+         366.2700800725388,
+         0.8046,
+         0.0
+        ],
+        [
+         108.0,
+         353.05344550957705,
+         0.4206,
+         0.012
+        ],
+        [
+         144.0,
+         368.47254201392116,
+         0.7284,
+         0.024
+        ],
+        [
+         180.0,
+         375.5224771811269,
+         0.8295,
+         0.036
+        ],
+        [
+         216.0,
+         357.39743094544247,
+         0.4897,
+         0.048
+        ],
+        [
+         252.0,
+         357.63218252547057,
+         0.6785,
+         0.06
+        ]
+       ]
+      }
+     ],
+     "text_boxes": [
+      {
+       "uid": "65a6f982c2ca",
+       "x": 48.0,
+       "y": 140.0,
+       "width": 420.0,
+       "height": 160.0,
+       "rotation": 0.0,
+       "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Die Geschwindigkeit <span style=\" font-weight:700;\">v(t)</span> ist die momentane Änderungsrate der Strecke.</p>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Ableitung: <img src=\"eqn:e1a2b3c4\" /> und Weg: <img src=\"eqn:e5d6e7f8\" style=\"vertical-align: middle;\" /></p>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><img src=\"eqn:e9a0b1c2\" style=\"vertical-align: middle;\" /></p>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Grenzwert <img src=\"eqn:e3d4e5f6\" /> ✓ 🎉</p>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><img src=\"eqn:e7a8b9c0\" style=\"vertical-align: middle;\" /> <img src=\"eqn:e1b2c3d4\" /></p>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><img src=\"eqn:e5b6c7d8\" style=\"vertical-align: middle;\" /></p></body></html>",
+       "parent_uid": null,
+       "auto_width": false,
+       "created_at": 1794999500.0,
+       "modified_at": 1794999600.0,
+       "equations": {
+        "e1a2b3c4": {
+         "type": "row",
+         "children": [
+          {
+           "type": "frac",
+           "num": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "d"
+             }
+            ]
+           },
+           "den": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "d"
+             },
+             {
+              "type": "atom",
+              "text": "x"
+             }
+            ]
+           }
+          },
+          {
+           "type": "script",
+           "base": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "x"
+             }
+            ]
+           },
+           "sup": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "2"
+             }
+            ]
+           }
+          },
+          {
+           "type": "atom",
+           "text": "="
+          },
+          {
+           "type": "atom",
+           "text": "2"
+          },
+          {
+           "type": "atom",
+           "text": "x"
+          }
+         ]
+        },
+        "e5d6e7f8": {
+         "type": "row",
+         "children": [
+          {
+           "type": "bigop",
+           "op": "\\int",
+           "lower": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "0"
+             }
+            ]
+           },
+           "upper": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "8"
+             }
+            ]
+           }
+          },
+          {
+           "type": "atom",
+           "text": "v"
+          },
+          {
+           "type": "atom",
+           "text": "("
+          },
+          {
+           "type": "atom",
+           "text": "t"
+          },
+          {
+           "type": "atom",
+           "text": ")"
+          },
+          {
+           "type": "atom",
+           "text": " ",
+           "latex": "\\,"
+          },
+          {
+           "type": "atom",
+           "text": "d"
+          },
+          {
+           "type": "atom",
+           "text": "t"
+          }
+         ]
+        },
+        "e9a0b1c2": {
+         "type": "row",
+         "children": [
+          {
+           "type": "root",
+           "radicand": {
+            "type": "row",
+            "children": [
+             {
+              "type": "script",
+              "base": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "a"
+                }
+               ]
+              },
+              "sup": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "2"
+                }
+               ]
+              }
+             },
+             {
+              "type": "atom",
+              "text": "+"
+             },
+             {
+              "type": "script",
+              "base": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "b"
+                }
+               ]
+              },
+              "sup": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "2"
+                }
+               ]
+              }
+             }
+            ]
+           },
+           "index": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "3"
+             }
+            ]
+           }
+          }
+         ]
+        },
+        "e3d4e5f6": {
+         "type": "row",
+         "children": [
+          {
+           "type": "limit",
+           "op": "\\lim",
+           "var": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "x"
+             }
+            ]
+           },
+           "to": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "0"
+             }
+            ]
+           }
+          },
+          {
+           "type": "frac",
+           "num": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "sin",
+              "latex": "\\sin"
+             },
+             {
+              "type": "atom",
+              "text": "x"
+             }
+            ]
+           },
+           "den": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "x"
+             }
+            ]
+           }
+          },
+          {
+           "type": "atom",
+           "text": "="
+          },
+          {
+           "type": "atom",
+           "text": "1"
+          }
+         ]
+        },
+        "e7a8b9c0": {
+         "type": "row",
+         "children": [
+          {
+           "type": "brace",
+           "body": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "a"
+             },
+             {
+              "type": "atom",
+              "text": "+"
+             },
+             {
+              "type": "atom",
+              "text": "b"
+             }
+            ]
+           },
+           "over": true,
+           "label": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "n"
+             }
+            ]
+           }
+          },
+          {
+           "type": "stack",
+           "base": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "="
+             }
+            ]
+           },
+           "over": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "!"
+             }
+            ]
+           }
+          },
+          {
+           "type": "wrap",
+           "kind": "boxed",
+           "body": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "E"
+             },
+             {
+              "type": "atom",
+              "text": "="
+             },
+             {
+              "type": "atom",
+              "text": "m"
+             },
+             {
+              "type": "script",
+              "base": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "c"
+                }
+               ]
+              },
+              "sup": {
+               "type": "row",
+               "children": [
+                {
+                 "type": "atom",
+                 "text": "2"
+                }
+               ]
+              }
+             }
+            ]
+           }
+          }
+         ]
+        },
+        "e1b2c3d4": {
+         "type": "row",
+         "children": [
+          {
+           "type": "atom",
+           "text": "A"
+          },
+          {
+           "type": "xarrow",
+           "above": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "Δ",
+              "latex": "\\Delta"
+             }
+            ]
+           },
+           "left": false
+          },
+          {
+           "type": "atom",
+           "text": "B"
+          }
+         ]
+        },
+        "e5b6c7d8": {
+         "type": "row",
+         "children": [
+          {
+           "type": "atom",
+           "text": "|"
+          },
+          {
+           "type": "atom",
+           "text": "x"
+          },
+          {
+           "type": "atom",
+           "text": "|"
+          },
+          {
+           "type": "atom",
+           "text": "="
+          },
+          {
+           "type": "matrix",
+           "delim": "cases",
+           "rows": [
+            [
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "x"
+               }
+              ]
+             },
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "x"
+               },
+               {
+                "type": "atom",
+                "text": ">"
+               },
+               {
+                "type": "atom",
+                "text": "0"
+               }
+              ]
+             }
+            ],
+            [
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "-"
+               },
+               {
+                "type": "atom",
+                "text": "x"
+               }
+              ]
+             },
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "x"
+               },
+               {
+                "type": "atom",
+                "text": "≤",
+                "latex": "\\leq"
+               },
+               {
+                "type": "atom",
+                "text": "0"
+               }
+              ]
+             }
+            ]
+           ]
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "media_items": [
+      {
+       "uid": "48ef64f923a8",
+       "kind": "pdf",
+       "x": 40.0,
+       "y": 340.0,
+       "width": 714.0,
+       "height": 1010.0,
+       "rotation": 0.0,
+       "asset_path": "assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf",
+       "asset_sha256": "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f",
+       "pdf_source_uid": "e25539078c74",
+       "pdf_page_count": 2,
+       "page_index": 0,
+       "tikz_source": null,
+       "created_at": 1794997000.0,
+       "modified_at": 1794998000.0,
+       "highlights": [
+        {
+         "page": 0,
+         "color": "#ffd34d",
+         "start": 0,
+         "end": 9,
+         "rects": [
+          [
+           0.121,
+           0.0855,
+           0.1612,
+           0.0189
+          ]
+         ]
+        },
+        {
+         "page": 0,
+         "color": "#ff0000",
+         "start": 13,
+         "end": 17,
+         "rects": [
+          [
+           0.3401,
+           0.0855,
+           0.0702,
+           0.0189
+          ]
+         ]
+        }
+       ]
+      },
+      {
+       "uid": "d1030f3c31e1",
+       "kind": "pdf",
+       "x": 40.0,
+       "y": 1370.0,
+       "width": 714.0,
+       "height": 1010.0,
+       "rotation": 0.0,
+       "asset_path": "assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf",
+       "asset_sha256": "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f",
+       "pdf_source_uid": "e25539078c74",
+       "pdf_page_count": 2,
+       "page_index": 1,
+       "tikz_source": null,
+       "created_at": 1794997000.0,
+       "modified_at": 1794997000.0
+      }
+     ],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "59d7882b7cec",
+     "title": "Tafelbild",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [
+      {
+       "uid": "acc5e5fb1f93",
+       "color": "#2f8a4c",
+       "base_width": 4.0,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         10.0,
+         7.485260516209667,
+         0.7707,
+         0.0
+        ]
+       ]
+      },
+      {
+       "uid": "ad9af7e59e1a",
+       "color": "#3d3929",
+       "base_width": 2.0,
+       "tool": "pen",
+       "line_style": "dashed",
+       "shape": "line",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         0.0,
+         507.57323886327106,
+         0.35,
+         0.0
+        ],
+        [
+         300.0,
+         492.5651487894702,
+         0.8295,
+         0.012
+        ]
+       ]
+      },
+      {
+       "uid": "1a03a8da47b8",
+       "color": "#3d3929",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "dotted",
+       "shape": "arrow",
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         0.0,
+         568.1836768414312,
+         0.7707,
+         0.0
+        ],
+        [
+         50.0,
+         550.420258543445,
+         0.739,
+         0.012
+        ],
+        [
+         100.0,
+         559.309723368725,
+         0.5254,
+         0.024
+        ],
+        [
+         150.0,
+         562.6237561697101,
+         0.8496,
+         0.036
+        ],
+        [
+         200.0,
+         548.4614269285181,
+         0.4897,
+         0.048
+        ]
+       ]
+      },
+      {
+       "uid": "2dc57adc8ebc",
+       "color": "#6f8f68",
+       "base_width": 2.5,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": "ellipse",
+       "rotation": 15.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "filled": true,
+       "fill_color": "#6f8f68",
+       "points": [
+        [
+         140.0,
+         700.0,
+         1.0,
+         0.0
+        ],
+        [
+         134.64101615137756,
+         720.0,
+         1.0,
+         0.0
+        ],
+        [
+         120.0,
+         734.6410161513776,
+         1.0,
+         0.0
+        ],
+        [
+         100.0,
+         740.0,
+         1.0,
+         0.0
+        ],
+        [
+         80.0,
+         734.6410161513776,
+         1.0,
+         0.0
+        ],
+        [
+         65.35898384862244,
+         720.0,
+         1.0,
+         0.0
+        ],
+        [
+         60.0,
+         700.0,
+         1.0,
+         0.0
+        ],
+        [
+         65.35898384862246,
+         680.0,
+         1.0,
+         0.0
+        ],
+        [
+         79.99999999999999,
+         665.3589838486224,
+         1.0,
+         0.0
+        ],
+        [
+         99.99999999999999,
+         660.0,
+         1.0,
+         0.0
+        ],
+        [
+         120.0,
+         665.3589838486224,
+         1.0,
+         0.0
+        ],
+        [
+         134.64101615137753,
+         680.0,
+         1.0,
+         0.0
+        ],
+        [
+         140.0,
+         700.0,
+         1.0,
+         0.0
+        ]
+       ]
+      }
+     ],
+     "text_boxes": [],
+     "media_items": [
+      {
+       "uid": "75d6e42a9855",
+       "kind": "image",
+       "x": -200.0,
+       "y": 120.0,
+       "width": 400.0,
+       "height": 300.0,
+       "rotation": -3.5,
+       "asset_path": "assets/2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png",
+       "asset_sha256": "2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d",
+       "pdf_source_uid": null,
+       "pdf_page_count": 1,
+       "page_index": 0,
+       "tikz_source": null,
+       "created_at": 1794995000.0,
+       "modified_at": 1794995000.0
+      },
+      {
+       "uid": "8ba4eb544b78",
+       "kind": "pdf",
+       "x": 240.0,
+       "y": 120.0,
+       "width": 200.0,
+       "height": 120.0,
+       "rotation": 0.0,
+       "asset_path": "assets/60007612fc8005deb53dced617105da5555bab9d3c0c4dd34e2c6a2b2e85a2e9.pdf",
+       "asset_sha256": "60007612fc8005deb53dced617105da5555bab9d3c0c4dd34e2c6a2b2e85a2e9",
+       "pdf_source_uid": null,
+       "pdf_page_count": 1,
+       "page_index": 0,
+       "tikz_source": "\\begin{tikzpicture}\\draw (0,0) -- (2,1);\\end{tikzpicture}",
+       "created_at": 1794995000.0,
+       "modified_at": 1794996000.0
+      }
+     ],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  },
+  {
+   "uid": "661763841790",
+   "title": "Analysis",
+   "created_at": 1794136000.0,
+   "modified_at": 1794992800.0,
+   "hidden": false,
+   "parent_uid": "ead4ba21caf4",
+   "default_template": "",
+   "pages": [
+    {
+     "uid": "a8ff2d6d0365",
+     "title": "Kurvendiskussion",
+     "layout": "semi_infinite",
+     "background": "grid",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [
+      {
+       "uid": "ad84464296ef",
+       "x": 40.0,
+       "y": 140.0,
+       "width": 220.0,
+       "height": 80.0,
+       "rotation": 0.0,
+       "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><span style=\" font-size:14pt; font-weight:600;\">Vorgehen</span></p>\n<ul style=\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 1;\">\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Nullstellen</li>\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Extrema\n<ul style=\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 2;\">\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">notwendig: f'(x)=0</li>\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">hinreichend: f''(x)≠0</li></ul></li>\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Wendepunkte</li></ul>\n<ol style=\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 1;\">\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">erste</li>\n<li style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">zweite</li></ol></body></html>",
+       "parent_uid": null,
+       "auto_width": true,
+       "created_at": 1794999500.0,
+       "modified_at": 1794999600.0
+      },
+      {
+       "uid": "c781fbf0466b",
+       "x": 40.0,
+       "y": 420.0,
+       "width": 220.0,
+       "height": 80.0,
+       "rotation": 2.0,
+       "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><span style=\" font-weight:700;\">fett</span> <span style=\" font-style:italic;\">kursiv</span> <span style=\" text-decoration: underline;\">unterstrichen</span> <span style=\" text-decoration: line-through;\">durch</span> <span style=\" color:#2f8a4c;\">grün</span> <span style=\" background-color:#fff176;\">markiert</span> <a href=\"https://example.org/\"><span style=\" text-decoration: underline; color:#0000ff;\">Link</span></a></p></body></html>",
+       "parent_uid": null,
+       "auto_width": true,
+       "created_at": 1794999500.0,
+       "modified_at": 1794999600.0
+      },
+      {
+       "uid": "e05679e82cc7",
+       "x": 40.0,
+       "y": 560.0,
+       "width": 300.0,
+       "height": 80.0,
+       "rotation": 0.0,
+       "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\">\n<table border=\"1\" style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px;\" cellspacing=\"0\" cellpadding=\"4\">\n<tr>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">x</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">1</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">2</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">3</p></td></tr>\n<tr>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">f(x)</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">1</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">4</p></td>\n<td>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">9</p></td></tr></table></body></html>",
+       "parent_uid": null,
+       "auto_width": false,
+       "created_at": 1794999500.0,
+       "modified_at": 1794999600.0
+      }
+     ],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  },
+  {
+   "uid": "e4d6bb41560f",
+   "title": "Übungen",
+   "created_at": 1794136000.0,
+   "modified_at": 1794992800.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "none",
+   "pages": [
+    {
+     "uid": "9e04e9a6e223",
+     "title": "Kinematik",
+     "layout": "a4",
+     "background": "lined",
+     "background_image_path": null,
+     "ruler_style": "protractor",
+     "ruler_angle_deg": 30.0,
+     "ruler_center_x": 300.0,
+     "ruler_center_y": 400.0,
+     "sheet_count": 3,
+     "sheet_layouts": [
+      "a5",
+      "a4"
+     ],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [
+      {
+       "uid": "c3b642336186",
+       "x": 60.0,
+       "y": 140.0,
+       "width": 220.0,
+       "height": 80.0,
+       "rotation": 0.0,
+       "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\">\n<ul style=\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 1;\">\n<li class=\"unchecked\" style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Aufgabe 1</li>\n<li class=\"checked\" style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">Aufgabe 2</li></ul>\n<p style=\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\"><img src=\"eqn:f1a2b3c4\" style=\"vertical-align: middle;\" /></p></body></html>",
+       "parent_uid": null,
+       "auto_width": true,
+       "created_at": 1794999500.0,
+       "modified_at": 1794999600.0,
+       "equations": {
+        "f1a2b3c4": {
+         "type": "row",
+         "children": [
+          {
+           "type": "matrix",
+           "delim": "pmatrix",
+           "rows": [
+            [
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "1"
+               }
+              ]
+             },
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "2"
+               }
+              ]
+             }
+            ],
+            [
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "3"
+               }
+              ]
+             },
+             {
+              "type": "row",
+              "children": [
+               {
+                "type": "atom",
+                "text": "4"
+               }
+              ]
+             }
+            ]
+           ]
+          },
+          {
+           "type": "atom",
+           "text": "·",
+           "latex": "\\cdot"
+          },
+          {
+           "type": "accent",
+           "kind": "vec",
+           "nucleus": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "v"
+             }
+            ]
+           }
+          }
+         ]
+        },
+        "f5a6b7c8": {
+         "type": "row",
+         "children": [
+          {
+           "type": "bigop",
+           "op": "\\sum",
+           "lower": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "k"
+             },
+             {
+              "type": "atom",
+              "text": "="
+             },
+             {
+              "type": "atom",
+              "text": "1"
+             }
+            ]
+           },
+           "upper": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "n"
+             }
+            ]
+           }
+          },
+          {
+           "type": "atom",
+           "text": "k"
+          },
+          {
+           "type": "atom",
+           "text": "="
+          },
+          {
+           "type": "frac",
+           "num": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "n"
+             },
+             {
+              "type": "atom",
+              "text": "("
+             },
+             {
+              "type": "atom",
+              "text": "n"
+             },
+             {
+              "type": "atom",
+              "text": "+"
+             },
+             {
+              "type": "atom",
+              "text": "1"
+             },
+             {
+              "type": "atom",
+              "text": ")"
+             }
+            ]
+           },
+           "den": {
+            "type": "row",
+            "children": [
+             {
+              "type": "atom",
+              "text": "2"
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "media_items": [],
+     "frames": [
+      {
+       "uid": "bf0e0fed9ec8",
+       "title": "Aufgabe 1",
+       "x": 0.0,
+       "y": 0.0,
+       "width": 794.0,
+       "height": 560.0,
+       "reveal": "instant",
+       "notes": "",
+       "duration": 0.0
+      },
+      {
+       "uid": "d7448299effd",
+       "title": "Lösung",
+       "x": 0.0,
+       "y": 560.0,
+       "width": 794.0,
+       "height": 560.0,
+       "reveal": "replay",
+       "notes": "Langsam vorrechnen",
+       "duration": 4.0
+      }
+     ],
+     "presentation_minutes": 10.0
+    }
+   ]
+  },
+  {
+   "uid": "c809705f1c94",
+   "title": "Papier",
+   "created_at": 1794136000.0,
+   "modified_at": 1794992800.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": [
+    {
+     "uid": "b82d2b24364e",
+     "title": "A5 Infinite · Cornell",
+     "layout": "a5_infinite",
+     "background": "cornell",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "c0d99a70cf43",
+     "title": "A5 · Squares",
+     "layout": "a5",
+     "background": "squares",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "cb499372aed3",
+     "title": "Letter · Music",
+     "layout": "letter",
+     "background": "music_lines",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "3fb97adfd831",
+     "title": "Legal · Blank",
+     "layout": "legal",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 2,
+     "sheet_layouts": [],
+     "created_at": 1794913600.0,
+     "modified_at": 1794996400.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  },
+  {
+   "uid": "0b0a973f1810",
+   "title": "Archiv",
+   "created_at": 1794136000.0,
+   "modified_at": 1794992800.0,
+   "hidden": true,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": [
+    {
+     "uid": "b846a8f3f5b2",
+     "title": "Alte Notiz",
+     "layout": "infinite",
+     "background": "dot_grid",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  }
+ ],
+ "agenda": {
+  "version": 1,
+  "todos": [
+   {
+    "text": "Referat: Quellen sammeln",
+    "done_at": 0.0,
+    "uid": "8e5d4553d0ba44677485a27b0c7eab09",
+    "edited": 1794999910.0,
+    "rank": -2.5
+   },
+   {
+    "text": "Physik-Arbeitsblatt fertig machen",
+    "done_at": 0.0,
+    "uid": "e43ef0228666e3bd75be37b8e38e7c3a",
+    "edited": 1794999900.0,
+    "rank": 1.0
+   },
+   {
+    "text": "Erledigt heute",
+    "done_at": 1795424400.0,
+    "uid": "89593aec3e0dc346f482289e5b275e81",
+    "edited": 1795424400.0,
+    "rank": 3.0
+   }
+  ],
+  "events": [
+   {
+    "day": "2026-11-23",
+    "start": 480,
+    "end": 570,
+    "title": "Mathe · Klausurvorbereitung",
+    "uid": "c46a902b604b50dac37f19de8002eb80",
+    "edited": 1795000000.0,
+    "location": "Raum 204",
+    "notes": "Taschenrechner",
+    "repeat": "",
+    "every": 1,
+    "skip": []
+   },
+   {
+    "day": "2026-09-07",
+    "start": 600,
+    "end": 690,
+    "title": "Physik",
+    "uid": "36953128dde07e592cc4134bd245a37b",
+    "edited": 1795000000.0,
+    "location": "",
+    "notes": "",
+    "repeat": "week",
+    "every": 1,
+    "skip": [
+     "2026-11-30"
+    ]
+   },
+   {
+    "day": "2026-10-15",
+    "start": 900,
+    "end": 960,
+    "title": "Elternabend",
+    "uid": "1379082e4633e3a39d6b9fd5024e8546",
+    "edited": 1795000000.0,
+    "location": "",
+    "notes": "",
+    "repeat": "month",
+    "every": 2,
+    "skip": []
+   }
+  ]
+ },
+ "conflict_copies": []
+}

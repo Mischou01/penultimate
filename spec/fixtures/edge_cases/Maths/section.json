@@ -1,0 +1,17 @@
+{
+  "uid": "be01318c9883",
+  "title": "Algebra",
+  "created_at": 1794999000.0,
+  "modified_at": 1794999500.0,
+  "hidden": false,
+  "parent_uid": "e0d4e317a3c9",
+  "default_template": "",
+  "page_order": [
+    "b0422a3ba329",
+    "34a2205f904f",
+    "3412279024e9",
+    "b661af8cb77a",
+    "6c2c1196a63c"
+  ],
+  "colour": "#c96442"
+}

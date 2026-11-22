@@ -1,0 +1,69 @@
+{
+ "version": 1,
+ "todos": [
+  {
+   "text": "Referat: Quellen sammeln",
+   "done_at": 0.0,
+   "uid": "8e5d4553d0ba44677485a27b0c7eab09",
+   "edited": 1794999910.0,
+   "rank": -2.5
+  },
+  {
+   "text": "Physik-Arbeitsblatt fertig machen",
+   "done_at": 0.0,
+   "uid": "e43ef0228666e3bd75be37b8e38e7c3a",
+   "edited": 1794999900.0,
+   "rank": 1.0
+  },
+  {
+   "text": "Erledigt heute",
+   "done_at": 1795424400.0,
+   "uid": "89593aec3e0dc346f482289e5b275e81",
+   "edited": 1795424400.0,
+   "rank": 3.0
+  }
+ ],
+ "events": [
+  {
+   "day": "2026-11-23",
+   "start": 480,
+   "end": 570,
+   "title": "Mathe \u00b7 Klausurvorbereitung",
+   "uid": "c46a902b604b50dac37f19de8002eb80",
+   "edited": 1795000000.0,
+   "location": "Raum 204",
+   "notes": "Taschenrechner",
+   "repeat": "",
+   "every": 1,
+   "skip": []
+  },
+  {
+   "day": "2026-09-07",
+   "start": 600,
+   "end": 690,
+   "title": "Physik",
+   "uid": "36953128dde07e592cc4134bd245a37b",
+   "edited": 1795000000.0,
+   "location": "",
+   "notes": "",
+   "repeat": "week",
+   "every": 1,
+   "skip": [
+    "2026-11-30"
+   ]
+  },
+  {
+   "day": "2026-10-15",
+   "start": 900,
+   "end": 960,
+   "title": "Elternabend",
+   "uid": "1379082e4633e3a39d6b9fd5024e8546",
+   "edited": 1795000000.0,
+   "location": "",
+   "notes": "",
+   "repeat": "month",
+   "every": 2,
+   "skip": []
+  }
+ ]
+}

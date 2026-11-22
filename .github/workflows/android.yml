@@ -1,0 +1,34 @@
+name: Android
+
+# The phone app and the format contract it shares with the desktop. Runs on
+# pushes that could change either; Linux minutes only.
+on:
+  push:
+    paths:
+      - "spec/**"
+      - "src/**"
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  spec:
+    name: Format contract (desktop side)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # Qt writes the text box html the fixtures hold, offscreen.
+      - name: Install
+        run: |
+          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libfontconfig1
+          pip install -r requirements.lock pytest
+
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest spec -q

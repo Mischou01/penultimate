@@ -52,3 +52,11 @@ venv/
 /.zprofile
 /.gitconfig
 /.ripgreprc
+
+# Android (Gradle)
+/android/**/build/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+*.keystore
+*.jks

@@ -1,0 +1,322 @@
+{
+ "today": "2026-11-23",
+ "uid": "0119d8221805",
+ "title": "Edge cases",
+ "created_at": 0.0,
+ "modified_at": 1795000000.0,
+ "sections": [
+  {
+   "uid": "985bfb04bb13",
+   "title": "B",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": []
+  },
+  {
+   "uid": "be01318c9883",
+   "title": "Algebra",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": [
+    {
+     "uid": "ab0c552ba98e",
+     "title": "Aus dem Duplikat",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "3412279024e9",
+     "title": "Uralt",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [
+      {
+       "uid": "d2c1cf4b38ac",
+       "color": "#000000",
+       "base_width": 3,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 0.0,
+       "points": [
+        [
+         0,
+         0,
+         1.0,
+         0.0
+        ],
+        [
+         10.5,
+         4,
+         1.0,
+         0.0
+        ],
+        [
+         20,
+         8.25,
+         1.0,
+         0.0
+        ]
+       ]
+      }
+     ],
+     "text_boxes": [
+      {
+       "uid": "3f06395ae70d",
+       "x": 10.0,
+       "y": 20.0,
+       "width": 220.0,
+       "height": 80.0,
+       "rotation": 0.0,
+       "html": "<p>nur ein <b>Fragment</b></p>",
+       "parent_uid": null,
+       "auto_width": false,
+       "created_at": 0.0,
+       "modified_at": 0.0
+      }
+     ],
+     "media_items": [
+      {
+       "uid": "d1fbb341a3da",
+       "kind": "image",
+       "x": 0.0,
+       "y": 0.0,
+       "width": 1.0,
+       "height": 1.0,
+       "rotation": 0.0,
+       "asset_path": "assets/missing.png",
+       "asset_sha256": null,
+       "pdf_source_uid": null,
+       "pdf_page_count": 1,
+       "page_index": 0,
+       "tikz_source": null,
+       "created_at": 0.0,
+       "modified_at": 0.0
+      }
+     ],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "6a57261aef5e",
+     "title": "Nicht gelistet",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "6c2c1196a63c",
+     "title": "Zahlen",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 1e-05,
+     "modified_at": 1795000000.123456,
+     "tags": [],
+     "links": [],
+     "strokes": [
+      {
+       "uid": "aba76980a631",
+       "color": "#3d3929",
+       "base_width": 0.30000000000000004,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": -0.0,
+       "parent_uid": null,
+       "created_at": 1e+16,
+       "points": [
+        [
+         1e-07,
+         -0.0,
+         0.5,
+         0.0
+        ],
+        [
+         123456789.12345679,
+         2.5e-05,
+         1.0,
+         0.016666666666666666
+        ]
+       ]
+      }
+     ],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "b0422a3ba329",
+     "title": "Gelistet",
+     "layout": "a4",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 2,
+     "sheet_layouts": [
+      "a5",
+      "infinite"
+     ],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [
+      {
+       "kind": "page",
+       "uid": "3412279024e9"
+      }
+     ],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [
+      {
+       "uid": "<new>",
+       "title": "ohne uid",
+       "x": 1.0,
+       "y": 0.0,
+       "width": 0.0,
+       "height": 0.0,
+       "reveal": "instant",
+       "notes": "",
+       "duration": 0.0
+      }
+     ],
+     "presentation_minutes": 0.0
+    },
+    {
+     "uid": "b661af8cb77a",
+     "title": "Hübsch formatiert",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  },
+  {
+   "uid": "aac0068edbe1",
+   "title": "A",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": "985bfb04bb13",
+   "default_template": "",
+   "pages": []
+  },
+  {
+   "uid": "__recovered__:Lose Seiten",
+   "title": "Lose Seiten",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": [
+    {
+     "uid": "ea81b069668d",
+     "title": "Lose",
+     "layout": "infinite",
+     "background": "blank",
+     "background_image_path": null,
+     "ruler_style": "off",
+     "ruler_angle_deg": 0.0,
+     "ruler_center_x": 120.0,
+     "ruler_center_y": 110.0,
+     "sheet_count": 1,
+     "sheet_layouts": [],
+     "created_at": 0.0,
+     "modified_at": 0.0,
+     "tags": [],
+     "links": [],
+     "strokes": [],
+     "text_boxes": [],
+     "media_items": [],
+     "frames": [],
+     "presentation_minutes": 0.0
+    }
+   ]
+  }
+ ],
+ "agenda": null,
+ "conflict_copies": [
+  "Maths/b0422a3ba329 (conflicted copy 2026-11-01).page",
+  "Maths/b0422a3ba329.penultimate-conflict-20261101-101010.page",
+  "Maths/b0422a3ba329.sync-conflict-20261101-101010-ABCDEFG.page",
+  "Maths/b0422a3ba329_conflict-20261101-101010.page"
+ ]
+}

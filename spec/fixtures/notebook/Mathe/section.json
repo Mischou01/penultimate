@@ -1,0 +1,13 @@
+{
+  "uid": "ead4ba21caf4",
+  "title": "Mathe",
+  "created_at": 1794136000.0,
+  "modified_at": 1794992800.0,
+  "hidden": false,
+  "parent_uid": null,
+  "default_template": "e615126c3c36",
+  "page_order": [
+    "36a954296732",
+    "59d7882b7cec"
+  ]
+}

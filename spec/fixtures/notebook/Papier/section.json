@@ -1,0 +1,15 @@
+{
+  "uid": "c809705f1c94",
+  "title": "Papier",
+  "created_at": 1794136000.0,
+  "modified_at": 1794992800.0,
+  "hidden": false,
+  "parent_uid": null,
+  "default_template": "",
+  "page_order": [
+    "b82d2b24364e",
+    "c0d99a70cf43",
+    "cb499372aed3",
+    "3fb97adfd831"
+  ]
+}
