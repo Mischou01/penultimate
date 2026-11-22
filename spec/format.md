@@ -31,7 +31,7 @@ The Kotlin tests then fail until the phone handles the change.
 | Fixture | What it covers |
 |---|---|
 | `notebook/` | A notebook as the desktop writes it: nesting, a hidden section, every page layout and paper, ink of every kind, rich text, all 13 equation node types, PDF cards with highlights, an image, a TikZ diagram, frames, tags, links, `agenda.json`, `.index/`, `.templates/`, `.trash/` |
-| `edge_cases/` | Files another writer or an older version might leave: missing and malformed fields, unknown keys, pretty-printed pages, exotic number spellings, a renamed folder, a duplicate folder, a folder without `section.json`, a parent cycle, sync conflict copies |
+| `edge_cases/` | Files another writer or an older version might leave: missing and malformed fields, unknown keys, pretty-printed pages, exotic number spellings, a renamed folder, a duplicate folder, a folder without `section.json`, a missing parent with a subsection under it, a parent cycle, sync conflict copies |
 
 `<name>.expected.json` holds what the desktop loads from that fixture:
 - the notebook's own fields;
@@ -111,10 +111,12 @@ the whole file. A file that will not parse at all is skipped.
 **Unknown keys:**
 - The metadata merge (§13) carries unknown keys in `workspace.json` and
   `section.json` through.
-- The desktop's page writer currently **drops** unknown page keys.
-- The phone keeps unknown keys everywhere (in pages, strokes, text boxes and
-  media items) and writes them back. But a new key only becomes part of the
-  format once the desktop writes it too.
+- A page keeps its unknown top-level keys. They are written after `links`,
+  before the content keys, so a header-only read still sees them.
+- The desktop still **drops** unknown keys inside strokes, text boxes, media
+  items and frames.
+- The phone keeps unknown keys everywhere and writes them back. But a new key
+  only becomes part of the format once the desktop writes it too.
 
 **Ids:**
 - Notebook, section, page, stroke, text box, media item and frame ids are
@@ -171,11 +173,14 @@ parent_uid, default_template, page_order`.
 
 **Nesting** is `parent_uid` and nothing else:
 - Folders stay flat on disk.
-- After every `section.json` is read, sections are checked one at a time in
-  section order. For each, follow `parent_uid` upwards. If the chain reaches a
-  missing section, or comes back to a section already seen on this walk, this
-  section's `parent_uid` becomes `null`. Each fix applies before the next
-  section is checked (`Notebook.normalize_section_parents`).
+- After every `section.json` is read, broken links are cut where they break
+  (`Notebook.normalize_section_parents`):
+  - A section whose parent is missing goes to the top level. Sections nested
+    inside it stay where they are.
+  - In a cycle, the member that comes first in section order goes to the top
+    level.
+  - Walk each section upwards in section order, cutting at most one link per
+    walk; the result does not depend on the order of the files.
 
 ### 4.2 Folder names
 
@@ -220,7 +225,7 @@ and the content keys come last:
 ```
 uid, title, layout, background, background_image_path, ruler_style,
 ruler_angle_deg, ruler_center_x, ruler_center_y, sheet_count, sheet_layouts,
-created_at, modified_at, tags, links,
+created_at, modified_at, tags, links, [unknown keys, in file order],
 strokes, text_boxes, media_items, frames, presentation_minutes
 ```
 

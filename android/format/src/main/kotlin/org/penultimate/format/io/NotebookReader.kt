@@ -153,24 +153,30 @@ object NotebookReader {
     }
 
     /**
-     * Cut a parent pointer that leads to a missing section or round a cycle
-     * (`Notebook.normalize_section_parents`). Each walk clears the parent of
-     * the section it started from, and a fix holds for the walks after it.
+     * Cut each broken parent link where it breaks (`Notebook.normalize_section_parents`):
+     * a missing parent sends only that section to the top level, and a cycle
+     * sends back its member first in section order.
      */
     private fun normalizeParents(sections: List<Section>) {
         val byUid = sections.associateBy { it.uid }
+        val order = sections.withIndex().associate { (i, s) -> s.uid to i }
         for (section in sections) {
-            val seen = mutableSetOf(section.uid)
-            var cursor = section
+            val path = mutableListOf(section.uid)
             while (true) {
-                val parentUid = cursor.parentUid ?: break
-                val parent = byUid[parentUid]
-                if (parent == null || parent.uid in seen) {
-                    section.clearParent()
-                    break
+                val last = byUid.getValue(path.last())
+                val parentUid = last.parentUid ?: break
+                when {
+                    parentUid !in byUid -> last.clearParent()
+                    parentUid in path -> {
+                        val cycle = path.subList(path.indexOf(parentUid), path.size)
+                        byUid.getValue(cycle.minBy { order.getValue(it) }).clearParent()
+                    }
+                    else -> {
+                        path += parentUid
+                        continue
+                    }
                 }
-                seen += parent.uid
-                cursor = parent
+                break
             }
         }
     }

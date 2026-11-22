@@ -62,6 +62,11 @@
      "modified_at": 0.0,
      "tags": [],
      "links": [],
+     "mystery": [
+      1,
+      2,
+      3
+     ],
      "strokes": [
       {
        "uid": "d2c1cf4b38ac",
@@ -267,6 +272,26 @@
      "presentation_minutes": 0.0
     }
    ]
+  },
+  {
+   "uid": "fe79132c3254",
+   "title": "Kind",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": "518160e49f69",
+   "default_template": "",
+   "pages": []
+  },
+  {
+   "uid": "518160e49f69",
+   "title": "Mitte",
+   "created_at": 0.0,
+   "modified_at": 0.0,
+   "hidden": false,
+   "parent_uid": null,
+   "default_template": "",
+   "pages": []
   },
   {
    "uid": "aac0068edbe1",

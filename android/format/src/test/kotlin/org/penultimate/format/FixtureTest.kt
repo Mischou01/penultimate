@@ -109,7 +109,7 @@ class FixtureTest {
     /** As the desktop writes it, less `source_path`, with made-up ids as "<new>". */
     private fun pageAsDescribed(file: File, page: Page): JsonObject {
         val onDisk = PyJson.parse(file.readText()) as JsonObject
-        val json = page.toJson(withExtras = false)
+        val json = page.toJson(itemExtras = false)
         return fields {
             for ((key, value) in json) {
                 this[key] = when (key) {

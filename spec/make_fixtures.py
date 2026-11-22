@@ -566,6 +566,7 @@ COMPACT = {"separators": (",", ":")}
 
 def build_edge_cases(target: Path) -> None:
     algebra = uid("edge:section:algebra")
+    kind, mitte = uid("edge:section:kind"), uid("edge:section:mitte")
     lose = uid("edge:section:cycle-a")
     cycle_b = uid("edge:section:cycle-b")
     p_old, p_listed, p_unlisted, p_pretty, p_numbers, p_dup = (
@@ -579,7 +580,7 @@ def build_edge_cases(target: Path) -> None:
         "title": "Edge cases",
         "created_at": 0.0,
         "modified_at": CLOCK,
-        "section_order": [cycle_b, algebra, uid("edge:section:missing")],
+        "section_order": [cycle_b, algebra, kind, mitte, uid("edge:section:missing")],
         "future_field": {"kept": True},
     }, indent=2)
 
@@ -599,6 +600,12 @@ def build_edge_cases(target: Path) -> None:
     _write(target / "Algebra-2" / "section.json", {
         "uid": algebra, "title": "Algebra", "page_order": [p_dup],
     }, indent=2)
+
+    # Kind sits in Mitte, whose own parent is gone, and is listed first: only
+    # Mitte comes back to the top level, Kind stays inside it.
+    _write(target / "Kind" / "section.json", {"uid": kind, "title": "Kind", "parent_uid": mitte, "page_order": []}, indent=2)
+    _write(target / "Mitte" / "section.json", {"uid": mitte, "title": "Mitte", "parent_uid": uid("edge:section:deleted"),
+                                               "page_order": []}, indent=2)
 
     # Two sections that name each other as parent.
     _write(target / "A" / "section.json", {"uid": lose, "title": "A", "parent_uid": cycle_b, "page_order": []}, indent=2)

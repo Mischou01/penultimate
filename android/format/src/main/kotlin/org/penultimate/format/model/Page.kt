@@ -77,17 +77,21 @@ class Page private constructor(
 
     private fun requireContent(): Content = content ?: error("page $uid was read from its header only")
 
-    /** The page as the desktop writes it, content keys last. */
-    fun toJson(withExtras: Boolean = true): JsonObject {
+    /**
+     * The page as written, content keys last. Unknown keys of the page itself
+     * are always kept (the desktop keeps them too); [itemExtras] says whether
+     * those inside strokes, boxes, media and frames are, which the desktop drops.
+     */
+    fun toJson(itemExtras: Boolean = true): JsonObject {
         val body = requireContent()
         return fields {
             putAll(header)
-            // Unknown keys go before the content, so the header still ends at ,"strokes":
-            if (withExtras) putAll(extras)
-            this["strokes"] = JsonArray(body.strokes.map { it.toJson(withExtras) })
-            this["text_boxes"] = JsonArray(body.textBoxes.map { it.toJson(withExtras) })
-            this["media_items"] = JsonArray(body.mediaItems.map { it.toJson(withExtras) })
-            this["frames"] = JsonArray(body.frames.map { it.toJson(withExtras) })
+            // Before the content, so the header still ends at ,"strokes":
+            putAll(extras)
+            this["strokes"] = JsonArray(body.strokes.map { it.toJson(itemExtras) })
+            this["text_boxes"] = JsonArray(body.textBoxes.map { it.toJson(itemExtras) })
+            this["media_items"] = JsonArray(body.mediaItems.map { it.toJson(itemExtras) })
+            this["frames"] = JsonArray(body.frames.map { it.toJson(itemExtras) })
             this["presentation_minutes"] = body.presentationMinutes
         }
     }
