@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "org.penultimate.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "org.penultimate.notes"
@@ -28,10 +30,11 @@ android {
         compose = true
     }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
+}
+
+// JDK 17 for both the Kotlin and the Java compiler (see settings.gradle.kts).
+kotlin {
+    jvmToolchain(17)
 }
 
 dependencies {
