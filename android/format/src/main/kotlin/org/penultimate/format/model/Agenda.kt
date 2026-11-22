@@ -1,0 +1,92 @@
+package org.penultimate.format.model
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import org.penultimate.format.json.Py
+import org.penultimate.format.json.fields
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * `agenda.json` (§11): to-dos and events, each kept as the object the desktop
+ * would write. Written as of a day: what is past by then is left out.
+ */
+class Agenda private constructor(val todos: List<JsonObject>, val events: List<JsonObject>) {
+
+    /** What the desktop writes for this agenda on [today]. */
+    fun toJson(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): JsonObject {
+        val iso = today.toString()
+        val visible = todos.filter { todo ->
+            val done = Py.toFloat(todo["done_at"]) ?: 0.0
+            done == 0.0 || dayOf(done, zone) >= today
+        }.sortedBy { Py.toFloat(it["rank"]) ?: 0.0 } // stable: unranked keep the file's order
+        val kept = events.filter { e ->
+            (Py.string(e["day"]) ?: "") >= iso || Py.string(e["repeat"]) in REPEATS
+        }.map { e ->
+            fields {
+                putAll(e)
+                this["skip"] = JsonArray((e["skip"] as? JsonArray).orEmpty().filter { (Py.string(it) ?: "") >= iso })
+            }
+        }
+        return fields {
+            this["version"] = Py.int(1)
+            this["todos"] = JsonArray(visible)
+            this["events"] = JsonArray(kept)
+        }
+    }
+
+    companion object {
+        val REPEATS = setOf("day", "week", "month", "year")
+        private val EMPTY = Agenda(emptyList(), emptyList())
+
+        private val TODO_DEFAULTS: List<Pair<String, () -> JsonElement?>> = listOf(
+            "text" to { null },
+            "done_at" to { Py.float(0.0) },
+            "uid" to { Py.str(java.util.UUID.randomUUID().toString().replace("-", "")) },
+            "edited" to { Py.float(System.currentTimeMillis() / 1000.0) },
+            "rank" to { Py.float(0.0) },
+        )
+        private val EVENT_DEFAULTS: List<Pair<String, () -> JsonElement?>> = listOf(
+            "day" to { null },
+            "start" to { null },
+            "end" to { null },
+            "title" to { null },
+            "uid" to { Py.str(java.util.UUID.randomUUID().toString().replace("-", "")) },
+            "edited" to { Py.float(System.currentTimeMillis() / 1000.0) },
+            "location" to { Py.str("") },
+            "notes" to { Py.str("") },
+            "repeat" to { Py.str("") },
+            "every" to { Py.int(1) },
+            "skip" to { JsonArray(emptyList()) },
+        )
+
+        /** Like the desktop, a malformed file reads as an empty agenda. */
+        fun read(d: JsonObject?): Agenda {
+            if (d == null) return EMPTY
+            return try {
+                Agenda(items(d["todos"], TODO_DEFAULTS), items(d["events"], EVENT_DEFAULTS))
+            } catch (e: FormatException) {
+                EMPTY
+            }
+        }
+
+        /** Known fields only, in dataclass order; a missing required one fails the file. */
+        private fun items(value: JsonElement?, shape: List<Pair<String, () -> JsonElement?>>): List<JsonObject> {
+            if (!Py.truthy(value)) return emptyList()
+            val list = value as? JsonArray ?: throw FormatException("agenda list is not a list")
+            return list.map { item ->
+                val o = item as? JsonObject ?: throw FormatException("agenda item is not an object")
+                fields {
+                    for ((key, default) in shape) {
+                        this[key] = o[key] ?: default() ?: throw FormatException("agenda item without $key")
+                    }
+                }
+            }
+        }
+
+        private fun dayOf(seconds: Double, zone: ZoneId): LocalDate =
+            Instant.ofEpochMilli((seconds * 1000).toLong()).atZone(zone).toLocalDate()
+    }
+}
