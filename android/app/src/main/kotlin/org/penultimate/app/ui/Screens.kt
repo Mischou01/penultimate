@@ -277,7 +277,7 @@ private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, 
             Column {
                 Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
                 Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                Text("${section.pages.size} pages" + if (children.isNotEmpty()) " · ${children.size} sections" else "",
+                Text(contents(section.pages.size, children.size),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -298,7 +298,8 @@ private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, 
 private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, onBack: () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx()).toFloat() }
+    // The page's top window sits just under the bar, a little behind it.
+    val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx() - COVER_LIFT.toPx()).coerceAtLeast(0f) }
     var scene by remember(ref) { mutableStateOf<PageScene?>(null) }
     var view by remember { mutableStateOf<PageView?>(null) }
     var chrome by remember(ref) { mutableStateOf(true) }
@@ -357,7 +358,7 @@ private fun PageCover(ref: PageRef, thumbs: Thumbnails, ready: Boolean, topInset
     val cover = remember(ref, dark) { thumbs.best(ref, dark) } ?: return
     val settled = LocalScreen.current?.transition?.currentState?.let { it == EnterExitState.Visible } ?: true
     val alpha by animateFloatAsState(if (ready && settled) 0f else 1f, spring(stiffness = Spring.StiffnessMediumLow), label = "cover")
-    val top = with(LocalDensity.current) { (topInsetPx - COVER_LIFT.toPx()).coerceAtLeast(0f).toDp() }
+    val top = with(LocalDensity.current) { topInsetPx.toDp() }
     Image(cover.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
         modifier = Modifier.padding(top = top).fillMaxWidth().sharedPage(ref).aspectRatio(1f / PageThumbnail.ASPECT)
             .graphicsLayer { this.alpha = alpha })
@@ -472,12 +473,16 @@ private fun SectionTile(section: Section, book: Notebook, thumbs: Thumbnails, mo
             Box(Modifier.padding(start = 4.dp, top = 10.dp).size(20.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
             Text(section.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-            Text(listOfNotNull(count(section.pages.size, "page"), subsections.takeIf { it > 0 }?.let { count(it, "section") }).joinToString(" · "),
+            Text(contents(section.pages.size, subsections),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
         }
     }
 }
+
+/** "3 pages · 1 section"; a section that only holds sections doesn't say "0 pages". */
+private fun contents(pages: Int, sections: Int) =
+    listOfNotNull(count(pages, "page").takeIf { pages > 0 || sections == 0 }, count(sections, "section").takeIf { sections > 0 }).joinToString(" · ")
 
 private fun count(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"
 

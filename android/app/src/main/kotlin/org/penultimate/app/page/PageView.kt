@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.OverScroller
 import org.penultimate.app.BuildConfig
 import org.penultimate.render.PageScene
+import org.penultimate.render.PageThumbnail
 import org.penultimate.render.Palette
 import kotlin.math.max
 import kotlin.math.min
@@ -37,6 +38,7 @@ class PageView(context: Context) : View(context) {
     private val visible = RectF()
     private val scroller = OverScroller(context)
     private var topInset = 0f
+    private var frameTop = 0f
     private var frames = 0
     var onChrome: ((Boolean) -> Unit)? = null
     private var chromeShown = true
@@ -52,12 +54,12 @@ class PageView(context: Context) : View(context) {
     /** Fit the page's width; on paper without edges, fit what is written. */
     private fun fit() {
         val s = scene ?: return
-        val bounds = s.contentBounds
-        val (left, right) = s.paperSpan ?: (bounds.left - 24f to bounds.right + 24f)
-        fitScale = (width / max(1f, right - left)).coerceIn(MIN_SCALE, 3f)
+        val window = PageThumbnail.window(s)
+        fitScale = (width / max(1f, window.width())).coerceIn(MIN_SCALE, 3f)
         scale = fitScale
-        offsetX = -left * scale
-        offsetY = topInset - bounds.top * scale
+        offsetX = -window.left * scale
+        frameTop = window.top
+        offsetY = topInset - window.top * scale
         clamp()
         invalidate()
     }
@@ -166,7 +168,7 @@ class PageView(context: Context) : View(context) {
         val minX = if (w + 2 * slack < width) (width - w) / 2f - b.left * scale else width - slack - b.right * scale
         val maxX = if (w + 2 * slack < width) minX else slack - b.left * scale
         val minY = min(topInset - b.top * scale, height - h - b.top * scale - height * 0.4f)
-        val maxY = topInset - b.top * scale + height * 0.1f
+        val maxY = topInset - min(b.top, frameTop) * scale + height * 0.1f
         return floatArrayOf(minX, maxX, minY, max(minY, maxY))
     }
 

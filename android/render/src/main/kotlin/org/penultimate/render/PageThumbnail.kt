@@ -49,8 +49,12 @@ object PageThumbnail {
         }
     }
 
-    /** The paper's width where it has edges, else what is written; from the top, A4-shaped. */
-    private fun window(scene: PageScene): RectF {
+    /**
+     * The paper's width where it has edges, else what is written; from the top,
+     * A4-shaped. An opened page starts on the same window, so its card's picture
+     * lands on it.
+     */
+    fun window(scene: PageScene): RectF {
         val bounds = scene.contentBounds
         var (left, right) = scene.paperSpan ?: (bounds.left - MARGIN to bounds.right + MARGIN)
         if (right - left < MIN_WIDTH) {
