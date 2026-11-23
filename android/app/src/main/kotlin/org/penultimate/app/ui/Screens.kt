@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
@@ -167,9 +169,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, onSection:
             }
         }
         item { Label("Sections") }
-        items(book.sections.filter { !it.hidden && it.parentUid == null }) { s ->
-            SectionRow(s, book) { onSection(s.uid) }
-        }
+        sectionGrid(book.sections.filter { !it.hidden && it.parentUid == null }, book, thumbs, onSection)
     }
 }
 
@@ -229,7 +229,7 @@ private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, 
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(children) { s -> SectionRow(s, book) { onSection(s.uid) } }
+        sectionGrid(children, book, thumbs, onSection)
         // Pages are mostly A4, so they read best as portrait cards, two abreast.
         items(section.pages.chunked(2)) { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -315,10 +315,11 @@ private fun edited(ref: PageRef): String? = ref.header.modifiedAt.takeIf { it > 
 
 /** A page's top, drawn in the background and faded in when it arrives. */
 @Composable
-private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier) {
+private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier,
+                      aspect: Float = 1f / PageThumbnail.ASPECT, corner: Dp = 14.dp) {
     val dark = isSystemInDarkTheme()
     BoxWithConstraints(
-        modifier.aspectRatio(1f / PageThumbnail.ASPECT).clip(RoundedCornerShape(14.dp))
+        modifier.aspectRatio(aspect).clip(RoundedCornerShape(corner))
             .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.08f)),
     ) {
         // Widths in steps, so cards of nearly one size share a picture.
@@ -328,7 +329,7 @@ private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Mod
         }
         val shown by animateFloatAsState(if (bitmap != null) 1f else 0f, label = "thumbnail")
         bitmap?.let {
-            Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+            Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shown })
         }
     }
@@ -365,18 +366,61 @@ private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails,
     }
 }
 
-@Composable
-private fun SectionRow(section: Section, book: Notebook, onClick: () -> Unit) {
-    val subsections = book.sections.count { it.parentUid == section.uid && !it.hidden }
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-            Spacer(Modifier.width(14.dp))
-            Text(section.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("${section.pages.size}" + if (subsections > 0) " · $subsections ▸" else "", color = MaterialTheme.colorScheme.onSurfaceVariant)
+/** Sections as tiles, two abreast. */
+private fun LazyListScope.sectionGrid(sections: List<Section>, book: Notebook, thumbs: Thumbnails, onSection: (String) -> Unit) {
+    items(sections.chunked(2), key = { pair -> pair.first().uid }) { pair ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (s in pair) SectionTile(s, book, thumbs, Modifier.weight(1f)) { onSection(s.uid) }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
+
+/** A section: the tops of its four latest pages, its title, and how much is in it. */
+@Composable
+private fun SectionTile(section: Section, book: Notebook, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val subsections = remember(book, section) { book.sections.count { it.parentUid == section.uid && !it.hidden } }
+    val latest = remember(book, section) {
+        descendants(book, section).flatMap { it.pages }.sortedByDescending { it.header.modifiedAt }.take(4)
+    }
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
+        modifier = modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
+        Column(Modifier.padding(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (r in 0 until 2) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (c in 0 until 2) {
+                        val cell = Modifier.weight(1f)
+                        latest.getOrNull(r * 2 + c)?.let { PageThumb(it, thumbs, cell, aspect = COLLAGE_ASPECT, corner = 8.dp) }
+                            ?: Box(cell.aspectRatio(COLLAGE_ASPECT).clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f)))
+                    }
+                }
+            }
+            Box(Modifier.padding(start = 4.dp, top = 10.dp).size(20.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
+            Text(section.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+            Text(listOfNotNull(count(section.pages.size, "page"), subsections.takeIf { it > 0 }?.let { count(it, "section") }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
+        }
+    }
+}
+
+private fun count(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"
+
+/** [section] and every visible section nested in it. */
+private fun descendants(book: Notebook, section: Section): List<Section> {
+    val out = mutableListOf(section)
+    var i = 0
+    while (i < out.size) {
+        val uid = out[i++].uid
+        book.sections.filterTo(out) { it.parentUid == uid && !it.hidden && it !in out }
+    }
+    return out
+}
+
+/** Collage cells show the top of each page, where its title is. */
+private const val COLLAGE_ASPECT = 4f / 3f
 
 @Composable
 private fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
