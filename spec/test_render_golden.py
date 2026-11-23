@@ -1,7 +1,7 @@
-"""spec/render/strokes.json is what the desktop's stroke code computes today.
+"""spec/render/ is what the desktop's stroke and equation layout compute today.
 
-When this fails, the desktop's ink geometry moved: run
-``spec/make_render_golden.py`` and commit the result with the change, and the
+When this fails, the desktop's geometry moved: run ``spec/make_render_golden.py``
+or ``spec/make_math_golden.py`` and commit the result with the change, and the
 Kotlin renderer's tests will say what the phone has to follow.
 """
 
@@ -18,3 +18,10 @@ def test_stroke_geometry_is_current():
 
     committed = json.loads(make_render_golden.OUT.read_text(encoding="utf-8"))
     assert make_render_golden.build() == committed
+
+
+def test_math_layout_is_current():
+    import make_math_golden
+
+    committed = json.loads(make_math_golden.OUT.read_text(encoding="utf-8"))
+    assert make_math_golden.build() == committed

@@ -445,7 +445,8 @@ A **Row** (`{"type":"row","children":[…]}`) is every slot.
 | `matrix` | `delim` (`matrix`, `pmatrix`, `bmatrix`, `vmatrix`, `cases`), `rows: [[row]]` | `\begin{pmatrix}` |
 
 - Every field holding a node other than `atom` holds a `row`.
-- Layout reference: `src/core/math_layout.py`.
+- Layout reference: `src/core/math_layout.py`. `spec/render/math.json` holds the
+  box tree it builds for every sample equation (`spec/make_math_golden.py`).
 - Tree model and the LaTeX round trip: `src/core/math_model.py`.
 
 An entry in `equations` that no `eqn:` marker uses is legal. Keep it.

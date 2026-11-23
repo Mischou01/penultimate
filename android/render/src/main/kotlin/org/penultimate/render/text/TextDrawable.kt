@@ -17,7 +17,6 @@ import android.text.style.MetricAffectingSpan
 import android.text.style.ReplacementSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.UnderlineSpan
-import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.html.Block
 import org.penultimate.format.html.QtHtml
 import org.penultimate.format.html.RichText
@@ -25,7 +24,10 @@ import org.penultimate.format.html.Run
 import org.penultimate.format.html.Style
 import org.penultimate.format.model.TextBox
 import org.penultimate.render.Palette
+import org.penultimate.render.math.InlineMath
+import org.penultimate.render.math.MFont
 import org.penultimate.render.math.MathText
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -159,9 +161,9 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
             is Run.Equation -> {
                 val start = sb.length
                 sb.append("￼")
-                val tree = box.equations[run.id] as? JsonObject
                 val size = run.style.sizePt?.let { pt(it) } ?: pt(rich.bodySizePt)
-                sb.setSpan(EquationSpan(tree, size, run.middle, fonts, palette), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                val font = MFont(size, run.style.weight ?: 400, run.style.italic)
+                sb.setSpan(EquationSpan(MathText(box.equations[run.id], font, fonts)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 style(sb, start, sb.length, run.style, palette)
             }
         }
@@ -204,30 +206,24 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         override fun updateMeasureState(tp: TextPaint) { tp.typeface = face }
     }
 
-    /** An inline formula, laid out by [MathText] in the run's size. */
-    private class EquationSpan(
-        tree: JsonObject?,
-        private val size: Float,
-        private val middle: Boolean,
-        fonts: Fonts,
-        palette: Palette,
-    ) : ReplacementSpan() {
-        private val math = MathText(tree, size, fonts, palette)
-
+    /**
+     * An inline formula: the line keeps the room the desktop reserves for it,
+     * and the formula draws on the line's baseline, whatever its alignment.
+     */
+    private class EquationSpan(private val math: MathText) : ReplacementSpan() {
         override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+            val room = math.room
             if (fm != null) {
-                val shift = if (middle) (math.height / 2f - math.ascent + paint.fontMetrics.ascent / 2f) else 0f
-                fm.ascent = minOf(fm.ascent, (-math.ascent - shift).toInt())
+                fm.ascent = minOf(fm.ascent, -ceil(room.ascent).toInt())
                 fm.top = minOf(fm.top, fm.ascent)
-                fm.descent = maxOf(fm.descent, (math.height - math.ascent - shift).toInt())
+                fm.descent = maxOf(fm.descent, ceil(room.descent).toInt())
                 fm.bottom = maxOf(fm.bottom, fm.descent)
             }
-            return math.width.toInt() + 2
+            return room.width.toInt()
         }
 
         override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
-            val shift = if (middle) (math.height / 2f - math.ascent + paint.fontMetrics.ascent / 2f) else 0f
-            math.draw(canvas, x + 1f, y - shift, paint.color)
+            math.draw(canvas, x + InlineMath.PAD, y.toFloat(), paint.color)
         }
     }
 
