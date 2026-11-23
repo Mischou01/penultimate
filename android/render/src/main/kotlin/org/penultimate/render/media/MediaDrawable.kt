@@ -7,7 +7,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.RenderParams
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.ext.SdkExtensions
 import kotlinx.serialization.json.JsonArray
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.MediaItem
@@ -97,7 +100,9 @@ class MediaDrawable(
             }
             if (picture == null) failed = true
             else {
-                bitmap = if (palette.dark && item.kind == "pdf") night(picture, palette) else picture
+                bitmap = if (palette.dark && item.kind == "pdf") {
+                    night(picture, palette, runCatching { loader.pdfPictures(file, item.pageIndex, w, h) }.getOrNull())
+                } else picture
                 bitmapScale = target
                 bitmapDark = palette.dark
             }
@@ -113,8 +118,9 @@ class MediaDrawable(
         /**
          * A PDF page as it reads on dark paper (desktop: `pdf_render.night_image`):
          * lightness turned over, hue kept, white becoming the paper colour.
+         * Where [pictures] is set (photographs) the page keeps its colours.
          */
-        fun night(src: Bitmap, palette: Palette): Bitmap {
+        fun night(src: Bitmap, palette: Palette, pictures: ByteArray? = null): Bitmap {
             val w = src.width
             val h = src.height
             val px = IntArray(w * h)
@@ -133,7 +139,13 @@ class MediaDrawable(
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
                 val flip = 255 - max(r, max(g, b)) - min(r, min(g, b))
-                px[i] = Color.rgb(ramps[0][r + flip], ramps[1][g + flip], ramps[2][b + flip])
+                val a = pictures?.get(i)?.toInt()?.and(0xFF) ?: 0
+                px[i] = if (a == 0) Color.rgb(ramps[0][r + flip], ramps[1][g + flip], ramps[2][b + flip])
+                else Color.rgb(
+                    (r * a + ramps[0][r + flip] * (255 - a) + 127) / 255,
+                    (g * a + ramps[1][g + flip] * (255 - a) + 127) / 255,
+                    (b * a + ramps[2][b + flip] * (255 - a) + 127) / 255,
+                )
             }
             return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         }
@@ -168,6 +180,28 @@ class MediaLoader {
             bitmap.eraseColor(Color.WHITE)
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             return bitmap
+        }
+    }
+
+    /**
+     * Where page [index]'s photographs show at [width]×[height], or null: without
+     * any, or on an Android whose PDF renderer can't draw images alone (SDK
+     * extension 24, from Play system updates). Loader thread only.
+     */
+    fun pdfPictures(file: File, index: Int, width: Int, height: Int): ByteArray? {
+        if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 24) return null
+        val renderer = pdfs[file.path] ?: return null
+        if (index !in 0 until renderer.pageCount) return null
+        renderer.openPage(index).use { page ->
+            val alone = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY)
+                .setRenderPageObjectFlags(RenderParams.RENDER_PAGE_OBJECT_EXCLUDE_TEXT or RenderParams.RENDER_PAGE_OBJECT_EXCLUDE_PATH)
+                .build()
+            page.render(alone, null, null, params)
+            val px = IntArray(width * height)
+            alone.getPixels(px, 0, width, 0, 0, width, height)
+            alone.recycle()
+            return Pictures.plane(px, width, height)
         }
     }
 
