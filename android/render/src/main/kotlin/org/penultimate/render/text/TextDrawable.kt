@@ -239,7 +239,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
             is Run.Equation -> {
                 val start = sb.length
                 sb.append("￼")
-                val size = run.style.sizePt?.let { pt(it) } ?: pt(rich.bodySizePt)
+                val size = em(run.style.sizePt ?: rich.bodySizePt)
                 val font = MFont(size, run.style.weight ?: 400, run.style.italic)
                 sb.setSpan(EquationSpan(MathText(box.equations[run.id], font, fonts)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 style(sb, start, sb.length, run.style, palette)
@@ -315,8 +315,14 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         private val markerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
 
-        /** Points to scene units at the desktop's fixed 96 dpi. */
-        fun pt(points: Double): Float = (points * 96.0 / 72.0).toFloat()
+        /**
+         * A font size in points as Qt draws it at the desktop's fixed 96 dpi:
+         * rounded to whole pixels, so 10 pt is 13 px, not 13.33.
+         */
+        fun pt(points: Double): Float = Math.round(points * 96.0 / 72.0).toFloat()
+
+        /** An equation's em: `math_layout._em` doesn't round (points × 96 / 72). */
+        fun em(points: Double): Float = (points * 96.0 / 72.0).toFloat()
     }
 }
 
