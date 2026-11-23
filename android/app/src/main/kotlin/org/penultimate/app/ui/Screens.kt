@@ -2,7 +2,14 @@ package org.penultimate.app.ui
 
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -242,6 +249,7 @@ private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
     val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx()).toFloat() }
     var scene by remember(ref) { mutableStateOf<PageScene?>(null) }
     var view by remember { mutableStateOf<PageView?>(null) }
+    var chrome by remember(ref) { mutableStateOf(true) }
     val loader = remember(ref) { MediaLoader() }
     val fonts = remember { Fonts(context.assets) }
 
@@ -258,19 +266,27 @@ private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
     androidx.compose.runtime.DisposableEffect(ref) { onDispose { loader.close() } }
 
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { PageView(it).also { v -> view = v } }, modifier = Modifier.fillMaxSize()) { v ->
+        AndroidView(factory = { PageView(it).also { v -> view = v; v.onChrome = { show -> chrome = show } } }, modifier = Modifier.fillMaxSize()) { v ->
             v.palette = if (dark) Palette.DARK else Palette.LIGHT
             scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.statusBarsPadding().padding(12.dp),
+        AnimatedVisibility(
+            visible = chrome,
+            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+                slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { -it },
+            exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                slideOutVertically(spring(stiffness = Spring.StiffnessMedium)) { -it },
         ) {
-            BackButton(onBack)
-            Spacer(Modifier.width(8.dp))
-            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp) {
-                Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.statusBarsPadding().padding(12.dp),
+            ) {
+                BackButton(onBack)
+                Spacer(Modifier.width(8.dp))
+                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp) {
+                    Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
+                }
             }
         }
         if (scene == null) CircularProgressIndicator(Modifier.align(Alignment.Center))

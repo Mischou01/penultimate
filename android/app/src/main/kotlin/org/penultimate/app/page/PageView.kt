@@ -19,6 +19,9 @@ import kotlin.math.min
 /**
  * A page to read: one finger pans and flings, two pinch, a double tap zooms
  * in on the spot or back to the width. Nothing here edits the page.
+ *
+ * The controls over the page get out of the way while reading down it, and
+ * come back on a tap or a short scroll up: [onChrome] is told when.
  */
 class PageView(context: Context) : View(context) {
     var palette: Palette = Palette.LIGHT
@@ -35,6 +38,9 @@ class PageView(context: Context) : View(context) {
     private val scroller = OverScroller(context)
     private var topInset = 0f
     private var frames = 0
+    var onChrome: ((Boolean) -> Unit)? = null
+    private var chromeShown = true
+    private var travel = 0f // vertical scroll in one direction so far, px; + is down the page
 
     fun show(scene: PageScene, topInsetPx: Float) {
         this.scene = scene
@@ -100,6 +106,9 @@ class PageView(context: Context) : View(context) {
         }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            travel = if ((dy > 0) == (travel > 0)) travel + dy else dy
+            val dp = resources.displayMetrics.density
+            if (travel > HIDE_AFTER_DP * dp) chrome(false) else if (travel < -SHOW_AFTER_DP * dp) chrome(true)
             offsetX -= dx
             offsetY -= dy
             clamp()
@@ -114,6 +123,11 @@ class PageView(context: Context) : View(context) {
             return true
         }
 
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            chrome(!chromeShown)
+            return true
+        }
+
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val target = if (scale > fitScale * 1.2f) fitScale else fitScale * 2.5f
             zoomBy(target / scale, e.x, e.y)
@@ -125,6 +139,12 @@ class PageView(context: Context) : View(context) {
         scaleDetector.onTouchEvent(event)
         if (!scaleDetector.isInProgress) gestures.onTouchEvent(event)
         return true
+    }
+
+    private fun chrome(show: Boolean) {
+        if (show == chromeShown) return
+        chromeShown = show
+        onChrome?.invoke(show)
     }
 
     private fun zoomBy(factor: Float, fx: Float, fy: Float) {
@@ -159,6 +179,8 @@ class PageView(context: Context) : View(context) {
     companion object {
         private const val MIN_SCALE = 0.15f
         private const val MAX_SCALE = 12f
+        private const val HIDE_AFTER_DP = 24f
+        private const val SHOW_AFTER_DP = 48f
     }
 }
 
