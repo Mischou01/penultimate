@@ -245,7 +245,7 @@ ink:
 | `title` | str | `"Untitled"` | |
 | `layout` | str | `"infinite"` | §5.2 |
 | `background` | str | `"blank"` | §5.3. Unknown values read as `blank` |
-| `background_image_path` | str \| null | `null` | Only for `custom` |
+| `background_image_path` | str \| null | `null` | Only for `custom`. **Machine-local**: the absolute path of the image on the computer that picked it, so other devices can't open it; draw plain paper then |
 | `ruler_style` | str | `"off"` | `off`, `flat`, `protractor`, `triangle`. Desktop-only tool; keep, don't draw |
 | `ruler_angle_deg` | float | `0.0` | |
 | `ruler_center_x`, `ruler_center_y` | float | `120.0`, `110.0` | |
