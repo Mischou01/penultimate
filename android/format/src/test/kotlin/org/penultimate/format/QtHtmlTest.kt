@@ -95,4 +95,13 @@ class QtHtmlTest {
         assertTrue(blocks[1].runs.isEmpty() && blocks[3].runs.isEmpty())
         assertEquals(listOf(Run.Text("b", blocks[4].runs.filterIsInstance<Run.Text>().single().style), Run.Break), blocks[4].runs)
     }
+
+    @Test
+    fun `a list item written with two style attributes takes both`() {
+        val html = """<body><ul><li style=" font-weight:700;" style=" margin-top:12px;">Label:<span style=" font-weight:400;"> text</span></li><li>next</li></ul></body>"""
+        val (first, second) = QtHtml.parse(html).blocks
+        assertEquals(12.0, first.marginTop)
+        assertEquals(listOf(700, 400), first.runs.filterIsInstance<Run.Text>().map { it.style.weight })
+        assertEquals(listOf(400), second.runs.filterIsInstance<Run.Text>().map { it.style.weight ?: 400 })
+    }
 }

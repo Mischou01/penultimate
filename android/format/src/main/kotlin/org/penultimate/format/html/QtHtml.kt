@@ -135,7 +135,10 @@ object QtHtml {
             val name = s.takeWhile { !it.isWhitespace() }.lowercase()
             val attrs = mutableMapOf<String, String>()
             ATTR.findAll(s.substring(name.length)).forEach { m ->
-                attrs[m.groupValues[1].lowercase()] = unescape(m.groupValues[3].ifEmpty { m.groupValues[4] }.ifEmpty { m.groupValues[5] })
+                val key = m.groupValues[1].lowercase()
+                val value = unescape(m.groupValues[3].ifEmpty { m.groupValues[4] }.ifEmpty { m.groupValues[5] })
+                // Qt sometimes writes two style attributes on one tag and applies both.
+                attrs[key] = if (key == "style" && key in attrs) attrs[key] + ";" + value else value
             }
             return Tag(name, attrs, closing, selfClosing)
         }
@@ -150,7 +153,7 @@ object QtHtml {
                 "p", "div", "h1", "h2", "h3", "h4", "h5", "h6" ->
                     if (t.closing) endBlock() else startBlock(Block(emptyList(), depth = blockIndent(css), marginTop = px(css["margin-top"]),
                         marginBottom = px(css["margin-bottom"]), textIndent = px(css["text-indent"]), align = t.attrs["align"]),
-                        heading(t.name)).also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
+                        heading(t.name), css).also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
                 "ul", "ol" -> if (t.closing) { endBlock(); lists.removeLastOrNull() } else {
                     endBlock()
                     lists.addLast((t.name == "ol") to intArrayOf(0))
@@ -161,7 +164,7 @@ object QtHtml {
                     val cls = t.attrs["class"]
                     startBlock(Block(emptyList(), Block.Kind.LIST_ITEM, depth = maxOf(1, lists.size), ordered = ordered,
                         number = counter[0], checked = when (cls) { "checked" -> true; "unchecked" -> false; else -> null },
-                        marginTop = px(css["margin-top"]), marginBottom = px(css["margin-bottom"])), null)
+                        marginTop = px(css["margin-top"]), marginBottom = px(css["margin-bottom"])), null, css)
                 }
                 "table" -> if (t.closing) {
                     val table = tables.removeLastOrNull() ?: return
@@ -219,10 +222,12 @@ object QtHtml {
             "h1" -> 2.0; "h2" -> 1.5; "h3" -> 1.17; "h4" -> 1.0; "h5" -> 0.83; "h6" -> 0.67; else -> null
         }
 
-        private fun startBlock(b: Block, headingScale: Double?) {
+        /** A block's own style (a `<li style="font-weight:700">`) holds for its text, until it ends. */
+        private fun startBlock(b: Block, headingScale: Double?, css: Map<String, String>) {
             endBlock()
             block = b
-            if (headingScale != null) push(mapOf("font-weight" to "700"), null, sizePt = bodySize * headingScale, mark = true)
+            val heading = if (headingScale != null) mapOf("font-weight" to "700") else emptyMap()
+            push(heading + css, null, sizePt = headingScale?.let { bodySize * it }, mark = true)
         }
 
         private var headingPushed = false

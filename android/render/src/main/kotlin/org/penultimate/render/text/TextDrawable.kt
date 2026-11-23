@@ -120,8 +120,11 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
     private fun layout(blocks: List<Block>, width: Float, palette: Palette, tableWidth: Float = width): List<Placed> {
         val out = ArrayList<Placed>()
         var y = 0f
+        // Qt collapses the margins between blocks into the larger one, and
+        // drops the first block's top margin and the last one's bottom.
+        var below: Float? = null
         for (block in blocks) {
-            y += block.marginTop.toFloat()
+            below?.let { y += max(it, block.marginTop.toFloat()) }
             if (block.kind == Block.Kind.TABLE) {
                 val table = table(block, tableWidth, palette, y)
                 out += table
@@ -140,7 +143,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
                 out += Placed.Text(layout, indent, y, marker, pt(rich.bodySizePt))
                 y += layout.height
             }
-            y += block.marginBottom.toFloat()
+            below = block.marginBottom.toFloat()
         }
         return out
     }
