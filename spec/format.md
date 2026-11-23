@@ -403,7 +403,7 @@ equation span below). The file is the full document.
 | `<p style="…">` | A paragraph. Read `margin-*`, `-qt-block-indent:N` (N indent steps), `text-indent`. `-qt-paragraph-type:empty` marks an empty line |
 | `<span style="…">` | `font-size:Npt`, `font-weight:N` (600+ = bold), `font-style:italic`, `text-decoration: underline / line-through`, `color:#rrggbb`, `background-color:#rrggbb` |
 | `<ul>` / `<ol>` with `-qt-list-indent:N` | Lists, nesting by `-qt-list-indent`. `<li class="checked">` / `"unchecked"` are checklist items (☒ / ☐) |
-| `<table>` | Tables with `border`, `cellspacing`, `cellpadding`; cells hold paragraphs |
+| `<table>` | Tables with `border`, `cellspacing`, `cellpadding`, `width="N%"` and `border-collapse:collapse` / `border-color` in `style`; cells hold paragraphs. A `<td width="N%">` (or px) fixes its column's share; the first such cell in a column counts. Missing attributes take Qt's defaults: border 0, cellspacing 2, cellpadding 0, width as the content needs. Columns are sized as Qt's `layoutTable` does |
 | `<a href>` | Links (http, https, mailto) |
 | `<br />` | Line break inside a paragraph |
 | `<img src="eqn:<id>" …/>` | An inline equation from the box's `equations[id]`. `style="vertical-align: middle;"` means centred on the line; without it, baseline. It may be wrapped in a `<span style>` giving the formula's own size or colour |

@@ -22,8 +22,32 @@ data class Block(
     val align: String? = null,
     /** Table rows of cells, each cell a list of blocks. */
     val rows: List<List<List<Block>>> = emptyList(),
+    val table: TableFormat? = null,
 ) {
     enum class Kind { PARAGRAPH, LIST_ITEM, TABLE }
+}
+
+/** A table's frame as Qt reads it from html; Qt's defaults where an attribute is missing. */
+data class TableFormat(
+    val border: Double = 0.0,
+    val cellPadding: Double = 0.0,
+    val cellSpacing: Double = 2.0,
+    val collapse: Boolean = false,
+    val width: Length? = null,
+    /** Per column, from the first cell in it that names a width. */
+    val columns: List<Length?> = emptyList(),
+    val borderColor: String? = null,
+)
+
+/** An html width: `40%` or `120` (px). */
+data class Length(val value: Double, val percent: Boolean) {
+    companion object {
+        fun parse(s: String?): Length? {
+            val t = s?.trim() ?: return null
+            return if (t.endsWith("%")) t.dropLast(1).trim().toDoubleOrNull()?.let { Length(it, true) }
+            else t.removeSuffix("px").trim().toDoubleOrNull()?.let { Length(it, false) }
+        }
+    }
 }
 
 sealed interface Run {
@@ -65,8 +89,9 @@ object QtHtml {
         // Tables nest: the stack keeps the outer blocks while a cell collects its own.
         private val tables = ArrayDeque<TableState>()
 
-        private class TableState(val outer: MutableList<Block>) {
+        private class TableState(val outer: MutableList<Block>, val format: TableFormat, val marginTop: Double, val marginBottom: Double) {
             val rows = mutableListOf<MutableList<List<Block>>>()
+            val columns = mutableListOf<Length?>()
         }
 
         fun run(): RichText {
@@ -141,10 +166,19 @@ object QtHtml {
                 "table" -> if (t.closing) {
                     val table = tables.removeLastOrNull() ?: return
                     blocks = table.outer
-                    blocks += Block(emptyList(), Block.Kind.TABLE, rows = table.rows)
+                    blocks += Block(emptyList(), Block.Kind.TABLE, rows = table.rows, table = table.format.copy(columns = table.columns.toList()),
+                        marginTop = table.marginTop, marginBottom = table.marginBottom)
                 } else {
                     endBlock()
-                    tables.addLast(TableState(blocks))
+                    val format = TableFormat(
+                        border = t.attrs["border"]?.toDoubleOrNull() ?: 0.0,
+                        cellPadding = t.attrs["cellpadding"]?.toDoubleOrNull() ?: 0.0,
+                        cellSpacing = t.attrs["cellspacing"]?.toDoubleOrNull() ?: 2.0,
+                        collapse = css["border-collapse"] == "collapse",
+                        width = Length.parse(t.attrs["width"]),
+                        borderColor = css["border-color"],
+                    )
+                    tables.addLast(TableState(blocks, format, px(css["margin-top"]), px(css["margin-bottom"])))
                     blocks = mutableListOf()
                 }
                 "tr" -> if (!t.closing) tables.lastOrNull()?.rows?.add(mutableListOf())
@@ -155,6 +189,11 @@ object QtHtml {
                 } else {
                     endBlock()
                     blocks = mutableListOf()
+                    tables.lastOrNull()?.let { table ->
+                        val column = table.rows.lastOrNull()?.size ?: 0
+                        while (table.columns.size <= column) table.columns += null
+                        if (table.columns[column] == null) table.columns[column] = Length.parse(t.attrs["width"])
+                    }
                 }
                 "br" -> { ensureBlock(); runs += Run.Break }
                 "span" -> if (t.closing) pop() else push(css, null)

@@ -22,6 +22,7 @@ import org.penultimate.format.html.QtHtml
 import org.penultimate.format.html.RichText
 import org.penultimate.format.html.Run
 import org.penultimate.format.html.Style
+import org.penultimate.format.html.TableFormat
 import org.penultimate.format.model.TextBox
 import org.penultimate.render.Palette
 import org.penultimate.render.math.InlineMath
@@ -53,16 +54,17 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
             override val height: Float get() = layout.height.toFloat()
         }
 
-        class Table(val cells: List<List<Pair<List<Placed>, Float>>>, val colWidths: FloatArray, val rowHeights: FloatArray, override val top: Float) : Placed {
-            override val height: Float get() = rowHeights.sum()
-        }
+        class Table(val cells: List<Cell>, val qt: QtTable, val color: Int, override val top: Float, override val height: Float, val width: Float) : Placed
+
+        /** [content] starts at ([x], [y]); [edge] is the cell's border box. */
+        class Cell(val content: List<Placed>, val x: Float, val y: Float, val edge: RectF)
     }
 
     val bounds: RectF get() = RectF(box.x.toFloat(), box.y.toFloat(), (box.x + max(box.width, 1.0)).toFloat(), (box.y + max(box.height, 1.0)).toFloat())
         .apply { inset(-width * 0.25f, -height() * 0.5f) }
 
     fun draw(canvas: Canvas, palette: Palette) {
-        val blocks = laidOut?.takeIf { laidOutDark == palette.dark } ?: layout(rich.blocks, width, palette).also {
+        val blocks = laidOut?.takeIf { laidOutDark == palette.dark } ?: layout(rich.blocks, width, palette, max(box.width, 1.0).toFloat()).also {
             laidOut = it
             laidOutDark = palette.dark
         }
@@ -89,33 +91,39 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
                 }
             }
             is Placed.Table -> {
-                gridPaint.color = palette.ink("#000000")
-                gridPaint.alpha = 110
-                var y = b.top
-                b.cells.forEachIndexed { r, row ->
-                    var x = 0f
-                    row.forEachIndexed { c, (content, _) ->
-                        val w = b.colWidths[c]
-                        canvas.drawRect(x, y, x + w, y + b.rowHeights[r], gridPaint)
-                        canvas.save()
-                        canvas.translate(x + CELL_PAD, y + CELL_PAD)
-                        drawPlaced(canvas, content, palette)
-                        canvas.restore()
-                        x += w
-                    }
-                    y += b.rowHeights[r]
+                canvas.save()
+                canvas.translate(0f, b.top)
+                gridPaint.color = b.color
+                if (b.qt.drawsCells) {
+                    // Html 4 borders: one round the table, one round each cell.
+                    val frame = b.qt.cellBorder
+                    gridPaint.strokeWidth = frame
+                    canvas.drawRect(frame / 2, frame / 2, b.width - frame / 2, b.height - frame / 2, gridPaint)
+                    for (cell in b.cells) canvas.drawRect(cell.edge.left + frame / 2, cell.edge.top + frame / 2,
+                        cell.edge.right - frame / 2, cell.edge.bottom - frame / 2, gridPaint)
+                } else if (b.qt.drawsGrid) {
+                    gridPaint.strokeWidth = 1f
+                    for (cell in b.cells) canvas.drawRect(cell.edge, gridPaint)
                 }
+                for (cell in b.cells) {
+                    canvas.save()
+                    canvas.translate(cell.x, cell.y)
+                    drawPlaced(canvas, cell.content, palette)
+                    canvas.restore()
+                }
+                canvas.restore()
             }
         }
     }
 
-    private fun layout(blocks: List<Block>, width: Float, palette: Palette): List<Placed> {
+    /** [tableWidth] is the room a table may take, without the slack text gets. */
+    private fun layout(blocks: List<Block>, width: Float, palette: Palette, tableWidth: Float = width): List<Placed> {
         val out = ArrayList<Placed>()
         var y = 0f
         for (block in blocks) {
             y += block.marginTop.toFloat()
             if (block.kind == Block.Kind.TABLE) {
-                val table = table(block, width, palette, y)
+                val table = table(block, tableWidth, palette, y)
                 out += table
                 y += table.height
             } else {
@@ -137,16 +145,85 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         return out
     }
 
-    private fun table(block: Block, width: Float, palette: Palette, top: Float): Placed.Table {
-        val columns = block.rows.maxOfOrNull { it.size } ?: 0
-        val colWidth = if (columns == 0) width else width / columns
-        val cells = block.rows.map { row ->
-            row.map { cell -> layout(cell, colWidth - 2 * CELL_PAD, palette) to colWidth }
+    /** A table placed as Qt places it: columns from its cells' longest words and lines. */
+    private fun table(block: Block, available: Float, palette: Palette, top: Float): Placed.Table {
+        val format = block.table ?: TableFormat()
+        val rows = block.rows
+        val columns = rows.maxOfOrNull { it.size } ?: 0
+        val qt = QtTable(format, columns, rows.size)
+        val (minContent, maxContent) = columnContent(rows, columns, palette)
+        val widths = qt.widths(available, minContent, maxContent)
+        val xs = qt.columnPositions(widths)
+        val laid = rows.map { row ->
+            row.mapIndexed { c, cell ->
+                val inner = max(1f, widths[c] - qt.padLeft(c) - qt.padRight(c))
+                layout(cell, inner * TEXT_SLACK, palette, inner)
+            }
         }
-        val rowHeights = FloatArray(cells.size) { r ->
-            (cells[r].maxOfOrNull { (content, _) -> content.lastOrNull()?.let { it.top + it.height } ?: 0f } ?: 0f) + 2 * CELL_PAD
+        val heights = FloatArray(rows.size) { r ->
+            val content = laid[r].maxOfOrNull { it.lastOrNull()?.let { p -> p.top + p.height } ?: 0f } ?: 0f
+            qt.padTop(r) + content + qt.padBottom(r)
         }
-        return Placed.Table(cells, FloatArray(columns) { colWidth }, rowHeights, top)
+        val ys = qt.rowPositions(heights)
+        val shift = qt.gridShift
+        val border = qt.cellBorder
+        val cells = laid.flatMapIndexed { r, row ->
+            row.mapIndexed { c, content ->
+                Placed.Cell(content, xs[c] + qt.padLeft(c), ys[r] + qt.padTop(r),
+                    RectF(xs[c] - shift - border, ys[r] - shift - border, xs[c] + widths[c] - shift + border, ys[r] + heights[r] - shift + border))
+            }
+        }
+        val width = qt.width(xs, widths)
+        val color = format.borderColor?.let { Palette.parse(it) } ?: QT_DARK_GRAY
+        return Placed.Table(cells, qt, color, top, qt.height(ys, heights), width)
+    }
+
+    /** Per column, the widest cell content: its longest word and its longest line. */
+    private fun columnContent(rows: List<List<List<Block>>>, columns: Int, palette: Palette): Pair<FloatArray, FloatArray> {
+        val lo = FloatArray(columns)
+        val hi = FloatArray(columns)
+        for (row in rows) row.forEachIndexed { c, cell ->
+            val (l, h) = intrinsic(cell, palette)
+            lo[c] = max(lo[c], l)
+            hi[c] = max(hi[c], h)
+        }
+        return lo to hi
+    }
+
+    /** The narrowest [blocks] can wrap to, and how wide they are unwrapped. */
+    private fun intrinsic(blocks: List<Block>, palette: Palette): Pair<Float, Float> {
+        var lo = 0f
+        var hi = 0f
+        for (block in blocks) {
+            if (block.kind == Block.Kind.TABLE) {
+                val format = block.table ?: TableFormat()
+                val columns = block.rows.maxOfOrNull { it.size } ?: 0
+                val qt = QtTable(format, columns, block.rows.size)
+                val (l, h) = columnContent(block.rows, columns, palette)
+                val pads = (0 until columns).sumOf { (qt.padLeft(it) + qt.padRight(it)).toDouble() }.toFloat()
+                val frame = FloatArray(columns).let { qt.width(qt.columnPositions(it), it) }
+                lo = max(lo, l.sum() + pads + frame)
+                hi = max(hi, h.sum() + pads + frame)
+                continue
+            }
+            val indent = INDENT * block.depth
+            val text = spans(block.runs, palette)
+            val paint = paint(palette)
+            var start = 0
+            while (start <= text.length) {
+                val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+                hi = max(hi, indent + Layout.getDesiredWidth(text, start, end, paint))
+                start = end + 1
+            }
+            var i = 0
+            while (i < text.length) {
+                while (i < text.length && text[i].isWhitespace()) i++
+                val from = i
+                while (i < text.length && !text[i].isWhitespace()) i++
+                if (i > from) lo = max(lo, indent + Layout.getDesiredWidth(text, from, i, paint))
+            }
+        }
+        return lo to hi
     }
 
     private fun spans(runs: List<Run>, palette: Palette): SpannableStringBuilder {
@@ -231,7 +308,9 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         /** Qt's indent per list level and per block indent step. */
         const val INDENT = 40f
         private const val AUTO_WIDTH_CAP = 520f
-        private const val CELL_PAD = 4f
+        // Android measures a hair wider than Qt; room so a cell doesn't wrap a word Qt didn't.
+        private const val TEXT_SLACK = 1.02f
+        private const val QT_DARK_GRAY = 0xFF808080.toInt()
         private val markerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
 
