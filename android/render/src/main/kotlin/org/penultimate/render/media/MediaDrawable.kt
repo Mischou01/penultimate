@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.graphics.pdf.RenderParams
+import android.graphics.pdf.component.PdfPageImageObject
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.ext.SdkExtensions
@@ -19,6 +21,8 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -201,8 +205,30 @@ class MediaLoader {
             val px = IntArray(width * height)
             alone.getPixels(px, 0, width, 0, 0, width, height)
             alone.recycle()
-            return Pictures.plane(px, width, height)
+            return Pictures.plane(px, width, height, imageBoxes(page, width, height))
         }
+    }
+
+    /** Each image object's bounds in a [width]×[height] drawing of [page]. */
+    private fun imageBoxes(page: PdfRenderer.Page, width: Int, height: Int): List<Pictures.Box> = try {
+        val sx = width.toFloat() / page.width
+        val sy = height.toFloat() / page.height
+        page.pageObjects.mapNotNull { pair ->
+            val obj = pair.second
+            if (obj !is PdfPageImageObject) return@mapNotNull null
+            // The image fills the unit square its matrix places on the page (PDF space, y up).
+            val m = Matrix().apply { setValues(obj.matrix) }
+            val corners = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+            m.mapPoints(corners)
+            val xs = corners.filterIndexed { i, _ -> i % 2 == 0 }
+            val ys = corners.filterIndexed { i, _ -> i % 2 == 1 }
+            Pictures.Box(
+                floor(xs.min() * sx).toInt(), floor((page.height - ys.max()) * sy).toInt(),
+                ceil(xs.max() * sx).toInt(), ceil((page.height - ys.min()) * sy).toInt(),
+            )
+        }
+    } catch (e: Exception) {
+        emptyList() // the patches stand in
     }
 
     fun close() {

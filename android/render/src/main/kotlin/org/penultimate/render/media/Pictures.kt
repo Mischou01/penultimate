@@ -3,18 +3,40 @@ package org.penultimate.render.media
 /**
  * Where a PDF page's photographs show, so dark mode leaves them in their own
  * colours (desktop: `pdf_render._pictures`). Input is the page drawn with its
- * images alone onto nothing. The desktop tests each image by its own bounds;
- * Android doesn't hand those out, so each patch the images cover stands in for
- * one. A patch that is mostly paper (a scan, a figure) or paper and ink (line
- * art) is the page's own content and turns dark with it. Plain Kotlin, so it
- * runs on the JVM.
+ * images alone onto nothing. Like the desktop, each image is tested within its
+ * own bounds, where the PDF renderer hands them out ([boxes]); image pixels no
+ * box covers are tested by the patch they form with their neighbours. An image
+ * that is mostly paper (a scan, a figure) or paper and ink (line art) is the
+ * page's own content and turns dark with it. Plain Kotlin, so it runs on the JVM.
  */
 object Pictures {
     private const val PAPER_SHARE = 0.75
     private const val LINE_ART_SHARE = 0.9
 
+    /** Pixel bounds of one image on the page, end-exclusive. */
+    data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
     /** Alpha per pixel where photographs show, or null without any. [argb] is unpremultiplied. */
-    fun plane(argb: IntArray, width: Int, height: Int): ByteArray? {
+    fun plane(argb: IntArray, width: Int, height: Int, boxes: List<Box> = emptyList()): ByteArray? {
+        val alpha = ByteArray(width * height)
+        val rest = argb.copyOf()
+        for (raw in boxes) {
+            val b = Box(raw.left.coerceIn(0, width), raw.top.coerceIn(0, height), raw.right.coerceIn(0, width), raw.bottom.coerceIn(0, height))
+            if (b.left >= b.right || b.top >= b.bottom) continue
+            val keep = !isPageContent(argb, width, b)
+            for (y in b.top until b.bottom) for (x in b.left until b.right) {
+                val i = y * width + x
+                rest[i] = 0
+                // Where a photograph and page content overlap, the photograph wins.
+                if (keep) alpha[i] = maxOf(alpha[i].toInt() and 0xFF, argb[i] ushr 24).toByte()
+            }
+        }
+        patches(rest, width, height, alpha)
+        return alpha.takeIf { a -> a.any { it != 0.toByte() } }
+    }
+
+    /** Adds to [alpha] the photographs among the patches [argb]'s visible pixels form. */
+    private fun patches(argb: IntArray, width: Int, height: Int, alpha: ByteArray) {
         val cell = maxOf(4, maxOf(width, height) / 128)
         val gw = (width + cell - 1) / cell
         val gh = (height + cell - 1) / cell
@@ -22,9 +44,6 @@ object Pictures {
         for (y in 0 until height) for (x in 0 until width) {
             if (argb[y * width + x] ushr 24 != 0) covered[(y / cell) * gw + x / cell] = true
         }
-        if (covered.none { it }) return null
-
-        val alpha = ByteArray(width * height) { (argb[it] ushr 24).toByte() }
         val seen = BooleanArray(gw * gh)
         val stack = ArrayDeque<Int>()
         for (start in covered.indices) {
@@ -46,22 +65,28 @@ object Pictures {
                     if (covered[n] && !seen[n]) { seen[n] = true; stack.addLast(n) }
                 }
             }
-            if (isPageContent(argb, width, height, cells, gw, cell)) {
-                for (c in cells) clear(alpha, width, height, c % gw * cell, c / gw * cell, cell)
+            var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var x1 = 0; var y1 = 0
+            for (c in cells) {
+                x0 = minOf(x0, c % gw * cell); y0 = minOf(y0, c / gw * cell)
+                x1 = maxOf(x1, minOf(width, (c % gw + 1) * cell)); y1 = maxOf(y1, minOf(height, (c / gw + 1) * cell))
+            }
+            if (isPageContent(argb, width, Box(x0, y0, x1, y1))) continue
+            for (c in cells) {
+                val cx0 = c % gw * cell
+                val cy0 = c / gw * cell
+                for (y in cy0 until minOf(height, cy0 + cell)) for (x in cx0 until minOf(width, cx0 + cell)) {
+                    val i = y * width + x
+                    alpha[i] = maxOf(alpha[i].toInt() and 0xFF, argb[i] ushr 24).toByte()
+                }
             }
         }
-        return alpha.takeIf { a -> a.any { it != 0.toByte() } }
     }
 
-    private fun isPageContent(argb: IntArray, width: Int, height: Int, cells: List<Int>, gw: Int, cell: Int): Boolean {
-        var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE; var x1 = 0; var y1 = 0
-        for (c in cells) {
-            x0 = minOf(x0, c % gw * cell); y0 = minOf(y0, c / gw * cell)
-            x1 = maxOf(x1, minOf(width, (c % gw + 1) * cell)); y1 = maxOf(y1, minOf(height, (c / gw + 1) * cell))
-        }
-        val step = 1 + maxOf(x1 - x0, y1 - y0) / 512
+    /** The desktop's `page_content` test over [box] of the images-alone drawing. */
+    private fun isPageContent(argb: IntArray, width: Int, box: Box): Boolean {
+        val step = 1 + maxOf(box.right - box.left, box.bottom - box.top) / 512
         var sampled = 0; var shown = 0; var light = 0; var ink = 0
-        for (y in y0 until y1 step step) for (x in x0 until x1 step step) {
+        for (y in box.top until box.bottom step step) for (x in box.left until box.right step step) {
             sampled++
             val p = argb[y * width + x]
             if (p ushr 24 < 250) continue
@@ -74,9 +99,5 @@ object Pictures {
         val lightShare = light.toDouble() / shown
         if (shown >= 0.95 * sampled) return lightShare >= PAPER_SHARE
         return lightShare + ink.toDouble() / shown >= LINE_ART_SHARE
-    }
-
-    private fun clear(alpha: ByteArray, width: Int, height: Int, x0: Int, y0: Int, cell: Int) {
-        for (y in y0 until minOf(height, y0 + cell)) java.util.Arrays.fill(alpha, y * width + x0, y * width + minOf(width, x0 + cell), 0)
     }
 }

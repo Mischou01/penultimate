@@ -49,4 +49,15 @@ class PicturesTest {
         assertEquals(0, alphaAt(plane, 90, 150))
         assertEquals(255, alphaAt(plane, 320, 100))
     }
+
+    @Test
+    fun `images that touch are each judged in their own bounds`() {
+        // Two scans and a photograph edge to edge: as one patch they would pass for a photograph.
+        val argb = page { x, y -> if (y < 100) scan(x, y) else if (y < 200) photo() else scan(x, y) }
+        val boxes = listOf(Pictures.Box(0, 0, w, 100), Pictures.Box(0, 100, w, 200), Pictures.Box(0, 200, w, h))
+        val plane = Pictures.plane(argb, w, h, boxes)
+        assertEquals(0, alphaAt(plane, 200, 50))
+        assertEquals(255, alphaAt(plane, 200, 150))
+        assertEquals(0, alphaAt(plane, 200, 250))
+    }
 }
