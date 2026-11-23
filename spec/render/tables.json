@@ -1,0 +1,583 @@
+{
+ "point_size": 10.0,
+ "dpi": 96,
+ "cases": [
+  {
+   "name": "inserted, short",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td><p>a</p></td><td><p>bb</p></td><td><p>ccc</p></td></tr><tr><td><p>1</p></td><td><p>22</p></td><td><p>333</p></td></tr></table>",
+   "width": 400,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 111.0,
+     "height": 16.0,
+     "min": 7.297,
+     "max": 7.297
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 132.5,
+     "y": 8.5,
+     "width": 118.0,
+     "height": 16.0,
+     "min": 7.953,
+     "max": 15.906
+    },
+    {
+     "row": 0,
+     "column": 2,
+     "x": 263.5,
+     "y": 8.5,
+     "width": 128.0,
+     "height": 16.0,
+     "min": 7.422,
+     "max": 22.266
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 37.5,
+     "width": 111.0,
+     "height": 16.0,
+     "min": 5.281,
+     "max": 5.281
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 132.5,
+     "y": 37.5,
+     "width": 118.0,
+     "height": 16.0,
+     "min": 7.922,
+     "max": 15.844
+    },
+    {
+     "row": 1,
+     "column": 2,
+     "x": 263.5,
+     "y": 37.5,
+     "width": 128.0,
+     "height": 16.0,
+     "min": 8.016,
+     "max": 24.047
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    400.0,
+    62.0
+   ]
+  },
+  {
+   "name": "inserted, one long cell",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td><p>Gegenseitiger Vertrag</p></td><td><p>Durch das Bestellen im Onlineshop entsteht ein wirksamer Kaufvertrag mit Pflichten</p></td></tr><tr><td><p>Rechtsfolge</p></td><td><p>Rücktritt</p></td></tr></table>",
+   "width": 400,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 135.0,
+     "height": 16.0,
+     "min": 9.688,
+     "max": 134.938
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 156.5,
+     "y": 8.5,
+     "width": 235.0,
+     "height": 48.0,
+     "min": 11.375,
+     "max": 514.609
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 69.5,
+     "width": 135.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 72.969
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 156.5,
+     "y": 69.5,
+     "width": 235.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 51.484
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    400.0,
+    94.0
+   ]
+  },
+  {
+   "name": "inserted, a resized column",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td width=\"50%\"><p>a</p></td><td><p>bb</p></td><td><p>ccc</p></td></tr><tr><td><p>1</p></td><td><p>22</p></td><td><p>333</p></td></tr></table>",
+   "width": 400,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 185.0,
+     "height": 16.0,
+     "min": 7.297,
+     "max": 7.297
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 206.5,
+     "y": 8.5,
+     "width": 82.0,
+     "height": 16.0,
+     "min": 7.953,
+     "max": 15.906
+    },
+    {
+     "row": 0,
+     "column": 2,
+     "x": 301.5,
+     "y": 8.5,
+     "width": 90.0,
+     "height": 16.0,
+     "min": 7.422,
+     "max": 22.266
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 37.5,
+     "width": 185.0,
+     "height": 16.0,
+     "min": 5.281,
+     "max": 5.281
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 206.5,
+     "y": 37.5,
+     "width": 82.0,
+     "height": 16.0,
+     "min": 7.922,
+     "max": 15.844
+    },
+    {
+     "row": 1,
+     "column": 2,
+     "x": 301.5,
+     "y": 37.5,
+     "width": 90.0,
+     "height": 16.0,
+     "min": 8.016,
+     "max": 24.047
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    400.0,
+    62.0
+   ]
+  },
+  {
+   "name": "inserted, two resized columns",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td width=\"20%\"><p>a</p></td><td width=\"30%\"><p>bb</p></td><td><p>ccc</p></td></tr><tr><td><p>1</p></td><td><p>22</p></td><td><p>333</p></td></tr></table>",
+   "width": 520,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 90.0,
+     "height": 16.0,
+     "min": 7.297,
+     "max": 7.297
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 111.5,
+     "y": 8.5,
+     "width": 142.0,
+     "height": 16.0,
+     "min": 7.953,
+     "max": 15.906
+    },
+    {
+     "row": 0,
+     "column": 2,
+     "x": 266.5,
+     "y": 8.5,
+     "width": 245.0,
+     "height": 16.0,
+     "min": 7.422,
+     "max": 22.266
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 37.5,
+     "width": 90.0,
+     "height": 16.0,
+     "min": 5.281,
+     "max": 5.281
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 111.5,
+     "y": 37.5,
+     "width": 142.0,
+     "height": 16.0,
+     "min": 7.922,
+     "max": 15.844
+    },
+    {
+     "row": 1,
+     "column": 2,
+     "x": 266.5,
+     "y": 37.5,
+     "width": 245.0,
+     "height": 16.0,
+     "min": 8.016,
+     "max": 24.047
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    520.0,
+    62.0
+   ]
+  },
+  {
+   "name": "fixed column",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td width=\"120\"><p>Gegenseitiger Vertrag</p></td><td><p>Durch das Bestellen im Onlineshop entsteht ein wirksamer Kaufvertrag mit Pflichten</p></td></tr><tr><td><p>Rechtsfolge</p></td><td><p>Rücktritt</p></td></tr></table>",
+   "width": 400,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 107.0,
+     "height": 32.0,
+     "min": 9.688,
+     "max": 134.938
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 128.5,
+     "y": 8.5,
+     "width": 263.0,
+     "height": 48.0,
+     "min": 11.375,
+     "max": 514.609
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 69.5,
+     "width": 107.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 72.969
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 128.5,
+     "y": 69.5,
+     "width": 263.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 51.484
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    400.0,
+    94.0
+   ]
+  },
+  {
+   "name": "fits its content",
+   "html": "<table border=\"1\" cellspacing=\"2\" cellpadding=\"4\"><tr><td><p>a</p></td><td><p>bb</p></td><td><p>ccc</p></td></tr><tr><td><p>1</p></td><td><p>22</p></td><td><p>333</p></td></tr></table>",
+   "width": 400,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.0,
+     "y": 8.0,
+     "width": 8.0,
+     "height": 16.0,
+     "min": 7.297,
+     "max": 7.297
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 28.0,
+     "y": 8.0,
+     "width": 16.0,
+     "height": 16.0,
+     "min": 7.953,
+     "max": 15.906
+    },
+    {
+     "row": 0,
+     "column": 2,
+     "x": 56.0,
+     "y": 8.0,
+     "width": 25.0,
+     "height": 16.0,
+     "min": 7.422,
+     "max": 22.266
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.0,
+     "y": 36.0,
+     "width": 8.0,
+     "height": 16.0,
+     "min": 5.281,
+     "max": 5.281
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 28.0,
+     "y": 36.0,
+     "width": 16.0,
+     "height": 16.0,
+     "min": 7.922,
+     "max": 15.844
+    },
+    {
+     "row": 1,
+     "column": 2,
+     "x": 56.0,
+     "y": 36.0,
+     "width": 25.0,
+     "height": 16.0,
+     "min": 8.016,
+     "max": 24.047
+    }
+   ],
+   "frame": [
+    8.0,
+    8.0,
+    89.0,
+    60.0
+   ]
+  },
+  {
+   "name": "fits, long",
+   "html": "<table border=\"1\" cellspacing=\"2\" cellpadding=\"4\"><tr><td><p>Gegenseitiger Vertrag</p></td><td><p>Durch das Bestellen im Onlineshop entsteht ein wirksamer Kaufvertrag mit Pflichten</p></td></tr><tr><td><p>Rechtsfolge</p></td><td><p>Rücktritt</p></td></tr></table>",
+   "width": 300,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.0,
+     "y": 8.0,
+     "width": 135.0,
+     "height": 16.0,
+     "min": 9.688,
+     "max": 134.938
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 155.0,
+     "y": 8.0,
+     "width": 137.0,
+     "height": 96.0,
+     "min": 11.375,
+     "max": 514.609
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.0,
+     "y": 116.0,
+     "width": 135.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 72.969
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 155.0,
+     "y": 116.0,
+     "width": 137.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 51.484
+    }
+   ],
+   "frame": [
+    8.0,
+    8.0,
+    300.0,
+    140.0
+   ]
+  },
+  {
+   "name": "thick collapsed border",
+   "html": "<table border=\"3\" style=\"border-collapse:collapse;\" width=\"100%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td><p>a</p></td><td><p>bb</p></td><td><p>ccc</p></td></tr><tr><td><p>1</p></td><td><p>22</p></td><td><p>333</p></td></tr></table>",
+   "width": 300,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 12.5,
+     "y": 13.5,
+     "width": 75.0,
+     "height": 16.0,
+     "min": 7.297,
+     "max": 7.297
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 100.5,
+     "y": 13.5,
+     "width": 82.0,
+     "height": 16.0,
+     "min": 7.953,
+     "max": 15.906
+    },
+    {
+     "row": 0,
+     "column": 2,
+     "x": 195.5,
+     "y": 13.5,
+     "width": 92.0,
+     "height": 16.0,
+     "min": 7.422,
+     "max": 22.266
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 12.5,
+     "y": 42.5,
+     "width": 75.0,
+     "height": 16.0,
+     "min": 5.281,
+     "max": 5.281
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 100.5,
+     "y": 42.5,
+     "width": 82.0,
+     "height": 16.0,
+     "min": 7.922,
+     "max": 15.844
+    },
+    {
+     "row": 1,
+     "column": 2,
+     "x": 195.5,
+     "y": 42.5,
+     "width": 92.0,
+     "height": 16.0,
+     "min": 8.016,
+     "max": 24.047
+    }
+   ],
+   "frame": [
+    12.5,
+    13.5,
+    300.0,
+    71.0
+   ]
+  },
+  {
+   "name": "half width",
+   "html": "<table border=\"1\" style=\"border-collapse:collapse;\" width=\"50%\" cellspacing=\"0\" cellpadding=\"6\"><tr><td><p>Gegenseitiger Vertrag</p></td><td><p>Durch das Bestellen im Onlineshop entsteht ein wirksamer Kaufvertrag mit Pflichten</p></td></tr><tr><td><p>Rechtsfolge</p></td><td><p>Rücktritt</p></td></tr></table>",
+   "width": 520,
+   "cells": [
+    {
+     "row": 0,
+     "column": 0,
+     "x": 8.5,
+     "y": 8.5,
+     "width": 114.0,
+     "height": 32.0,
+     "min": 9.688,
+     "max": 134.938
+    },
+    {
+     "row": 0,
+     "column": 1,
+     "x": 135.5,
+     "y": 8.5,
+     "width": 116.0,
+     "height": 112.0,
+     "min": 11.375,
+     "max": 514.609
+    },
+    {
+     "row": 1,
+     "column": 0,
+     "x": 8.5,
+     "y": 133.5,
+     "width": 114.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 72.969
+    },
+    {
+     "row": 1,
+     "column": 1,
+     "x": 135.5,
+     "y": 133.5,
+     "width": 116.0,
+     "height": 16.0,
+     "min": 8.359,
+     "max": 51.484
+    }
+   ],
+   "frame": [
+    8.5,
+    8.5,
+    260.0,
+    158.0
+   ]
+  }
+ ]
+}

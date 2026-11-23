@@ -413,6 +413,15 @@ equation span below). The file is the full document.
 - Text with no colour of its own is theme ink.
 - Fonts: bundle Adwaita Sans and the emoji font, so text wraps at the same widths
   as on the desktop.
+- A `<p style="-qt-paragraph-type:empty">` is one empty line: its `<br />` is not
+  a second one. Elsewhere a trailing `<br />` does start a new line.
+- An empty line directly before a `<table>` takes no room (Qt hangs the table on it).
+- Text wraps at spaces, and inside a word when one word is wider than the line,
+  so a table column is never narrower than its widest letter.
+- Tables (`<table>` above): reference `QTextDocumentLayoutPrivate::layoutTable`.
+  Row heights are rounded to whole pixels; a collapsed table's top keeps a whole
+  border's width where its sides keep half. `spec/render/tables.json` holds where
+  Qt puts the cells of a few tables (`spec/make_table_golden.py`).
 
 **Writing it back:**
 - A box the phone did not edit keeps its `html` **byte-identical**.

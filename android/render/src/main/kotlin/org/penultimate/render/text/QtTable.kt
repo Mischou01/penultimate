@@ -46,7 +46,7 @@ class QtTable(private val format: TableFormat, private val columns: Int, private
 
     /**
      * Column widths. [minContent] and [maxContent] are per column, the widest
-     * cell content (text only, padding not included): its longest word, and
+     * cell content (text only, padding not included): its widest letter, and
      * its longest line unwrapped.
      */
     fun widths(available: Float, minContent: FloatArray, maxContent: FloatArray): FloatArray {
@@ -130,10 +130,14 @@ class QtTable(private val format: TableFormat, private val columns: Int, private
         return pos
     }
 
-    /** y of each row's top edge, from row heights that include their padding. */
+    /** A row's height from its tallest cell's content: Qt rounds it to whole pixels. */
+    fun rowHeight(row: Int, content: Float): Float = qtRound(padTop(row) + content + padBottom(row))
+
+    /** y of each row's top edge, from [rowHeight]s. */
     fun rowPositions(heights: FloatArray): FloatArray {
         val pos = FloatArray(rows)
-        if (rows > 0) pos[0] = outer + spacing + border
+        // Unlike the sides, the top keeps a whole border's width even when collapsed.
+        if (rows > 0) pos[0] = border + spacing + border
         for (r in 1 until rows) pos[r] = pos[r - 1] + heights[r - 1] + 2 * borderCell + spacing
         return pos
     }

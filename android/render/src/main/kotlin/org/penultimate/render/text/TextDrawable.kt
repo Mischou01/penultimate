@@ -145,7 +145,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         return out
     }
 
-    /** A table placed as Qt places it: columns from its cells' longest words and lines. */
+    /** A table placed as Qt places it: columns from its cells' widest letters and longest lines. */
     private fun table(block: Block, available: Float, palette: Palette, top: Float): Placed.Table {
         val format = block.table ?: TableFormat()
         val rows = block.rows
@@ -162,7 +162,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         }
         val heights = FloatArray(rows.size) { r ->
             val content = laid[r].maxOfOrNull { it.lastOrNull()?.let { p -> p.top + p.height } ?: 0f } ?: 0f
-            qt.padTop(r) + content + qt.padBottom(r)
+            qt.rowHeight(r, content)
         }
         val ys = qt.rowPositions(heights)
         val shift = qt.gridShift
@@ -178,7 +178,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         return Placed.Table(cells, qt, color, top, qt.height(ys, heights), width)
     }
 
-    /** Per column, the widest cell content: its longest word and its longest line. */
+    /** Per column, the widest cell content: its widest letter and its longest line. */
     private fun columnContent(rows: List<List<List<Block>>>, columns: Int, palette: Palette): Pair<FloatArray, FloatArray> {
         val lo = FloatArray(columns)
         val hi = FloatArray(columns)
@@ -215,12 +215,13 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
                 hi = max(hi, indent + Layout.getDesiredWidth(text, start, end, paint))
                 start = end + 1
             }
+            // Qt breaks a word anywhere when it must, so the narrowest a cell
+            // goes is its widest letter (or formula), not its longest word.
             var i = 0
             while (i < text.length) {
-                while (i < text.length && text[i].isWhitespace()) i++
-                val from = i
-                while (i < text.length && !text[i].isWhitespace()) i++
-                if (i > from) lo = max(lo, indent + Layout.getDesiredWidth(text, from, i, paint))
+                val next = i + Character.charCount(Character.codePointAt(text, i))
+                if (!text[i].isWhitespace()) lo = max(lo, indent + Layout.getDesiredWidth(text, i, next, paint))
+                i = next
             }
         }
         return lo to hi
