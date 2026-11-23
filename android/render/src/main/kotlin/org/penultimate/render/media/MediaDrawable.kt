@@ -30,6 +30,8 @@ class MediaDrawable(
     private val notebook: File,
     private val loader: MediaLoader,
     private val onReady: () -> Unit,
+    /** The coarsest picture asked for, in device px per scene unit: 1 to read, less for thumbnails. */
+    private val minScale: Float = 1f,
 ) {
     private val rect = RectF(item.x.toFloat(), item.y.toFloat(), (item.x + item.width).toFloat(), (item.y + item.height).toFloat())
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -79,7 +81,7 @@ class MediaDrawable(
     /** Ask for a picture at least as sharp as [scale] needs, if we don't have one. */
     private fun request(scale: Float, palette: Palette) {
         if (pending || failed) return
-        val want = min(MAX_SCALE, max(1f, scale))
+        val want = min(MAX_SCALE, max(minScale, scale))
         if (bitmap != null && bitmapDark == palette.dark && bitmapScale >= want * 0.75f) return
         val file = item.assetPath?.let { File(notebook, it) } ?: return
         if (!file.isFile) return // may arrive later with a sync; the card stands in

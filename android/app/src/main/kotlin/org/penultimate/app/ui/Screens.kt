@@ -1,11 +1,16 @@
 package org.penultimate.app.ui
 
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,12 +38,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.page.PageView
 import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.PageRef
@@ -55,12 +66,11 @@ import org.penultimate.format.io.Section
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.Agenda
 import org.penultimate.render.PageScene
+import org.penultimate.render.PageThumbnail
 import org.penultimate.render.Palette
 import org.penultimate.render.media.MediaLoader
 import org.penultimate.render.text.Fonts
-import java.text.DateFormat
 import java.time.LocalDate
-import java.util.Date
 
 private sealed interface Screen {
     data object Home : Screen
@@ -74,6 +84,8 @@ fun App(store: NotebookStore) {
     var agenda by remember { mutableStateOf<Agenda?>(null) }
     var missing by remember { mutableStateOf(false) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    val context = LocalContext.current
+    val thumbs = remember(store) { Thumbnails(context, store.folder) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -98,9 +110,9 @@ fun App(store: NotebookStore) {
         when {
             missing -> NoNotebook(store)
             nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            current is Screen.Home -> Home(nb, agenda, onSection = { screen = Screen.OfSection(it) }, onPage = { screen = Screen.OfPage(it, Screen.Home) })
+            current is Screen.Home -> Home(nb, agenda, thumbs, onSection = { screen = Screen.OfSection(it) }, onPage = { screen = Screen.OfPage(it, Screen.Home) })
             current is Screen.OfSection -> nb.sections.firstOrNull { it.uid == current.uid }?.let { s ->
-                SectionScreen(nb, s, onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
+                SectionScreen(nb, s, thumbs, onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
                     onPage = { screen = Screen.OfPage(it, current) })
             }
             current is Screen.OfPage -> PageScreen(store, current.ref, onBack = { screen = current.from })
@@ -120,11 +132,11 @@ private fun NoNotebook(store: NotebookStore) {
 // ── Home ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun Home(book: Notebook, agenda: Agenda?, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
-            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(6)
+            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(9)
     }
     LazyColumn(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
@@ -135,9 +147,17 @@ private fun Home(book: Notebook, agenda: Agenda?, onSection: (String) -> Unit, o
             Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 20.dp))
         }
         if (agenda != null) item { Today(agenda, today) }
-        if (recent.isNotEmpty()) {
+        recent.firstOrNull()?.let { (ref, section) ->
+            item { Label("Continue") }
+            item { ContinueCard(ref, section.title, thumbs) { onPage(ref) } }
+        }
+        if (recent.size > 1) {
             item { Label("Recent") }
-            items(recent) { (ref, section) -> PageRow(ref, section.title) { onPage(ref) } }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(recent.drop(1)) { (ref, _) -> PageCard(ref, thumbs, Modifier.width(112.dp)) { onPage(ref) } }
+                }
+            }
         }
         item { Label("Sections") }
         items(book.sections.filter { !it.hidden && it.parentUid == null }) { s ->
@@ -186,7 +206,7 @@ private fun TodoLine(todo: JsonObject) {
 // ── Section ──────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionScreen(book: Notebook, section: Section, onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
     LazyColumn(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
@@ -203,7 +223,13 @@ private fun SectionScreen(book: Notebook, section: Section, onBack: () -> Unit, 
             }
         }
         items(children) { s -> SectionRow(s, book) { onSection(s.uid) } }
-        items(section.pages) { ref -> PageRow(ref, null) { onPage(ref) } }
+        // Pages are mostly A4, so they read best as portrait cards, two abreast.
+        items(section.pages.chunked(2)) { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp)) {
+                for (ref in pair) PageCard(ref, thumbs, Modifier.weight(1f)) { onPage(ref) }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
     }
 }
 
@@ -266,14 +292,59 @@ private fun Label(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
 }
 
+/** "3 hours ago", "Yesterday", or a date: when the page last changed. */
+private fun edited(ref: PageRef): String? = ref.header.modifiedAt.takeIf { it > 0 }?.let {
+    DateUtils.getRelativeTimeSpanString((it * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+}
+
+/** A page's top, drawn in the background and faded in when it arrives. */
 @Composable
-private fun PageRow(ref: PageRef, sectionTitle: String?, onClick: () -> Unit) {
-    val edited = ref.header.modifiedAt.takeIf { it > 0 }?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date((it * 1000).toLong())) }
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(sectionTitle, edited).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier) {
+    val dark = isSystemInDarkTheme()
+    BoxWithConstraints(
+        modifier.aspectRatio(1f / PageThumbnail.ASPECT).clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.08f)),
+    ) {
+        // Widths in steps, so cards of nearly one size share a picture.
+        val px = with(LocalDensity.current) { maxWidth.roundToPx() }.let { (it + 63) / 64 * 64 }
+        val bitmap by produceState(thumbs.cached(ref, px, dark), ref.uid, ref.digest, px, dark) {
+            value = thumbs.get(ref, px, dark)
+        }
+        val shown by animateFloatAsState(if (bitmap != null) 1f else 0f, label = "thumbnail")
+        bitmap?.let {
+            Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shown })
+        }
+    }
+}
+
+/** A page as a card: its picture, title and when it changed. */
+@Composable
+private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
+        PageThumb(ref, thumbs, Modifier.fillMaxWidth())
+        Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 2.dp, top = 6.dp))
+        edited(ref)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, modifier = Modifier.padding(start = 2.dp))
+        }
+    }
+}
+
+/** The page most likely opened next: the one changed last. */
+@Composable
+private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails, onClick: () -> Unit) {
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
+            PageThumb(ref, thumbs, Modifier.width(96.dp))
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                Text(ref.header.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(sectionTitle, edited(ref)).joinToString(" · "),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            }
         }
     }
 }

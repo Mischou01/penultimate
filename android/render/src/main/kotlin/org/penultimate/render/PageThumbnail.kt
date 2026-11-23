@@ -1,0 +1,68 @@
+package org.penultimate.render
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RectF
+import org.penultimate.format.model.Page
+import org.penultimate.render.media.MediaLoader
+import org.penultimate.render.text.Fonts
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** The top of a page as a small portrait picture, for page cards. */
+object PageThumbnail {
+    /** Height over width: A4 portrait, which most pages are. */
+    const val ASPECT = 1.4142f
+
+    /**
+     * Draw [page]'s top window [widthPx] wide. Blocks until its pictures are
+     * decoded, so call it off the main thread.
+     */
+    fun render(page: Page, notebook: File, fonts: Fonts, widthPx: Int, palette: Palette): Bitmap {
+        val loader = MediaLoader()
+        try {
+            val scene = PageScene(page, notebook, fonts, loader, onChanged = {}, mediaMinScale = 0f)
+            val window = window(scene)
+            val scale = widthPx / window.width()
+            val bitmap = Bitmap.createBitmap(widthPx, max(1, (window.height() * scale).roundToInt()), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            fun paint() {
+                canvas.drawColor(palette.empty)
+                canvas.save()
+                canvas.scale(scale, scale)
+                canvas.translate(-window.left, -window.top)
+                scene.draw(canvas, window, scale, palette)
+                canvas.restore()
+            }
+            // The first pass asks for the pictures; the loader works in order,
+            // so once a task queued after them runs, they are all in.
+            paint()
+            val drained = CountDownLatch(1)
+            loader.submit { drained.countDown() }
+            if (drained.await(MEDIA_WAIT_S, TimeUnit.SECONDS)) paint()
+            return bitmap
+        } finally {
+            loader.close()
+        }
+    }
+
+    /** The paper's width where it has edges, else what is written; from the top, A4-shaped. */
+    private fun window(scene: PageScene): RectF {
+        val bounds = scene.contentBounds
+        var (left, right) = scene.paperSpan ?: (bounds.left - MARGIN to bounds.right + MARGIN)
+        if (right - left < MIN_WIDTH) {
+            val mid = (left + right) / 2f
+            left = mid - MIN_WIDTH / 2f
+            right = mid + MIN_WIDTH / 2f
+        }
+        val top = if (scene.paperSpan != null) 0f else minOf(0f, bounds.top - MARGIN)
+        return RectF(left, top, right, top + (right - left) * ASPECT)
+    }
+
+    private const val MARGIN = 24f
+    private const val MIN_WIDTH = 480f
+    private const val MEDIA_WAIT_S = 20L
+}

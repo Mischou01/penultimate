@@ -26,6 +26,8 @@ class PageScene(
     notebook: File,
     private val fonts: Fonts,
     loader: MediaLoader,
+    /** See [MediaDrawable]: below 1 only for pictures of the page smaller than life. */
+    mediaMinScale: Float = 1f,
     onChanged: () -> Unit,
 ) {
     private class Card(val media: MediaDrawable, val transform: Matrix, val ink: List<InkDrawable>, val texts: List<TextDrawable>)
@@ -46,7 +48,7 @@ class PageScene(
         val textsOn = page.textBoxes.groupBy { t -> t.parentUid?.takeIf { it in byMedia } }
         cards = page.mediaItems.map { m ->
             Card(
-                MediaDrawable(m, notebook, loader, onChanged),
+                MediaDrawable(m, notebook, loader, onChanged, mediaMinScale),
                 Matrix().apply { setRotate(m.rotation.toFloat()); postTranslate(m.x.toFloat(), m.y.toFloat()) },
                 strokesOn[m.uid].orEmpty().map { InkDrawable(it) },
                 textsOn[m.uid].orEmpty().map { TextDrawable(it, fonts) },
