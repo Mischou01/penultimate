@@ -31,6 +31,12 @@ class Thumbnails(context: Context, private val notebook: File) {
 
     fun cached(ref: PageRef, widthPx: Int, dark: Boolean): Bitmap? = memory.get(key(ref, widthPx, dark))
 
+    /** The largest picture of [ref] already in memory, if any: for the page's opening. */
+    fun best(ref: PageRef, dark: Boolean): Bitmap? {
+        val prefix = "${ref.uid}-${ref.digest}-${if (dark) "d" else "l"}-"
+        return memory.snapshot().entries.filter { it.key.startsWith(prefix) }.maxByOrNull { it.value.width }?.value
+    }
+
     suspend fun get(ref: PageRef, widthPx: Int, dark: Boolean): Bitmap? {
         val key = key(ref, widthPx, dark)
         memory.get(key)?.let { return it }

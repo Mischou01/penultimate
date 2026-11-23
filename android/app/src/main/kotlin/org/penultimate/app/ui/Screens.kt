@@ -3,6 +3,18 @@ package org.penultimate.app.ui
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -114,18 +126,55 @@ fun App(store: NotebookStore) {
         }
     }
 
+    // Kept here so a list is where it was when you come back to it.
+    val homeList = rememberLazyListState()
+    val sectionLists = remember { HashMap<String, LazyListState>() }
+
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         val nb = book
         when {
             missing -> NoNotebook(store)
             nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            current is Screen.Home -> Home(nb, agenda, thumbs, onSection = { screen = Screen.OfSection(it) }, onPage = { screen = Screen.OfPage(it, Screen.Home) })
-            current is Screen.OfSection -> nb.sections.firstOrNull { it.uid == current.uid }?.let { s ->
-                SectionScreen(nb, s, thumbs, onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
-                    onPage = { screen = Screen.OfPage(it, current) })
+            else -> SharedTransitionLayout {
+                AnimatedContent(
+                    targetState = current,
+                    transitionSpec = {
+                        (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(stiffness = Spring.StiffnessMediumLow), initialScale = 0.97f))
+                            .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
+                    },
+                    label = "screen",
+                ) { target ->
+                    CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
+                        when (target) {
+                            is Screen.Home -> Home(nb, agenda, thumbs, homeList, onSection = { screen = Screen.OfSection(it) },
+                                onPage = { screen = Screen.OfPage(it, Screen.Home) })
+                            is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
+                                SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
+                                    onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
+                                    onPage = { screen = Screen.OfPage(it, target) })
+                            }
+                            is Screen.OfPage -> PageScreen(store, thumbs, target.ref, onBack = { screen = target.from })
+                        }
+                    }
+                }
             }
-            current is Screen.OfPage -> PageScreen(store, current.ref, onBack = { screen = current.from })
         }
+    }
+}
+
+private val LocalShared = staticCompositionLocalOf<SharedTransitionScope?> { null }
+private val LocalScreen = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/** One page's picture, the same on its card and at the top of the open page, so it flies between them. */
+@Composable
+private fun Modifier.sharedPage(ref: PageRef): Modifier {
+    val shared = LocalShared.current ?: return this
+    val screen = LocalScreen.current ?: return this
+    return with(shared) {
+        this@sharedPage.sharedElement(
+            rememberSharedContentState("page-${ref.uid}"), screen,
+            boundsTransform = { _, _ -> spring(dampingRatio = 0.86f, stiffness = 420f) },
+        )
     }
 }
 
@@ -141,13 +190,14 @@ private fun NoNotebook(store: NotebookStore) {
 // ── Home ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, list: LazyListState, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
             .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(9)
     }
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
@@ -213,9 +263,11 @@ private fun TodoLine(todo: JsonObject) {
 // ── Section ──────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
+                          onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
     LazyColumn(
+        state = list,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
@@ -243,7 +295,7 @@ private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, 
 // ── Page ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
+private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, onBack: () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx()).toFloat() }
@@ -270,6 +322,7 @@ private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
             v.palette = if (dark) Palette.DARK else Palette.LIGHT
             scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
         }
+        PageCover(ref, thumbs, scene != null, topInset)
         AnimatedVisibility(
             visible = chrome,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
@@ -292,6 +345,26 @@ private fun PageScreen(store: NotebookStore, ref: PageRef, onBack: () -> Unit) {
         if (scene == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
     }
 }
+
+/**
+ * The page's card picture laid over its top while the page opens, so the card
+ * seems to become the page; it fades once the page is drawn and the move is
+ * over, and stays in place to fly back into its card on the way out.
+ */
+@Composable
+private fun PageCover(ref: PageRef, thumbs: Thumbnails, ready: Boolean, topInsetPx: Float) {
+    val dark = isSystemInDarkTheme()
+    val cover = remember(ref, dark) { thumbs.best(ref, dark) } ?: return
+    val settled = LocalScreen.current?.transition?.currentState?.let { it == EnterExitState.Visible } ?: true
+    val alpha by animateFloatAsState(if (ready && settled) 0f else 1f, spring(stiffness = Spring.StiffnessMediumLow), label = "cover")
+    val top = with(LocalDensity.current) { (topInsetPx - COVER_LIFT.toPx()).coerceAtLeast(0f).toDp() }
+    Image(cover.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
+        modifier = Modifier.padding(top = top).fillMaxWidth().sharedPage(ref).aspectRatio(1f / PageThumbnail.ASPECT)
+            .graphicsLayer { this.alpha = alpha })
+}
+
+/** The picture's window starts a little above what is written; the page opens with that at the inset. */
+private val COVER_LIFT = 16.dp
 
 // ── Pieces ───────────────────────────────────────────────────────────
 
@@ -316,10 +389,10 @@ private fun edited(ref: PageRef): String? = ref.header.modifiedAt.takeIf { it > 
 /** A page's top, drawn in the background and faded in when it arrives. */
 @Composable
 private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier,
-                      aspect: Float = 1f / PageThumbnail.ASPECT, corner: Dp = 14.dp) {
+                      aspect: Float = 1f / PageThumbnail.ASPECT, corner: Dp = 14.dp, shared: Boolean = false) {
     val dark = isSystemInDarkTheme()
     BoxWithConstraints(
-        modifier.aspectRatio(aspect).clip(RoundedCornerShape(corner))
+        modifier.let { if (shared) it.sharedPage(ref) else it }.aspectRatio(aspect).clip(RoundedCornerShape(corner))
             .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.08f)),
     ) {
         // Widths in steps, so cards of nearly one size share a picture.
@@ -339,7 +412,7 @@ private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Mod
 @Composable
 private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
-        PageThumb(ref, thumbs, Modifier.fillMaxWidth())
+        PageThumb(ref, thumbs, Modifier.fillMaxWidth(), shared = true)
         Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 2.dp, top = 6.dp))
         edited(ref)?.let {
@@ -355,7 +428,7 @@ private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails,
     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(14.dp)) {
-            PageThumb(ref, thumbs, Modifier.width(96.dp))
+            PageThumb(ref, thumbs, Modifier.width(96.dp), shared = true)
             Column(Modifier.padding(start = 16.dp).weight(1f)) {
                 Text(ref.header.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
