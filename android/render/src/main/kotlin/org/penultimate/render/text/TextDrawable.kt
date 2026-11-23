@@ -42,7 +42,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
     // An auto-width box is as wide as its text on the desktop; Android measures
     // a hair differently, so it gets the desktop's cap rather than the saved
     // width, and a fixed box a little slack, so neither wraps a word Qt didn't.
-    private val width = if (box.autoWidth) maxOf(box.width.toFloat(), AUTO_WIDTH_CAP) else box.width.toFloat() * 1.02f
+    private val width = if (box.autoWidth) maxOf(box.width.toFloat(), AUTO_WIDTH_CAP) else box.width.toFloat() + TEXT_SLACK
     private var laidOut: List<Placed>? = null
     private var laidOutDark: Boolean? = null
 
@@ -160,7 +160,7 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         val laid = rows.map { row ->
             row.mapIndexed { c, cell ->
                 val inner = max(1f, widths[c] - qt.padLeft(c) - qt.padRight(c))
-                layout(cell, inner * TEXT_SLACK, palette, inner)
+                layout(cell, inner + TEXT_SLACK, palette, inner)
             }
         }
         val heights = FloatArray(rows.size) { r ->
@@ -255,7 +255,11 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         if (start == end) return
         val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         s.sizePt?.let { sb.setSpan(AbsoluteSizeSpan(pt(it).toInt().coerceAtLeast(1)), start, end, flags) }
-        if (s.bold || s.italic) sb.setSpan(FaceSpan(fonts.face(s.weight ?: 400, s.italic)), start, end, flags)
+        if (s.families?.firstOrNull()?.equals("monospace", ignoreCase = true) == true) {
+            // Fontconfig's monospace (Noto Sans Mono) and Android's share the 0.6 em advance.
+            val style = (if (s.bold) Typeface.BOLD else 0) or (if (s.italic) Typeface.ITALIC else 0)
+            sb.setSpan(FaceSpan(Typeface.create(Typeface.MONOSPACE, style)), start, end, flags)
+        } else if (s.bold || s.italic) sb.setSpan(FaceSpan(fonts.face(s.weight ?: 400, s.italic)), start, end, flags)
         if (s.underline || s.href != null) sb.setSpan(UnderlineSpan(), start, end, flags)
         if (s.strike) sb.setSpan(StrikethroughSpan(), start, end, flags)
         s.color?.let { sb.setSpan(ForegroundColorSpan(Palette.parse(it)), start, end, flags) }
@@ -312,8 +316,9 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         /** Qt's indent per list level and per block indent step. */
         const val INDENT = 40f
         private const val AUTO_WIDTH_CAP = 520f
-        // Android measures a hair wider than Qt; room so a cell doesn't wrap a word Qt didn't.
-        private const val TEXT_SLACK = 1.02f
+        // Qt fits a line in 1/64 px steps; half a pixel spare so a word that just
+        // fits on the desktop isn't wrapped by a rounding on the phone.
+        private const val TEXT_SLACK = 0.5f
         private const val QT_DARK_GRAY = 0xFF808080.toInt()
         private val markerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }

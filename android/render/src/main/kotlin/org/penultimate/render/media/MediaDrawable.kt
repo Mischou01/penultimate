@@ -216,15 +216,16 @@ class MediaLoader {
         page.pageObjects.mapNotNull { pair ->
             val obj = pair.second
             if (obj !is PdfPageImageObject) return@mapNotNull null
-            // The image fills the unit square its matrix places on the page (PDF space, y up).
+            // The image fills the unit square its matrix places on the page, in
+            // points from the top left (pdfium's own matrix counts from the bottom).
             val m = Matrix().apply { setValues(obj.matrix) }
             val corners = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
             m.mapPoints(corners)
             val xs = corners.filterIndexed { i, _ -> i % 2 == 0 }
             val ys = corners.filterIndexed { i, _ -> i % 2 == 1 }
             Pictures.Box(
-                floor(xs.min() * sx).toInt(), floor((page.height - ys.max()) * sy).toInt(),
-                ceil(xs.max() * sx).toInt(), ceil((page.height - ys.min()) * sy).toInt(),
+                floor(xs.min() * sx).toInt(), floor(ys.min() * sy).toInt(),
+                ceil(xs.max() * sx).toInt(), ceil(ys.max() * sy).toInt(),
             )
         }
     } catch (e: Exception) {
