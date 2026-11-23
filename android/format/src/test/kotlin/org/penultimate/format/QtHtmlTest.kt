@@ -84,4 +84,15 @@ class QtHtmlTest {
         assertEquals(2, table.rows.size)
         assertEquals(listOf("f(x)", "1", "4", "9"), table.rows[1].map { cell -> cell.joinToString { it.plain() } })
     }
+
+    // Both checked against QTextDocument.setHtml (PySide6 6.10).
+    @Test
+    fun `an empty line is one line, and the empty line before a table takes no room`() {
+        val empty = """<p style="-qt-paragraph-type:empty; margin-top:0px;"><br /></p>"""
+        val html = """<body><p>a</p>$empty$empty<table border="1"><tr><td>x</td></tr></table>$empty<p>b<br /></p></body>"""
+        val blocks = QtHtml.parse(html).blocks
+        assertEquals(listOf("PARAGRAPH", "PARAGRAPH", "TABLE", "PARAGRAPH", "PARAGRAPH"), blocks.map { it.kind.name })
+        assertTrue(blocks[1].runs.isEmpty() && blocks[3].runs.isEmpty())
+        assertEquals(listOf(Run.Text("b", blocks[4].runs.filterIsInstance<Run.Text>().single().style), Run.Break), blocks[4].runs)
+    }
 }

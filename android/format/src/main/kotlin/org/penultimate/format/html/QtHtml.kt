@@ -150,7 +150,7 @@ object QtHtml {
                 "p", "div", "h1", "h2", "h3", "h4", "h5", "h6" ->
                     if (t.closing) endBlock() else startBlock(Block(emptyList(), depth = blockIndent(css), marginTop = px(css["margin-top"]),
                         marginBottom = px(css["margin-bottom"]), textIndent = px(css["text-indent"]), align = t.attrs["align"]),
-                        heading(t.name))
+                        heading(t.name)).also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
                 "ul", "ol" -> if (t.closing) { endBlock(); lists.removeLastOrNull() } else {
                     endBlock()
                     lists.addLast((t.name == "ol") to intArrayOf(0))
@@ -170,6 +170,8 @@ object QtHtml {
                         marginTop = table.marginTop, marginBottom = table.marginBottom)
                 } else {
                     endBlock()
+                    // Qt hangs a table on the empty line before it: that line takes no room.
+                    if (blocks.lastOrNull()?.let { it.kind == Block.Kind.PARAGRAPH && it.runs.isEmpty() } == true) blocks.removeAt(blocks.size - 1)
                     val format = TableFormat(
                         border = t.attrs["border"]?.toDoubleOrNull() ?: 0.0,
                         cellPadding = t.attrs["cellpadding"]?.toDoubleOrNull() ?: 0.0,
@@ -195,7 +197,8 @@ object QtHtml {
                         if (table.columns[column] == null) table.columns[column] = Length.parse(t.attrs["width"])
                     }
                 }
-                "br" -> { ensureBlock(); runs += Run.Break }
+                // Qt writes an empty line as a <br /> it doesn't read back.
+                "br" -> if (!emptyParagraph) { ensureBlock(); runs += Run.Break }
                 "span" -> if (t.closing) pop() else push(css, null)
                 "b", "strong" -> if (t.closing) pop() else push(mapOf("font-weight" to "700"), null)
                 "i", "em" -> if (t.closing) pop() else push(mapOf("font-style" to "italic"), null)
@@ -223,6 +226,7 @@ object QtHtml {
         }
 
         private var headingPushed = false
+        private var emptyParagraph = false
 
         private fun ensureBlock() {
             if (block == null) block = Block(emptyList())
@@ -233,6 +237,7 @@ object QtHtml {
             blocks += b.copy(runs = runs.toList())
             runs = mutableListOf()
             block = null
+            emptyParagraph = false
             if (headingPushed) { pop(); headingPushed = false }
         }
 
