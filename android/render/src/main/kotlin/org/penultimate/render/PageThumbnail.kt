@@ -21,16 +21,23 @@ object PageThumbnail {
      * Draw [page]'s top window [widthPx] wide. Blocks until its pictures are
      * decoded, so call it off the main thread.
      */
-    fun render(page: Page, notebook: File, fonts: Fonts, widthPx: Int, palette: Palette): Bitmap {
+    fun render(page: Page, notebook: File, fonts: Fonts, widthPx: Int, palette: Palette): Bitmap =
+        draw(page, notebook, fonts, palette, widthPx, palette.empty) { window(it) }
+
+    /**
+     * Draw the part [area] picks of [page], [widthPx] wide, over [background]
+     * (0 leaves it see-through). Blocks until its pictures are decoded.
+     */
+    fun draw(page: Page, notebook: File, fonts: Fonts, palette: Palette, widthPx: Int, background: Int, area: (PageScene) -> RectF): Bitmap {
         val loader = MediaLoader()
         try {
             val scene = PageScene(page, notebook, fonts, loader, onChanged = {}, mediaMinScale = 0f)
-            val window = window(scene)
+            val window = area(scene)
             val scale = widthPx / window.width()
             val bitmap = Bitmap.createBitmap(widthPx, max(1, (window.height() * scale).roundToInt()), Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             fun paint() {
-                canvas.drawColor(palette.empty)
+                bitmap.eraseColor(background)
                 canvas.save()
                 canvas.scale(scale, scale)
                 canvas.translate(-window.left, -window.top)
