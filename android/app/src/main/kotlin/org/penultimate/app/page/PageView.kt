@@ -123,6 +123,7 @@ class PageView(context: Context) : View(context) {
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
+            axis = Axis.FREE
             zoomBy(d.scaleFactor, d.focusX, d.focusY)
             return true
         }
@@ -131,10 +132,14 @@ class PageView(context: Context) : View(context) {
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
             scroller.forceFinished(true)
+            axis = Axis.UNDECIDED
             return true
         }
 
-        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (axis == Axis.UNDECIDED) axis = e1?.let { lockFor(e2.x - it.x, e2.y - it.y) } ?: Axis.FREE
+            val dx = if (axis == Axis.VERTICAL) 0f else distanceX
+            val dy = if (axis == Axis.HORIZONTAL) 0f else distanceY
             travel = if ((dy > 0) == (travel > 0)) travel + dy else dy
             val dp = resources.displayMetrics.density
             if (travel > HIDE_AFTER_DP * dp) chrome(false) else if (travel < -SHOW_AFTER_DP * dp) chrome(true)
@@ -148,7 +153,9 @@ class PageView(context: Context) : View(context) {
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             val (minX, maxX, minY, maxY) = limits()
-            scroller.fling(offsetX.toInt(), offsetY.toInt(), vx.toInt(), vy.toInt(), minX.toInt(), maxX.toInt(), minY.toInt(), maxY.toInt())
+            val fx = if (axis == Axis.VERTICAL) 0 else vx.toInt()
+            val fy = if (axis == Axis.HORIZONTAL) 0 else vy.toInt()
+            scroller.fling(offsetX.toInt(), offsetY.toInt(), fx, fy, minX.toInt(), maxX.toInt(), minY.toInt(), maxY.toInt())
             showScrubber(FLING_SHOW_MS)
             postInvalidateOnAnimation()
             return true
@@ -283,6 +290,17 @@ class PageView(context: Context) : View(context) {
         invalidate()
     }
 
+    private enum class Axis { UNDECIDED, VERTICAL, HORIZONTAL, FREE }
+
+    /** A drag that starts mostly up or down stays on that axis; only a clearly diagonal one moves freely. */
+    private var axis = Axis.UNDECIDED
+
+    private fun lockFor(tx: Float, ty: Float) = when {
+        abs(ty) > abs(tx) * AXIS_RATIO -> Axis.VERTICAL
+        abs(tx) > abs(ty) * AXIS_RATIO -> Axis.HORIZONTAL
+        else -> Axis.FREE
+    }
+
     /** How far the page may move: its content stays at least partly on screen. */
     private fun limits(): FloatArray {
         val b = scene?.contentBounds ?: return floatArrayOf(0f, 0f, 0f, 0f)
@@ -303,6 +321,7 @@ class PageView(context: Context) : View(context) {
     }
 
     companion object {
+        private const val AXIS_RATIO = 2f
         private const val MIN_SCALE = 0.15f
         private const val MAX_SCALE = 12f
         private const val HIDE_AFTER_DP = 24f
