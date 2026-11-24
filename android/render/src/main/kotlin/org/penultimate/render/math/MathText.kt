@@ -11,6 +11,8 @@ import android.text.TextPaint
 import kotlinx.serialization.json.JsonElement
 import org.penultimate.format.math.MathNode
 import org.penultimate.render.text.Fonts
+import org.penultimate.render.text.QtFace
+import org.penultimate.render.text.TextDrawable
 
 /**
  * A formula from a text box's `equations` (spec/format.md §8), laid out by
@@ -19,9 +21,12 @@ import org.penultimate.render.text.Fonts
  */
 class MathText(tree: JsonElement?, base: MFont, fonts: Fonts) {
     private val measure = AndroidMeasure(fonts)
-    private val root: LBox = MathNode.read(tree)?.let { MathLayout(measure, base).layout(it) } ?: LBox(0f, 0f, 0f)
+    /** The laid-out formula, for checking against the desktop's. */
+    val root: LBox = MathNode.read(tree)?.let { MathLayout(measure, base).layout(it) } ?: LBox(0f, 0f, 0f)
     /** The room the formula's line keeps for it. */
-    val room: InlineMath.Room = InlineMath.room(root, measure, base)
+    val room: InlineMath.Room = Math.round(base.px).toFloat().let { px ->
+        InlineMath.room(root, measure, base, QtFace.SANS.ascent(px), QtFace.SANS.descent(px))
+    }
 
     fun draw(canvas: Canvas, x: Float, baseline: Float, color: Int) {
         root.walk(x, baseline) { op, ox, oy -> measure.draw(canvas, op, ox, oy, color) }
@@ -38,8 +43,9 @@ internal class AndroidMeasure(private val fonts: Fonts) : FontMeasure {
     private val path = Path()
 
     private fun paint(f: MFont): TextPaint = paints.getOrPut(f) {
-        TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            textSize = f.px
+        TextPaint(TextDrawable.TEXT_FLAGS).apply {
+            // Qt sets glyphs at whole pixel sizes: a 13.33 px em is measured and drawn at 13.
+            textSize = Math.round(f.px).toFloat()
             typeface = fonts.face(f.weight, f.italic)
         }
     }
@@ -48,7 +54,8 @@ internal class AndroidMeasure(private val fonts: Fonts) : FontMeasure {
     override fun descent(font: MFont) = paint(font).fontMetrics.descent
     override fun xHeight(font: MFont) = -outlineTop(font, "x")
     override fun capHeight(font: MFont) = -outlineTop(font, "H")
-    override fun advance(font: MFont, text: String) = paint(font).measureText(text)
+    // Not measureText: Android rounds that up to a whole pixel.
+    override fun advance(font: MFont, text: String) = paint(font).getRunAdvance(text, 0, text.length, 0, text.length, false, text.length)
 
     override fun ink(font: MFont, text: String): Ink {
         if (text.isEmpty()) return Ink(0f, 0f, 0f, 0f)

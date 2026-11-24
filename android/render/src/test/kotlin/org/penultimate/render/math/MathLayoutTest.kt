@@ -112,7 +112,7 @@ private class AwtMeasure(dir: File) : FontMeasure {
     private val frc = FontRenderContext(null, true, true)
 
     private fun awt(f: MFont): Font = (if (f.italic) italic else regular)
-        .deriveFont(if (f.weight >= 600) Font.BOLD else Font.PLAIN, f.px)
+        .deriveFont(if (f.weight >= 600) Font.BOLD else Font.PLAIN, Math.round(f.px).toFloat())
 
     override fun ascent(font: MFont) = awt(font).getLineMetrics("x", frc).ascent
     override fun descent(font: MFont) = awt(font).getLineMetrics("x", frc).descent

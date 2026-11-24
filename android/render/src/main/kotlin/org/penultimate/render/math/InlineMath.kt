@@ -15,11 +15,14 @@ object InlineMath {
 
     class Room(val width: Float, val ascent: Float, val descent: Float, val middle: Boolean)
 
-    /** Room for [box] in a run set in [font]. */
-    fun room(box: LBox, fm: FontMeasure, font: MFont): Room {
-        val fontDescent = fm.descent(font)
+    /**
+     * Room for [box] in a run set in [font]. [textAscent] and [textDescent] are the
+     * run font's as Qt gives them on the layout device (`text_dpi.metrics`).
+     */
+    fun room(box: LBox, fm: FontMeasure, font: MFont, textAscent: Float = fm.ascent(font), textDescent: Float = fm.descent(font)): Room {
+        val fontDescent = textDescent
         // A formula may dip into the band above the next line's capitals before it counts as deep.
-        val slack = max(0f, fm.ascent(font) - fm.capHeight(font)) / 2f
+        val slack = max(0f, textAscent - fm.capHeight(font)) / 2f
         val width = max(1f, ceil(box.width + 2 * PAD))
         if (box.descent <= fontDescent + slack) {
             // Baseline-aligned: the font's own descent, the rest above the baseline.

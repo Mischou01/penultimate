@@ -18,6 +18,8 @@ android {
             it.useJUnitPlatform()
             it.systemProperty("golden", rootProject.file("../spec/render").absolutePath)
             it.systemProperty("fixtures", rootProject.file("../spec/fixtures").absolutePath)
+            // Text of a notebook of your own (spec/make_text_golden.py --notebook), checked too.
+            providers.environmentVariable("PENULTIMATE_TEXT_GOLDEN").orNull?.let { path -> it.systemProperty("textGolden", path) }
         }
     }
 }

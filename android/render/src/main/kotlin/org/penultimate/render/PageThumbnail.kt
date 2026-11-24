@@ -26,19 +26,26 @@ object PageThumbnail {
 
     /**
      * Draw the part [area] picks of [page], [widthPx] wide, over [background]
-     * (0 leaves it see-through). Blocks until its pictures are decoded.
+     * (0 leaves it see-through). Blocks until its pictures are decoded. Given
+     * [heightPx] too, the area is fitted into that size keeping its shape and
+     * centred, as Qt's `QGraphicsScene::render` does.
      */
-    fun draw(page: Page, notebook: File, fonts: Fonts, palette: Palette, widthPx: Int, background: Int, area: (PageScene) -> RectF): Bitmap {
+    fun draw(page: Page, notebook: File, fonts: Fonts, palette: Palette, widthPx: Int, background: Int,
+             heightPx: Int? = null, area: (PageScene) -> RectF): Bitmap {
         val loader = MediaLoader()
         try {
             val scene = PageScene(page, notebook, fonts, loader, onChanged = {}, mediaMinScale = 0f)
             val window = area(scene)
-            val scale = widthPx / window.width()
-            val bitmap = Bitmap.createBitmap(widthPx, max(1, (window.height() * scale).roundToInt()), Bitmap.Config.ARGB_8888)
+            val scale = if (heightPx == null) widthPx / window.width() else minOf(widthPx / window.width(), heightPx / window.height())
+            val height = heightPx ?: max(1, (window.height() * scale).roundToInt())
+            val dx = (widthPx - window.width() * scale) / 2f
+            val dy = (height - window.height() * scale) / 2f
+            val bitmap = Bitmap.createBitmap(widthPx, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             fun paint() {
                 bitmap.eraseColor(background)
                 canvas.save()
+                canvas.translate(dx, dy)
                 canvas.scale(scale, scale)
                 canvas.translate(-window.left, -window.top)
                 scene.draw(canvas, window, scale, palette)

@@ -48,6 +48,7 @@ class MediaDrawable(
     @Volatile private var bitmapDark = false
     @Volatile private var pending = false
     @Volatile private var failed = false
+    @Volatile private var links: List<PdfLink> = emptyList()
 
     /** Scene-space box, for culling (rotation is ignored; boxes are rarely turned far). */
     val bounds: RectF = RectF(rect).apply { inset(-rect.width() * 0.2f, -rect.height() * 0.2f) }
@@ -66,6 +67,19 @@ class MediaDrawable(
         drawHighlights(canvas)
         canvas.restore()
         request(scale, palette)
+    }
+
+    /** The web or mail link at scene point ([x], [y]) on this PDF page, if any. */
+    fun linkAt(x: Float, y: Float): String? {
+        if (links.isEmpty()) return null
+        val p = floatArrayOf(x, y)
+        Matrix().apply { setRotate(-item.rotation.toFloat(), rect.left, rect.top) }.mapPoints(p)
+        val fx = (p[0] - rect.left) / rect.width()
+        val fy = (p[1] - rect.top) / rect.height()
+        // A finger is wider than a cursor: a little room round each link.
+        val slackX = TAP_SLACK / rect.width()
+        val slackY = TAP_SLACK / rect.height()
+        return links.firstOrNull { link -> link.areas.any { fx in it.left - slackX..it.right + slackX && fy in it.top - slackY..it.bottom + slackY } }?.uri
     }
 
     private fun drawHighlights(canvas: Canvas) {
@@ -104,6 +118,7 @@ class MediaDrawable(
             }
             if (picture == null) failed = true
             else {
+                if (item.kind == "pdf" && bitmap == null && minScale >= 1f) links = runCatching { loader.pdfLinks(file, item.pageIndex) }.getOrDefault(emptyList())
                 bitmap = if (palette.dark && item.kind == "pdf") {
                     night(picture, palette, runCatching { loader.pdfPictures(file, item.pageIndex, w, h) }.getOrNull())
                 } else picture
@@ -118,6 +133,7 @@ class MediaDrawable(
     companion object {
         /** Device px per scene unit a picture is never decoded beyond. */
         const val MAX_SCALE = 4f
+        private const val TAP_SLACK = 6f
 
         /**
          * A PDF page as it reads on dark paper (desktop: `pdf_render.night_image`):
@@ -209,6 +225,26 @@ class MediaLoader {
         }
     }
 
+    /**
+     * Page [index]'s links that leave the PDF for the web or mail (the desktop
+     * follows no others), their areas as fractions of the page. Empty on an
+     * Android whose PDF renderer can't list them. Loader thread only.
+     */
+    fun pdfLinks(file: File, index: Int): List<PdfLink> {
+        if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13) return emptyList()
+        val renderer = pdfs[file.path] ?: return emptyList()
+        if (index !in 0 until renderer.pageCount) return emptyList()
+        renderer.openPage(index).use { page ->
+            val w = page.width.toFloat()
+            val h = page.height.toFloat()
+            return page.linkContents.mapNotNull { link ->
+                val uri = link.uri.toString()
+                if (PdfLink.SCHEMES.none { uri.startsWith(it, ignoreCase = true) }) null
+                else PdfLink(link.bounds.map { RectF(it.left / w, it.top / h, it.right / w, it.bottom / h) }, uri)
+            }
+        }
+    }
+
     /** Each image object's bounds in a [width]×[height] drawing of [page]. */
     private fun imageBoxes(page: PdfRenderer.Page, width: Int, height: Int): List<Pictures.Box> = try {
         val sx = width.toFloat() / page.width
@@ -238,5 +274,12 @@ class MediaLoader {
             pdfs.clear()
         }
         executor.shutdown()
+    }
+}
+
+/** A link on a PDF page: where it is, as fractions of the page, and where it goes. */
+class PdfLink(val areas: List<RectF>, val uri: String) {
+    companion object {
+        val SCHEMES = listOf("http://", "https://", "mailto:")
     }
 }

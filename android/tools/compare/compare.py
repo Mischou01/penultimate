@@ -73,10 +73,50 @@ def main() -> None:
         for name in ("desk", "phone", "diff"):
             parts.append(f"<td><img loading=lazy src='report/{uid}-{theme}-{name}.png'></td>")
         parts.append("</tr></table>")
+    parts.extend(line_report(out, spec))
     (out / "report.html").write_text("".join(parts))
     worst = ", ".join(f"{e['title']} ({t}) {v * 100:.1f}%" for v, _, t, e, _ in rows[:5])
     print(f"{len(rows)} renders; worst: {worst}")
     print(out / "report.html")
+
+
+def _norm(text: str) -> str:
+    return text.replace("\u2028", "").replace("\n", "").rstrip()
+
+
+def line_diffs(desk: list, phone: list) -> str | None:
+    """Where a text box's lines first part ways: a word wrapped elsewhere, a
+    line pitched differently, or a different count."""
+    # Qt hangs an empty paragraph before and after each table that takes no room; the phone has none.
+    desk = [d for i, d in enumerate(desk) if _norm(d[2]) or d[0] is None or not any(
+        0 <= j < len(desk) and desk[j][0] is None for j in (i - 1, i + 1))]
+    for i, (d, p) in enumerate(zip(desk, phone)):
+        if _norm(d[2]) != _norm(p[2]):
+            return f"line {i + 1} wraps differently: desktop «{_norm(d[2])}» · phone «{_norm(p[2])}»"
+        if d[0] is not None and p[0] is not None and abs(d[0] - p[0]) > 1:
+            return f"line {i + 1} at y {d[0]:g} on the desktop, {p[0]:g} on the phone (heights {d[1]:g} / {p[1]:g})"
+    if len(desk) != len(phone):
+        return f"{len(desk)} lines on the desktop, {len(phone)} on the phone"
+    return None
+
+
+def line_report(out: Path, spec: dict) -> list[str]:
+    desk_path, phone_path = out / "lines-desktop.json", out / "phone" / "lines.json"
+    if not desk_path.is_file() or not phone_path.is_file():
+        return []
+    desk, phone = json.loads(desk_path.read_text()), json.loads(phone_path.read_text())
+    rows, boxes = [], 0
+    for uid, page in desk.items():
+        for box, lines in page.items():
+            boxes += 1
+            theirs = phone.get(uid, {}).get(box)
+            note = "missing on the phone" if theirs is None else line_diffs(lines, theirs)
+            if note:
+                entry = spec.get(uid, {})
+                rows.append(f"<li>{html.escape(entry.get('section', ''))} › {html.escape(entry.get('title', uid))} · "
+                            f"box {box[:8]}: {html.escape(note)}</li>")
+    print(f"text boxes: {len(rows)} of {boxes} lay out differently")
+    return [f"<h1>Text lines: {len(rows)} of {boxes} boxes differ</h1><ul>", *rows, "</ul>"]
 
 
 if __name__ == "__main__":

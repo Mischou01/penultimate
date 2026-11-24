@@ -1,8 +1,9 @@
 """Draw every page of a notebook the way the desktop exports it, for comparing
 against the phone (run.sh does the whole round).
 
-Writes <out>/desktop/<uid>-l.png and -d.png (light, dark) and <out>/pages.json,
-the part of each page drawn; the phone draws exactly those parts.
+Writes <out>/desktop/<uid>-l.png and -d.png (light, dark), <out>/pages.json,
+the part of each page drawn (the phone draws exactly those parts), and
+<out>/lines-desktop.json, where each text box's lines start and what they hold.
 
     QT_QPA_PLATFORM=offscreen .venv/bin/python android/tools/compare/desktop_pages.py ~/Documents/notes/Q13 out/
 """
@@ -42,10 +43,14 @@ def main() -> None:
     if args.only:
         pages = [(s, p) for s, p in pages if p.uid in args.only]
     manifest = {}
+    lines = {}
     for dark in (False, True):
         scene = page_export.build_export_scene(dark=dark, include_header=True)
         for n, (section, page) in enumerate(pages, 1):
             rect = page_export.load_into(scene, page, notebook)
+            if not dark:
+                lines[page.uid] = {tb.uid: text_lines(scene.item_for("text", tb)) for tb in page.text_boxes
+                                   if scene.item_for("text", tb) is not None}
             w, h = max(1, round(rect.width() * args.scale)), max(1, round(rect.height() * args.scale))
             image = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
             image.fill(Qt.GlobalColor.transparent)
@@ -64,6 +69,32 @@ def main() -> None:
             print(f"{'dark' if dark else 'light'} {n}/{len(pages)} {page.title}", flush=True)
         scene.clear_active_page()
     (out / "pages.json").write_text(json.dumps({"scale": args.scale, "pages": manifest}, ensure_ascii=False, indent=1))
+    (out / "lines-desktop.json").write_text(json.dumps(lines, ensure_ascii=False))
+
+
+def text_lines(item) -> list:
+    """[y, height, text] per laid-out line of a text box, in box units; y is
+    None inside tables, whose cells place their blocks on their own."""
+    doc = item.document()
+    layout = doc.documentLayout()
+    out = []
+    block = doc.begin()
+    while block.isValid():
+        in_table = _in_table(block)
+        top = layout.blockBoundingRect(block).y()
+        text = block.text()
+        lay = block.layout()
+        for i in range(lay.lineCount()):
+            line = lay.lineAt(i)
+            run = text[line.textStart():line.textStart() + line.textLength()]
+            out.append([None if in_table else round(top + line.y(), 2), round(line.height(), 2), run])
+        block = block.next()
+    return out
+
+
+def _in_table(block) -> bool:
+    from PySide6.QtGui import QTextCursor
+    return QTextCursor(block).currentTable() is not None
 
 
 if __name__ == "__main__":

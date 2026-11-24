@@ -37,7 +37,7 @@ class PageScene(
     private val cards: List<Card>
     private val ink: List<InkDrawable>
     private val texts: List<TextDrawable>
-    private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val titlePaint = TextPaint(TextDrawable.TEXT_FLAGS).apply {
         typeface = fonts.face(600, false)
         textSize = TextDrawable.pt(18.0)
     }
@@ -69,6 +69,11 @@ class PageScene(
         box
     }
 
+    /** The page's sheets top to bottom, where its paper has them. */
+    val sheets: List<RectF> by lazy {
+        PageGeometry.sheetRects(page).map { RectF(it.x.toFloat(), it.y.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
+    }
+
     /** The paper's own extent left to right, when it has edges (fixed sheets, A4/A5 column). */
     val paperSpan: Pair<Float, Float>? get() {
         val sheets = PageGeometry.sheetRects(page)
@@ -95,9 +100,26 @@ class PageScene(
         for (text in texts) if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
     }
 
+    /** Where a tap at scene point ([x], [y]) leads: a link in text or in a PDF, if one is there. */
+    fun linkAt(x: Float, y: Float): String? {
+        for (text in texts.asReversed()) if (text.bounds.contains(x, y)) text.hrefAt(x, y)?.let { return it }
+        val p = FloatArray(2)
+        val inverse = Matrix()
+        for (card in cards.asReversed()) {
+            if (!card.media.bounds.contains(x, y)) continue
+            if (card.texts.isNotEmpty() && card.transform.invert(inverse)) {
+                p[0] = x; p[1] = y
+                inverse.mapPoints(p)
+                for (text in card.texts.asReversed()) if (text.bounds.contains(p[0], p[1])) text.hrefAt(p[0], p[1])?.let { return it }
+            }
+            card.media.linkAt(x, y)?.let { return it }
+        }
+        return null
+    }
+
     private fun titleBox(): RectF {
         val (anchor, centred) = PageGeometry.contentAnchor(page)
-        val w = titlePaint.measureText(page.title)
+        val w = titlePaint.getRunAdvance(page.title, 0, page.title.length, 0, page.title.length, false, page.title.length)
         val x = if (centred) anchor.toFloat() - w / 2 else anchor.toFloat()
         return RectF(x, TITLE_TOP, x + w, TITLE_TOP + 41f)
     }
