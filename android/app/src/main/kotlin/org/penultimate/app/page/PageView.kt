@@ -3,7 +3,9 @@ package org.penultimate.app.page
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -14,6 +16,7 @@ import org.penultimate.app.BuildConfig
 import org.penultimate.render.PageScene
 import org.penultimate.render.PageThumbnail
 import org.penultimate.render.Palette
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -22,7 +25,9 @@ import kotlin.math.min
  * in on the spot or back to the width. Nothing here edits the page.
  *
  * The controls over the page get out of the way while reading down it, and
- * come back on a tap or a short scroll up: [onChrome] is told when.
+ * come back on a tap or a short scroll up: [onChrome] is told when. A tap on
+ * a link goes to [onLink] instead. On a long page a thumb on the right edge
+ * shows where you are and can be dragged to fly through it.
  */
 class PageView(context: Context) : View(context) {
     var palette: Palette = Palette.LIGHT
@@ -41,6 +46,14 @@ class PageView(context: Context) : View(context) {
     private var frameTop = 0f
     private var frames = 0
     var onChrome: ((Boolean) -> Unit)? = null
+    var onLink: ((String) -> Unit)? = null
+    private val dp = resources.displayMetrics.density
+    private var scrubUntil = 0L
+    private var scrubbing = false
+    private var grab = 0f
+    private val scrubPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f * resources.displayMetrics.scaledDensity; isFakeBoldText = true }
+    private val thumbRect = RectF()
     private var chromeShown = true
     private var travel = 0f // vertical scroll in one direction so far, px; + is down the page
 
@@ -65,7 +78,20 @@ class PageView(context: Context) : View(context) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        if (oldw == 0) fit()
+        if (oldw == 0 || scene == null) return fit()
+        // Turned or unfolded: stay on the same line; a page fitted to the width stays fitted.
+        val s = scene ?: return
+        val topLine = (topInset - offsetY) / scale
+        val fitted = abs(scale - fitScale) < 1e-3f
+        val window = PageThumbnail.window(s)
+        fitScale = (w / max(1f, window.width())).coerceIn(MIN_SCALE, 3f)
+        if (fitted) {
+            scale = fitScale
+            offsetX = -window.left * scale
+        }
+        offsetY = topInset - topLine * scale
+        clamp()
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -81,6 +107,7 @@ class PageView(context: Context) : View(context) {
         canvas.concat(matrix)
         s.draw(canvas, visible, scale, palette)
         canvas.restore()
+        drawScrubber(canvas, s)
         if (BuildConfig.DEBUG && ++frames % 60 == 1) Log.d("Penultimate", "frame ${(System.nanoTime() - t0) / 1_000} us")
     }
 
@@ -114,6 +141,7 @@ class PageView(context: Context) : View(context) {
             offsetX -= dx
             offsetY -= dy
             clamp()
+            showScrubber()
             invalidate()
             return true
         }
@@ -121,12 +149,18 @@ class PageView(context: Context) : View(context) {
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             val (minX, maxX, minY, maxY) = limits()
             scroller.fling(offsetX.toInt(), offsetY.toInt(), vx.toInt(), vy.toInt(), minX.toInt(), maxX.toInt(), minY.toInt(), maxY.toInt())
+            showScrubber(FLING_SHOW_MS)
             postInvalidateOnAnimation()
             return true
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            chrome(!chromeShown)
+            val link = scene?.let { s ->
+                val p = floatArrayOf(e.x, e.y)
+                inverse.mapPoints(p)
+                s.linkAt(p[0], p[1])
+            }
+            if (link != null) onLink?.invoke(link) else chrome(!chromeShown)
             return true
         }
 
@@ -138,9 +172,99 @@ class PageView(context: Context) : View(context) {
     })
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (scrub(event)) return true
         scaleDetector.onTouchEvent(event)
         if (!scaleDetector.isInProgress) gestures.onTouchEvent(event)
         return true
+    }
+
+    // ── Scrubber ─────────────────────────────────────────────────────
+
+    /** Long enough to want one: more than three screens of page. */
+    private fun long(s: PageScene) = s.contentBounds.height() * scale > height * 3f
+
+    private fun showScrubber(ms: Long = SHOW_MS) {
+        scrubUntil = maxOf(scrubUntil, SystemClock.uptimeMillis() + ms)
+    }
+
+    /** The thumb's track and where on it the page is, 0 at the top. */
+    private fun track(): Triple<Float, Float, Float> {
+        val (_, _, minY, maxY) = limits()
+        val top = topInset + 8f * dp
+        val bottom = height - 40f * dp
+        val progress = if (maxY > minY) ((maxY - offsetY) / (maxY - minY)).coerceIn(0f, 1f) else 0f
+        return Triple(top, bottom - THUMB_H * dp, progress)
+    }
+
+    private fun drawScrubber(canvas: Canvas, s: PageScene) {
+        if (!long(s)) return
+        val now = SystemClock.uptimeMillis()
+        val alpha = if (scrubbing) 1f else ((scrubUntil - now) / FADE_MS.toFloat()).coerceIn(0f, 1f)
+        if (alpha <= 0f) return
+        val (top, bottom, progress) = track()
+        val y = top + (bottom - top) * progress
+        val w = (if (scrubbing) 8f else 5f) * dp
+        val right = width - 6f * dp
+        thumbRect.set(right - w, y, right, y + THUMB_H * dp)
+        scrubPaint.color = palette.text
+        scrubPaint.alpha = (alpha * (if (scrubbing) 200 else 120)).toInt()
+        canvas.drawRoundRect(thumbRect, w / 2, w / 2, scrubPaint)
+        sheetLabel(s)?.takeIf { scrubbing || alpha > 0f }?.let { label ->
+            val tw = labelPaint.measureText(label)
+            val bubble = RectF(thumbRect.left - tw - 34f * dp, y + THUMB_H * dp / 2 - 15f * dp, thumbRect.left - 10f * dp, y + THUMB_H * dp / 2 + 15f * dp)
+            scrubPaint.color = palette.pageFill
+            scrubPaint.alpha = (alpha * 245).toInt()
+            canvas.drawRoundRect(bubble, 15f * dp, 15f * dp, scrubPaint)
+            labelPaint.color = palette.text
+            labelPaint.alpha = (alpha * 255).toInt()
+            canvas.drawText(label, bubble.left + 12f * dp, bubble.centerY() - (labelPaint.ascent() + labelPaint.descent()) / 2, labelPaint)
+        }
+        if (!scrubbing) postInvalidateDelayed(16)
+    }
+
+    /** "Sheet 3 / 7": the sheet across the middle of the screen. */
+    private fun sheetLabel(s: PageScene): String? {
+        val sheets = s.sheets
+        if (sheets.size < 2) return null
+        val middle = (height / 2f - offsetY) / scale
+        val n = sheets.indexOfLast { it.top <= middle }.coerceAtLeast(0) + 1
+        return "Sheet $n / ${sheets.size}"
+    }
+
+    /** A drag that starts on the thumb moves the page by the thumb; true while it does. */
+    private fun scrub(event: MotionEvent): Boolean {
+        val s = scene ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val shown = SystemClock.uptimeMillis() < scrubUntil
+                if (!shown || !long(s) || event.x < width - TOUCH_W * dp) return false
+                val (top, bottom, progress) = track()
+                val y = top + (bottom - top) * progress
+                if (event.y < y - 24f * dp || event.y > y + (THUMB_H + 24f) * dp) return false
+                scroller.forceFinished(true)
+                scrubbing = true
+                grab = event.y - y
+                parent?.requestDisallowInterceptTouchEvent(true)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> if (scrubbing) {
+                val (top, bottom, _) = track()
+                val (_, _, minY, maxY) = limits()
+                val progress = ((event.y - grab - top) / max(1f, bottom - top)).coerceIn(0f, 1f)
+                offsetY = maxY - progress * (maxY - minY)
+                clamp()
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (scrubbing) {
+                scrubbing = false
+                showScrubber()
+                invalidate()
+                return true
+            }
+        }
+        return scrubbing
     }
 
     private fun chrome(show: Boolean) {
@@ -183,6 +307,11 @@ class PageView(context: Context) : View(context) {
         private const val MAX_SCALE = 12f
         private const val HIDE_AFTER_DP = 24f
         private const val SHOW_AFTER_DP = 48f
+        private const val THUMB_H = 44f
+        private const val TOUCH_W = 40f
+        private const val SHOW_MS = 1500L
+        private const val FLING_SHOW_MS = 2500L
+        private const val FADE_MS = 300L
     }
 }
 

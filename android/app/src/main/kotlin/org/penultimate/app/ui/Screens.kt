@@ -25,6 +25,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,7 +52,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,12 +69,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -96,15 +109,40 @@ import java.time.LocalDate
 private sealed interface Screen {
     data object Home : Screen
     data class OfSection(val uid: String) : Screen
-    data class OfPage(val ref: PageRef, val from: Screen) : Screen
+    data class OfPage(val uid: String, val from: Screen) : Screen
 }
+
+/** A screen as text, so the place you were survives Android recreating the app. */
+private val ScreenSaver = Saver<Screen, String>(
+    save = { encode(it) },
+    restore = { decode(it) },
+)
+
+private fun encode(screen: Screen): String = when (screen) {
+    Screen.Home -> "h"
+    is Screen.OfSection -> "s:${screen.uid}"
+    is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
+}
+
+private fun decode(text: String): Screen = when {
+    text.startsWith("s:") -> Screen.OfSection(text.substring(2))
+    text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
+    else -> Screen.Home
+}
+
+/**
+ * A window wide and tall enough for two panes side by side: a tablet, an
+ * unfolded foldable. A phone on its side is wide but too short, and keeps the
+ * phone's screens.
+ */
+private val LocalWide = staticCompositionLocalOf { false }
 
 @Composable
 fun App(store: NotebookStore) {
     var book by remember { mutableStateOf<Notebook?>(null) }
     var agenda by remember { mutableStateOf<Agenda?>(null) }
     var missing by remember { mutableStateOf(false) }
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var screen by rememberSaveable(stateSaver = ScreenSaver) { mutableStateOf<Screen>(Screen.Home) }
     val context = LocalContext.current
     val thumbs = remember(store) { Thumbnails(context, store.folder) }
 
@@ -127,39 +165,57 @@ fun App(store: NotebookStore) {
     }
 
     // Kept here so a list is where it was when you come back to it.
-    val homeList = rememberLazyListState()
+    val homeLists = remember { List(2) { LazyListState() } }
     val sectionLists = remember { HashMap<String, LazyListState>() }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         val nb = book
-        when {
-            missing -> NoNotebook(store)
-            nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            else -> SharedTransitionLayout {
-                AnimatedContent(
-                    targetState = current,
-                    transitionSpec = {
-                        (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(stiffness = Spring.StiffnessMediumLow), initialScale = 0.97f))
-                            .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
-                    },
-                    label = "screen",
-                ) { target ->
-                    CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
-                        when (target) {
-                            is Screen.Home -> Home(nb, agenda, thumbs, homeList, onSection = { screen = Screen.OfSection(it) },
-                                onPage = { screen = Screen.OfPage(it, Screen.Home) })
-                            is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
-                                SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
-                                    onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
-                                    onPage = { screen = Screen.OfPage(it, target) })
+        BoxWithConstraints {
+            val wide = maxWidth >= 840.dp && maxHeight >= 480.dp
+            CompositionLocalProvider(LocalWide provides wide) {
+                when {
+                    missing -> NoNotebook(store)
+                    nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    else -> SharedTransitionLayout {
+                        AnimatedContent(
+                            targetState = current,
+                            transitionSpec = {
+                                (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(stiffness = Spring.StiffnessMediumLow), initialScale = 0.97f))
+                                    .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
+                            },
+                            // Two panes: another page from the list replaces the open one in place.
+                            contentKey = { if (wide && it is Screen.OfPage) "page" else it },
+                            label = "screen",
+                        ) { target ->
+                            CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
+                                when (target) {
+                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, onSection = { screen = Screen.OfSection(it) },
+                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Home) })
+                                    is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
+                                        SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
+                                            onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
+                                            onPage = { screen = Screen.OfPage(it.uid, target) })
+                                    }
+                                    is Screen.OfPage -> pageAndSection(nb, target.uid)?.let { (ref, section) ->
+                                        val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
+                                        if (wide) Row(Modifier.fillMaxSize()) {
+                                            PageRail(section, ref, thumbs, open)
+                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, onBack = { screen = target.from }) }
+                                        } else PageScreen(store, thumbs, ref, onBack = { screen = target.from })
+                                    } ?: LaunchedEffect(target) { screen = target.from }
+                                }
                             }
-                            is Screen.OfPage -> PageScreen(store, thumbs, target.ref, onBack = { screen = target.from })
                         }
                     }
                 }
             }
         }
     }
+}
+
+private fun pageAndSection(book: Notebook, uid: String): Pair<PageRef, Section>? {
+    for (s in book.sections) s.pages.firstOrNull { it.uid == uid }?.let { return it to s }
+    return null
 }
 
 private val LocalShared = staticCompositionLocalOf<SharedTransitionScope?> { null }
@@ -190,18 +246,14 @@ private fun NoNotebook(store: NotebookStore) {
 // ── Home ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, list: LazyListState, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
-            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(9)
+            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(RECENT + 1)
     }
-    LazyColumn(
-        state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
-    ) {
+    val top = remember(book) { book.sections.filter { !it.hidden && it.parentUid == null } }
+    val now: LazyListScope.() -> Unit = {
         item {
             Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 20.dp))
         }
@@ -212,16 +264,45 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, list: Lazy
         }
         if (recent.size > 1) {
             item { Label("Recent") }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(recent.drop(1)) { (ref, _) -> PageCard(ref, thumbs, Modifier.width(112.dp)) { onPage(ref) } }
+            item { RecentFlow(recent.drop(1), thumbs, onPage) }
+        }
+    }
+    if (LocalWide.current) {
+        // What is on today and what was open last | the library.
+        Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HomeColumn(lists[0], Modifier.weight(1f), now)
+            BoxWithConstraints(Modifier.weight(1.3f)) {
+                val columns = columnsFor(maxWidth, 220.dp)
+                HomeColumn(lists[1], Modifier) {
+                    item { Spacer(Modifier.padding(top = 60.dp)) }
+                    item { Label("Sections") }
+                    sectionGrid(top, book, columns, onSection)
                 }
             }
         }
-        item { Label("Sections") }
-        sectionGrid(book.sections.filter { !it.hidden && it.parentUid == null }, book, thumbs, onSection)
+    } else BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val columns = columnsFor(maxWidth, 200.dp)
+        HomeColumn(lists[0], Modifier) {
+            now()
+            item { Label("Sections") }
+            sectionGrid(top, book, columns, onSection)
+        }
     }
 }
+
+@Composable
+private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
+    LazyColumn(
+        state = list,
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier.fillMaxSize(),
+        content = content,
+    )
+}
+
+/** As many columns of at least [min] as fit [width], two at the fewest. */
+private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt().coerceIn(2, 6)
 
 @Composable
 private fun Today(agenda: Agenda, today: LocalDate) {
@@ -266,31 +347,71 @@ private fun TodoLine(todo: JsonObject) {
 private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
                           onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
+    BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val tiles = columnsFor(maxWidth, 200.dp)
+        // Pages are mostly A4, so they read best as portrait cards, two abreast on a phone.
+        val cards = columnsFor(maxWidth, 160.dp)
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item { BackButton(onBack, Modifier.padding(top = 12.dp)) }
+            item {
+                Column {
+                    Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
+                    Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    Text(contents(section.pages.size, children.size),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            sectionGrid(children, book, tiles, onSection)
+            gridRows(section.pages, cards, key = { it.uid }) { ref, m -> PageCard(ref, thumbs, m) { onPage(ref) } }
+        }
+    }
+}
+
+/**
+ * Two panes: the open page's section down the side, the open page marked;
+ * another one opens in its place.
+ */
+@Composable
+private fun PageRail(section: Section, open: PageRef, thumbs: Thumbnails, onPage: (PageRef) -> Unit) {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = section.pages.indexOfFirst { it.uid == open.uid }.coerceAtLeast(0))
+    val accent = MaterialTheme.colorScheme.primary
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.width(RAIL_WIDTH).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)),
     ) {
-        item { BackButton(onBack, Modifier.padding(top = 12.dp)) }
         item {
-            Column {
-                Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
-                Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                Text(contents(section.pages.size, children.size),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text(section.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp, top = 64.dp, bottom = 4.dp))
         }
-        sectionGrid(children, book, thumbs, onSection)
-        // Pages are mostly A4, so they read best as portrait cards, two abreast.
-        items(section.pages.chunked(2)) { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp)) {
-                for (ref in pair) PageCard(ref, thumbs, Modifier.weight(1f)) { onPage(ref) }
-                if (pair.size == 1) Spacer(Modifier.weight(1f))
+        items(section.pages, key = { it.uid }) { ref ->
+            val here = ref.uid == open.uid
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .then(if (here) Modifier.background(accent.copy(alpha = 0.10f)).border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp)) else Modifier)
+                    .clickable { if (!here) onPage(ref) }.padding(6.dp),
+            ) {
+                PageThumb(ref, thumbs, Modifier.width(56.dp), corner = 8.dp)
+                Column(Modifier.padding(start = 10.dp)) {
+                    Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = if (here) accent else Color.Unspecified, style = MaterialTheme.typography.bodyMedium)
+                    edited(ref)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
             }
         }
     }
 }
+
+private val RAIL_WIDTH = 280.dp
 
 // ── Page ─────────────────────────────────────────────────────────────
 
@@ -319,7 +440,14 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, o
     androidx.compose.runtime.DisposableEffect(ref) { onDispose { loader.close() } }
 
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { PageView(it).also { v -> view = v; v.onChrome = { show -> chrome = show } } }, modifier = Modifier.fillMaxSize()) { v ->
+        val links = LocalUriHandler.current
+        AndroidView(factory = {
+            PageView(it).also { v ->
+                view = v
+                v.onChrome = { show -> chrome = show }
+                v.onLink = { uri -> runCatching { links.openUri(uri) } }
+            }
+        }, modifier = Modifier.fillMaxSize()) { v ->
             v.palette = if (dark) Palette.DARK else Palette.LIGHT
             scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
         }
@@ -423,6 +551,25 @@ private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modi
     }
 }
 
+/** Pages changed lately, as a cover flow, with the middle one's title under it. */
+@Composable
+private fun RecentFlow(pages: List<Pair<PageRef, Section>>, thumbs: Thumbnails, onPage: (PageRef) -> Unit) {
+    var centre by remember(pages) { mutableStateOf(0) }
+    Column(Modifier.bleed(20.dp)) {
+        CoverFlow(pages, key = { it.first.uid }, itemWidth = 150.dp, onOpen = { onPage(it.first) }, onCentre = { centre = it }) { (ref, _) ->
+            PageThumb(ref, thumbs, Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(14.dp)), shared = true)
+        }
+        AnimatedContent(pages.getOrNull(centre), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "recent title",
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { shown ->
+            if (shown != null) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(horizontal = 40.dp)) {
+                Text(shown.first.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(shown.second.title, edited(shown.first)).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 /** The page most likely opened next: the one changed last. */
 @Composable
 private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails, onClick: () -> Unit) {
@@ -440,44 +587,71 @@ private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails,
     }
 }
 
-/** Sections as tiles, two abreast. */
-private fun LazyListScope.sectionGrid(sections: List<Section>, book: Notebook, thumbs: Thumbnails, onSection: (String) -> Unit) {
-    items(sections.chunked(2), key = { pair -> pair.first().uid }) { pair ->
+/** Sections as tiles, [columns] abreast. */
+private fun LazyListScope.sectionGrid(sections: List<Section>, book: Notebook, columns: Int, onSection: (String) -> Unit) =
+    gridRows(sections, columns, key = { it.uid }) { s, m -> SectionTile(s, book, m) { onSection(s.uid) } }
+
+/** [items] as rows of [columns] equal cells; the last row keeps the cells' width. */
+private fun <T> LazyListScope.gridRows(items: List<T>, columns: Int, key: (T) -> Any, cell: @Composable (T, Modifier) -> Unit) {
+    items(items.chunked(columns), key = { row -> key(row.first()) }) { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (s in pair) SectionTile(s, book, thumbs, Modifier.weight(1f)) { onSection(s.uid) }
-            if (pair.size == 1) Spacer(Modifier.weight(1f))
+            for (item in row) cell(item, Modifier.weight(1f))
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
 
-/** A section: the tops of its four latest pages, its title, and how much is in it. */
+/**
+ * A section as type rather than pictures (the pages have enough of those):
+ * a wash of its own colour, its initial set large and faint in the corner,
+ * its title, and how much is in it and when it last changed.
+ */
 @Composable
-private fun SectionTile(section: Section, book: Notebook, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun SectionTile(section: Section, book: Notebook, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val hue = remember(section.uid, dark) { sectionHue(section.uid, dark) }
     val subsections = remember(book, section) { book.sections.count { it.parentUid == section.uid && !it.hidden } }
-    val latest = remember(book, section) {
-        descendants(book, section).flatMap { it.pages }.sortedByDescending { it.header.modifiedAt }.take(4)
-    }
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
-        modifier = modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
-        Column(Modifier.padding(10.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (r in 0 until 2) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (c in 0 until 2) {
-                        val cell = Modifier.weight(1f)
-                        latest.getOrNull(r * 2 + c)?.let { PageThumb(it, thumbs, cell, aspect = COLLAGE_ASPECT, corner = 8.dp) }
-                            ?: Box(cell.aspectRatio(COLLAGE_ASPECT).clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.05f)))
+    val lastEdit = remember(book, section) { descendants(book, section).flatMap { it.pages }.maxOfOrNull { it.header.modifiedAt } ?: 0.0 }
+    val initial = remember(section.title) { section.title.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "·" }
+    val shape = RoundedCornerShape(22.dp)
+    Surface(shape = shape, color = MaterialTheme.colorScheme.surface, modifier = modifier.height(128.dp).clip(shape).clickable(onClick = onClick)) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(hue.copy(alpha = if (dark) 0.22f else 0.16f), hue.copy(alpha = 0f)),
+            start = Offset.Zero, end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)))) {
+            Text(initial, fontSize = 112.sp, fontWeight = FontWeight.Black, color = hue.copy(alpha = if (dark) 0.20f else 0.14f),
+                maxLines = 1, softWrap = false,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 34.dp))
+            Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(hue))
+                    Spacer(Modifier.weight(1f))
+                    if (subsections > 0) Surface(shape = CircleShape, color = hue.copy(alpha = 0.14f)) {
+                        Text("$subsections inside", style = MaterialTheme.typography.labelSmall, color = hue, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                Text(section.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp)
+                Text(listOfNotNull(contents(section.pages.size, 0).takeIf { section.pages.isNotEmpty() }, ago(lastEdit)).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp))
             }
-            Box(Modifier.padding(start = 4.dp, top = 10.dp).size(20.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
-            Text(section.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-            Text(contents(section.pages.size, subsections),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
         }
     }
+}
+
+/** A section's own colour, the same every time: warm and earthy, like the rest of the app. */
+private fun sectionHue(uid: String, dark: Boolean): Color {
+    val light = longArrayOf(0xFFC96442, 0xFF6F8455, 0xFFB9822A, 0xFF8A5A78, 0xFFB5596A, 0xFF8A8338, 0xFF9A6A4A)
+    val night = longArrayOf(0xFFD97757, 0xFF9DB07F, 0xFFD9A24A, 0xFFB887A6, 0xFFD98694, 0xFFB5AD5E, 0xFFC49372)
+    val i = Math.floorMod(uid.hashCode(), light.size)
+    return Color(if (dark) night[i] else light[i])
+}
+
+/** "3 h ago" for a page time in seconds; null for never. */
+private fun ago(seconds: Double): String? = seconds.takeIf { it > 0 }?.let {
+    DateUtils.getRelativeTimeSpanString((it * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+        DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }
 
 /** "3 pages · 1 section"; a section that only holds sections doesn't say "0 pages". */
@@ -497,8 +671,16 @@ private fun descendants(book: Notebook, section: Section): List<Section> {
     return out
 }
 
-/** Collage cells show the top of each page, where its title is. */
-private const val COLLAGE_ASPECT = 4f / 3f
+/** Reaches [by] past each side of the padding it sits in, to the screen's edges. */
+private fun Modifier.bleed(by: Dp) = layout { measurable, constraints ->
+    val extra = (by * 2).roundToPx()
+    val placeable = measurable.measure(constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra))
+    layout(placeable.width - extra, placeable.height) { placeable.place(-extra / 2, 0) }
+}
+
+/** How many pages the Recent cover flow holds. */
+private const val RECENT = 8
+
 
 @Composable
 private fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
