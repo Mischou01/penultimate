@@ -45,7 +45,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Test
         working-directory: android
-        run: ./gradlew :format:test
+        run: ./gradlew :format:test :sync:test
 
   apk:
     name: Render tests and debug APKs

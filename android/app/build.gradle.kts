@@ -41,6 +41,7 @@ kotlin {
 dependencies {
     implementation(project(":format"))
     implementation(project(":render"))
+    implementation(project(":sync"))
     implementation(libs.activity.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

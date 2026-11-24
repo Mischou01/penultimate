@@ -23,7 +23,7 @@ dependencyResolutionManagement {
 rootProject.name = "penultimate"
 
 // Pure Kotlin: builds and tests anywhere with a JDK.
-include(":format")
+include(":format", ":sync")
 
 // Needs the Android SDK, which CI has and this laptop deliberately does not.
 val hasAndroidSdk = System.getenv("ANDROID_HOME") != null ||

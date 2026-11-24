@@ -9,8 +9,8 @@ import java.io.File
 
 /**
  * Where the notebook lives on the phone: the app's private storage, so no
- * permission at all. Until sync arrives (phase 2), a debug build gets one
- * copied in with `android/tools/push_notebook.sh <notebook>`.
+ * permission at all. [Sync] fills it from kDrive; a debug build can also get
+ * one copied in with `android/tools/push_notebook.sh <notebook>`.
  */
 class NotebookStore(context: Context) {
     val folder: File = File(context.filesDir, "notebook")

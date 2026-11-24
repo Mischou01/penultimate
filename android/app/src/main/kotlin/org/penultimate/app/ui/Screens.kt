@@ -92,6 +92,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.page.PageView
 import org.penultimate.format.io.Notebook
@@ -145,13 +149,17 @@ fun App(store: NotebookStore) {
     var screen by rememberSaveable(stateSaver = ScreenSaver) { mutableStateOf<Screen>(Screen.Home) }
     val context = LocalContext.current
     val thumbs = remember(store) { Thumbnails(context, store.folder) }
+    val sync = remember(store) { Sync.get(context, store) }
+    var sheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    // Read again after each round that brought something.
+    LaunchedEffect(sync.generation) {
         withContext(Dispatchers.IO) {
             if (!store.exists()) missing = true
             else {
                 book = store.read()
                 agenda = store.agenda()
+                missing = false
             }
         }
     }
@@ -174,7 +182,7 @@ fun App(store: NotebookStore) {
             val wide = maxWidth >= 840.dp && maxHeight >= 480.dp
             CompositionLocalProvider(LocalWide provides wide) {
                 when {
-                    missing -> NoNotebook(store)
+                    missing -> NoNotebook(sync) { sheet = true }
                     nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     else -> SharedTransitionLayout {
                         AnimatedContent(
@@ -189,7 +197,7 @@ fun App(store: NotebookStore) {
                         ) { target ->
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
-                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, onSection = { screen = Screen.OfSection(it) },
+                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onSection = { screen = Screen.OfSection(it) },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
@@ -211,6 +219,7 @@ fun App(store: NotebookStore) {
             }
         }
     }
+    if (sheet) SyncSheet(sync) { sheet = false }
 }
 
 private fun pageAndSection(book: Notebook, uid: String): Pair<PageRef, Section>? {
@@ -235,18 +244,26 @@ private fun Modifier.sharedPage(ref: PageRef): Modifier {
 }
 
 @Composable
-private fun NoNotebook(store: NotebookStore) {
+private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
     Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Penultimate", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-        Text("No notebook on this phone yet. Sync comes next; until then, copy one in:", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("android/tools/push_notebook.sh <notebook>", style = MaterialTheme.typography.bodySmall)
+        if (sync.source == null) {
+            Text("No notebook on this phone yet. Connect the kDrive your laptop syncs to, and it arrives here.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onConnect) { Text("Connect kDrive") }
+        } else {
+            Text("Bringing ${sync.source} over. The notebook opens once all of it is here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SyncStatus(sync, onConnect)
+        }
     }
 }
 
 // ── Home ─────────────────────────────────────────────────────────────
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
+                 onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -255,7 +272,10 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
     val top = remember(book) { book.sections.filter { !it.hidden && it.parentUid == null } }
     val now: LazyListScope.() -> Unit = {
         item {
-            Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 20.dp))
+            Column(Modifier.padding(top = 20.dp)) {
+                Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                SyncStatus(sync, onSync)
+            }
         }
         if (agenda != null) item { Today(agenda, today) }
         recent.firstOrNull()?.let { (ref, section) ->
@@ -267,6 +287,17 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
             item { RecentFlow(recent.drop(1), thumbs, onPage) }
         }
     }
+    // Pull down = sync now. The spinner only answers a pull, not the rounds that run by themselves.
+    var pulled by remember { mutableStateOf(false) }
+    LaunchedEffect(sync.running) { if (!sync.running) pulled = false }
+    PullToRefreshBox(isRefreshing = pulled && sync.running, onRefresh = {
+        if (sync.source == null) onSync() else { pulled = true; sync.now() }
+    }) { HomeBody(book, top, lists, now, onSection) }
+}
+
+@Composable
+private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListState>,
+                     now: LazyListScope.() -> Unit, onSection: (String) -> Unit) {
     if (LocalWide.current) {
         // What is on today and what was open last | the library.
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -621,18 +652,11 @@ private fun SectionTile(section: Section, book: Notebook, modifier: Modifier = M
                 maxLines = 1, softWrap = false,
                 modifier = Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 34.dp))
             Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(hue))
-                    Spacer(Modifier.weight(1f))
-                    if (subsections > 0) Surface(shape = CircleShape, color = hue.copy(alpha = 0.14f)) {
-                        Text("$subsections inside", style = MaterialTheme.typography.labelSmall, color = hue, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
-                    }
-                }
+                Box(Modifier.size(9.dp).clip(CircleShape).background(hue))
                 Spacer(Modifier.weight(1f))
                 Text(section.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 20.sp)
-                Text(listOfNotNull(contents(section.pages.size, 0).takeIf { section.pages.isNotEmpty() }, ago(lastEdit)).joinToString(" · "),
+                Text(listOfNotNull(contents(section.pages.size, subsections).takeIf { section.pages.isNotEmpty() || subsections > 0 }, ago(lastEdit)).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     modifier = Modifier.padding(top = 2.dp))
             }
@@ -654,9 +678,9 @@ private fun ago(seconds: Double): String? = seconds.takeIf { it > 0 }?.let {
         DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }
 
-/** "3 pages · 1 section"; a section that only holds sections doesn't say "0 pages". */
+/** "3 pages · 1 subsection"; a section that only holds sections doesn't say "0 pages". */
 private fun contents(pages: Int, sections: Int) =
-    listOfNotNull(count(pages, "page").takeIf { pages > 0 || sections == 0 }, count(sections, "section").takeIf { sections > 0 }).joinToString(" · ")
+    listOfNotNull(count(pages, "page").takeIf { pages > 0 || sections == 0 }, count(sections, "subsection").takeIf { sections > 0 }).joinToString(" · ")
 
 private fun count(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"
 
