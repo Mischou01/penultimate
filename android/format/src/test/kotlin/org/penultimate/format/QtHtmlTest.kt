@@ -104,4 +104,31 @@ class QtHtmlTest {
         assertEquals(listOf(700, 400), first.runs.filterIsInstance<Run.Text>().map { it.style.weight })
         assertEquals(listOf(400), second.runs.filterIsInstance<Run.Text>().map { it.style.weight ?: 400 })
     }
+
+    @Test
+    fun `a root frame written as a table reads as plain paragraphs`() {
+        val html = """<body><table border="0" style="-qt-table-type: root; margin-top:0px;"><tr><td style="border: none;">""" +
+            """<p>first</p><p>second</p></td></tr></table></body>"""
+        val blocks = QtHtml.parse(html).blocks
+        assertEquals(listOf("PARAGRAPH", "PARAGRAPH"), blocks.map { it.kind.name })
+        assertEquals("first\nsecond", blocks.joinToString("\n") { it.plain() })
+    }
+
+    @Test
+    fun `an empty list item has no line break in it`() {
+        val html = """<body><ul><li style="-qt-paragraph-type:empty; margin-top:0px;"><br /></li></ul><p>next</p></body>"""
+        val blocks = QtHtml.parse(html).blocks
+        assertTrue(blocks[0].runs.isEmpty())
+        assertEquals("next", blocks[1].plain())
+    }
+
+    @Test
+    fun `a list is indented by its own list indent, not by its nesting`() {
+        val html = """<body><ul style="-qt-list-indent: 2;"><li>a<ul style="-qt-list-indent: 3;"><li>b</li></ul></li><li>c</li></ul>""" +
+            """<ol><li>d</li></ol><table><tr><td></td></tr></table></body>"""
+        val blocks = QtHtml.parse(html).blocks
+        assertEquals(listOf(2, 3, 2, 1), blocks.filter { it.kind == Block.Kind.LIST_ITEM }.map { it.depth })
+        // A cell with nothing written in it still holds one (empty) line, as in Qt.
+        assertEquals(1, blocks.single { it.kind == Block.Kind.TABLE }.rows.single().single().size)
+    }
 }

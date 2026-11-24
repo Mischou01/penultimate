@@ -23,6 +23,8 @@ data class Block(
     /** Table rows of cells, each cell a list of blocks. */
     val rows: List<List<List<Block>>> = emptyList(),
     val table: TableFormat? = null,
+    /** The paragraph's own character style: what an empty line is set in. */
+    val style: Style? = null,
 ) {
     enum class Kind { PARAGRAPH, LIST_ITEM, TABLE }
 }
@@ -81,13 +83,16 @@ object QtHtml {
         private var bodyFamilies = listOf("Adwaita Sans")
 
         private val styles = ArrayDeque<Style>().apply { add(Style()) }
-        private val lists = ArrayDeque<Pair<Boolean, IntArray>>() // ordered, counter
+        private val lists = ArrayDeque<Pair<Boolean, IntArray>>() // ordered, [counter, indent]
         private var runs = mutableListOf<Run>()
         private var block: Block? = null
         private var blocks = mutableListOf<Block>()
 
         // Tables nest: the stack keeps the outer blocks while a cell collects its own.
         private val tables = ArrayDeque<TableState>()
+        // Per open <table>: true for `-qt-table-type: root`, which is no table but how Qt
+        // writes a formatted root frame; it reads back as plain paragraphs.
+        private val rootTables = ArrayDeque<Boolean>()
 
         private class TableState(val outer: MutableList<Block>, val format: TableFormat, val marginTop: Double, val marginBottom: Double) {
             val rows = mutableListOf<MutableList<List<Block>>>()
@@ -153,26 +158,35 @@ object QtHtml {
                 "p", "div", "h1", "h2", "h3", "h4", "h5", "h6" ->
                     if (t.closing) endBlock() else startBlock(Block(emptyList(), depth = blockIndent(css), marginTop = px(css["margin-top"]),
                         marginBottom = px(css["margin-bottom"]), textIndent = px(css["text-indent"]), align = t.attrs["align"]),
-                        heading(t.name), css).also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
+                        // An empty heading line is as tall as the body on the desktop: no heading scale.
+                        heading(t.name).takeIf { css["-qt-paragraph-type"] != "empty" }, css)
+                        .also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
                 "ul", "ol" -> if (t.closing) { endBlock(); lists.removeLastOrNull() } else {
                     endBlock()
-                    lists.addLast((t.name == "ol") to intArrayOf(0))
+                    // Qt indents a list by its own -qt-list-indent, however it is nested in the html.
+                    val indent = css["-qt-list-indent"]?.trim()?.toIntOrNull() ?: (lists.size + 1)
+                    lists.addLast((t.name == "ol") to intArrayOf(0, indent))
                 }
                 "li" -> if (t.closing) endBlock() else {
-                    val (ordered, counter) = lists.lastOrNull() ?: (false to intArrayOf(0))
+                    val (ordered, counter) = lists.lastOrNull() ?: (false to intArrayOf(0, 1))
                     counter[0]++
                     val cls = t.attrs["class"]
-                    startBlock(Block(emptyList(), Block.Kind.LIST_ITEM, depth = maxOf(1, lists.size), ordered = ordered,
+                    startBlock(Block(emptyList(), Block.Kind.LIST_ITEM, depth = maxOf(1, counter[1]), ordered = ordered,
                         number = counter[0], checked = when (cls) { "checked" -> true; "unchecked" -> false; else -> null },
                         marginTop = px(css["margin-top"]), marginBottom = px(css["margin-bottom"])), null, css)
+                    emptyParagraph = css["-qt-paragraph-type"] == "empty"
                 }
                 "table" -> if (t.closing) {
+                    if (rootTables.removeLastOrNull() == true) { endBlock(); return }
                     val table = tables.removeLastOrNull() ?: return
                     blocks = table.outer
                     blocks += Block(emptyList(), Block.Kind.TABLE, rows = table.rows, table = table.format.copy(columns = table.columns.toList()),
                         marginTop = table.marginTop, marginBottom = table.marginBottom)
                 } else {
                     endBlock()
+                    val root = css["-qt-table-type"] == "root"
+                    rootTables.addLast(root)
+                    if (root) return
                     // Qt hangs a table on the empty line before it: that line takes no room.
                     if (blocks.lastOrNull()?.let { it.kind == Block.Kind.PARAGRAPH && it.runs.isEmpty() } == true) blocks.removeAt(blocks.size - 1)
                     val format = TableFormat(
@@ -186,9 +200,11 @@ object QtHtml {
                     tables.addLast(TableState(blocks, format, px(css["margin-top"]), px(css["margin-bottom"])))
                     blocks = mutableListOf()
                 }
-                "tr" -> if (!t.closing) tables.lastOrNull()?.rows?.add(mutableListOf())
-                "td", "th" -> if (t.closing) {
+                "tr" -> if (!t.closing && rootTables.lastOrNull() != true) tables.lastOrNull()?.rows?.add(mutableListOf())
+                "td", "th" -> if (rootTables.lastOrNull() == true) endBlock() else if (t.closing) {
                     endBlock()
+                    // A cell always holds a line in Qt, an empty one if nothing is written in it.
+                    if (blocks.isEmpty()) blocks += Block(emptyList(), style = styles.last())
                     tables.lastOrNull()?.rows?.lastOrNull()?.add(blocks.toList())
                     blocks = mutableListOf()
                 } else {
@@ -228,6 +244,7 @@ object QtHtml {
             block = b
             val heading = if (headingScale != null) mapOf("font-weight" to "700") else emptyMap()
             push(heading + css, null, sizePt = headingScale?.let { bodySize * it }, mark = true)
+            block = b.copy(style = styles.last())
         }
 
         private var headingPushed = false
