@@ -5,4 +5,10 @@
     <string name="widget_today_description">Today\'s schedule and to-dos; tick them right here</string>
     <string name="widget_continue">Continue</string>
     <string name="widget_continue_description">The page you edited last, one tap away</string>
+    <string name="widget_next_up">Next up</string>
+    <string name="widget_next_up_description">Your next event, or tomorrow\'s first</string>
+    <string name="widget_recent">Recent pages</string>
+    <string name="widget_recent_description">The last four pages you worked on</string>
+    <string name="widget_new_todo">New to-do</string>
+    <string name="widget_new_todo_description">One tap to write a to-do</string>
 </resources>

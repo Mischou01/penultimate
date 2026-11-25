@@ -67,8 +67,9 @@ import org.penultimate.format.model.Agenda
 import java.time.LocalDate
 
 /**
- * The home-screen widgets: Today (events and tickable to-dos) and Continue
- * (the page edited last). What they show lives here, read from the notebook
+ * The home-screen widgets: Today (events and tickable to-dos), Next up (the
+ * next event), Continue (the page edited last), Recent (the last few pages)
+ * and New to-do (one tap to the add line). What they show lives here, read from the notebook
  * folder; [refresh] reads it again and redraws them, and runs after every
  * agenda edit and every sync round that brought something.
  */
@@ -80,6 +81,7 @@ object Widgets {
 
     internal val agenda = MutableStateFlow<Agenda?>(null)
     internal val last = MutableStateFlow<LastPage?>(null)
+    internal val recent = MutableStateFlow<List<LastPage>>(emptyList())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -88,7 +90,9 @@ object Widgets {
         scope.launch {
             runCatching { load(app) }
             runCatching { TodayWidget().updateAll(app) }
+            runCatching { NextUpWidget().updateAll(app) }
             runCatching { ContinueWidget().updateAll(app) }
+            runCatching { RecentWidget().updateAll(app) }
         }
     }
 
@@ -97,14 +101,20 @@ object Widgets {
         if (!store.exists()) return@withContext
         agenda.value = store.agenda()
         val book = store.read()
-        val (ref, section) = book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
-            .maxByOrNull { (ref, _) -> ref.header.modifiedAt } ?: return@withContext
+        val pages = book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
+            .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(RECENT)
         val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val picture = runCatching { Thumbnails(context, store.folder).get(ref, THUMB_PX, dark) }.getOrNull()
-        last.value = LastPage(ref.uid, ref.header.title, section.title, ref.header.modifiedAt, picture)
+        val thumbs = Thumbnails(context, store.folder)
+        val found = pages.map { (ref, section) ->
+            val picture = runCatching { thumbs.get(ref, THUMB_PX, dark) }.getOrNull()
+            LastPage(ref.uid, ref.header.title, section.title, ref.header.modifiedAt, picture)
+        }
+        recent.value = found
+        last.value = found.firstOrNull()
     }
 
     private const val THUMB_PX = 320
+    private const val RECENT = 4
 }
 
 internal data class LastPage(val uid: String, val title: String, val section: String, val modifiedAt: Double, val picture: Bitmap?)
@@ -254,6 +264,126 @@ private fun Continue(last: LastPage?) {
                 (last.modifiedAt * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
             ) else ""
             Text(last.section + edited, style = TextStyle(color = Quiet, fontSize = 13.sp), maxLines = 1)
+        }
+    }
+}
+
+// ── Next up ──────────────────────────────────────────────────────────
+
+class NextUpWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (Widgets.agenda.value == null) Widgets.load(context)
+        provideContent {
+            val agenda by Widgets.agenda.collectAsState()
+            NextUp(agenda)
+        }
+    }
+}
+
+class NextUpWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = NextUpWidget()
+}
+
+/** The event on now or next today; past today's last one, tomorrow's first. */
+@Composable
+private fun NextUp(agenda: Agenda?) {
+    val context = LocalContext.current
+    val now = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+    val today = LocalDate.now()
+    val todays = agenda?.eventsOn(today).orEmpty().firstOrNull { (Py.toInt(it["end"]) ?: 0L) > now }
+    val (event, label) = when {
+        todays != null -> todays to if ((Py.toInt(todays["start"]) ?: 0L) <= now) "NOW" else "NEXT UP"
+        else -> agenda?.eventsOn(today.plusDays(1)).orEmpty().firstOrNull() to "TOMORROW"
+    }
+    Column(
+        GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(horizontal = 16.dp, vertical = 12.dp).clickable(open(context)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (event == null) {
+            Text("NEXT UP", style = TextStyle(color = Quiet, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+            Text("Nothing else on today.", style = TextStyle(color = Ink, fontSize = 15.sp))
+            return@Column
+        }
+        val start = Py.toInt(event["start"]) ?: 0L
+        val end = Py.toInt(event["end"]) ?: start
+        Text(label, style = TextStyle(color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+        Text(Py.string(event["title"]) ?: "", style = TextStyle(color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold), maxLines = 2)
+        val place = Py.string(event["location"])?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+        Text("%02d:%02d–%02d:%02d".format(start / 60, start % 60, end / 60, end % 60) + place,
+            style = TextStyle(color = Quiet, fontSize = 13.sp), maxLines = 1)
+    }
+}
+
+// ── Recent ───────────────────────────────────────────────────────────
+
+class RecentWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (Widgets.recent.value.isEmpty()) Widgets.load(context)
+        provideContent {
+            val pages by Widgets.recent.collectAsState()
+            Recent(pages)
+        }
+    }
+}
+
+class RecentWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = RecentWidget()
+}
+
+@Composable
+private fun Recent(pages: List<LastPage>) {
+    val context = LocalContext.current
+    Column(GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(12.dp)) {
+        Text("RECENT", style = TextStyle(color = Quiet, fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            modifier = GlanceModifier.padding(start = 4.dp, bottom = 6.dp).clickable(open(context)))
+        if (pages.isEmpty()) {
+            Text("Open Penultimate once to set up its notebook.", style = TextStyle(color = Quiet, fontSize = 13.sp))
+            return@Column
+        }
+        Row(GlanceModifier.fillMaxSize()) {
+            for ((i, page) in pages.withIndex()) {
+                if (i > 0) Spacer(GlanceModifier.width(8.dp))
+                Column(GlanceModifier.defaultWeight().fillMaxHeight().clickable(open(context, Widgets.EXTRA_PAGE to page.uid))) {
+                    page.picture?.let {
+                        Image(ImageProvider(it), contentDescription = page.title, contentScale = ContentScale.Crop,
+                            modifier = GlanceModifier.fillMaxWidth().defaultWeight().cornerRadius(10.dp))
+                    } ?: Spacer(GlanceModifier.defaultWeight())
+                    Text(page.title.ifEmpty { "Untitled" }, style = TextStyle(color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        maxLines = 1, modifier = GlanceModifier.padding(top = 4.dp))
+                }
+            }
+        }
+    }
+}
+
+// ── New to-do ────────────────────────────────────────────────────────
+
+class NewTodoWidget : GlanceAppWidget() {
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        provideContent { NewTodo() }
+    }
+}
+
+class NewTodoWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = NewTodoWidget()
+}
+
+@Composable
+private fun NewTodo() {
+    val context = LocalContext.current
+    Box(
+        GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).clickable(open(context, Widgets.EXTRA_ADD_TODO to true)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(GlanceModifier.size(40.dp).cornerRadius(20.dp).background(Accent), contentAlignment = Alignment.Center) {
+                Text("+", style = TextStyle(color = OnAccent, fontSize = 24.sp, fontWeight = FontWeight.Bold))
+            }
+            Text("To-do", style = TextStyle(color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium), modifier = GlanceModifier.padding(top = 4.dp))
         }
     }
 }
