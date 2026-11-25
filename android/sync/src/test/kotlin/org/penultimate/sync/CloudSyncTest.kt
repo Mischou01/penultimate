@@ -24,8 +24,8 @@ private fun rev(text: String) = "h:" + sha(text).take(16)
 private class MemRemote(files: Map<String, String>, revs: Map<String, String>) : Remote {
     val files = LinkedHashMap(files)
     val revs = HashMap(files.mapValues { (rel, text) -> revs[rel] ?: rev(text) })
-    private val ids = HashMap<String, Long>()
-    private fun id(rel: String) = ids.getOrPut(rel) { ids.size + 1L }
+    private val ids = HashMap<String, String>()
+    private fun id(rel: String) = ids.getOrPut(rel) { "${ids.size + 1}" }
 
     override fun listing() = files.mapValues { (rel, text) -> RemoteFile(id(rel), rel, text.length.toLong(), revs.getValue(rel)) }
     override fun fetch(entry: RemoteFile, target: File) = target.writeText(files.getValue(entry.rel))
@@ -60,7 +60,7 @@ class CloudSyncTest {
         val remote = MemRemote(s.texts("remote"), s.texts("remote_revs"))
         val state = SyncState(File(dir, "state.json"))
         for ((rel, text) in s.texts("base")) {
-            state.files[rel] = SyncState.Entry(sha(text), 0, 0, 0, rev(text))
+            state.files[rel] = SyncState.Entry(sha(text), 0, 0, "", rev(text))
             if (Folder.isMerged(rel)) state.bases[rel] = text
         }
         (s["sent"] as? JsonObject)?.forEach { (rel, v) ->
@@ -202,7 +202,7 @@ class CloudSyncTest {
     fun `the state keeps bases and unrecorded uploads across a save`() {
         state.bases["workspace.json"] = "{}"
         state.sent["Chemie/a.page"] = SyncState.Sent("abc", null)
-        state.files["x"] = SyncState.Entry(null, 1, 2, 3, "r")
+        state.files["x"] = SyncState.Entry(null, 1, 2, "3", "r")
         state.save()
         val back = SyncState.load(state.file)
         assertEquals(state.bases, back.bases)
@@ -215,12 +215,12 @@ class CloudSyncTest {
         val src = File(tmp, "a b.page").apply { writeText("ink") }
         var seen: Triple<String, String, Body?>? = null
         val reply = """{"result":"success","data":{"id":9,"name":"a b.page","parent_id":5,"type":"file","size":3,"hash":"xxh3:1"}}"""
-        val kd = KDrive("t", 1, Http { method, url, _, body, read -> seen = Triple(method, url, body); read(reply.byteInputStream()) })
-        val item = kd.upload(5, "a b.page", src, null)
+        val kd = KDrive("t", 1, Http { req, read -> seen = Triple(req.method, req.url, req.body); read(Reply(reply.byteInputStream())) })
+        val item = kd.upload("5", "a b.page", src, null)
         assertEquals("POST", seen!!.first)
         assertTrue(seen!!.second.contains("/3/drive/1/upload?directory_id=5&file_name=a+b.page&total_size=3&conflict=version"))
         assertEquals(src, seen!!.third?.file)
-        assertEquals(Item(9, "a b.page", 5, false, 3, "xxh3:1"), item)
+        assertEquals(Item("9", "a b.page", "5", false, 3, "xxh3:1"), item)
     }
 
     @Test

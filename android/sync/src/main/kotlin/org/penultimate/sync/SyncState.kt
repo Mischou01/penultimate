@@ -43,7 +43,7 @@ class SyncState(val file: File) {
     var lastSync = 0.0
     var lastError = ""
 
-    data class Entry(val d: String?, val m: Long, val s: Long, val id: Long, val r: String)
+    data class Entry(val d: String?, val m: Long, val s: Long, val id: String, val r: String)
     data class Sent(val d: String?, var r: String?)
 
     fun forget(rel: String) {
@@ -58,7 +58,7 @@ class SyncState(val file: File) {
             put("version", 1)
             put("config", JsonObject(config.mapValues { JsonPrimitive(it.value) }))
             put("files", JsonObject(files.mapValues { (_, e) ->
-                buildJsonObject { put("d", str(e.d)); put("m", e.m); put("s", e.s); put("id", e.id); put("r", e.r) }
+                buildJsonObject { put("d", str(e.d)); put("m", e.m); put("s", e.s); put("id", idJson(e.id)); put("r", e.r) }
             }))
             put("bases", JsonObject(bases.mapValues { JsonPrimitive(it.value) }))
             put("sent", JsonObject(sent.mapValues { (_, s) -> buildJsonObject { put("d", str(s.d)); put("r", str(s.r)) } }))
@@ -72,6 +72,9 @@ class SyncState(val file: File) {
     }
 
     companion object {
+        /** kDrive's numbers stay numbers, as the desktop writes them; Google's ids are text. */
+        private fun idJson(id: String) = id.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(id)
+
         fun load(file: File): SyncState {
             val state = SyncState(file)
             val data = try { Json.parseToJsonElement(file.readText()) as? JsonObject } catch (e: Exception) { null } ?: return state
@@ -82,7 +85,7 @@ class SyncState(val file: File) {
             (data["files"] as? JsonObject)?.forEach { (rel, v) ->
                 val o = v as? JsonObject ?: return@forEach
                 state.files[rel] = SyncState.Entry(o.s("d"), o.p("m")?.longOrNull ?: 0, o.p("s")?.longOrNull ?: 0,
-                    o.p("id")?.longOrNull ?: 0, o.p("r")?.contentOrNull ?: "")
+                    o.p("id")?.contentOrNull ?: "", o.p("r")?.contentOrNull ?: "")
             }
             (data["bases"] as? JsonObject)?.forEach { (rel, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { state.bases[rel] = it } }
             (data["sent"] as? JsonObject)?.forEach { (rel, v) ->

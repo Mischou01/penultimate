@@ -7,31 +7,34 @@ open class DriveError(message: String, val status: Int = 0, val code: String = "
 
 /** One file or directory on a drive, as the desktop's `io/drive.py` shapes it. */
 data class Item(
-    val id: Long,
+    /** kDrive numbers its files, Google Drive names them: an id is text either way. */
+    val id: String,
     val name: String,
-    val parentId: Long?,
+    val parentId: String?,
     val dir: Boolean,
     val size: Long,
     /** Opaque: changes exactly when the content does. */
     val rev: String,
     val visibility: String = "",
+    /** When it last changed, as the drive spells it: Google Drive keeps the newer of two twins by it. */
+    val modified: String = "",
 )
 
 /** The six calls the desktop's seam has: every drive the mirror talks to offers them. */
 interface Drive {
     val label: String
-    fun children(dirId: Long): List<Item>
+    fun children(dirId: String): List<Item>
     /** Everything under [dirId], files and directories, at any depth. */
-    fun tree(dirId: Long): List<Item>
-    fun makeDir(parentId: Long, name: String): Item
+    fun tree(dirId: String): List<Item>
+    fun makeDir(parentId: String, name: String): Item
     /** [source] as [name] in [dirId], replacing what is there (as a new version). */
-    fun upload(dirId: Long, name: String, source: File, existing: Long?): Item
-    fun download(fileId: Long, target: File)
+    fun upload(dirId: String, name: String, source: File, existing: String?): Item
+    fun download(fileId: String, target: File)
     /** Into the drive's own trash, where it can still be restored for a while. */
-    fun trash(fileId: Long)
+    fun trash(fileId: String)
 }
 
-data class RemoteFile(val id: Long, val rel: String, val size: Long, val rev: String)
+data class RemoteFile(val id: String, val rel: String, val size: Long, val rev: String)
 
 /** The cloud side of a notebook, by relative path: what [CloudSync] sees of a drive. */
 interface Remote {
@@ -42,9 +45,9 @@ interface Remote {
 }
 
 /** One directory on a drive, read and written by relative path. */
-class DriveFolder(val drive: Drive, val folderId: Long) : Remote {
-    private val dirs = HashMap<String, Long>().apply { put("", folderId) }
-    private val ids = HashMap<String, Long>()
+class DriveFolder(val drive: Drive, val folderId: String) : Remote {
+    private val dirs = HashMap<String, String>().apply { put("", folderId) }
+    private val ids = HashMap<String, String>()
 
     override fun listing(): Map<String, RemoteFile> {
         val items = drive.tree(folderId)
@@ -71,7 +74,7 @@ class DriveFolder(val drive: Drive, val folderId: Long) : Remote {
         return files
     }
 
-    private fun dirId(relDir: String): Long {
+    private fun dirId(relDir: String): String {
         dirs[relDir]?.let { return it }
         val parent = dirId(relDir.substringBeforeLast('/', ""))
         val name = relDir.substringAfterLast('/')

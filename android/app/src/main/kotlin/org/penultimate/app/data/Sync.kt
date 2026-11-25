@@ -12,7 +12,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.penultimate.app.widget.Widgets
 import org.penultimate.sync.CloudSync
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.penultimate.sync.Drive
 import org.penultimate.sync.DriveError
+import org.penultimate.sync.GDrive
+import org.penultimate.sync.GoogleClient
+import org.penultimate.sync.GoogleSignIn
 import org.penultimate.sync.DriveFolder
 import org.penultimate.sync.Item
 import org.penultimate.sync.KDrive
@@ -28,7 +37,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Keeps the phone's notebook level with the one the laptop syncs to kDrive,
+ * Keeps the phone's notebook level with the one the laptop syncs to kDrive or Google Drive,
  * both ways ([CloudSync]): rounds run when the app comes forward, every few
  * minutes while it stays there, on a pull down on Home, and shortly after an
  * edit made here.
@@ -42,6 +51,8 @@ class Sync private constructor(private val context: Context, private val store: 
 
     /** Where the notebook comes from ("Penultimate/Q13"), or null when not set up. */
     var source by mutableStateOf<String?>(null); private set
+    /** "kDrive" or "Google Drive": what [source] is on. */
+    var providerLabel by mutableStateOf("kDrive"); private set
     var running by mutableStateOf(false); private set
     private var again = false
     var progress by mutableStateOf<Pair<Int, Int>?>(null); private set
@@ -55,6 +66,7 @@ class Sync private constructor(private val context: Context, private val store: 
     init {
         val state = SyncState.load(stateFile)
         source = state.config["folder_label"]?.takeIf { state.config["folder_id"] != null && token.exists() }
+        providerLabel = LABELS[state.config["provider"]] ?: "kDrive"
         lastSync = state.lastSync
         error = state.lastError
     }
@@ -110,8 +122,7 @@ class Sync private constructor(private val context: Context, private val store: 
             var changed = false
             var failure = ""
             try {
-                val drive = KDrive(token.read() ?: throw SyncError("No kDrive token saved. Connect again."), state.config.getValue("drive_id").toLong())
-                val folder = DriveFolder(drive, state.config.getValue("folder_id").toLong())
+                val folder = DriveFolder(openDrive(state.config), state.config.getValue("folder_id"))
                 val onProgress = { done: Int, total: Int -> main.post { progress = done to total }; Unit }
                 // A phone that just joined becomes a copy of the cloud first, so
                 // whatever sat here before (a pushed test copy) never mixes in.
@@ -144,25 +155,56 @@ class Sync private constructor(private val context: Context, private val store: 
         }
     }
 
+    /** The drive [config] names, signed in with what [token] keeps for it. */
+    private fun openDrive(config: Map<String, String>): Drive {
+        val secret = token.read() ?: throw SyncError("No sign-in saved. Connect again.")
+        if (config["provider"] != GDRIVE) return KDrive(secret, config.getValue("drive_id").toLong())
+        val saved = Json.parseToJsonElement(secret).jsonObject
+        fun field(key: String) = saved[key]?.jsonPrimitive?.content ?: throw SyncError("The Google sign-in saved here is incomplete. Connect again.")
+        return GDrive(GoogleClient(field("client_id"), field("client_secret")), field("refresh_token"))
+    }
+
     /** The notebooks the laptop syncs to this kDrive, for [link]. Blocks: call it off the main thread. */
     fun notebooks(tokenText: String, driveId: Long): List<Item> {
         val drive = KDrive(tokenText, driveId)
-        val space = drive.privateSpace()?.id ?: 1L
-        val home = drive.children(space).firstOrNull { it.dir && it.name == "Penultimate" }
-            ?: throw DriveError("There's no Penultimate folder on this kDrive yet. Turn on sync on the laptop first.")
+        return notebooksIn(drive, drive.privateSpace()?.id ?: "1")
+    }
+
+    /** The same on Google Drive, where the laptop keeps "Penultimate" at the top. */
+    fun notebooks(client: GoogleClient, refreshToken: String): List<Item> = notebooksIn(GDrive(client, refreshToken), "root")
+
+    private fun notebooksIn(drive: Drive, top: String): List<Item> {
+        val home = drive.children(top).firstOrNull { it.dir && it.name == "Penultimate" }
+            ?: throw DriveError("There's no Penultimate folder on this ${drive.label} yet. Turn on sync on the laptop first.")
         return drive.children(home.id).filter { it.dir }.sortedBy { it.name.lowercase() }
     }
 
-    /** From now on, this phone's notebook is a copy of [folder]. */
-    fun link(tokenText: String, driveId: Long, folder: Item) {
-        token.write(tokenText)
+    /**
+     * A sign-in through the browser, as the laptop does it. The page Google
+     * ends on links back here. Await it off the main thread.
+     */
+    fun googleSignIn(client: GoogleClient) = GoogleSignIn(
+        client, backLink = "intent:#Intent;package=${context.packageName};action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;end",
+    )
+
+    /** From now on, this phone's notebook is a copy of [folder] on kDrive. */
+    fun link(tokenText: String, driveId: Long, folder: Item) =
+        link(tokenText, folder, "kdrive", "drive_id" to driveId.toString())
+
+    /** The same on Google Drive. */
+    fun link(client: GoogleClient, refreshToken: String, folder: Item) = link(
+        JsonObject(mapOf("client_id" to JsonPrimitive(client.id), "client_secret" to JsonPrimitive(client.secret),
+            "refresh_token" to JsonPrimitive(refreshToken))).toString(),
+        folder, GDRIVE,
+    )
+
+    private fun link(secret: String, folder: Item, provider: String, vararg more: Pair<String, String>) {
+        token.write(secret)
         val state = SyncState(stateFile)
-        state.config = mapOf(
-            "provider" to "kdrive", "drive_id" to driveId.toString(), "folder_id" to folder.id.toString(),
-            "folder_label" to "Penultimate/${folder.name}",
-        )
+        state.config = mapOf("provider" to provider, "folder_id" to folder.id, "folder_label" to "Penultimate/${folder.name}") + more
         state.save()
         source = state.config["folder_label"]
+        providerLabel = LABELS.getValue(provider)
         error = ""
         lastSync = 0.0
         now()
@@ -178,6 +220,8 @@ class Sync private constructor(private val context: Context, private val store: 
     }
 
     companion object {
+        private const val GDRIVE = "gdrive"
+        private val LABELS = mapOf("kdrive" to "kDrive", GDRIVE to "Google Drive")
         private const val INTERVAL_MS = 3 * 60_000L
         private const val EDIT_DELAY_MS = 4_000L
         @Volatile private var instance: Sync? = null
@@ -188,7 +232,8 @@ class Sync private constructor(private val context: Context, private val store: 
 }
 
 /**
- * The kDrive token, encrypted with a key that never leaves the phone's
+ * The drive's sign-in (a kDrive token, or Google's client and refresh token),
+ * encrypted with a key that never leaves the phone's
  * keystore, so the file alone (in a backup, say) gives nothing away.
  */
 private class TokenBox(private val file: File) {

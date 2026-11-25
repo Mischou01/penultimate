@@ -15,7 +15,7 @@ internal class FakeDrive : Drive {
     override val label = "fake"
     val files = LinkedHashMap<String, ByteArray>()
     private val revs = HashMap<String, Int>()
-    private val ids = HashMap<String, Long>()
+    private val ids = HashMap<String, String>()
     val fetched = mutableListOf<String>()
     var failAfter = Int.MAX_VALUE
 
@@ -27,32 +27,32 @@ internal class FakeDrive : Drive {
     val dirs = mutableSetOf<String>()
     val trashed = mutableListOf<String>()
 
-    private fun id(path: String) = ids.getOrPut(path) { ids.size + 100L }
-    private fun pathOf(id: Long) = if (id == ROOT) "" else ids.entries.first { it.value == id }.key
-    private fun under(dirId: Long, name: String) = pathOf(dirId).let { if (it.isEmpty()) name else "$it/$name" }
+    private fun id(path: String) = ids.getOrPut(path) { "${ids.size + 100}" }
+    private fun pathOf(id: String) = if (id == ROOT) "" else ids.entries.first { it.value == id }.key
+    private fun under(dirId: String, name: String) = pathOf(dirId).let { if (it.isEmpty()) name else "$it/$name" }
 
-    override fun makeDir(parentId: Long, name: String): Item {
+    override fun makeDir(parentId: String, name: String): Item {
         val path = under(parentId, name)
         if (!dirs.add(path)) throw DriveError("exists")
         return Item(id(path), name, parentId, true, 0, "")
     }
 
-    override fun upload(dirId: Long, name: String, source: File, existing: Long?): Item {
+    override fun upload(dirId: String, name: String, source: File, existing: String?): Item {
         val path = under(dirId, name)
         files[path] = source.readBytes()
         revs[path] = (revs[path] ?: 0) + 1
         return Item(id(path), name, dirId, false, files.getValue(path).size.toLong(), "v${revs[path]}")
     }
 
-    override fun trash(fileId: Long) {
+    override fun trash(fileId: String) {
         val path = pathOf(fileId)
         files.remove(path)
         trashed += path
     }
 
-    override fun children(dirId: Long) = tree(dirId).filter { it.parentId == dirId }
+    override fun children(dirId: String) = tree(dirId).filter { it.parentId == dirId }
 
-    override fun tree(dirId: Long): List<Item> {
+    override fun tree(dirId: String): List<Item> {
         val out = LinkedHashMap<String, Item>()
         for (dir in dirs) {
             val parts = dir.split("/")
@@ -72,14 +72,14 @@ internal class FakeDrive : Drive {
         return out.values.toList()
     }
 
-    override fun download(fileId: Long, target: File) {
+    override fun download(fileId: String, target: File) {
         if (fetched.size >= failAfter) throw DriveError("cut off")
         val rel = ids.entries.first { it.value == fileId }.key
         fetched += rel
         target.writeBytes(files.getValue(rel))
     }
 
-    companion object { const val ROOT = 1L }
+    companion object { const val ROOT = "1" }
 }
 
 class MirrorTest {
@@ -209,8 +209,8 @@ class MirrorTest {
     @Test
     fun `the drives a token reaches, or none when kDrive won't say`() {
         val init = """{"result":"success","data":{"drives":[{"id":123,"name":"Mine"},{"id":7,"name":"Team"}]}}"""
-        assertEquals(listOf(123L to "Mine", 7L to "Team"), KDrive.drives("t", Http { _, _, _, _, read -> read(init.byteInputStream()) }))
-        assertEquals(emptyList<Pair<Long, String>>(), KDrive.drives("t", Http { _, _, _, _, _ -> throw DriveError("no") }))
+        assertEquals(listOf(123L to "Mine", 7L to "Team"), KDrive.drives("t", Http { _, read -> read(Reply(init.byteInputStream())) }))
+        assertEquals(emptyList<Pair<Long, String>>(), KDrive.drives("t", Http { _, _ -> throw DriveError("no") }))
     }
 
     @Test
@@ -219,8 +219,8 @@ class MirrorTest {
             {"id":5,"name":"Q13","parent_id":442,"type":"dir","size":null},
             {"id":6,"name":"a.page","parent_id":5,"type":"file","size":12,"hash":"xxh3:ab"},
             {"id":7,"name":"b.page","parent_id":5,"type":"file","size":3,"revised_at":99}],"has_more":false}"""
-        val kd = KDrive("t", 1, Http { _, _, _, _, read -> read(page.byteInputStream()) })
-        val items = kd.tree(442)
+        val kd = KDrive("t", 1, Http { _, read -> read(Reply(page.byteInputStream())) })
+        val items = kd.tree("442")
         assertEquals(listOf(true, false, false), items.map { it.dir })
         assertEquals("xxh3:ab", items[1].rev)
         assertEquals("3:99", items[2].rev)
