@@ -12,6 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,7 +53,11 @@ import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -146,7 +153,7 @@ private fun TodoLine(todo: JsonObject, modifier: Modifier, onToggle: (Boolean) -
         })
         Spacer(Modifier.width(8.dp))
         if (editing) {
-            LineField(text, Modifier.weight(1f), done = done, focus = true) { typed ->
+            LineField(text, Modifier.weight(1f), done = done, editing = true) { typed ->
                 editing = false
                 // As on the desktop: emptied means taken off.
                 if (typed.isEmpty()) onRemove() else if (typed != text) onRename(typed)
@@ -215,53 +222,74 @@ private fun AddTodo(modifier: Modifier, onAdd: (String) -> Unit) {
             Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.width(8.dp))
-        var value by remember { mutableStateOf("") }
-        LineField(value, Modifier.weight(1f), placeholder = "Add a to-do", onChange = { value = it }) { typed ->
+        LineField("", Modifier.weight(1f), placeholder = "Add a to-do", clearOnCommit = true) { typed ->
             if (typed.isNotEmpty()) onAdd(typed)
-            value = ""
         }
     }
 }
 
 /**
- * One line of text, committed with the keyboard's Done (or, when editing a
- * to-do, by leaving it). [onChange] given: the caller holds the text.
+ * A to-do's text, wrapping as the to-do itself does. Done (or Enter) commits
+ * it; so does the keyboard going away, or anything else taking the focus, when
+ * it is a to-do being edited ([editing]). The add line ([clearOnCommit]) only
+ * lets the keyboard go, keeping what was typed for later.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LineField(
     initial: String,
     modifier: Modifier,
     done: Boolean = false,
-    focus: Boolean = false,
+    editing: Boolean = false,
     placeholder: String = "",
-    onChange: ((String) -> Unit)? = null,
+    clearOnCommit: Boolean = false,
     onCommit: (String) -> Unit,
 ) {
-    var own by remember { mutableStateOf(initial) }
-    val value = if (onChange != null) initial else own
+    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     // Done, then the field going away, would otherwise commit twice.
     var committed by remember { mutableStateOf(false) }
-    val commit = { text: String -> if (!focus || !committed) { committed = focus; onCommit(text) } }
+    val commit = {
+        if (!committed) {
+            committed = editing
+            onCommit(value.text.trim())
+            if (clearOnCommit) value = TextFieldValue("")
+        }
+    }
     val requester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
-    if (focus) LaunchedEffect(Unit) { requester.requestFocus() }
+    if (editing) LaunchedEffect(Unit) { requester.requestFocus() }
+
+    // Back, or the keyboard's own hide key, closes the keyboard but leaves the
+    // field focused: take that as leaving it.
+    val ime = WindowInsets.isImeVisible
+    var imeWasUp by remember { mutableStateOf(false) }
+    LaunchedEffect(ime) {
+        if (imeWasUp && !ime && focused) focusManager.clearFocus()
+        imeWasUp = ime
+    }
+
     val ink = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     BasicTextField(
         value = value,
-        onValueChange = { onChange?.invoke(it) ?: run { own = it } },
-        singleLine = true,
+        onValueChange = { next ->
+            // A to-do is one paragraph: Enter means Done, a pasted line break a space.
+            if ('\n' in next.text) {
+                if (next.text.replace("\n", "") == value.text) commit().also { if (editing) focusManager.clearFocus() }
+                else value = next.copy(text = next.text.replace('\n', ' '))
+            } else value = next
+        },
         textStyle = MaterialTheme.typography.bodyLarge.merge(TextStyle(color = ink)),
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { commit(value.trim()) }),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, capitalization = KeyboardCapitalization.Sentences),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
         modifier = modifier.focusRequester(requester).padding(vertical = 8.dp).onFocusChanged {
-            // Leaving a to-do being edited keeps what was typed.
-            if (focused && !it.isFocused && focus) commit(value.trim())
+            if (focused && !it.isFocused && editing) commit()
             focused = it.isFocused
         },
         decorationBox = { inner ->
             Box {
-                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                if (value.text.isEmpty() && placeholder.isNotEmpty()) {
                     Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 inner()
