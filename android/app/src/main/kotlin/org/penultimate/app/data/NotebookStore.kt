@@ -6,6 +6,7 @@ import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.NotebookReader
 import org.penultimate.format.model.Agenda
 import java.io.File
+import java.time.LocalDate
 
 /**
  * Where the notebook lives on the phone: the app's private storage, so no
@@ -20,4 +21,16 @@ class NotebookStore(context: Context) {
     fun read(): Notebook = NotebookReader.read(folder)
 
     fun agenda(): Agenda = Agenda.read(Folder.readObject(File(folder, Folder.AGENDA)))
+
+    /**
+     * Applies [edit] to the agenda as it is on disk now and writes the result,
+     * which it returns. Run it on [Sync]'s thread ([Sync.edit]), so a round
+     * never lands a copy between the read and the write. A file there but
+     * unreadable is left alone (null), rather than saved over with an empty list.
+     */
+    fun editAgenda(edit: (Agenda) -> Agenda): Agenda? {
+        val file = File(folder, Folder.AGENDA)
+        val current = if (file.exists()) Folder.readObject(file)?.let(Agenda::parse) ?: return null else Agenda.read(null)
+        return edit(current).also { Folder.writeAtomic(file, it.text(LocalDate.now())) }
+    }
 }

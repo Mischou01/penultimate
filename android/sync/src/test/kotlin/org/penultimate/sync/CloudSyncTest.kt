@@ -182,6 +182,23 @@ class CloudSyncTest {
     }
 
     @Test
+    fun `a phone that only received so far sends just what changed on it in its first two-way round`() {
+        drive.put("workspace.json", """{"uid": "nb"}""")
+        drive.put("Chemie/section.json", """{"page_order": ["a"]}""")
+        drive.put("Chemie/a.page", "a1")
+        drive.put("agenda.json", """{"todos": []}""")
+        val folder = DriveFolder(drive, FakeDrive.ROOT)
+        Mirror.pull(root, folder, state)
+        assertEquals(setOf("workspace.json", "Chemie/section.json", "agenda.json"), state.bases.keys)
+        drive.fetched.clear()
+        File(root, "agenda.json").writeText("""{"todos": [{"uid": "t1"}]}""")
+        val report = CloudSync.syncOnce(root, folder, SyncState.load(state.file))
+        assertEquals(Report(uploaded = 1), report)
+        assertEquals(emptyList<String>(), drive.fetched)
+        assertEquals("""{"todos": [{"uid": "t1"}]}""", drive.files.getValue("agenda.json").decodeToString())
+    }
+
+    @Test
     fun `the state keeps bases and unrecorded uploads across a save`() {
         state.bases["workspace.json"] = "{}"
         state.sent["Chemie/a.page"] = SyncState.Sent("abc", null)

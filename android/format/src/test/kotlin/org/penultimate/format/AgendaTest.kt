@@ -1,0 +1,83 @@
+package org.penultimate.format
+
+import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.penultimate.format.io.Folder
+import org.penultimate.format.json.Py
+import org.penultimate.format.json.PyJson
+import org.penultimate.format.model.Agenda
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+class AgendaTest {
+    private val today = LocalDate.parse("2026-11-23")
+    private val utc = ZoneOffset.UTC
+    private val noon = today.atTime(12, 0).toEpochSecond(utc).toDouble()
+    private val base = Agenda.read(PyJson.parse(
+        """{"version": 1, "todos": [
+            {"text": "Referat", "done_at": 0.0, "uid": "t1", "edited": 10.0, "rank": -2.5},
+            {"text": "Physik", "done_at": 0.0, "uid": "t2", "edited": 10.0, "rank": 1.0}], "events": []}""",
+    ) as JsonObject)
+
+    private fun Agenda.todo(uid: String) = visibleTodos(today, utc).first { Py.string(it["uid"]) == uid }
+
+    @Test
+    fun `a new to-do goes last, after the highest rank, open and stamped`() {
+        val added = base.addTodo("Ölwechsel", "t3", noon)
+        val t = added.todo("t3")
+        assertEquals(2.0, Py.toFloat(t["rank"]))
+        assertEquals(0.0, Py.toFloat(t["done_at"]))
+        assertEquals(noon, Py.toFloat(t["edited"]))
+        assertEquals(listOf("text", "done_at", "uid", "edited", "rank"), t.keys.toList())
+        assertEquals("t3", Py.string(added.visibleTodos(today, utc).last()["uid"]))
+    }
+
+    @Test
+    fun `ticking stamps both when and edited, unticking clears it`() {
+        val ticked = base.setDone("t1", true, noon)
+        assertEquals(noon, Py.toFloat(ticked.todo("t1")["done_at"]))
+        assertEquals(noon, Py.toFloat(ticked.todo("t1")["edited"]))
+        assertEquals(10.0, Py.toFloat(ticked.todo("t2")["edited"]))
+        val back = ticked.setDone("t1", false, noon + 5)
+        assertEquals(0.0, Py.toFloat(back.todo("t1")["done_at"]))
+        assertEquals(noon + 5, Py.toFloat(back.todo("t1")["edited"]))
+    }
+
+    @Test
+    fun `a to-do ticked yesterday is left out of the file written today`() {
+        val ticked = base.setDone("t1", true, noon - 86_400)
+        assertFalse(ticked.text(today, utc).contains("Referat"))
+    }
+
+    @Test
+    fun `rename and remove`() {
+        val renamed = base.renameTodo("t2", "Physik-Blatt", noon)
+        assertEquals("Physik-Blatt", Py.string(renamed.todo("t2")["text"]))
+        assertEquals(listOf("t1"), renamed.removeTodo("t2").visibleTodos(today, utc).map { Py.string(it["uid"]) })
+    }
+
+    @Test
+    fun `the file is written as the desktop writes it`(@TempDir tmp: File) {
+        val file = File(tmp, Folder.AGENDA)
+        Folder.writeAtomic(file, base.addTodo("Ölwechsel", "t3", 1795000000.5).text(today, utc))
+        val text = file.readText()
+        assertEquals(
+            "{\n \"version\": 1,\n \"todos\": [\n  {\n   \"text\": \"Referat\",\n   \"done_at\": 0.0,\n   \"uid\": \"t1\",\n" +
+                "   \"edited\": 10.0,\n   \"rank\": -2.5\n  },\n  {\n   \"text\": \"Physik\",\n   \"done_at\": 0.0,\n   \"uid\": \"t2\",\n" +
+                "   \"edited\": 10.0,\n   \"rank\": 1.0\n  },\n  {\n   \"text\": \"\\u00d6lwechsel\",\n   \"done_at\": 0.0,\n   \"uid\": \"t3\",\n" +
+                "   \"edited\": 1795000000.5,\n   \"rank\": 2.0\n  }\n ],\n \"events\": []\n}",
+            text,
+        )
+        assertEquals(listOf(Folder.AGENDA), tmp.list()!!.toList())
+    }
+
+    @Test
+    fun `a malformed agenda parses as nothing, so nobody writes over it`() {
+        assertNull(Agenda.parse(PyJson.parse("""{"todos": [{"done_at": 0.0}]}""") as JsonObject))
+    }
+}

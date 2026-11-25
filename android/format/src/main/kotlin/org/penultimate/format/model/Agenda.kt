@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.json.Py
+import org.penultimate.format.json.PyJson
 import org.penultimate.format.json.fields
 import java.time.Instant
 import java.time.LocalDate
@@ -39,6 +40,39 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
             else -> day.monthValue == first.monthValue && day.dayOfMonth == first.dayOfMonth && (day.year - first.year) % every == 0L
         }
     }
+
+    // ── Editing, as the desktop's `Agenda` does it: each edit stamps `edited`,
+    // which is what lets the later of two edits win a merge. [now] is seconds.
+
+    /** A new open to-do at the end of the list. */
+    fun addTodo(text: String, uid: String, now: Double): Agenda {
+        val rank = (todos.maxOfOrNull { Py.toFloat(it["rank"]) ?: 0.0 } ?: 0.0) + 1.0
+        val todo = fields {
+            this["text"] = Py.str(text)
+            this["done_at"] = Py.float(0.0)
+            this["uid"] = Py.str(uid)
+            this["edited"] = Py.float(now)
+            this["rank"] = Py.float(rank)
+        }
+        return Agenda(todos + todo, events)
+    }
+
+    fun setDone(uid: String, done: Boolean, now: Double) = swap(uid, now, "done_at" to Py.float(if (done) now else 0.0))
+
+    fun renameTodo(uid: String, text: String, now: Double) = swap(uid, now, "text" to Py.str(text))
+
+    fun removeTodo(uid: String) = Agenda(todos.filter { Py.string(it["uid"]) != uid }, events)
+
+    private fun swap(uid: String, now: Double, change: Pair<String, JsonElement>) = Agenda(
+        todos.map { t ->
+            if (Py.string(t["uid"]) != uid) t
+            else fields { putAll(t); this[change.first] = change.second; this["edited"] = Py.float(now) }
+        },
+        events,
+    )
+
+    /** The file the desktop would write for this agenda on [today]: indent 1, no newline at the end. */
+    fun text(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): String = PyJson.indented(toJson(today, zone), 1)
 
     /** What the desktop writes for this agenda on [today]. */
     fun toJson(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): JsonObject {
@@ -88,13 +122,13 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
         )
 
         /** Like the desktop, a malformed file reads as an empty agenda. */
-        fun read(d: JsonObject?): Agenda {
-            if (d == null) return EMPTY
-            return try {
-                Agenda(items(d["todos"], TODO_DEFAULTS), items(d["events"], EVENT_DEFAULTS))
-            } catch (e: FormatException) {
-                EMPTY
-            }
+        fun read(d: JsonObject?): Agenda = d?.let(::parse) ?: EMPTY
+
+        /** Null for a malformed agenda: a writer must not save an empty list over it. */
+        fun parse(d: JsonObject): Agenda? = try {
+            Agenda(items(d["todos"], TODO_DEFAULTS), items(d["events"], EVENT_DEFAULTS))
+        } catch (e: FormatException) {
+            null
         }
 
         /** Known fields only, in dataclass order; a missing required one fails the file. */

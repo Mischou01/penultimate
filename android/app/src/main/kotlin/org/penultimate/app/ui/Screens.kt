@@ -63,6 +63,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -152,6 +155,22 @@ fun App(store: NotebookStore) {
     val sync = remember(store) { Sync.get(context, store) }
     var sheet by remember { mutableStateOf(false) }
 
+    // A to-do edit shows at once; the file is changed on the sync thread, and
+    // what it then holds (with anything synced in meanwhile) is shown once no
+    // other edit is on its way.
+    var pending by remember { mutableIntStateOf(0) }
+    val editAgenda: (AgendaEdit) -> Unit = { edit ->
+        agenda = (agenda ?: Agenda.read(null)).edit()
+        pending++
+        sync.edit {
+            val written = store.editAgenda(edit)
+            Handler(Looper.getMainLooper()).post {
+                pending--
+                if (written != null && pending == 0) agenda = written
+            }
+        }
+    }
+
     // Read again after each round that brought something.
     LaunchedEffect(sync.generation) {
         withContext(Dispatchers.IO) {
@@ -197,7 +216,7 @@ fun App(store: NotebookStore) {
                         ) { target ->
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
-                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onSection = { screen = Screen.OfSection(it) },
+                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, onSection = { screen = Screen.OfSection(it) },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
@@ -263,7 +282,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -277,7 +296,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
                 SyncStatus(sync, onSync)
             }
         }
-        if (agenda != null) item { Today(agenda, today) }
+        if (agenda != null) item { Today(agenda, today, onAgenda) }
         recent.firstOrNull()?.let { (ref, section) ->
             item { Label("Continue") }
             item { ContinueCard(ref, section.title, thumbs) { onPage(ref) } }
@@ -334,43 +353,6 @@ private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyLis
 
 /** As many columns of at least [min] as fit [width], two at the fewest. */
 private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt().coerceIn(2, 6)
-
-@Composable
-private fun Today(agenda: Agenda, today: LocalDate) {
-    val events = agenda.eventsOn(today)
-    val todos = agenda.visibleTodos(today)
-    if (events.isEmpty() && todos.isEmpty()) return
-    Card {
-        Text("Today", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        for (e in events) {
-            val start = Py.toInt(e["start"]) ?: 0L
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                Text("%02d:%02d".format(start / 60, start % 60), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.width(56.dp))
-                Column {
-                    Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium)
-                    Py.string(e["location"])?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        for (t in todos) TodoLine(t)
-    }
-}
-
-@Composable
-private fun TodoLine(todo: JsonObject) {
-    val done = (Py.toFloat(todo["done_at"]) ?: 0.0) > 0.0
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        Box(
-            Modifier.size(18.dp).clip(RoundedCornerShape(5.dp))
-                .background(if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(Py.string(todo["text"]) ?: "", color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
-    }
-}
 
 // ── Section ──────────────────────────────────────────────────────────
 
@@ -529,14 +511,14 @@ private val COVER_LIFT = 16.dp
 // ── Pieces ───────────────────────────────────────────────────────────
 
 @Composable
-private fun Card(content: @Composable () -> Unit) {
+internal fun Card(content: @Composable () -> Unit) {
     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp)) { content() }
     }
 }
 
 @Composable
-private fun Label(text: String) {
+internal fun Label(text: String) {
     Text(text.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
 }

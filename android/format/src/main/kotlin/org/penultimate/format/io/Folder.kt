@@ -3,6 +3,8 @@ package org.penultimate.format.io
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.json.PyJson
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.Normalizer
 
@@ -52,6 +54,23 @@ object Folder {
         PyJson.parse(file.readText(Charsets.UTF_8)) as? JsonObject
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * [text] in [file], whole or not at all (§2): a `.<name>.<random>.tmp` beside
+     * it, then a rename over it.
+     */
+    fun writeAtomic(file: File, text: String) {
+        val temp = File(file.parentFile, ".${file.name}.${java.util.UUID.randomUUID().toString().take(8)}.tmp")
+        try {
+            temp.outputStream().use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            temp.delete()
+        }
     }
 }
 

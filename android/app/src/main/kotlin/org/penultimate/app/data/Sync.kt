@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.penultimate.sync.CloudSync
 import org.penultimate.sync.DriveError
 import org.penultimate.sync.DriveFolder
 import org.penultimate.sync.Item
@@ -26,9 +27,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Keeps the phone's notebook a copy of the one the laptop syncs to kDrive.
- * Receive only (see [Mirror]): rounds run when the app comes forward, every
- * few minutes while it stays there, and on a pull down on Home.
+ * Keeps the phone's notebook level with the one the laptop syncs to kDrive,
+ * both ways ([CloudSync]): rounds run when the app comes forward, every few
+ * minutes while it stays there, on a pull down on Home, and shortly after an
+ * edit made here.
  */
 class Sync private constructor(context: Context, private val store: NotebookStore) {
     private val dir = File(context.filesDir, "sync")
@@ -40,6 +42,7 @@ class Sync private constructor(context: Context, private val store: NotebookStor
     /** Where the notebook comes from ("Penultimate/Q13"), or null when not set up. */
     var source by mutableStateOf<String?>(null); private set
     var running by mutableStateOf(false); private set
+    private var again = false
     var progress by mutableStateOf<Pair<Int, Int>?>(null); private set
     var error by mutableStateOf(""); private set
     var lastSync by mutableStateOf(0.0); private set
@@ -73,19 +76,41 @@ class Sync private constructor(context: Context, private val store: NotebookStor
         main.removeCallbacks(tick)
     }
 
+    /**
+     * Runs [work] (a write into the notebook) on the sync thread, between
+     * rounds and never during one, then syncs a few seconds later: soon enough
+     * for the laptop, late enough that a run of ticks goes out together.
+     */
+    fun edit(work: () -> Unit) {
+        worker.execute { runCatching(work) }
+        main.removeCallbacks(afterEdit)
+        main.postDelayed(afterEdit, EDIT_DELAY_MS)
+    }
+
+    private val afterEdit = Runnable { now() }
+
     fun now() {
-        if (running || source == null) return
+        if (source == null) return
+        if (running) {
+            again = true // what changed meanwhile goes out right after
+            return
+        }
         running = true
+        again = false
         worker.execute {
             val state = SyncState.load(stateFile)
             var changed = false
             var failure = ""
             try {
                 val drive = KDrive(token.read() ?: throw SyncError("No kDrive token saved. Connect again."), state.config.getValue("drive_id").toLong())
-                val report = Mirror.pull(store.folder, DriveFolder(drive, state.config.getValue("folder_id").toLong()), state) { done, total ->
-                    main.post { progress = done to total }
-                }
-                changed = report.moved > 0
+                val folder = DriveFolder(drive, state.config.getValue("folder_id").toLong())
+                val onProgress = { done: Int, total: Int -> main.post { progress = done to total }; Unit }
+                // A phone that just joined becomes a copy of the cloud first, so
+                // whatever sat here before (a pushed test copy) never mixes in.
+                val report = if (state.files.isEmpty()) Mirror.pull(store.folder, folder, state, onProgress)
+                    else CloudSync.syncOnce(store.folder, folder, state, onProgress)
+                changed = report.downloaded + report.deletedHere + report.conflicts > 0
+                if (report.deferred.isNotEmpty()) main.post { again = true }
             } catch (e: SyncError) {
                 failure = e.message.orEmpty()
             } catch (e: DriveError) {
@@ -103,6 +128,7 @@ class Sync private constructor(context: Context, private val store: NotebookStor
                 error = failure
                 if (failure.isEmpty()) lastSync = state.lastSync
                 if (changed) generation++
+                if (again) now()
             }
         }
     }
@@ -142,6 +168,7 @@ class Sync private constructor(context: Context, private val store: NotebookStor
 
     companion object {
         private const val INTERVAL_MS = 3 * 60_000L
+        private const val EDIT_DELAY_MS = 4_000L
         @Volatile private var instance: Sync? = null
 
         fun get(context: Context, store: NotebookStore): Sync =

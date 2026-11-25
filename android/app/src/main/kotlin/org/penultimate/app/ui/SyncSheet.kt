@@ -94,7 +94,7 @@ fun SyncSheet(sync: Sync, onDismiss: () -> Unit) {
 @Composable
 private fun Linked(sync: Sync, source: String, onDismiss: () -> Unit) {
     Text("Sync", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-    Text("This phone keeps a copy of $source on kDrive. It only receives: what you write on the laptop shows up here, nothing goes back.",
+    Text("This phone syncs with $source on kDrive: what you write on the laptop shows up here, and to-dos you tick or add here go back.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     SyncStatus(sync) {}
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
