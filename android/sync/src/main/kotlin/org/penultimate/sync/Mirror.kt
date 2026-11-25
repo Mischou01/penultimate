@@ -1,80 +1,13 @@
 package org.penultimate.sync
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import java.io.File
-import java.security.DigestInputStream
-import java.security.MessageDigest
-
-/** Something that stops a round before it touches anything. */
-class SyncError(message: String) : Exception(message)
-
-/** What one round did. */
-data class Report(var downloaded: Int = 0, var deleted: Int = 0) {
-    val moved get() = downloaded + deleted
-}
-
-/**
- * Where the notebook syncs from, and what each file was when it last arrived:
- * `{"d": sha256, "m": mtime ns, "s": size, "id", "r": rev}` per relative path,
- * the shape of the desktop's `SyncState`, so the two-way mirror the phone gets
- * once it edits can take this file over as it is.
- */
-class SyncState(val file: File) {
-    var config: Map<String, String> = emptyMap()
-    val files = HashMap<String, Entry>()
-    var lastSync = 0.0
-    var lastError = ""
-
-    data class Entry(val d: String, val m: Long, val s: Long, val id: Long, val r: String)
-
-    fun save() {
-        val json = buildJsonObject {
-            put("version", 1)
-            put("config", JsonObject(config.mapValues { JsonPrimitive(it.value) }))
-            put("files", JsonObject(files.mapValues { (_, e) ->
-                buildJsonObject { put("d", e.d); put("m", e.m); put("s", e.s); put("id", e.id); put("r", e.r) }
-            }))
-            put("bases", JsonObject(emptyMap()))
-            put("sent", JsonObject(emptyMap()))
-            put("last_sync", lastSync)
-            put("last_error", lastError)
-        }
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(json.toString())
-        if (!tmp.renameTo(file)) throw SyncError("Couldn't save the sync state.")
-    }
-
-    companion object {
-        fun load(file: File): SyncState {
-            val state = SyncState(file)
-            val data = try { Json.parseToJsonElement(file.readText()) as? JsonObject } catch (e: Exception) { null } ?: return state
-            if ((data["version"] as? JsonPrimitive)?.longOrNull != 1L) return state
-            state.config = (data["config"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
-            (data["files"] as? JsonObject)?.forEach { (rel, v) ->
-                val o = v as? JsonObject ?: return@forEach
-                fun p(k: String) = o[k] as? JsonPrimitive
-                state.files[rel] = Entry(p("d")?.contentOrNull ?: "", p("m")?.longOrNull ?: 0, p("s")?.longOrNull ?: 0,
-                    p("id")?.longOrNull ?: 0, p("r")?.contentOrNull ?: "")
-            }
-            state.lastSync = (data["last_sync"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            state.lastError = (data["last_error"] as? JsonPrimitive)?.contentOrNull ?: ""
-            return state
-        }
-    }
-}
 
 /**
  * Makes a folder on the phone a copy of a notebook folder on a drive. Receive
  * only: the phone doesn't write notes yet, so the cloud always wins and nothing
- * is ever sent, changed or deleted there.
+ * is ever sent, changed or deleted there. [CloudSync] is the two-way mirror
+ * that takes over once the phone edits; this keeps its state in the same shape
+ * (bases included), so the switch needs no fresh download.
  *
  * Files land whole (a dot-temp, then a rename). Pages and assets come before
  * the `section.json` files that list them and `workspace.json` comes last, so a
@@ -82,18 +15,9 @@ class SyncState(val file: File) {
  * first download only counts as a notebook once it is complete.
  */
 object Mirror {
-    const val WORKSPACE = "workspace.json"
-    private const val SECTION = "section.json"
-    private const val HISTORY = ".history"
-    private const val TEMP_SUFFIX = ".penultimate-dl"
-    private val SKIP_NAMES = setOf(".stfolder", ".stignore", ".stversions", ".DS_Store", "Thumbs.db", "desktop.ini")
+    const val WORKSPACE = Folder.WORKSPACE
 
-    /** The desktop's `cloud_sync.skipped`: sync-client litter and the other device's own past. */
-    fun skipped(rel: String): Boolean {
-        val parts = rel.split("/")
-        val name = parts.last()
-        return parts[0] == HISTORY || name in SKIP_NAMES || name.endsWith(".tmp") || name.endsWith(TEMP_SUFFIX)
-    }
+    fun skipped(rel: String) = Folder.skipped(rel)
 
     fun pull(root: File, remote: DriveFolder, state: SyncState, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): Report {
         val there = remote.listing().filterKeys { !skipped(it) }
@@ -116,10 +40,14 @@ object Mirror {
         }
         for (rel in here) if (rel !in there) {
             delete(root, rel)
-            state.files.remove(rel)
-            report.deleted++
+            state.forget(rel)
+            report.deletedHere++
         }
         state.files.keys.retainAll(there.keys)
+        state.bases.keys.retainAll(there.keys)
+        for (rel in there.keys) if (Folder.isMerged(rel) && rel !in state.bases) {
+            File(root, rel).takeIf { it.isFile }?.let { state.bases[rel] = it.readText() }
+        }
         state.lastSync = System.currentTimeMillis() / 1000.0
         state.lastError = ""
         state.save()
@@ -129,7 +57,7 @@ object Mirror {
     /** Pages and assets, then the sections that list them, then the notebook itself. */
     private fun rank(rel: String) = when {
         rel == WORKSPACE -> 2
-        rel.endsWith("/$SECTION") -> 1
+        Folder.isMetadata(rel) -> 1
         else -> 0
     }
 
@@ -152,7 +80,7 @@ object Mirror {
     private fun fetch(root: File, rel: String, entry: RemoteFile, remote: DriveFolder, state: SyncState) {
         val target = File(root, rel)
         target.parentFile.mkdirs()
-        val temp = File(target.parentFile, ".${target.name}$TEMP_SUFFIX")
+        val temp = File(target.parentFile, ".${target.name}${Folder.TEMP_SUFFIX}")
         try {
             remote.fetch(entry, temp)
             if (!temp.renameTo(target)) throw SyncError("Couldn't put $rel in place.")
@@ -160,32 +88,28 @@ object Mirror {
             temp.delete()
         }
         val (m, s) = stampOf(target)
-        state.files[rel] = SyncState.Entry(sha256(target), m, s, entry.id, entry.rev)
+        state.files[rel] = SyncState.Entry(Folder.sha256(target), m, s, entry.id, entry.rev)
+        if (Folder.isMerged(rel)) state.bases[rel] = target.readText()
     }
 
     private fun delete(root: File, rel: String) {
         val f = File(root, rel)
         f.delete()
-        var parent = f.parentFile
-        while (parent != null && parent != root && parent.delete()) parent = parent.parentFile // only empty ones go
+        Folder.pruneEmptyParents(root, f)
     }
 
     /** Every file in [root] the mirror looks after, by relative path; what a stopped round left half-written goes. */
     private fun scan(root: File): List<String> {
         if (!root.isDirectory) return emptyList()
         return root.walkTopDown()
-            .onEnter { it == root || !(it.parentFile == root && it.name == HISTORY) }
-            .filter { it.isFile && !(it.name.endsWith(TEMP_SUFFIX) && it.delete()) }
+            .onEnter { it == root || !(it.parentFile == root && it.name == Folder.HISTORY) }
+            .filter { it.isFile && !(it.name.endsWith(Folder.TEMP_SUFFIX) && it.delete()) }
             .map { it.relativeTo(root).invariantSeparatorsPath }
             .filter { !skipped(it) }
             .toList()
     }
 
+    // Millisecond stamps: the phone's state was first written with these, and
+    // changing them would make every file look touched and fetch it again.
     private fun stampOf(f: File) = f.lastModified() * 1_000_000 to f.length()
-
-    private fun sha256(f: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        DigestInputStream(f.inputStream(), md).use { it.copyTo(java.io.OutputStream.nullOutputStream()) }
-        return md.digest().joinToString("") { "%02x".format(it) }
-    }
 }

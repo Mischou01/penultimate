@@ -46,12 +46,31 @@ class KDrive(private val token: String, val driveId: Long, private val http: Htt
         http.get("$API/2/drive/$driveId/files/$fileId/download", token) { body -> target.outputStream().use { body.copyTo(it) } }
     }
 
+    override fun makeDir(parentId: Long, name: String): Item {
+        val body = JsonObject(mapOf("name" to JsonPrimitive(name))).toString().toByteArray()
+        return data(call("$API/3/drive/$driveId/files/$parentId/directory", "POST", Body("application/json", bytes = body)))
+    }
+
+    /** kDrive finds the file to replace by its name, so [existing] goes unused. */
+    override fun upload(dirId: Long, name: String, source: File, existing: Long?): Item {
+        val size = source.length()
+        if (size > MAX_UPLOAD) throw DriveError("$name is over 1 GB, too big to send.")
+        val query = "directory_id=$dirId&file_name=${URLEncoder.encode(name, "UTF-8")}&total_size=$size&conflict=version&with=hash"
+        return data(call("$API/3/drive/$driveId/upload?$query", "POST", Body("application/octet-stream", file = source)))
+    }
+
+    override fun trash(fileId: Long) {
+        call("$API/2/drive/$driveId/files/$fileId", "DELETE")
+    }
+
+    private fun data(payload: JsonObject) = payload["data"]?.let(::item) ?: throw DriveError("kDrive sent something unreadable.")
+
     /** The user's own folder at the drive's top, where the desktop puts "Penultimate". */
     fun privateSpace(): Item? = children(1).firstOrNull { it.visibility == "is_private_space" }
 
-    private fun call(url: String): JsonObject {
+    private fun call(url: String, method: String = "GET", send: Body? = null): JsonObject {
         var body: JsonElement? = null
-        http.get(url, token) { body = Json.parseToJsonElement(it.readBytes().decodeToString()) }
+        http.send(method, url, token, send) { body = Json.parseToJsonElement(it.readBytes().decodeToString()) }
         val payload = body as? JsonObject ?: throw DriveError("kDrive sent something unreadable.")
         if (payload.str("result") != "success") throw payloadError(payload, 200)
         return payload
@@ -62,6 +81,8 @@ class KDrive(private val token: String, val driveId: Long, private val http: Htt
         /** Where a person makes the token (the desktop's `kdrive.TOKEN_URL`). */
         const val TOKEN_URL = "https://manager.infomaniak.com/v3/ng/accounts/token/list"
         const val WEB_URL = "https://ksuite.infomaniak.com/kdrive"
+        /** The direct upload's own ceiling; a notebook's biggest file, a PDF, is nowhere near it. */
+        const val MAX_UPLOAD = 1_000_000_000L
 
         /**
          * The drives [token] reaches, as (number, name), when kDrive will say;
@@ -108,16 +129,21 @@ class KDrive(private val token: String, val driveId: Long, private val http: Htt
     }
 }
 
-/** The one HTTP call the drives make: GET with a bearer token, retried as the desktop's `drive.send` is. */
+/** What a request carries: a file streamed from disk, or a few bytes. */
+class Body(val type: String, val file: File? = null, val bytes: ByteArray? = null)
+
+/** The one HTTP call the drives make, with a bearer token, retried as the desktop's `drive.send` is. */
 fun interface Http {
-    fun get(url: String, token: String, read: (InputStream) -> Unit)
+    fun send(method: String, url: String, token: String, body: Body?, read: (InputStream) -> Unit)
 }
+
+fun Http.get(url: String, token: String, read: (InputStream) -> Unit) = send("GET", url, token, null, read)
 
 object UrlHttp : Http {
     private const val RETRIES = 4
     private const val TIMEOUT_MS = 60_000
 
-    override fun get(url: String, token: String, read: (InputStream) -> Unit) {
+    override fun send(method: String, url: String, token: String, body: Body?, read: (InputStream) -> Unit) {
         var attempt = 0
         while (true) {
             val wait: Long
@@ -125,7 +151,14 @@ object UrlHttp : Http {
                 val c = URI(url).toURL().openConnection() as HttpURLConnection
                 c.connectTimeout = TIMEOUT_MS
                 c.readTimeout = TIMEOUT_MS
+                c.requestMethod = method
                 c.setRequestProperty("Authorization", "Bearer $token")
+                if (body != null) {
+                    c.doOutput = true
+                    c.setRequestProperty("Content-Type", body.type)
+                    c.setFixedLengthStreamingMode(body.file?.length() ?: body.bytes!!.size.toLong())
+                    c.outputStream.use { out -> body.file?.inputStream()?.use { it.copyTo(out) } ?: out.write(body.bytes!!) }
+                }
                 try {
                     val status = c.responseCode
                     if (status in 200..299) return c.inputStream.use(read)

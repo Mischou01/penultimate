@@ -630,8 +630,20 @@ they are offered to the user as conflicts instead.
   the other side added land after their nearest neighbour, and entries we
   deleted stay deleted.
 - Unknown keys are kept.
-- Reference: `src/io/sync.py:merge_metadata`. Scenarios go in
-  `spec/sync_scenarios/` (phase 2).
+- Reference: `src/io/sync.py:merge_metadata`; `agenda.json` merges per to-do
+  and event by uid instead (`src/io/agenda.py:merge`). A merged file is written
+  `indent=2`, `ensure_ascii=False`.
+
+**Syncing with a cloud folder** (`src/io/cloud_sync.py`): per file, the state
+remembers the sha256 and `(mtime_ns, size)` it had here and the revision it had
+there when both sides last agreed. Changed on one side → copied over; deleted on
+one side and unchanged on the other → deleted; changed on both → identical
+bytes are agreed, metadata and agenda merge, a page keeps ours under its name
+and theirs as a conflict copy, assets are taken as equal, anything else is ours.
+No memory → nothing is deleted. Refused outright: a different notebook uid in
+the cloud, workspace.json missing on either side, most known files gone from
+one side. `spec/sync_scenarios/scenarios.json` (`spec/make_sync_scenarios.py`)
+holds rounds run by the desktop's own engine, with what each side holds after.
 
 **Writer rules the phone keeps:**
 1. **A page that was only opened is never written.** Write only after a real

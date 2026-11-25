@@ -17,21 +17,24 @@ object PyJson {
     fun parse(text: String): JsonElement = parser.parseToJsonElement(text)
 
     /** `json.dumps(value, separators=(",", ":"))`: pages, index, trash, templates. */
-    fun compact(value: JsonElement): String = StringBuilder().also { write(it, value, null, 0) }.toString()
+    fun compact(value: JsonElement): String = StringBuilder().also { write(it, value, null, 0, true) }.toString()
 
-    /** `json.dumps(value, indent=n)`: workspace.json and section.json (2), agenda.json (1). */
-    fun indented(value: JsonElement, indent: Int): String =
-        StringBuilder().also { write(it, value, indent, 0) }.toString()
+    /**
+     * `json.dumps(value, indent=n)`: workspace.json and section.json (2), agenda.json (1).
+     * [ascii] false is `ensure_ascii=False`, how the sync merge writes a merged file.
+     */
+    fun indented(value: JsonElement, indent: Int, ascii: Boolean = true): String =
+        StringBuilder().also { write(it, value, indent, 0, ascii) }.toString()
 
-    private fun write(out: StringBuilder, value: JsonElement, indent: Int?, depth: Int) {
+    private fun write(out: StringBuilder, value: JsonElement, indent: Int?, depth: Int, ascii: Boolean) {
         when (value) {
             is JsonObject -> container(out, value.entries, '{', '}', indent, depth) { (key, item) ->
-                string(out, key)
+                string(out, key, ascii)
                 out.append(if (indent == null) ":" else ": ")
-                write(out, item, indent, depth + 1)
+                write(out, item, indent, depth + 1, ascii)
             }
-            is JsonArray -> container(out, value, '[', ']', indent, depth) { write(out, it, indent, depth + 1) }
-            is JsonPrimitive -> if (value.isString) string(out, value.content) else out.append(value.content)
+            is JsonArray -> container(out, value, '[', ']', indent, depth) { write(out, it, indent, depth + 1, ascii) }
+            is JsonPrimitive -> if (value.isString) string(out, value.content, ascii) else out.append(value.content)
         }
     }
 
@@ -60,8 +63,11 @@ object PyJson {
         out.append(close)
     }
 
-    /** `ensure_ascii`: everything outside space..tilde is escaped, astral characters as surrogate pairs. */
-    private fun string(out: StringBuilder, text: String) {
+    /**
+     * `ensure_ascii`: everything outside space..tilde is escaped, astral characters as surrogate pairs.
+     * Without it only control characters are.
+     */
+    private fun string(out: StringBuilder, text: String, ascii: Boolean) {
         out.append('"')
         for (ch in text) {
             when (ch) {
@@ -72,7 +78,7 @@ object PyJson {
                 '\t' -> out.append("\\t")
                 '\b' -> out.append("\\b")
                 '\u000c' -> out.append("\\f")
-                else -> if (ch in ' '..'~') out.append(ch) else hex4(out.append("\\u"), ch.code)
+                else -> if (ch in ' '..'~' || (!ascii && ch >= ' ')) out.append(ch) else hex4(out.append("\\u"), ch.code)
             }
         }
         out.append('"')

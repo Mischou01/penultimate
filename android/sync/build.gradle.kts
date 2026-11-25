@@ -9,6 +9,7 @@ kotlin {
 
 dependencies {
     api(libs.kotlinx.serialization.json)
+    implementation(project(":format"))
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
     testImplementation(kotlin("test"))
@@ -17,4 +18,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("scenarios", rootProject.file("../spec/sync_scenarios").absolutePath)
+    inputs.dir(rootProject.file("../spec/sync_scenarios"))
 }

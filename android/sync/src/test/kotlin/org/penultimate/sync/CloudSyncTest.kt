@@ -1,0 +1,222 @@
+package org.penultimate.sync
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+
+private fun sha(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+private fun rev(text: String) = "h:" + sha(text).take(16)
+
+/** The cloud of `spec/make_sync_scenarios.py`: path → text, revisions by content. */
+private class MemRemote(files: Map<String, String>, revs: Map<String, String>) : Remote {
+    val files = LinkedHashMap(files)
+    val revs = HashMap(files.mapValues { (rel, text) -> revs[rel] ?: rev(text) })
+    private val ids = HashMap<String, Long>()
+    private fun id(rel: String) = ids.getOrPut(rel) { ids.size + 1L }
+
+    override fun listing() = files.mapValues { (rel, text) -> RemoteFile(id(rel), rel, text.length.toLong(), revs.getValue(rel)) }
+    override fun fetch(entry: RemoteFile, target: File) = target.writeText(files.getValue(entry.rel))
+    override fun put(rel: String, source: File): RemoteFile {
+        val text = source.readText()
+        files[rel] = text
+        revs[rel] = rev(text)
+        return RemoteFile(id(rel), rel, text.length.toLong(), revs.getValue(rel))
+    }
+    override fun remove(entry: RemoteFile) {
+        files.remove(entry.rel)
+        revs.remove(entry.rel)
+    }
+}
+
+class CloudSyncTest {
+    @TempDir lateinit var tmp: File
+
+    /** Every round in `spec/sync_scenarios/scenarios.json` ends here as it ends on the desktop. */
+    @TestFactory
+    fun scenarios(): List<DynamicTest> {
+        val file = File(System.getProperty("scenarios"), "scenarios.json")
+        return (Json.parseToJsonElement(file.readText()) as JsonArray).mapIndexed { i, s ->
+            s as JsonObject
+            DynamicTest.dynamicTest(s.str("name")!!) { play(s, File(tmp, "s$i")) }
+        }
+    }
+
+    private fun play(s: JsonObject, dir: File) {
+        val root = File(dir, "notebook").apply { mkdirs() }
+        for ((rel, text) in s.texts("local")) File(root, rel).apply { parentFile.mkdirs(); writeText(text) }
+        val remote = MemRemote(s.texts("remote"), s.texts("remote_revs"))
+        val state = SyncState(File(dir, "state.json"))
+        for ((rel, text) in s.texts("base")) {
+            state.files[rel] = SyncState.Entry(sha(text), 0, 0, 0, rev(text))
+            if (Folder.isMerged(rel)) state.bases[rel] = text
+        }
+        (s["sent"] as? JsonObject)?.forEach { (rel, v) ->
+            v as JsonObject
+            state.sent[rel] = SyncState.Sent(v.str("text")?.let(::sha), v.str("rev"))
+        }
+
+        val expect = s["expect"] as JsonObject
+        val error = expect.str("error")
+        try {
+            val report = CloudSync.syncOnce(root, remote, state)
+            val counts = expect["report"] as JsonObject
+            assertEquals(
+                listOf("uploaded", "downloaded", "deleted_here", "deleted_there", "conflicts").map { counts[it]!!.jsonPrimitive.int },
+                listOf(report.uploaded, report.downloaded, report.deletedHere, report.deletedThere, report.conflicts),
+                "report",
+            )
+            assertEquals(null, error, "no error")
+        } catch (e: SyncError) {
+            assertEquals(error, e.message)
+        }
+        assertEquals(expect.texts("local"), tree(root), "the folder")
+        assertEquals(expect.texts("remote"), remote.files.mapKeys { norm(it.key) }.toSortedMap(), "the cloud")
+        assertEquals(
+            (expect["state"] as JsonObject).mapValues { (_, v) -> (v as JsonObject).let { it.str("d") to it.str("r") } },
+            state.files.entries.associate { (rel, e) -> norm(rel) to (e.d to e.r) }.toSortedMap(),
+            "agreed files",
+        )
+        assertEquals(expect.texts("bases"), state.bases.toSortedMap(), "bases")
+        assertEquals(
+            (expect["sent"] as JsonObject).mapValues { (_, v) -> (v as JsonObject).let { SyncState.Sent(it.str("d"), it.str("r")) } },
+            state.sent.toSortedMap(),
+            "sent",
+        )
+        expect["then"]?.let {
+            val again = CloudSync.syncOnce(root, remote, state)
+            assertEquals(it.jsonPrimitive.int, again.moved + again.conflicts, "a second round")
+        }
+    }
+
+    private fun tree(root: File) = root.walkTopDown().filter { it.isFile }
+        .map { it.relativeTo(root).invariantSeparatorsPath }
+        .filter { !Folder.skipped(it) }
+        .associate { norm(it) to File(root, it).readText() }
+        .toSortedMap()
+
+    private fun norm(rel: String) = rel.replace(Regex("\\d{8}-\\d{6}"), "<stamp>")
+
+    private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.texts(key: String): Map<String, String> =
+        (this[key] as? JsonObject)?.mapValues { (it.value as JsonPrimitive).content }.orEmpty().toSortedMap()
+
+    // ── What the shared scenarios can't show ─────────────────────────
+
+    private val drive = FakeDrive()
+    private val root get() = File(tmp, "notebook")
+    private val state by lazy { SyncState(File(tmp, "state.json")) }
+
+    private fun notebook() {
+        File(root, "Chemie").mkdirs()
+        File(root, "workspace.json").writeText("""{"uid": "nb"}""")
+        File(root, "Chemie/section.json").writeText("""{"page_order": ["a"]}""")
+        File(root, "Chemie/a.page").writeText("a1")
+    }
+
+    @Test
+    fun `a first round into an empty drive makes the folders and sends everything`() {
+        notebook()
+        val report = CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT), state)
+        assertEquals(3, report.uploaded)
+        assertEquals(setOf("Chemie"), drive.dirs)
+        assertEquals("a1", drive.files.getValue("Chemie/a.page").decodeToString())
+        assertEquals(0, CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT), state).moved)
+    }
+
+    @Test
+    fun `a page deleted here goes to the drive's trash`() {
+        notebook()
+        CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT), state)
+        File(root, "Chemie/a.page").delete()
+        CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT), state)
+        assertEquals(listOf("Chemie/a.page"), drive.trashed)
+    }
+
+    @Test
+    fun `a page saved again while it was on its way is sent next round, and not taken for news`() {
+        notebook()
+        val folder = DriveFolder(drive, FakeDrive.ROOT)
+        CloudSync.syncOnce(root, folder, state)
+        val page = File(root, "Chemie/a.page")
+        page.writeText("a2")
+        val saving = object : Remote by folder {
+            override fun put(rel: String, source: File): RemoteFile = folder.put(rel, source).also {
+                if (rel == "Chemie/a.page") page.apply { writeText("a3"); setLastModified(lastModified() + 2000) }
+            }
+        }
+        val first = CloudSync.syncOnce(root, saving, state)
+        assertEquals(listOf("Chemie/a.page"), first.deferred)
+        assertTrue("Chemie/a.page" in state.sent)
+        val second = CloudSync.syncOnce(root, folder, state)
+        assertEquals(1, second.uploaded)
+        assertEquals(0, second.downloaded + second.conflicts)
+        assertEquals("a3", drive.files.getValue("Chemie/a.page").decodeToString())
+    }
+
+    @Test
+    fun `the backup hook runs once, before the first file here is replaced`() {
+        notebook()
+        val folder = DriveFolder(drive, FakeDrive.ROOT)
+        CloudSync.syncOnce(root, folder, state)
+        drive.put("Chemie/a.page", "a2")
+        drive.put("Chemie/section.json", """{"page_order": ["a", "b"]}""")
+        var calls = 0
+        var seen = ""
+        CloudSync.syncOnce(root, folder, state, beforeOverwrite = { calls++; seen = File(root, "Chemie/a.page").readText() })
+        assertEquals(1, calls)
+        assertEquals("a1", seen)
+        assertEquals("a2", File(root, "Chemie/a.page").readText())
+    }
+
+    @Test
+    fun `the state keeps bases and unrecorded uploads across a save`() {
+        state.bases["workspace.json"] = "{}"
+        state.sent["Chemie/a.page"] = SyncState.Sent("abc", null)
+        state.files["x"] = SyncState.Entry(null, 1, 2, 3, "r")
+        state.save()
+        val back = SyncState.load(state.file)
+        assertEquals(state.bases, back.bases)
+        assertEquals(state.sent, back.sent)
+        assertEquals(state.files, back.files)
+    }
+
+    @Test
+    fun `a kDrive upload names the file and folder and sends the bytes`() {
+        val src = File(tmp, "a b.page").apply { writeText("ink") }
+        var seen: Triple<String, String, Body?>? = null
+        val reply = """{"result":"success","data":{"id":9,"name":"a b.page","parent_id":5,"type":"file","size":3,"hash":"xxh3:1"}}"""
+        val kd = KDrive("t", 1, Http { method, url, _, body, read -> seen = Triple(method, url, body); read(reply.byteInputStream()) })
+        val item = kd.upload(5, "a b.page", src, null)
+        assertEquals("POST", seen!!.first)
+        assertTrue(seen!!.second.contains("/3/drive/1/upload?directory_id=5&file_name=a+b.page&total_size=3&conflict=version"))
+        assertEquals(src, seen!!.third?.file)
+        assertEquals(Item(9, "a b.page", 5, false, 3, "xxh3:1"), item)
+    }
+
+    @Test
+    fun `a merged file keeps letters outside ASCII as they are`() {
+        notebook()
+        val folder = DriveFolder(drive, FakeDrive.ROOT)
+        File(root, "Chemie/section.json").writeText("""{"title": "Chemie", "page_order": ["a"]}""")
+        CloudSync.syncOnce(root, folder, state)
+        File(root, "Chemie/section.json").writeText("""{"title": "Säuren", "page_order": ["a"]}""")
+        drive.put("Chemie/section.json", """{"title": "Chemie", "page_order": ["a", "b"]}""")
+        CloudSync.syncOnce(root, folder, state)
+        val merged = File(root, "Chemie/section.json").readText()
+        assertEquals("{\n  \"title\": \"Säuren\",\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}", merged)
+        assertTrue(Files.readString(File(root, "Chemie/section.json").toPath()) == drive.files.getValue("Chemie/section.json").decodeToString())
+    }
+}

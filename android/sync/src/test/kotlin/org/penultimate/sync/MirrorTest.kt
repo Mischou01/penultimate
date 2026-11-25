@@ -11,7 +11,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
 /** A drive held in memory: path → bytes, with a revision bumped on every write. */
-private class FakeDrive : Drive {
+internal class FakeDrive : Drive {
     override val label = "fake"
     val files = LinkedHashMap<String, ByteArray>()
     private val revs = HashMap<String, Int>()
@@ -24,12 +24,41 @@ private class FakeDrive : Drive {
         revs[rel] = (revs[rel] ?: 0) + 1
     }
 
+    val dirs = mutableSetOf<String>()
+    val trashed = mutableListOf<String>()
+
     private fun id(path: String) = ids.getOrPut(path) { ids.size + 100L }
+    private fun pathOf(id: Long) = if (id == ROOT) "" else ids.entries.first { it.value == id }.key
+    private fun under(dirId: Long, name: String) = pathOf(dirId).let { if (it.isEmpty()) name else "$it/$name" }
+
+    override fun makeDir(parentId: Long, name: String): Item {
+        val path = under(parentId, name)
+        if (!dirs.add(path)) throw DriveError("exists")
+        return Item(id(path), name, parentId, true, 0, "")
+    }
+
+    override fun upload(dirId: Long, name: String, source: File, existing: Long?): Item {
+        val path = under(dirId, name)
+        files[path] = source.readBytes()
+        revs[path] = (revs[path] ?: 0) + 1
+        return Item(id(path), name, dirId, false, files.getValue(path).size.toLong(), "v${revs[path]}")
+    }
+
+    override fun trash(fileId: Long) {
+        val path = pathOf(fileId)
+        files.remove(path)
+        trashed += path
+    }
 
     override fun children(dirId: Long) = tree(dirId).filter { it.parentId == dirId }
 
     override fun tree(dirId: Long): List<Item> {
         val out = LinkedHashMap<String, Item>()
+        for (dir in dirs) {
+            val parts = dir.split("/")
+            val parent = if (parts.size == 1) ROOT else id(parts.dropLast(1).joinToString("/"))
+            out[dir] = Item(id(dir), parts.last(), parent, true, 0, "")
+        }
         for ((rel, bytes) in files) {
             val parts = rel.split("/")
             for (i in 1 until parts.size) {
@@ -102,7 +131,7 @@ class MirrorTest {
         drive.files.remove("Bio/section.json")
         drive.files.remove("Bio/b.page")
         val report = Mirror.pull(root, folder, state)
-        assertEquals(2, report.deleted)
+        assertEquals(2, report.deletedHere)
         assertFalse(File(root, "Bio").exists())
         assertTrue(File(root, "Chemie/a.page").isFile)
     }
@@ -180,8 +209,8 @@ class MirrorTest {
     @Test
     fun `the drives a token reaches, or none when kDrive won't say`() {
         val init = """{"result":"success","data":{"drives":[{"id":123,"name":"Mine"},{"id":7,"name":"Team"}]}}"""
-        assertEquals(listOf(123L to "Mine", 7L to "Team"), KDrive.drives("t", Http { _, _, read -> read(init.byteInputStream()) }))
-        assertEquals(emptyList<Pair<Long, String>>(), KDrive.drives("t", Http { _, _, _ -> throw DriveError("no") }))
+        assertEquals(listOf(123L to "Mine", 7L to "Team"), KDrive.drives("t", Http { _, _, _, _, read -> read(init.byteInputStream()) }))
+        assertEquals(emptyList<Pair<Long, String>>(), KDrive.drives("t", Http { _, _, _, _, _ -> throw DriveError("no") }))
     }
 
     @Test
@@ -190,7 +219,7 @@ class MirrorTest {
             {"id":5,"name":"Q13","parent_id":442,"type":"dir","size":null},
             {"id":6,"name":"a.page","parent_id":5,"type":"file","size":12,"hash":"xxh3:ab"},
             {"id":7,"name":"b.page","parent_id":5,"type":"file","size":3,"revised_at":99}],"has_more":false}"""
-        val kd = KDrive("t", 1, Http { _, _, read -> read(page.byteInputStream()) })
+        val kd = KDrive("t", 1, Http { _, _, _, _, read -> read(page.byteInputStream()) })
         val items = kd.tree(442)
         assertEquals(listOf(true, false, false), items.map { it.dir })
         assertEquals("xxh3:ab", items[1].rev)

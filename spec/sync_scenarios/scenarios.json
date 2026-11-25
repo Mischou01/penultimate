@@ -1,0 +1,2636 @@
+[
+ {
+  "name": "first sync into an empty folder",
+  "base": null,
+  "local": {},
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 4,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "first sync into an empty cloud folder",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {},
+  "expect": {
+   "report": {
+    "uploaded": 4,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "first sync, both sides hold the same notebook",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "first sync, a page differs: the cloud's becomes a conflict copy",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 2,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 1
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "5a0b537f11e38fbdec83c588f3b8d2ebaaa2369a5ff6e665a9997eefb7c2b29a",
+     "r": "h:5a0b537f11e38fbd"
+    },
+    "Chemie/a.penultimate-conflict-<stamp>.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "first sync, a different notebook in the cloud is refused",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"other\",\n  \"title\": \"Holiday\",\n  \"section_order\": []\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "error": "The cloud folder holds a different notebook.",
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"other\",\n  \"title\": \"Holiday\",\n  \"section_order\": []\n}"
+   },
+   "state": {},
+   "bases": {},
+   "sent": {}
+  }
+ },
+ {
+  "name": "a page edited here goes up",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "7b217f3f0ee0cf9907a80fa3bf6d8df3cf461c61c086e211756da9211f5f556d",
+     "r": "h:7b217f3f0ee0cf99"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page edited there comes down",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 1,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "7b217f3f0ee0cf9907a80fa3bf6d8df3cf461c61c086e211756da9211f5f556d",
+     "r": "h:7b217f3f0ee0cf99"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page deleted here goes there too",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 1,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a section deleted there goes here, its folder with it",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Bio/section.json": "{\n  \"uid\": \"s2\",\n  \"page_order\": [\n    \"c\"\n  ]\n}",
+   "Bio/c.page": "{\"uid\":\"c\",\"title\":\"Zelle\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Bio/section.json": "{\n  \"uid\": \"s2\",\n  \"page_order\": [\n    \"c\"\n  ]\n}",
+   "Bio/c.page": "{\"uid\":\"c\",\"title\":\"Zelle\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 2,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "edited here, deleted there: the edit stays and goes up",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "723d124def5b852122871a9852d1d50348bf8199c96e39d28b61f413520d146c",
+     "r": "h:723d124def5b8521"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "deleted here, edited there: the edit comes back",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 1,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen 2\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "723d124def5b852122871a9852d1d50348bf8199c96e39d28b61f413520d146c",
+     "r": "h:723d124def5b8521"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "deleted on both sides: forgotten",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page edited on both sides: ours keeps the name, theirs is a conflict copy",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Phone)\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 2,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 1
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"Säuren (Phone)\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren (Laptop)\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"Säuren (Phone)\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "5a0b537f11e38fbdec83c588f3b8d2ebaaa2369a5ff6e665a9997eefb7c2b29a",
+     "r": "h:5a0b537f11e38fbd"
+    },
+    "Chemie/a.penultimate-conflict-<stamp>.page": {
+     "d": "34eaaa4204cd3c512c08e83ac58168cca722e64702c0ff8aa108590e018581b1",
+     "r": "h:34eaaa4204cd3c51"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page edited the same way on both sides",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "7b217f3f0ee0cf9907a80fa3bf6d8df3cf461c61c086e211756da9211f5f556d",
+     "r": "h:7b217f3f0ee0cf99"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "section renamed here, reordered there: both survive",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"b\",\n    \"a\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"b\",\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"b\",\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "f3cf07edd5ced254caac86f6da663b4307365ab0b225d1478121cd939a93da13",
+     "r": "h:f3cf07edd5ced254"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"b\",\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page added on each side: both woven into the order",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"c\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/c.page": "{\"uid\":\"c\",\"title\":\"Salze\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"d\",\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/d.page": "{\"uid\":\"d\",\"title\":\"Ester\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 2,
+    "downloaded": 1,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/c.page": "{\"uid\":\"c\",\"title\":\"Salze\",\"strokes\":[]}",
+    "Chemie/d.page": "{\"uid\":\"d\",\"title\":\"Ester\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"d\",\n    \"a\",\n    \"c\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/c.page": "{\"uid\":\"c\",\"title\":\"Salze\",\"strokes\":[]}",
+    "Chemie/d.page": "{\"uid\":\"d\",\"title\":\"Ester\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"d\",\n    \"a\",\n    \"c\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/c.page": {
+     "d": "29090d6add30a450d6a395bb6a5a476a2695e9d1b0c08100904f0cfadf7f5746",
+     "r": "h:29090d6add30a450"
+    },
+    "Chemie/d.page": {
+     "d": "a19d8050e9befd57d5336e2818c9fe10025a0e0aee3a981136000f9cd2ecc082",
+     "r": "h:a19d8050e9befd57"
+    },
+    "Chemie/section.json": {
+     "d": "16f25a15a5b17d765a8e9b8ef229724e087777b74cdfc2eda149d8efa25ae029",
+     "r": "h:16f25a15a5b17d76"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"d\",\n    \"a\",\n    \"c\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a page deleted here stays deleted when the cloud reordered",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"b\",\n    \"a\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 1,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/section.json": {
+     "d": "96544c6e7cf972d5f685835004c9851f9b7e9b0c1fe29b39b3e15c09437d97ed",
+     "r": "h:96544c6e7cf972d5"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "workspace: a section added on each side, unknown keys kept",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\",\n    \"s3\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13 – 2026\",\n  \"section_order\": [\n    \"s0\",\n    \"s1\",\n    \"s2\"\n  ],\n  \"future\": {\n    \"kept\": true\n  }\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13 – 2026\",\n  \"section_order\": [\n    \"s0\",\n    \"s1\",\n    \"s2\",\n    \"s3\"\n  ],\n  \"future\": {\n    \"kept\": true\n  }\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13 – 2026\",\n  \"section_order\": [\n    \"s0\",\n    \"s1\",\n    \"s2\",\n    \"s3\"\n  ],\n  \"future\": {\n    \"kept\": true\n  }\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "52b0d6510bc0cb1ab65cfe94acd25c7692c5c4de514c37c65d478aab0196c72c",
+     "r": "h:52b0d6510bc0cb1a"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13 – 2026\",\n  \"section_order\": [\n    \"s0\",\n    \"s1\",\n    \"s2\",\n    \"s3\"\n  ],\n  \"future\": {\n    \"kept\": true\n  }\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a section file unreadable here: the cloud's stands",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\"uid\": \"s1\", \"tit",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 1,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "11c3add41f6f67e69ca01ad4226afe560cf58e948bce7bedea55d491b2a6ad9b",
+     "r": "h:11c3add41f6f67e6"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a section file unreadable there: ours stands",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "[1, 2]",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "11c3add41f6f67e69ca01ad4226afe560cf58e948bce7bedea55d491b2a6ad9b",
+     "r": "h:11c3add41f6f67e6"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie LK\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "agenda: a to-do ticked here, another added there",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 20.0,\n      \"uid\": \"t1\",\n      \"edited\": 20.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    },\n    {\n      \"text\": \"Ölwechsel\",\n      \"done_at\": 0.0,\n      \"uid\": \"t3\",\n      \"edited\": 15.0,\n      \"rank\": 3.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 20.0,\n      \"uid\": \"t1\",\n      \"edited\": 20.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    },\n    {\n      \"text\": \"Ölwechsel\",\n      \"done_at\": 0.0,\n      \"uid\": \"t3\",\n      \"edited\": 15.0,\n      \"rank\": 3.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 20.0,\n      \"uid\": \"t1\",\n      \"edited\": 20.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    },\n    {\n      \"text\": \"Ölwechsel\",\n      \"done_at\": 0.0,\n      \"uid\": \"t3\",\n      \"edited\": 15.0,\n      \"rank\": 3.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "agenda.json": {
+     "d": "669b816fbec2acf29d17ebc068d628a7a45a857a1071f9e40304116e204cdb00",
+     "r": "h:669b816fbec2acf2"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 20.0,\n      \"uid\": \"t1\",\n      \"edited\": 20.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    },\n    {\n      \"text\": \"Ölwechsel\",\n      \"done_at\": 0.0,\n      \"uid\": \"t3\",\n      \"edited\": 15.0,\n      \"rank\": 3.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "agenda: one to-do edited on both sides, the later edit wins; one removed there",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat (Laptop)\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 30.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 10.0,\n      \"rank\": 2.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat (Phone)\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 25.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat (Laptop)\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 30.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat (Laptop)\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 30.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "agenda.json": {
+     "d": "2ea7a89c732eab8edffcf90afa0c6f1667b5d7dadf46a8cc69b94f74dd68b0fb",
+     "r": "h:2ea7a89c732eab8e"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat (Laptop)\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 30.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "agenda: a first sync merges with no base",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 12.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 12.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 12.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "agenda.json": {
+     "d": "e4e7871d1c3181a17dffff6328f2fa53823ddb65702e9f7e49d291b4f5e2ba71",
+     "r": "h:e4e7871d1c3181a1"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "agenda.json": "{\n  \"version\": 1,\n  \"todos\": [\n    {\n      \"text\": \"Referat\",\n      \"done_at\": 0.0,\n      \"uid\": \"t1\",\n      \"edited\": 10.0,\n      \"rank\": 1.0\n    },\n    {\n      \"text\": \"Physik\",\n      \"done_at\": 0.0,\n      \"uid\": \"t2\",\n      \"edited\": 12.0,\n      \"rank\": 1.0\n    }\n  ],\n  \"events\": []\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "an asset of one name on both sides is the same asset",
+  "base": null,
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "assets/abc.png": "here"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "assets/abc.png": "there"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "assets/abc.png": "here",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "assets/abc.png": "there",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "assets/abc.png": {
+     "d": "fcec91509759ad995c2cd14bcb26b2720993faf61c29d379b270d442d92290eb",
+     "r": "h:e244f187f696561d"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "other files changed on both sides: ours wins",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   ".trash/index.json": "[]"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   ".trash/index.json": "[\"a\"]"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   ".trash/index.json": "[\"b\"]"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    ".trash/index.json": "[\"a\"]",
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    ".trash/index.json": "[\"a\"]",
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    ".trash/index.json": {
+     "d": "0eb5b8d6f81bc677da8a08567cc4fa9a06a57e9ec8da85ed73a7f62727996002",
+     "r": "h:0eb5b8d6f81bc677"
+    },
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "a conflict copy is a plain file, never a merge",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/a.penultimate-conflict-20261101-101010.page": "{\"uid\":\"a\",\"title\":\"old\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/a.penultimate-conflict-20261101-101010.page": "{\"uid\":\"a\",\"title\":\"mine\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/a.penultimate-conflict-20261101-101010.page": "{\"uid\":\"a\",\"title\":\"theirs\",\"strokes\":[]}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"mine\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/a.penultimate-conflict-<stamp>.page": "{\"uid\":\"a\",\"title\":\"mine\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/a.penultimate-conflict-<stamp>.page": {
+     "d": "96faf60fe259206a65f49819e760d2a32a08ebd0c132c5465fb7586081bc6cce",
+     "r": "h:96faf60fe259206a"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "only the cloud's revision moved: nothing comes down",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote_revs": {
+   "Chemie/a.page": "h:renumbered"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:renumbered"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "our own unrecorded upload in the cloud reads as ours, not news",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "sent": {
+   "Chemie/a.page": {
+    "text": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+    "rev": "h:7b217f3f0ee0cf99"
+   }
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "e9bf9ae549a0a5698fb206bb44285a1745b7d5a6f9304ee9b8b50c435c45c68a",
+     "r": "h:e9bf9ae549a0a569"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "our own upload found by its content when the revision is unknown",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "sent": {
+   "Chemie/a.page": {
+    "text": "{\"uid\":\"a\",\"title\":\"Säuren 2\",\"strokes\":[]}"
+   }
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren 3\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "e9bf9ae549a0a5698fb206bb44285a1745b7d5a6f9304ee9b8b50c435c45c68a",
+     "r": "h:e9bf9ae549a0a569"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "device litter and history are never synced",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   ".history/a/1": "old",
+   ".DS_Store": "x",
+   "Chemie/a.page.tmp": "half"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Thumbs.db": "x",
+   ".stignore": "x"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 0,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0
+   },
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    ".stignore": "x",
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "Thumbs.db": "x",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "then": 0
+  }
+ },
+ {
+  "name": "most of the notebook gone from the cloud deletes nothing here",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+   "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+   "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+   "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+   "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+   "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+   "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+   "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+   "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+   "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+   "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+   "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+   "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+   "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+   "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+   "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+   "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+   "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+   "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+   "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+   "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+   "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+   "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+   "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+   "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+   "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+   "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+   "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+   "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+   "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+   "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+   "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+   "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+   "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+   "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+   "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+   "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+   "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+   "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+   "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+   "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+   "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+   "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+   "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+   "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+   "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+   "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+   "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+   "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+   "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+   "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+   "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+   "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+   "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+   "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+   "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+   "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+   "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+   "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "error": "Most of the notebook seems to be missing from the cloud folder, so nothing was deleted here. Check the folder on the drive.",
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+    "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+    "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+    "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+    "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+    "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+    "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+    "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+    "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+    "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+    "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+    "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+    "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+    "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+    "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+    "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+    "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+    "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+    "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+    "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+    "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+    "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+    "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}",
+    "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+    "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+    "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+    "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+    "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+    "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+    "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/p0.page": {
+     "d": "62d31c2192e7fbb9fc3d7874fabf9a4230df963dd30b4bf59c33355c4b396fe7",
+     "r": "h:62d31c2192e7fbb9"
+    },
+    "Chemie/p1.page": {
+     "d": "9bea3882697e6448b4b5595c3506aede60e93b6000d7dee81545f2f2af74af2a",
+     "r": "h:9bea3882697e6448"
+    },
+    "Chemie/p10.page": {
+     "d": "35de19514c6e63316f2af2dbdf6d0ada77204d02ae5b120b0f057e14ff1d0c45",
+     "r": "h:35de19514c6e6331"
+    },
+    "Chemie/p11.page": {
+     "d": "fa9768cb7993530cfa6fd5e3c41452125cf64f56cf881869c2fc15876a1584ca",
+     "r": "h:fa9768cb7993530c"
+    },
+    "Chemie/p12.page": {
+     "d": "159491050daa37a96d982b82c193be0525346bb72e82b6690567298c92f70150",
+     "r": "h:159491050daa37a9"
+    },
+    "Chemie/p13.page": {
+     "d": "c2691d580fe3ad0874e257370404014971ff1415d4f27fdd976c4da14a59fa0a",
+     "r": "h:c2691d580fe3ad08"
+    },
+    "Chemie/p14.page": {
+     "d": "cc9f635080f7ec340f732518e2461460a6da5a6aa8eb95f7de7b5d057b001b75",
+     "r": "h:cc9f635080f7ec34"
+    },
+    "Chemie/p15.page": {
+     "d": "82c379cbc734e98a99c0d76b80d0e0251325c4e840f85a285de780d6997420db",
+     "r": "h:82c379cbc734e98a"
+    },
+    "Chemie/p16.page": {
+     "d": "d93b55bd74d727ca29b4eae69e8bc1e380887687ea701bee9af2b57c67689eca",
+     "r": "h:d93b55bd74d727ca"
+    },
+    "Chemie/p17.page": {
+     "d": "a6773ae6853cca2d88c01942c77db8f8dd12c59d45470b28133f53fdd1973504",
+     "r": "h:a6773ae6853cca2d"
+    },
+    "Chemie/p18.page": {
+     "d": "84ad9aaa49c0e8fe6a5748e8abae975ef485596f8c601018a1eb6c7b7711a17c",
+     "r": "h:84ad9aaa49c0e8fe"
+    },
+    "Chemie/p19.page": {
+     "d": "14079d7b58170f4b4e9191620e5b2658499dbf9f77344084d426ff689012fee1",
+     "r": "h:14079d7b58170f4b"
+    },
+    "Chemie/p2.page": {
+     "d": "43617a38db74456e5742cdc421751b694d6dd7c8aeb739bac1370bc15b0ceeae",
+     "r": "h:43617a38db74456e"
+    },
+    "Chemie/p20.page": {
+     "d": "3ea1f253d405f9bd3c043aa7ebac717cd344ec1caf8f48e40a554561841abbb6",
+     "r": "h:3ea1f253d405f9bd"
+    },
+    "Chemie/p21.page": {
+     "d": "f27a693805a9d81ccd19676c3ac3d7393b809be3f6a098758f76713684027c12",
+     "r": "h:f27a693805a9d81c"
+    },
+    "Chemie/p22.page": {
+     "d": "8fe8dd35462a7aebdfc991107e75ab690b6d9031af89406265ad7e8aa142ce95",
+     "r": "h:8fe8dd35462a7aeb"
+    },
+    "Chemie/p23.page": {
+     "d": "2ba8cd1a6a21c7b0b77ced5fd3463dd053e076532a01c5d033f4722d6ba4f6f9",
+     "r": "h:2ba8cd1a6a21c7b0"
+    },
+    "Chemie/p24.page": {
+     "d": "2fc36f337c8e56243bc9b27b712c0cc0bcd91de1c1a78b80b8d89cddc8707394",
+     "r": "h:2fc36f337c8e5624"
+    },
+    "Chemie/p25.page": {
+     "d": "003c190db698e9da445cb1c9b91afb983a4cb2596f9d93623c0644c9827bd38e",
+     "r": "h:003c190db698e9da"
+    },
+    "Chemie/p26.page": {
+     "d": "c37c73cead7e140daa8d615bfb3cfe372772a49439d47bbc11fd67c1dc7f55e3",
+     "r": "h:c37c73cead7e140d"
+    },
+    "Chemie/p27.page": {
+     "d": "7b0e15102a3b62195d401efdf60fb518ca93f1cd7c899a5cd0c7a503476e17eb",
+     "r": "h:7b0e15102a3b6219"
+    },
+    "Chemie/p28.page": {
+     "d": "060b3173def93ecfd61b0cb83623e0c9b13d19c96523cffbcab16b9b5cf05938",
+     "r": "h:060b3173def93ecf"
+    },
+    "Chemie/p29.page": {
+     "d": "1f1150459d3b45d8196b8bd09b89b45f5df602326b20e65001df50e3c44d798c",
+     "r": "h:1f1150459d3b45d8"
+    },
+    "Chemie/p3.page": {
+     "d": "febdf9919d762265702ba28a6fcd7ac30071226593d092d1ee173105a47fc5b2",
+     "r": "h:febdf9919d762265"
+    },
+    "Chemie/p4.page": {
+     "d": "47afdfd527723f23b2bfd564e3b4ece5ae89969dbc4eea0bccb7ad9399667ab4",
+     "r": "h:47afdfd527723f23"
+    },
+    "Chemie/p5.page": {
+     "d": "7d432359fe8ea455db728c2572c7df1b539f8f44113d2fc4315c2770fd435ebc",
+     "r": "h:7d432359fe8ea455"
+    },
+    "Chemie/p6.page": {
+     "d": "30d5852f721982bf145324c58531cf7a67bb42004dc2299b963eacd7ce0f4907",
+     "r": "h:30d5852f721982bf"
+    },
+    "Chemie/p7.page": {
+     "d": "ed8d16ac190b02e7c82b8bb4317039e376a76f185386754915aac43c1a856a5a",
+     "r": "h:ed8d16ac190b02e7"
+    },
+    "Chemie/p8.page": {
+     "d": "f21d6f34704b043a1b0f58016f68bac3fc835996e13d64dfd45241f3982d6211",
+     "r": "h:f21d6f34704b043a"
+    },
+    "Chemie/p9.page": {
+     "d": "5f1cf90724c92a70872279898ee8f08ee9fc0fd419a45b9d9f7e0b5240cbb453",
+     "r": "h:5f1cf90724c92a70"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {}
+  }
+ },
+ {
+  "name": "most of the notebook gone from this folder deletes nothing there",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+   "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+   "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+   "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+   "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+   "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+   "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+   "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+   "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+   "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+   "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+   "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+   "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+   "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+   "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+   "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+   "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+   "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+   "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+   "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+   "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+   "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+   "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+   "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+   "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+   "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+   "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+   "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+   "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+   "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+   "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+   "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+   "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+   "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+   "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+   "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+   "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+   "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+   "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+   "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+   "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+   "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+   "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+   "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+   "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+   "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+   "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+   "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+   "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+   "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+   "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+   "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+   "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+   "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+   "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+   "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+   "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+   "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+   "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}"
+  },
+  "expect": {
+   "error": "Most of the notebook seems to be missing from this folder, so nothing was deleted in the cloud.",
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/p0.page": "{\"uid\":\"p0\",\"title\":\"Seite 0\",\"strokes\":[]}",
+    "Chemie/p1.page": "{\"uid\":\"p1\",\"title\":\"Seite 1\",\"strokes\":[]}",
+    "Chemie/p10.page": "{\"uid\":\"p10\",\"title\":\"Seite 10\",\"strokes\":[]}",
+    "Chemie/p11.page": "{\"uid\":\"p11\",\"title\":\"Seite 11\",\"strokes\":[]}",
+    "Chemie/p12.page": "{\"uid\":\"p12\",\"title\":\"Seite 12\",\"strokes\":[]}",
+    "Chemie/p13.page": "{\"uid\":\"p13\",\"title\":\"Seite 13\",\"strokes\":[]}",
+    "Chemie/p14.page": "{\"uid\":\"p14\",\"title\":\"Seite 14\",\"strokes\":[]}",
+    "Chemie/p15.page": "{\"uid\":\"p15\",\"title\":\"Seite 15\",\"strokes\":[]}",
+    "Chemie/p16.page": "{\"uid\":\"p16\",\"title\":\"Seite 16\",\"strokes\":[]}",
+    "Chemie/p17.page": "{\"uid\":\"p17\",\"title\":\"Seite 17\",\"strokes\":[]}",
+    "Chemie/p18.page": "{\"uid\":\"p18\",\"title\":\"Seite 18\",\"strokes\":[]}",
+    "Chemie/p19.page": "{\"uid\":\"p19\",\"title\":\"Seite 19\",\"strokes\":[]}",
+    "Chemie/p2.page": "{\"uid\":\"p2\",\"title\":\"Seite 2\",\"strokes\":[]}",
+    "Chemie/p20.page": "{\"uid\":\"p20\",\"title\":\"Seite 20\",\"strokes\":[]}",
+    "Chemie/p21.page": "{\"uid\":\"p21\",\"title\":\"Seite 21\",\"strokes\":[]}",
+    "Chemie/p22.page": "{\"uid\":\"p22\",\"title\":\"Seite 22\",\"strokes\":[]}",
+    "Chemie/p23.page": "{\"uid\":\"p23\",\"title\":\"Seite 23\",\"strokes\":[]}",
+    "Chemie/p24.page": "{\"uid\":\"p24\",\"title\":\"Seite 24\",\"strokes\":[]}",
+    "Chemie/p25.page": "{\"uid\":\"p25\",\"title\":\"Seite 25\",\"strokes\":[]}",
+    "Chemie/p26.page": "{\"uid\":\"p26\",\"title\":\"Seite 26\",\"strokes\":[]}",
+    "Chemie/p27.page": "{\"uid\":\"p27\",\"title\":\"Seite 27\",\"strokes\":[]}",
+    "Chemie/p28.page": "{\"uid\":\"p28\",\"title\":\"Seite 28\",\"strokes\":[]}",
+    "Chemie/p29.page": "{\"uid\":\"p29\",\"title\":\"Seite 29\",\"strokes\":[]}",
+    "Chemie/p3.page": "{\"uid\":\"p3\",\"title\":\"Seite 3\",\"strokes\":[]}",
+    "Chemie/p4.page": "{\"uid\":\"p4\",\"title\":\"Seite 4\",\"strokes\":[]}",
+    "Chemie/p5.page": "{\"uid\":\"p5\",\"title\":\"Seite 5\",\"strokes\":[]}",
+    "Chemie/p6.page": "{\"uid\":\"p6\",\"title\":\"Seite 6\",\"strokes\":[]}",
+    "Chemie/p7.page": "{\"uid\":\"p7\",\"title\":\"Seite 7\",\"strokes\":[]}",
+    "Chemie/p8.page": "{\"uid\":\"p8\",\"title\":\"Seite 8\",\"strokes\":[]}",
+    "Chemie/p9.page": "{\"uid\":\"p9\",\"title\":\"Seite 9\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/p0.page": {
+     "d": "62d31c2192e7fbb9fc3d7874fabf9a4230df963dd30b4bf59c33355c4b396fe7",
+     "r": "h:62d31c2192e7fbb9"
+    },
+    "Chemie/p1.page": {
+     "d": "9bea3882697e6448b4b5595c3506aede60e93b6000d7dee81545f2f2af74af2a",
+     "r": "h:9bea3882697e6448"
+    },
+    "Chemie/p10.page": {
+     "d": "35de19514c6e63316f2af2dbdf6d0ada77204d02ae5b120b0f057e14ff1d0c45",
+     "r": "h:35de19514c6e6331"
+    },
+    "Chemie/p11.page": {
+     "d": "fa9768cb7993530cfa6fd5e3c41452125cf64f56cf881869c2fc15876a1584ca",
+     "r": "h:fa9768cb7993530c"
+    },
+    "Chemie/p12.page": {
+     "d": "159491050daa37a96d982b82c193be0525346bb72e82b6690567298c92f70150",
+     "r": "h:159491050daa37a9"
+    },
+    "Chemie/p13.page": {
+     "d": "c2691d580fe3ad0874e257370404014971ff1415d4f27fdd976c4da14a59fa0a",
+     "r": "h:c2691d580fe3ad08"
+    },
+    "Chemie/p14.page": {
+     "d": "cc9f635080f7ec340f732518e2461460a6da5a6aa8eb95f7de7b5d057b001b75",
+     "r": "h:cc9f635080f7ec34"
+    },
+    "Chemie/p15.page": {
+     "d": "82c379cbc734e98a99c0d76b80d0e0251325c4e840f85a285de780d6997420db",
+     "r": "h:82c379cbc734e98a"
+    },
+    "Chemie/p16.page": {
+     "d": "d93b55bd74d727ca29b4eae69e8bc1e380887687ea701bee9af2b57c67689eca",
+     "r": "h:d93b55bd74d727ca"
+    },
+    "Chemie/p17.page": {
+     "d": "a6773ae6853cca2d88c01942c77db8f8dd12c59d45470b28133f53fdd1973504",
+     "r": "h:a6773ae6853cca2d"
+    },
+    "Chemie/p18.page": {
+     "d": "84ad9aaa49c0e8fe6a5748e8abae975ef485596f8c601018a1eb6c7b7711a17c",
+     "r": "h:84ad9aaa49c0e8fe"
+    },
+    "Chemie/p19.page": {
+     "d": "14079d7b58170f4b4e9191620e5b2658499dbf9f77344084d426ff689012fee1",
+     "r": "h:14079d7b58170f4b"
+    },
+    "Chemie/p2.page": {
+     "d": "43617a38db74456e5742cdc421751b694d6dd7c8aeb739bac1370bc15b0ceeae",
+     "r": "h:43617a38db74456e"
+    },
+    "Chemie/p20.page": {
+     "d": "3ea1f253d405f9bd3c043aa7ebac717cd344ec1caf8f48e40a554561841abbb6",
+     "r": "h:3ea1f253d405f9bd"
+    },
+    "Chemie/p21.page": {
+     "d": "f27a693805a9d81ccd19676c3ac3d7393b809be3f6a098758f76713684027c12",
+     "r": "h:f27a693805a9d81c"
+    },
+    "Chemie/p22.page": {
+     "d": "8fe8dd35462a7aebdfc991107e75ab690b6d9031af89406265ad7e8aa142ce95",
+     "r": "h:8fe8dd35462a7aeb"
+    },
+    "Chemie/p23.page": {
+     "d": "2ba8cd1a6a21c7b0b77ced5fd3463dd053e076532a01c5d033f4722d6ba4f6f9",
+     "r": "h:2ba8cd1a6a21c7b0"
+    },
+    "Chemie/p24.page": {
+     "d": "2fc36f337c8e56243bc9b27b712c0cc0bcd91de1c1a78b80b8d89cddc8707394",
+     "r": "h:2fc36f337c8e5624"
+    },
+    "Chemie/p25.page": {
+     "d": "003c190db698e9da445cb1c9b91afb983a4cb2596f9d93623c0644c9827bd38e",
+     "r": "h:003c190db698e9da"
+    },
+    "Chemie/p26.page": {
+     "d": "c37c73cead7e140daa8d615bfb3cfe372772a49439d47bbc11fd67c1dc7f55e3",
+     "r": "h:c37c73cead7e140d"
+    },
+    "Chemie/p27.page": {
+     "d": "7b0e15102a3b62195d401efdf60fb518ca93f1cd7c899a5cd0c7a503476e17eb",
+     "r": "h:7b0e15102a3b6219"
+    },
+    "Chemie/p28.page": {
+     "d": "060b3173def93ecfd61b0cb83623e0c9b13d19c96523cffbcab16b9b5cf05938",
+     "r": "h:060b3173def93ecf"
+    },
+    "Chemie/p29.page": {
+     "d": "1f1150459d3b45d8196b8bd09b89b45f5df602326b20e65001df50e3c44d798c",
+     "r": "h:1f1150459d3b45d8"
+    },
+    "Chemie/p3.page": {
+     "d": "febdf9919d762265702ba28a6fcd7ac30071226593d092d1ee173105a47fc5b2",
+     "r": "h:febdf9919d762265"
+    },
+    "Chemie/p4.page": {
+     "d": "47afdfd527723f23b2bfd564e3b4ece5ae89969dbc4eea0bccb7ad9399667ab4",
+     "r": "h:47afdfd527723f23"
+    },
+    "Chemie/p5.page": {
+     "d": "7d432359fe8ea455db728c2572c7df1b539f8f44113d2fc4315c2770fd435ebc",
+     "r": "h:7d432359fe8ea455"
+    },
+    "Chemie/p6.page": {
+     "d": "30d5852f721982bf145324c58531cf7a67bb42004dc2299b963eacd7ce0f4907",
+     "r": "h:30d5852f721982bf"
+    },
+    "Chemie/p7.page": {
+     "d": "ed8d16ac190b02e7c82b8bb4317039e376a76f185386754915aac43c1a856a5a",
+     "r": "h:ed8d16ac190b02e7"
+    },
+    "Chemie/p8.page": {
+     "d": "f21d6f34704b043a1b0f58016f68bac3fc835996e13d64dfd45241f3982d6211",
+     "r": "h:f21d6f34704b043a"
+    },
+    "Chemie/p9.page": {
+     "d": "5f1cf90724c92a70872279898ee8f08ee9fc0fd419a45b9d9f7e0b5240cbb453",
+     "r": "h:5f1cf90724c92a70"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {}
+  }
+ },
+ {
+  "name": "the folder lost its workspace.json",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "expect": {
+   "error": "The notebook folder has no workspace.json — is it still there?",
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {}
+  }
+ },
+ {
+  "name": "the notebook gone from the cloud",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}"
+  },
+  "remote": {},
+  "expect": {
+   "error": "The notebook is gone from the cloud folder. Nothing was deleted here.",
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {},
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {}
+  }
+ }
+]
