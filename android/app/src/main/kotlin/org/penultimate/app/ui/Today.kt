@@ -138,7 +138,8 @@ private fun TodoLine(todo: JsonObject, modifier: Modifier, onToggle: (Boolean) -
     val text = Py.string(todo["text"]) ?: ""
     var editing by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.padding(top = 4.dp)) {
+    // The box beside the first line of a to-do that wraps: 40 dp centres it on a line padded by 8.
+    Row(verticalAlignment = Alignment.Top, modifier = modifier.padding(top = 4.dp)) {
         Check(done, Modifier.clickable(remember { MutableInteractionSource() }, indication = null) {
             haptics.performHapticFeedback(if (done) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
             onToggle(!done)
