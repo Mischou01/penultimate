@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.Build
 import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -22,6 +24,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.CheckBox
 import androidx.glance.appwidget.CheckboxDefaults
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ToggleableStateKey
@@ -58,6 +61,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.MainActivity
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.Sync
@@ -93,7 +98,42 @@ object Widgets {
             runCatching { NextUpWidget().updateAll(app) }
             runCatching { ContinueWidget().updateAll(app) }
             runCatching { RecentWidget().updateAll(app) }
+            previews(app)
         }
+    }
+
+    /** Draws the widget picker's pictures from the notebook (Android 15+); call once the app is up. */
+    fun publishPreviews(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            if (agenda.value == null) runCatching { load(app) }
+            previews(app)
+        }
+    }
+
+    // The system rate-limits previews, so they're redrawn at most hourly.
+    private suspend fun previews(app: Context) {
+        if (Build.VERSION.SDK_INT < 35) return
+        val prefs = app.getSharedPreferences("widgets", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("previews_at", 0) < PREVIEW_EVERY_MS) return
+        prefs.edit().putLong("previews_at", now).apply()
+        val manager = GlanceAppWidgetManager(app)
+        for (receiver in listOf(TodayWidgetReceiver::class, NextUpWidgetReceiver::class, ContinueWidgetReceiver::class,
+            RecentWidgetReceiver::class, NewTodoWidgetReceiver::class)) runCatching { manager.setWidgetPreviews(receiver) }
+    }
+
+    /** What the picker shows on a day with nothing on it, so the widget's look still comes across. */
+    internal fun sample(today: LocalDate): Agenda {
+        fun event(start: Long, end: Long, title: String, place: String) = JsonObject(mapOf(
+            "day" to Py.str(today.toString()), "start" to Py.int(start), "end" to Py.int(end),
+            "title" to Py.str(title), "location" to Py.str(place)))
+        fun todo(text: String, done: Boolean, rank: Double) = JsonObject(mapOf(
+            "text" to Py.str(text), "done_at" to Py.float(if (done) System.currentTimeMillis() / 1000.0 else 0.0), "rank" to Py.float(rank)))
+        return Agenda.read(JsonObject(mapOf(
+            "events" to JsonArray(listOf(event(9 * 60L, 10 * 60 + 30L, "Lecture", "Room 2"), event(14 * 60L, 15 * 60L, "Study group", ""))),
+            "todos" to JsonArray(listOf(todo("Read chapter 4", false, 1.0), todo("Hand in the exercise sheet", false, 2.0), todo("Buy groceries", true, 3.0))),
+        )))
     }
 
     internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
@@ -115,6 +155,7 @@ object Widgets {
 
     private const val THUMB_PX = 320
     private const val RECENT = 4
+    private const val PREVIEW_EVERY_MS = 60 * 60 * 1000L
 }
 
 internal data class LastPage(val uid: String, val title: String, val section: String, val modifiedAt: Double, val picture: Bitmap?)
@@ -146,6 +187,14 @@ class TodayWidget : GlanceAppWidget() {
             val agenda by Widgets.agenda.collectAsState()
             Today(agenda)
         }
+    }
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(260.dp, 190.dp)))
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val today = LocalDate.now()
+        val agenda = Widgets.agenda.value?.takeIf { it.eventsOn(today).isNotEmpty() || it.visibleTodos(today).isNotEmpty() }
+        provideContent { Today(agenda ?: Widgets.sample(today)) }
     }
 }
 
@@ -234,6 +283,12 @@ class ContinueWidget : GlanceAppWidget() {
             Continue(last)
         }
     }
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(260.dp, 90.dp)))
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        provideContent { Continue(Widgets.last.value) }
+    }
 }
 
 class ContinueWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -277,26 +332,36 @@ class NextUpWidget : GlanceAppWidget() {
         if (Widgets.agenda.value == null) Widgets.load(context)
         provideContent {
             val agenda by Widgets.agenda.collectAsState()
-            NextUp(agenda)
+            NextUp(agenda, minuteNow())
         }
     }
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(180.dp, 90.dp)))
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        val real = Widgets.agenda.value
+        provideContent { if (next(real, minuteNow()) != null) NextUp(real, minuteNow()) else NextUp(Widgets.sample(LocalDate.now()), 0) }
+    }
+}
+
+private fun minuteNow() = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
+
+/** The event on now or next today, with its label; past today's last one, tomorrow's first. */
+private fun next(agenda: Agenda?, now: Int): Pair<JsonObject, String>? {
+    val today = LocalDate.now()
+    val todays = agenda?.eventsOn(today).orEmpty().firstOrNull { (Py.toInt(it["end"]) ?: 0L) > now }
+    if (todays != null) return todays to if ((Py.toInt(todays["start"]) ?: 0L) <= now) "NOW" else "NEXT UP"
+    return agenda?.eventsOn(today.plusDays(1)).orEmpty().firstOrNull()?.let { it to "TOMORROW" }
 }
 
 class NextUpWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NextUpWidget()
 }
 
-/** The event on now or next today; past today's last one, tomorrow's first. */
 @Composable
-private fun NextUp(agenda: Agenda?) {
+private fun NextUp(agenda: Agenda?, now: Int) {
     val context = LocalContext.current
-    val now = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
-    val today = LocalDate.now()
-    val todays = agenda?.eventsOn(today).orEmpty().firstOrNull { (Py.toInt(it["end"]) ?: 0L) > now }
-    val (event, label) = when {
-        todays != null -> todays to if ((Py.toInt(todays["start"]) ?: 0L) <= now) "NOW" else "NEXT UP"
-        else -> agenda?.eventsOn(today.plusDays(1)).orEmpty().firstOrNull() to "TOMORROW"
-    }
+    val (event, label) = next(agenda, now) ?: (null to "")
     Column(
         GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(horizontal = 16.dp, vertical = 12.dp).clickable(open(context)),
         verticalAlignment = Alignment.CenterVertically,
@@ -327,6 +392,12 @@ class RecentWidget : GlanceAppWidget() {
             val pages by Widgets.recent.collectAsState()
             Recent(pages)
         }
+    }
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(350.dp, 190.dp)))
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        provideContent { Recent(Widgets.recent.value) }
     }
 }
 
@@ -364,6 +435,12 @@ private fun Recent(pages: List<LastPage>) {
 
 class NewTodoWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        provideContent { NewTodo() }
+    }
+
+    override val previewSizeMode = SizeMode.Responsive(setOf(DpSize(80.dp, 80.dp)))
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
         provideContent { NewTodo() }
     }
 }

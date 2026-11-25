@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val store = NotebookStore(applicationContext)
         if (savedInstanceState == null) request = Launch.from(intent)
+        Widgets.publishPreviews(this)
         setContent {
             PenultimateTheme {
                 App(store, request) { request = null }
