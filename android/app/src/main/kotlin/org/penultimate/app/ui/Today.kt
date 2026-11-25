@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -31,13 +32,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -61,6 +70,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.Agenda
@@ -77,7 +87,8 @@ private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
 /**
  * The desktop Start page's Today card: today's events, then the to-dos. Tick
  * one and it is struck through and sinks under the open ones; tap its text to
- * change it or take it off; the line at the bottom adds one.
+ * change it or take it off; hold it to drag it among the open ones; the line
+ * at the bottom adds one.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -96,6 +107,62 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
     val shown = (order.filter { it in byUid } + wanted.filter { it !in order }).map(byUid::getValue)
     val left = todos.count { !doneOf(it) }
 
+    // A held to-do follows the finger; the others make room as it passes their
+    // middles (where they stood when it was lifted), as on the desktop.
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    // The gesture outlives this composition: it reads the list as it is now.
+    val rowsNow by rememberUpdatedState(shown.map(::uidOf))
+    val openNow by rememberUpdatedState(todos.filter { !doneOf(it) }.map(::uidOf).toSet())
+    val edit by rememberUpdatedState(onEdit)
+    val heights = remember { mutableStateMapOf<String, Int>() }
+    var held by remember { mutableStateOf<String?>(null) }
+    var dragging by remember { mutableStateOf(false) }
+    var lifted by remember { mutableStateOf(emptyList<String>()) }
+    var fingerDy by remember { mutableFloatStateOf(0f) }
+    val settle = remember { Animatable(0f) }
+    fun topOf(uid: String, rows: List<String>) = rows.takeWhile { it != uid }.sumOf { heights[it] ?: 0 }.toFloat()
+    fun lift(uid: String) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        held = uid
+        dragging = true
+        lifted = rowsNow
+        fingerDy = 0f
+        scope.launch { settle.snapTo(0f) }
+    }
+    fun follow(dy: Float) {
+        val uid = held ?: return
+        fingerDy += dy
+        val centre = topOf(uid, lifted) + fingerDy + (heights[uid] ?: 0) / 2f
+        val open = lifted.filter { it != uid && it in openNow }
+        val at = open.count { topOf(it, lifted) + (heights[it] ?: 0) / 2f < centre }
+        val rows = order.filter { it != uid }.toMutableList()
+        rows.add(rows.indexOf(open.getOrNull(at)).takeIf { it >= 0 } ?: (rows.indexOfLast { it in open } + 1), uid)
+        if (rows != order) {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            order = rows
+        }
+    }
+    fun drop() {
+        val uid = held ?: return
+        if (!dragging) return
+        val open = order.filter { it in openNow }
+        val before = open.getOrNull(open.indexOf(uid) + 1)
+        if (open != lifted.filter { it in openNow }) {
+            val at = now()
+            edit { moveTodo(uid, before, today, at) }
+        }
+        // Down into its new place from wherever the finger let go of it.
+        scope.launch {
+            settle.snapTo(topOf(uid, lifted) + fingerDy - topOf(uid, order))
+            dragging = false
+            settle.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+            held = null
+        }
+    }
+    fun offsetOf(uid: String): Float =
+        if (dragging) topOf(uid, lifted) + fingerDy - topOf(uid, order) else settle.value
+
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Today", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -106,9 +173,27 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
         LookaheadScope {
             Column {
                 for (t in shown) key(uidOf(t)) {
+                    val uid = uidOf(t)
+                    val isHeld = uid == held
+                    val place = if (isHeld) {
+                        Modifier.zIndex(1f).graphicsLayer {
+                            translationY = offsetOf(uid)
+                            shadowElevation = 6.dp.toPx()
+                            shape = RoundedCornerShape(12.dp)
+                        }.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                    } else Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> spring(stiffness = Spring.StiffnessMediumLow) })
                     TodoLine(
                         t,
-                        Modifier.animateBounds(this@LookaheadScope, boundsTransform = { _, _ -> spring(stiffness = Spring.StiffnessMediumLow) }),
+                        Modifier.onSizeChanged { heights[uid] = it.height }.then(place).then(
+                            if (doneOf(t)) Modifier else Modifier.pointerInput(uid) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { lift(uid) },
+                                    onDrag = { change, amount -> change.consume(); follow(amount.y) },
+                                    onDragEnd = { drop() },
+                                    onDragCancel = { drop() },
+                                )
+                            },
+                        ),
                         onToggle = { done -> val at = now(); onEdit { setDone(uidOf(t), done, at) } },
                         onRename = { text -> val at = now(); onEdit { renameTodo(uidOf(t), text, at) } },
                         onRemove = { onEdit { removeTodo(uidOf(t)) } },

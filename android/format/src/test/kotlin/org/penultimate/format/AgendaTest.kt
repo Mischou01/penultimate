@@ -76,6 +76,30 @@ class AgendaTest {
         assertEquals(listOf(Folder.AGENDA), tmp.list()!!.toList())
     }
 
+    /** Expected ranks from the desktop's `Agenda.move_todo` on the same lists. */
+    @Test
+    fun `moving a to-do gives it the middle of its new neighbours, as the desktop does`() {
+        fun three(vararg ranks: Double) = Agenda.read(PyJson.parse(
+            """{"todos": [""" + ranks.withIndex().joinToString(",") { (i, r) ->
+                """{"text": "${'a' + i}", "done_at": 0.0, "uid": "t${i + 1}", "edited": 10.0, "rank": $r}"""
+            } + "]}",
+        ) as JsonObject)
+        fun Agenda.ranks() = todos.map { Py.string(it["uid"]) to Py.toFloat(it["rank"]) }
+        fun Agenda.stamped() = todos.filter { Py.toFloat(it["edited"]) != 10.0 }.map { Py.string(it["uid"]) }
+        val cases = listOf(
+            Triple(three(-2.5, 1.0, 2.0), "t3" to "t1", listOf(-2.5, 1.0, -3.5)),
+            Triple(three(-2.5, 1.0, 2.0), "t1" to null, listOf(3.0, 1.0, 2.0)),
+            Triple(three(-2.5, 1.0, 2.0), "t3" to "t2", listOf(-2.5, 1.0, -0.75)),
+            Triple(three(0.0, 0.0, 0.0), "t3" to "t2", listOf(0.0, 1.0, 0.5)),
+            Triple(three(0.0, 0.0, 0.0), "t1" to null, listOf(3.0, 1.0, 2.0)),
+        )
+        for ((agenda, move, ranks) in cases) {
+            val moved = agenda.moveTodo(move.first, move.second, today, noon, utc)
+            assertEquals(ranks, moved.ranks().map { it.second }, "$move")
+            assertEquals(listOf(move.first), moved.stamped(), "$move")
+        }
+    }
+
     @Test
     fun `a malformed agenda parses as nothing, so nobody writes over it`() {
         assertNull(Agenda.parse(PyJson.parse("""{"todos": [{"done_at": 0.0}]}""") as JsonObject))

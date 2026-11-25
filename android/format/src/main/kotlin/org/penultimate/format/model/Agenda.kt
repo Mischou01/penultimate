@@ -17,8 +17,7 @@ import java.time.ZoneId
 class Agenda private constructor(val todos: List<JsonObject>, val events: List<JsonObject>) {
 
     /** To-dos shown on [today]: open ones and those ticked today, by rank. */
-    fun visibleTodos(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<JsonObject> =
-        (toJson(today, zone)["todos"] as JsonArray).map { it as JsonObject }
+    fun visibleTodos(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<JsonObject> = visible(todos, today, zone)
 
     /** Events on [day], by start time (`Event.occurs_on`). */
     fun eventsOn(day: LocalDate): List<JsonObject> = events.filter { occursOn(it, day) }
@@ -63,6 +62,34 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
 
     fun removeTodo(uid: String) = Agenda(todos.filter { Py.string(it["uid"]) != uid }, events)
 
+    /**
+     * [uid] just above [before], or at the end with null (`Agenda.move_todo`):
+     * only the moved one's rank changes, as the middle of its new neighbours'.
+     * Ranks that tie (older files have none) are spread out first, without
+     * stamping them, so only the moved one wins a merge.
+     */
+    fun moveTodo(uid: String, before: String?, today: LocalDate, now: Double, zone: ZoneId = ZoneId.systemDefault()): Agenda {
+        fun rank(t: JsonObject) = Py.toFloat(t["rank"]) ?: 0.0
+        fun uidOf(t: JsonObject) = Py.string(t["uid"])
+        var all = todos
+        if (all.map(::rank).toSet().size < all.size) {
+            val spread = visible(all, today, zone).withIndex().associate { (i, t) -> uidOf(t) to i.toDouble() }
+            all = all.map { t -> spread[uidOf(t)]?.let { r -> fields { putAll(t); this["rank"] = Py.float(r) } } ?: t }
+        }
+        val order = visible(all, today, zone).filter { uidOf(it) != uid }
+        val at = order.indexOfFirst { uidOf(it) == before }.let { if (it < 0) order.size else it }
+        val above = order.getOrNull(at - 1)?.let(::rank)
+        val below = order.getOrNull(at)?.let(::rank)
+        val moved = Agenda(all, events)
+        val rank = when {
+            above == null && below == null -> return moved
+            above == null -> below!! - 1.0
+            below == null -> above + 1.0
+            else -> (above + below) / 2
+        }
+        return moved.swap(uid, now, "rank" to Py.float(rank))
+    }
+
     private fun swap(uid: String, now: Double, change: Pair<String, JsonElement>) = Agenda(
         todos.map { t ->
             if (Py.string(t["uid"]) != uid) t
@@ -74,13 +101,15 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
     /** The file the desktop would write for this agenda on [today]: indent 1, no newline at the end. */
     fun text(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): String = PyJson.indented(toJson(today, zone), 1)
 
+    private fun visible(list: List<JsonObject>, today: LocalDate, zone: ZoneId) = list.filter { todo ->
+        val done = Py.toFloat(todo["done_at"]) ?: 0.0
+        done == 0.0 || dayOf(done, zone) >= today
+    }.sortedBy { Py.toFloat(it["rank"]) ?: 0.0 } // stable: unranked keep the file's order
+
     /** What the desktop writes for this agenda on [today]. */
     fun toJson(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): JsonObject {
         val iso = today.toString()
-        val visible = todos.filter { todo ->
-            val done = Py.toFloat(todo["done_at"]) ?: 0.0
-            done == 0.0 || dayOf(done, zone) >= today
-        }.sortedBy { Py.toFloat(it["rank"]) ?: 0.0 } // stable: unranked keep the file's order
+        val visible = visible(todos, today, zone)
         val kept = events.filter { e ->
             (Py.string(e["day"]) ?: "") >= iso || Py.string(e["repeat"]) in REPEATS
         }.map { e ->
