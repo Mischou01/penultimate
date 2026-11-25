@@ -1,0 +1,259 @@
+package org.penultimate.app.widget
+
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.text.format.DateUtils
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.CheckBox
+import androidx.glance.appwidget.CheckboxDefaults
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ToggleableStateKey
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
+import androidx.glance.appwidget.lazy.items
+import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.updateAll
+import androidx.glance.background
+import androidx.glance.color.ColorProvider
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.size
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextDecoration
+import androidx.glance.text.TextStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.penultimate.app.MainActivity
+import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Sync
+import org.penultimate.app.data.Thumbnails
+import org.penultimate.format.json.Py
+import org.penultimate.format.model.Agenda
+import java.time.LocalDate
+
+/**
+ * The home-screen widgets: Today (events and tickable to-dos) and Continue
+ * (the page edited last). What they show lives here, read from the notebook
+ * folder; [refresh] reads it again and redraws them, and runs after every
+ * agenda edit and every sync round that brought something.
+ */
+object Widgets {
+    /** Opens the app ready to type a new to-do. */
+    const val EXTRA_ADD_TODO = "add_todo"
+    /** Opens the app on this page. */
+    const val EXTRA_PAGE = "page_uid"
+
+    internal val agenda = MutableStateFlow<Agenda?>(null)
+    internal val last = MutableStateFlow<LastPage?>(null)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun refresh(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            runCatching { load(app) }
+            runCatching { TodayWidget().updateAll(app) }
+            runCatching { ContinueWidget().updateAll(app) }
+        }
+    }
+
+    internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
+        val store = NotebookStore(context)
+        if (!store.exists()) return@withContext
+        agenda.value = store.agenda()
+        val book = store.read()
+        val (ref, section) = book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
+            .maxByOrNull { (ref, _) -> ref.header.modifiedAt } ?: return@withContext
+        val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val picture = runCatching { Thumbnails(context, store.folder).get(ref, THUMB_PX, dark) }.getOrNull()
+        last.value = LastPage(ref.uid, ref.header.title, section.title, ref.header.modifiedAt, picture)
+    }
+
+    private const val THUMB_PX = 320
+}
+
+internal data class LastPage(val uid: String, val title: String, val section: String, val modifiedAt: Double, val picture: Bitmap?)
+
+// The app's warm palette (ui/Theme.kt), day and night.
+private val Surface = ColorProvider(day = Color(0xFFFAF9F5), night = Color(0xFF262624))
+private val Ink = ColorProvider(day = Color(0xFF3D3929), night = Color(0xFFE8E5DC))
+private val Quiet = ColorProvider(day = Color(0xFF6B6A64), night = Color(0xFFB7B5A9))
+private val Accent = ColorProvider(day = Color(0xFFC96442), night = Color(0xFFD97757))
+private val OnAccent = ColorProvider(day = Color(0xFFFDFCF8), night = Color(0xFF1F1E1D))
+
+private fun open(context: Context, extra: Pair<String, Any>? = null) = actionStartActivity(
+    Intent(context, MainActivity::class.java).apply {
+        when (val value = extra?.second) {
+            is String -> putExtra(extra.first, value)
+            is Boolean -> putExtra(extra.first, value)
+        }
+    },
+)
+
+// ── Today ────────────────────────────────────────────────────────────
+
+class TodayWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (Widgets.agenda.value == null) Widgets.load(context)
+        provideContent {
+            val agenda by Widgets.agenda.collectAsState()
+            Today(agenda)
+        }
+    }
+}
+
+class TodayWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = TodayWidget()
+}
+
+private val UidKey = ActionParameters.Key<String>("uid")
+
+@Composable
+private fun Today(agenda: Agenda?) {
+    val context = LocalContext.current
+    val today = LocalDate.now()
+    val events = agenda?.eventsOn(today).orEmpty()
+    // What is left first, the ticked ones under it, as in the app.
+    val todos = agenda?.visibleTodos(today).orEmpty().sortedBy { (Py.toFloat(it["done_at"]) ?: 0.0) > 0.0 }
+    val left = todos.count { (Py.toFloat(it["done_at"]) ?: 0.0) == 0.0 }
+    Column(GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(GlanceModifier.fillMaxWidth().clickable(open(context)), verticalAlignment = Alignment.CenterVertically) {
+            Text("Today", style = TextStyle(color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.defaultWeight())
+            Text(if (left > 0) "$left left" else if (todos.isNotEmpty()) "All done" else "", style = TextStyle(color = Quiet, fontSize = 12.sp))
+            Spacer(GlanceModifier.width(10.dp))
+            Box(
+                GlanceModifier.size(30.dp).cornerRadius(15.dp).background(Accent).clickable(open(context, Widgets.EXTRA_ADD_TODO to true)),
+                contentAlignment = Alignment.Center,
+            ) { Text("+", style = TextStyle(color = OnAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold)) }
+        }
+        Spacer(GlanceModifier.height(6.dp))
+        if (agenda == null) {
+            Text("Open Penultimate once to set up its notebook.", style = TextStyle(color = Quiet, fontSize = 13.sp))
+            return@Column
+        }
+        if (events.isEmpty() && todos.isEmpty()) {
+            Text("Nothing on today.", style = TextStyle(color = Quiet, fontSize = 13.sp))
+            return@Column
+        }
+        LazyColumn {
+            items(events, itemId = { (Py.string(it["uid"]) ?: "").hashCode().toLong() }) { e ->
+                val start = Py.toInt(e["start"]) ?: 0L
+                Row(GlanceModifier.fillMaxWidth().padding(vertical = 4.dp).clickable(open(context)), verticalAlignment = Alignment.CenterVertically) {
+                    Text("%02d:%02d".format(start / 60, start % 60), style = TextStyle(color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        modifier = GlanceModifier.width(48.dp))
+                    Text(Py.string(e["title"]) ?: "", style = TextStyle(color = Ink, fontSize = 14.sp), maxLines = 1)
+                }
+            }
+            items(todos, itemId = { (Py.string(it["uid"]) ?: "").hashCode().toLong() + 1 }) { t ->
+                val uid = Py.string(t["uid"]) ?: ""
+                val done = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
+                CheckBox(
+                    checked = done,
+                    onCheckedChange = actionRunCallback<ToggleTodo>(actionParametersOf(UidKey to uid)),
+                    text = Py.string(t["text"]) ?: "",
+                    style = TextStyle(color = if (done) Quiet else Ink, fontSize = 14.sp,
+                        textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None),
+                    colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = Quiet),
+                    maxLines = 2,
+                    modifier = GlanceModifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** A tick on the home screen: written like one in the app (on the sync thread), then synced. */
+class ToggleTodo : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val uid = parameters[UidKey] ?: return
+        val done = parameters[ToggleableStateKey] ?: return
+        val at = System.currentTimeMillis() / 1000.0
+        // Shown ticked at once; the file and the app follow.
+        Widgets.agenda.value = Widgets.agenda.value?.setDone(uid, done, at)
+        val store = NotebookStore(context.applicationContext)
+        Sync.get(context, store).edit(fromOutside = true) { store.editAgenda { it.setDone(uid, done, at) } }
+    }
+}
+
+// ── Continue ─────────────────────────────────────────────────────────
+
+class ContinueWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (Widgets.last.value == null) Widgets.load(context)
+        provideContent {
+            val last by Widgets.last.collectAsState()
+            Continue(last)
+        }
+    }
+}
+
+class ContinueWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = ContinueWidget()
+}
+
+@Composable
+private fun Continue(last: LastPage?) {
+    val context = LocalContext.current
+    val tap = if (last != null) open(context, Widgets.EXTRA_PAGE to last.uid) else open(context)
+    Row(
+        GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(12.dp).clickable(tap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (last == null) {
+            Text("Open Penultimate once to set up its notebook.", style = TextStyle(color = Quiet, fontSize = 13.sp))
+            return@Row
+        }
+        last.picture?.let {
+            Image(ImageProvider(it), contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = GlanceModifier.width(72.dp).fillMaxHeight().cornerRadius(12.dp))
+            Spacer(GlanceModifier.width(14.dp))
+        }
+        Column(GlanceModifier.defaultWeight()) {
+            Text("CONTINUE", style = TextStyle(color = Quiet, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+            Text(last.title.ifEmpty { "Untitled" }, style = TextStyle(color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold), maxLines = 2)
+            val edited = if (last.modifiedAt > 0) " · " + DateUtils.getRelativeTimeSpanString(
+                (last.modifiedAt * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS,
+            ) else ""
+            Text(last.section + edited, style = TextStyle(color = Quiet, fontSize = 13.sp), maxLines = 1)
+        }
+    }
+}

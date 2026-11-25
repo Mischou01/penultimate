@@ -92,7 +92,7 @@ private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Unit) {
+internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Unit, addFocus: Int = 0) {
     val events = agenda.eventsOn(today)
     val todos = agenda.visibleTodos(today)
     val byUid = todos.associateBy(::uidOf)
@@ -199,7 +199,7 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
                         onRemove = { onEdit { removeTodo(uidOf(t)) } },
                     )
                 }
-                AddTodo(Modifier.animateBounds(this@LookaheadScope)) { text ->
+                AddTodo(Modifier.animateBounds(this@LookaheadScope), addFocus) { text ->
                     val uid = UUID.randomUUID().toString().replace("-", "")
                     val at = now()
                     onEdit { addTodo(text, uid, at) }
@@ -301,13 +301,13 @@ private fun Cross(modifier: Modifier) {
 
 /** "Add a to-do": the line stays open after each one, for the next. */
 @Composable
-private fun AddTodo(modifier: Modifier, onAdd: (String) -> Unit) {
+private fun AddTodo(modifier: Modifier, focusSignal: Int, onAdd: (String) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.padding(top = 4.dp)) {
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.width(8.dp))
-        LineField("", Modifier.weight(1f), placeholder = "Add a to-do", clearOnCommit = true) { typed ->
+        LineField("", Modifier.weight(1f), placeholder = "Add a to-do", clearOnCommit = true, focusSignal = focusSignal) { typed ->
             if (typed.isNotEmpty()) onAdd(typed)
         }
     }
@@ -328,6 +328,7 @@ private fun LineField(
     editing: Boolean = false,
     placeholder: String = "",
     clearOnCommit: Boolean = false,
+    focusSignal: Int = 0,
     onCommit: (String) -> Unit,
 ) {
     var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
@@ -344,6 +345,7 @@ private fun LineField(
     val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
     if (editing) LaunchedEffect(Unit) { requester.requestFocus() }
+    LaunchedEffect(focusSignal) { if (focusSignal > 0) requester.requestFocus() }
 
     // Back, or the keyboard's own hide key, closes the keyboard but leaves the
     // field focused: take that as leaving it.

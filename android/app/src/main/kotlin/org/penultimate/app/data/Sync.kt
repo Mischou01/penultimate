@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.penultimate.app.widget.Widgets
 import org.penultimate.sync.CloudSync
 import org.penultimate.sync.DriveError
 import org.penultimate.sync.DriveFolder
@@ -32,7 +33,7 @@ import javax.crypto.spec.GCMParameterSpec
  * minutes while it stays there, on a pull down on Home, and shortly after an
  * edit made here.
  */
-class Sync private constructor(context: Context, private val store: NotebookStore) {
+class Sync private constructor(private val context: Context, private val store: NotebookStore) {
     private val dir = File(context.filesDir, "sync")
     private val stateFile = File(dir, "state.json")
     private val token = TokenBox(File(dir, "token"))
@@ -46,6 +47,8 @@ class Sync private constructor(context: Context, private val store: NotebookStor
     var progress by mutableStateOf<Pair<Int, Int>?>(null); private set
     var error by mutableStateOf(""); private set
     var lastSync by mutableStateOf(0.0); private set
+    /** Bumped after an agenda edit made outside the app (a widget), so it is read again. */
+    var agendaVersion by mutableIntStateOf(0); private set
     /** Bumped after a round that changed files, so the notebook is read again. */
     var generation by mutableIntStateOf(0); private set
 
@@ -81,8 +84,13 @@ class Sync private constructor(context: Context, private val store: NotebookStor
      * rounds and never during one, then syncs a few seconds later: soon enough
      * for the laptop, late enough that a run of ticks goes out together.
      */
-    fun edit(work: () -> Unit) {
-        worker.execute { runCatching(work) }
+    fun edit(fromOutside: Boolean = false, work: () -> Unit) {
+        worker.execute {
+            runCatching(work)
+            Widgets.refresh(context)
+            // Made on the home screen: the app, if open, reads the agenda again.
+            if (fromOutside) main.post { agendaVersion++ }
+        }
         main.removeCallbacks(afterEdit)
         main.postDelayed(afterEdit, EDIT_DELAY_MS)
     }
@@ -127,7 +135,10 @@ class Sync private constructor(context: Context, private val store: NotebookStor
                 progress = null
                 error = failure
                 if (failure.isEmpty()) lastSync = state.lastSync
-                if (changed) generation++
+                if (changed) {
+                    generation++
+                    Widgets.refresh(context)
+                }
                 if (again) now()
             }
         }

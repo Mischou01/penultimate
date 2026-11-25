@@ -94,6 +94,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import org.penultimate.app.Launch
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.Sync
 import androidx.compose.material3.Button
@@ -145,7 +146,7 @@ private fun decode(text: String): Screen = when {
 private val LocalWide = staticCompositionLocalOf { false }
 
 @Composable
-fun App(store: NotebookStore) {
+fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {}) {
     var book by remember { mutableStateOf<Notebook?>(null) }
     var agenda by remember { mutableStateOf<Agenda?>(null) }
     var missing by remember { mutableStateOf(false) }
@@ -182,6 +183,28 @@ fun App(store: NotebookStore) {
             }
         }
     }
+    // Ticked on the home screen while the app was open.
+    LaunchedEffect(sync.agendaVersion) {
+        if (sync.agendaVersion > 0 && pending == 0) agenda = withContext(Dispatchers.IO) { store.agenda() }
+    }
+
+    // Kept here so a list is where it was when you come back to it.
+    val homeLists = remember { List(2) { LazyListState() } }
+
+    // A widget opened the app: on a page, or ready for a new to-do.
+    var addFocus by remember { mutableIntStateOf(0) }
+    LaunchedEffect(request, book) {
+        val nb = book ?: return@LaunchedEffect
+        when (val r = request ?: return@LaunchedEffect) {
+            is Launch.OpenPage -> if (pageAndSection(nb, r.uid) != null) screen = Screen.OfPage(r.uid, Screen.Home)
+            Launch.AddTodo -> {
+                screen = Screen.Home
+                homeLists[0].scrollToItem(0)
+                addFocus++
+            }
+        }
+        onHandled()
+    }
 
     val current = screen
     BackHandler(enabled = current != Screen.Home) {
@@ -192,7 +215,6 @@ fun App(store: NotebookStore) {
     }
 
     // Kept here so a list is where it was when you come back to it.
-    val homeLists = remember { List(2) { LazyListState() } }
     val sectionLists = remember { HashMap<String, LazyListState>() }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -216,7 +238,7 @@ fun App(store: NotebookStore) {
                         ) { target ->
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
-                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, onSection = { screen = Screen.OfSection(it) },
+                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, onSection = { screen = Screen.OfSection(it) },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
@@ -282,7 +304,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -296,7 +318,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
                 SyncStatus(sync, onSync)
             }
         }
-        if (agenda != null) item { Today(agenda, today, onAgenda) }
+        if (agenda != null) item { Today(agenda, today, onAgenda, addFocus) }
         recent.firstOrNull()?.let { (ref, section) ->
             item { Label("Continue") }
             item { ContinueCard(ref, section.title, thumbs) { onPage(ref) } }
