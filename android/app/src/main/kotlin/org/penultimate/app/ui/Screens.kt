@@ -25,6 +25,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -116,6 +121,7 @@ import java.time.LocalDate
 
 private sealed interface Screen {
     data object Home : Screen
+    data object Settings : Screen
     data class OfSection(val uid: String) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
 }
@@ -128,11 +134,13 @@ private val ScreenSaver = Saver<Screen, String>(
 
 private fun encode(screen: Screen): String = when (screen) {
     Screen.Home -> "h"
+    Screen.Settings -> "g"
     is Screen.OfSection -> "s:${screen.uid}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
 }
 
 private fun decode(text: String): Screen = when {
+    text == "g" -> Screen.Settings
     text.startsWith("s:") -> Screen.OfSection(text.substring(2))
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
     else -> Screen.Home
@@ -239,7 +247,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, onSection = { screen = Screen.OfSection(it) },
-                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Home) })
+                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings })
+                                    is Screen.Settings -> SettingsScreen(sync, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
                                             onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
@@ -304,7 +313,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -313,9 +322,12 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
     val top = remember(book) { book.sections.filter { !it.hidden && it.parentUid == null } }
     val now: LazyListScope.() -> Unit = {
         item {
-            Column(Modifier.padding(top = 20.dp)) {
-                Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                SyncStatus(sync, onSync)
+            Row(Modifier.padding(top = 20.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                    SyncStatus(sync, onSync)
+                }
+                Gear(onSettings)
             }
         }
         if (agenda != null) item { Today(agenda, today, onAgenda, addFocus) }
@@ -711,9 +723,30 @@ private const val RECENT = 8
 
 
 @Composable
-private fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
         modifier = modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack)) {
         Box(contentAlignment = Alignment.Center) { Text("‹", style = MaterialTheme.typography.headlineSmall, color = Color.Unspecified) }
+    }
+}
+
+/** The way to Settings: a gear, drawn, as the app carries no icon set. */
+@Composable
+private fun Gear(onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Settings" },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(22.dp)) {
+            val w = 1.8.dp.toPx()
+            val c = center
+            val r = size.minDimension / 2
+            for (i in 0 until 8) {
+                val a = i * Math.PI / 4
+                val dir = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat())
+                drawLine(ink, c + dir * (r * 0.62f), c + dir * (r - w / 2), w * 1.6f, StrokeCap.Round)
+            }
+            drawCircle(ink, r * 0.62f, c, style = Stroke(w))
+            drawCircle(ink, r * 0.24f, c, style = Stroke(w))
+        }
     }
 }

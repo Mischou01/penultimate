@@ -10,7 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Settings
 import org.penultimate.app.data.Sync
+import org.penultimate.app.data.SyncWorker
 import org.penultimate.app.ui.App
 import org.penultimate.app.ui.PenultimateTheme
 
@@ -40,8 +42,9 @@ class MainActivity : ComponentActivity() {
         val store = NotebookStore(applicationContext)
         if (savedInstanceState == null) request = Launch.from(intent)
         Widgets.publishPreviews(this)
+        SyncWorker.schedule(this, Settings.get(this), sync.source != null)
         setContent {
-            PenultimateTheme {
+            PenultimateTheme(accent = Settings.get(this).accent) {
                 App(store, request) { request = null }
             }
         }

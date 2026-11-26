@@ -1,6 +1,7 @@
 package org.penultimate.app.data
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
@@ -38,9 +39,11 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Keeps the phone's notebook level with the one the laptop syncs to kDrive or Google Drive,
- * both ways ([CloudSync]): rounds run when the app comes forward, every few
- * minutes while it stays there, on a pull down on Home, and shortly after an
- * edit made here.
+ * both ways ([CloudSync]). When rounds run is a setting ([Settings.syncWhen]):
+ * in the background (when the app comes forward, every few minutes while it
+ * stays there, shortly after an edit made here, and from [SyncWorker] while
+ * it is closed), on opening and closing the app (and after an edit), or only
+ * by hand. A pull down on Home or "Sync now" always runs one.
  */
 class Sync private constructor(private val context: Context, private val store: NotebookStore) {
     private val dir = File(context.filesDir, "sync")
@@ -48,6 +51,7 @@ class Sync private constructor(private val context: Context, private val store: 
     private val token = TokenBox(File(dir, "token"))
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "sync").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
+    private val settings = Settings.get(context)
 
     /** Where the notebook comes from ("Penultimate/Q13"), or null when not set up. */
     var source by mutableStateOf<String?>(null); private set
@@ -74,21 +78,40 @@ class Sync private constructor(private val context: Context, private val store: 
     private var visible = false
     private val tick = object : Runnable {
         override fun run() {
-            now()
+            now(manual = false)
             main.postDelayed(this, INTERVAL_MS)
         }
     }
 
-    /** The app is on screen: sync now and every few minutes until [stop]. */
+    /** The app is on screen: sync now and, in the background mode, every few minutes until [stop]. */
     fun start() {
         if (visible) return
         visible = true
-        main.post(tick)
+        when (settings.syncWhen) {
+            Settings.BACKGROUND -> main.post(tick)
+            Settings.OPEN -> main.post { now(manual = false) }
+        }
     }
 
     fun stop() {
+        if (!visible) return
         visible = false
         main.removeCallbacks(tick)
+        if (settings.syncWhen == Settings.OPEN) now(manual = false)
+    }
+
+    /** The sync settings changed: tick or not while on screen, and (un)schedule [SyncWorker]. */
+    fun settingsChanged() {
+        main.removeCallbacks(tick)
+        if (visible && settings.syncWhen == Settings.BACKGROUND) main.postDelayed(tick, INTERVAL_MS)
+        SyncWorker.schedule(context, settings, source != null)
+    }
+
+    /** Not now: by hand only, or Wi-Fi only on a metered network. */
+    private fun held(manual: Boolean): Boolean {
+        if (manual) return false
+        if (settings.syncWhen == Settings.HAND) return true
+        return settings.wifiOnly && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     }
 
     /**
@@ -107,10 +130,11 @@ class Sync private constructor(private val context: Context, private val store: 
         main.postDelayed(afterEdit, EDIT_DELAY_MS)
     }
 
-    private val afterEdit = Runnable { now() }
+    private val afterEdit = Runnable { now(manual = false) }
 
-    fun now() {
-        if (source == null) return
+    /** A round now, unless [held]; [manual] is a pull down or "Sync now", which always runs. */
+    fun now(manual: Boolean = true) {
+        if (source == null || held(manual)) return
         if (running) {
             again = true // what changed meanwhile goes out right after
             return
@@ -118,41 +142,61 @@ class Sync private constructor(private val context: Context, private val store: 
         running = true
         again = false
         worker.execute {
-            val state = SyncState.load(stateFile)
-            var changed = false
-            var failure = ""
-            try {
-                val folder = DriveFolder(openDrive(state.config), state.config.getValue("folder_id"))
-                val onProgress = { done: Int, total: Int -> main.post { progress = done to total }; Unit }
-                // A phone that just joined becomes a copy of the cloud first, so
-                // whatever sat here before (a pushed test copy) never mixes in.
-                val report = if (state.files.isEmpty()) Mirror.pull(store.folder, folder, state, onProgress)
-                    else CloudSync.syncOnce(store.folder, folder, state, onProgress)
-                changed = report.downloaded + report.deletedHere + report.conflicts > 0
-                if (report.deferred.isNotEmpty()) main.post { again = true }
-            } catch (e: SyncError) {
-                failure = e.message.orEmpty()
-            } catch (e: DriveError) {
-                failure = e.message.orEmpty()
-            } catch (e: Exception) {
-                failure = "Sync stopped: ${e.message ?: e.javaClass.simpleName}"
-            }
-            if (failure.isNotEmpty()) {
-                state.lastError = failure
-                runCatching { state.save() }
-            }
+            val result = round()
             main.post {
                 running = false
                 progress = null
-                error = failure
-                if (failure.isEmpty()) lastSync = state.lastSync
-                if (changed) {
-                    generation++
-                    Widgets.refresh(context)
-                }
-                if (again) now()
+                show(result)
+                if (again || result.deferred) now(manual = false)
             }
         }
+    }
+
+    /** One round for [SyncWorker], with the app closed or not; returns once it is done. */
+    fun inBackground(): Boolean {
+        if (source == null || held(manual = false)) return true
+        val result = worker.submit<Round> { round() }.get()
+        main.post { show(result) }
+        return result.failure.isEmpty()
+    }
+
+    private class Round(val changed: Boolean, val failure: String, val deferred: Boolean, val lastSync: Double)
+
+    /** On the sync thread. */
+    private fun round(): Round {
+        val state = SyncState.load(stateFile)
+        var changed = false
+        var deferred = false
+        var failure = ""
+        try {
+            val folder = DriveFolder(openDrive(state.config), state.config.getValue("folder_id"))
+            val onProgress = { done: Int, total: Int -> main.post { progress = done to total }; Unit }
+            // A phone that just joined becomes a copy of the cloud first, so
+            // whatever sat here before (a pushed test copy) never mixes in.
+            val report = if (state.files.isEmpty()) Mirror.pull(store.folder, folder, state, onProgress)
+                else CloudSync.syncOnce(store.folder, folder, state, onProgress)
+            changed = report.downloaded + report.deletedHere + report.conflicts > 0
+            deferred = report.deferred.isNotEmpty()
+        } catch (e: SyncError) {
+            failure = e.message.orEmpty()
+        } catch (e: DriveError) {
+            failure = e.message.orEmpty()
+        } catch (e: Exception) {
+            failure = "Sync stopped: ${e.message ?: e.javaClass.simpleName}"
+        }
+        if (failure.isNotEmpty()) {
+            state.lastError = failure
+            runCatching { state.save() }
+        }
+        if (changed) Widgets.refresh(context)
+        return Round(changed, failure, deferred, state.lastSync)
+    }
+
+    private fun show(result: Round) {
+        if (!running) progress = null
+        error = result.failure
+        if (result.failure.isEmpty()) lastSync = result.lastSync
+        if (result.changed) generation++
     }
 
     /** The drive [config] names, signed in with what [token] keeps for it. */
@@ -208,6 +252,7 @@ class Sync private constructor(private val context: Context, private val store: 
         error = ""
         lastSync = 0.0
         now()
+        SyncWorker.schedule(context, settings, linked = true)
     }
 
     /** Stop syncing and forget the token. The notebook stays on the phone. */
@@ -217,6 +262,7 @@ class Sync private constructor(private val context: Context, private val store: 
         source = null
         error = ""
         lastSync = 0.0
+        SyncWorker.schedule(context, settings, linked = false)
     }
 
     companion object {

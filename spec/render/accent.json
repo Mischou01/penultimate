@@ -1,0 +1,226 @@
+{
+ "clay": {
+  "light": {
+   "border": "#c96442",
+   "text": "#9a482c",
+   "bg": "#f5d9d0",
+   "selection": "#f5d9d0"
+  },
+  "dark": {
+   "border": "#d97857",
+   "text": "#f0b19c",
+   "bg": "#3a2f2b",
+   "selection": "#4a3730"
+  }
+ },
+ "sage": {
+  "light": {
+   "border": "#6eaa61",
+   "text": "#508145",
+   "bg": "#dcecd8",
+   "selection": "#dcecd8"
+  },
+  "dark": {
+   "border": "#81bb75",
+   "text": "#b7ddaf",
+   "bg": "#30372e",
+   "selection": "#384436"
+  }
+ },
+ "indigo": {
+  "light": {
+   "border": "#6165aa",
+   "text": "#454881",
+   "bg": "#d8d9ec",
+   "selection": "#d8d9ec"
+  },
+  "dark": {
+   "border": "#7578bb",
+   "text": "#afb1dd",
+   "bg": "#2e2f37",
+   "selection": "#363744"
+  }
+ },
+ "plum": {
+  "light": {
+   "border": "#aa619c",
+   "text": "#814575",
+   "bg": "#ecd8e9",
+   "selection": "#ecd8e9"
+  },
+  "dark": {
+   "border": "#bb75ae",
+   "text": "#ddafd4",
+   "bg": "#372e35",
+   "selection": "#443641"
+  }
+ },
+ "amber": {
+  "light": {
+   "border": "#c59346",
+   "text": "#966e2f",
+   "bg": "#f4e6d1",
+   "selection": "#f4e6d1"
+  },
+  "dark": {
+   "border": "#d5a55b",
+   "text": "#edce9e",
+   "bg": "#3a342b",
+   "selection": "#493f31"
+  }
+ },
+ "slate": {
+  "light": {
+   "border": "#618eaa",
+   "text": "#456a81",
+   "bg": "#d8e5ec",
+   "selection": "#d8e5ec"
+  },
+  "dark": {
+   "border": "#75a1bb",
+   "text": "#afcbdd",
+   "bg": "#2e3337",
+   "selection": "#363f44"
+  }
+ },
+ "#808080": {
+  "light": {
+   "border": "#aa7461",
+   "text": "#815445",
+   "bg": "#ecddd8",
+   "selection": "#ecddd8"
+  },
+  "dark": {
+   "border": "#bb8775",
+   "text": "#ddbbaf",
+   "bg": "#37302e",
+   "selection": "#443936"
+  }
+ },
+ "#ff00ff": {
+  "light": {
+   "border": "#e12be1",
+   "text": "#ad19ad",
+   "bg": "#fbc9fb",
+   "selection": "#fbc9fb"
+  },
+  "dark": {
+   "border": "#f040f0",
+   "text": "#ff8dff",
+   "bg": "#3d283d",
+   "selection": "#4e2b4e"
+  }
+ },
+ "#7a7d78": {
+  "light": {
+   "border": "#7eaa61",
+   "text": "#5d8145",
+   "bg": "#e0ecd8",
+   "selection": "#e0ecd8"
+  },
+  "dark": {
+   "border": "#91bb75",
+   "text": "#c1ddaf",
+   "bg": "#32372e",
+   "selection": "#3c4436"
+  }
+ },
+ "#ff0000": {
+  "light": {
+   "border": "#e12b2b",
+   "text": "#ad1919",
+   "bg": "#fbc9c9",
+   "selection": "#fbc9c9"
+  },
+  "dark": {
+   "border": "#f04040",
+   "text": "#ff8d8d",
+   "bg": "#3d2828",
+   "selection": "#4e2b2b"
+  }
+ },
+ "#00ff00": {
+  "light": {
+   "border": "#2be12b",
+   "text": "#19ad19",
+   "bg": "#c9fbc9",
+   "selection": "#c9fbc9"
+  },
+  "dark": {
+   "border": "#40f040",
+   "text": "#8dff8d",
+   "bg": "#283d28",
+   "selection": "#2b4e2b"
+  }
+ },
+ "#0000ff": {
+  "light": {
+   "border": "#2b2be1",
+   "text": "#1919ad",
+   "bg": "#c9c9fb",
+   "selection": "#c9c9fb"
+  },
+  "dark": {
+   "border": "#4040f0",
+   "text": "#8d8dff",
+   "bg": "#28283d",
+   "selection": "#2b2b4e"
+  }
+ },
+ "#1b2a10": {
+  "light": {
+   "border": "#7dbc4f",
+   "text": "#5c8f37",
+   "bg": "#e0f1d3",
+   "selection": "#e0f1d3"
+  },
+  "dark": {
+   "border": "#90cc64",
+   "text": "#c1e8a4",
+   "bg": "#32392c",
+   "selection": "#3b4732"
+  }
+ },
+ "#f3e9e4": {
+  "light": {
+   "border": "#b47657",
+   "text": "#89563d",
+   "bg": "#efded6",
+   "selection": "#efded6"
+  },
+  "dark": {
+   "border": "#c5896b",
+   "text": "#e3bca9",
+   "bg": "#38312d",
+   "selection": "#463a34"
+  }
+ },
+ "#123456": {
+  "light": {
+   "border": "#3686d5",
+   "text": "#2263a4",
+   "bg": "#cde2f8",
+   "selection": "#cde2f8"
+  },
+  "dark": {
+   "border": "#4c98e4",
+   "text": "#94c6f7",
+   "bg": "#2a323b",
+   "selection": "#2e3d4c"
+  }
+ },
+ "#abcdef": {
+  "light": {
+   "border": "#3386d8",
+   "text": "#2063a6",
+   "bg": "#cce2f9",
+   "selection": "#cce2f9"
+  },
+  "dark": {
+   "border": "#4898e7",
+   "text": "#92c6f9",
+   "bg": "#29323c",
+   "selection": "#2d3d4d"
+  }
+ }
+}

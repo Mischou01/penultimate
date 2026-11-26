@@ -33,3 +33,10 @@ def test_table_layout_is_current():
 
     committed = json.loads(make_table_golden.OUT.read_text(encoding="utf-8"))
     assert make_table_golden.build() == committed
+
+
+def test_accent_is_current():
+    import make_accent_golden
+
+    committed = json.loads(make_accent_golden.OUT.read_text(encoding="utf-8"))
+    assert make_accent_golden.build() == committed
