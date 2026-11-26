@@ -96,7 +96,7 @@ internal fun AddEvent(modifier: Modifier, today: LocalDate, onEdit: (AgendaEdit)
         Box(Modifier.width(56.dp), contentAlignment = Alignment.CenterStart) {
             Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }
-        LineField("", Modifier.weight(1f), placeholder = "Add an event, like 14:30 Mathe", clearOnCommit = true) { typed ->
+        LineField("", Modifier.weight(1f), placeholder = "Add an event", clearOnCommit = true) { typed ->
             val next = minOf(LocalTime.now().hour + 1, 23) * 60
             val parsed = EventText.parse(typed, next) ?: return@LineField
             val uid = UUID.randomUUID().toString().replace("-", "")
