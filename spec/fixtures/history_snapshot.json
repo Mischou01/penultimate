@@ -1,0 +1,121 @@
+{
+ "version": 1,
+ "created_at": 0,
+ "label": "pre-restore",
+ "workspace": {
+  "version": 4,
+  "uid": "b53bcf919f24",
+  "title": "Fixture",
+  "created_at": 1786360000.0,
+  "modified_at": 1794999940.0,
+  "section_order": [
+   "ead4ba21caf4",
+   "661763841790",
+   "e4d6bb41560f",
+   "c809705f1c94",
+   "0b0a973f1810"
+  ]
+ },
+ "sections": [
+  {
+   "uid": "661763841790",
+   "title": "Analysis",
+   "hidden": false,
+   "page_order": [
+    "a8ff2d6d0365"
+   ]
+  },
+  {
+   "uid": "0b0a973f1810",
+   "title": "Archiv",
+   "hidden": true,
+   "page_order": [
+    "b846a8f3f5b2"
+   ]
+  },
+  {
+   "uid": "ead4ba21caf4",
+   "title": "Mathe",
+   "hidden": false,
+   "page_order": [
+    "36a954296732",
+    "59d7882b7cec"
+   ]
+  },
+  {
+   "uid": "c809705f1c94",
+   "title": "Papier",
+   "hidden": false,
+   "page_order": [
+    "b82d2b24364e",
+    "c0d99a70cf43",
+    "cb499372aed3",
+    "3fb97adfd831"
+   ]
+  },
+  {
+   "uid": "e4d6bb41560f",
+   "title": "\u00dcbungen",
+   "hidden": false,
+   "page_order": [
+    "9e04e9a6e223"
+   ]
+  }
+ ],
+ "pages": {
+  "a8ff2d6d0365": {
+   "hash": "75bd5eb27aa3dfe79146ce49fac928a175f0e5717d352805d010fcb69cbb71ff",
+   "size": 5879,
+   "title": "Kurvendiskussion",
+   "section_uid": "661763841790"
+  },
+  "b846a8f3f5b2": {
+   "hash": "d532471a2d5c80cc96f0de73830a8205283dc8b42055919592a0ec6175193b17",
+   "size": 380,
+   "title": "Alte Notiz",
+   "section_uid": "0b0a973f1810"
+  },
+  "36a954296732": {
+   "hash": "06ed5139c2c9d1e33e864175aa0aa566266e8d91c2edb28810d75d8b9b55df31",
+   "size": 12059,
+   "title": "Integralrechnung",
+   "section_uid": "ead4ba21caf4"
+  },
+  "59d7882b7cec": {
+   "hash": "b949e0f54c28767af8c2a7217179d9644a0416c02a775cfec7e3e1e0caa5fd6d",
+   "size": 4208,
+   "title": "Tafelbild",
+   "section_uid": "ead4ba21caf4"
+  },
+  "3fb97adfd831": {
+   "hash": "e1115ef55e31b9040c5185031525418fd88db6e6c34e4297093639632c9ad3a2",
+   "size": 400,
+   "title": "Legal \u00b7 Blank",
+   "section_uid": "c809705f1c94"
+  },
+  "b82d2b24364e": {
+   "hash": "6822aa32315b40ef3e1b75ab0cc3558797cf40238a18605253e3c4f2c00bafd7",
+   "size": 416,
+   "title": "A5 Infinite \u00b7 Cornell",
+   "section_uid": "c809705f1c94"
+  },
+  "c0d99a70cf43": {
+   "hash": "75272c9c68d7f6b81c8088e4f77655df988ca70f8c898d2266550ba593091d3b",
+   "size": 398,
+   "title": "A5 \u00b7 Squares",
+   "section_uid": "c809705f1c94"
+  },
+  "cb499372aed3": {
+   "hash": "c4de4804491d8024d284ca6c71175f8fc16fd9cd91e7fca1b134293ac1cc2736",
+   "size": 408,
+   "title": "Letter \u00b7 Music",
+   "section_uid": "c809705f1c94"
+  },
+  "9e04e9a6e223": {
+   "hash": "c05aef164b3c4767faf01ec42ac66d2d6f1e3f0a74515d8213587e24b8d064a9",
+   "size": 3052,
+   "title": "Kinematik",
+   "section_uid": "e4d6bb41560f"
+  }
+ }
+}

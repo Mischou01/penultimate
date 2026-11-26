@@ -108,6 +108,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.page.PageView
 import org.penultimate.format.io.Notebook
+import org.penultimate.format.io.Conflicts
 import org.penultimate.format.io.PageRef
 import org.penultimate.format.io.Section
 import org.penultimate.format.json.Py
@@ -158,6 +159,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     var book by remember { mutableStateOf<Notebook?>(null) }
     var agenda by remember { mutableStateOf<Agenda?>(null) }
     var missing by remember { mutableStateOf(false) }
+    var conflicts by remember { mutableStateOf<List<Waiting>>(emptyList()) }
+    var decided by remember { mutableIntStateOf(0) }
     var screen by rememberSaveable(stateSaver = ScreenSaver) { mutableStateOf<Screen>(Screen.Home) }
     val context = LocalContext.current
     val thumbs = remember(store) { Thumbnails(context, store.folder) }
@@ -180,15 +183,23 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         }
     }
 
-    // Read again after each round that brought something.
-    LaunchedEffect(sync.generation) {
+    // Read again after each round that brought something, and after a conflict was decided.
+    LaunchedEffect(sync.generation, decided) {
         withContext(Dispatchers.IO) {
             if (!store.exists()) missing = true
             else {
                 book = store.read()
                 agenda = store.agenda()
+                conflicts = waiting(store.folder)
                 missing = false
             }
+        }
+    }
+    val decide: (Conflicts.Copy, Boolean) -> Unit = { copy, keepOther ->
+        conflicts = conflicts.filter { it.copy != copy }
+        sync.edit {
+            if (keepOther) Conflicts.keep(store.folder, copy, System.currentTimeMillis() / 1000.0) else Conflicts.discard(copy)
+            Handler(Looper.getMainLooper()).post { decided++ }
         }
     }
     // Ticked on the home screen while the app was open.
@@ -246,7 +257,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                         ) { target ->
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
-                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, onSection = { screen = Screen.OfSection(it) },
+                                    is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings })
                                     is Screen.Settings -> SettingsScreen(sync, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
@@ -313,7 +324,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -330,6 +341,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
                 Gear(onSettings)
             }
         }
+        if (conflicts.isNotEmpty()) item { ConflictCard(conflicts, thumbs, onDecide) }
         if (agenda != null) item { Today(agenda, today, onAgenda, addFocus) }
         recent.firstOrNull()?.let { (ref, section) ->
             item { Label("Continue") }
@@ -564,7 +576,7 @@ private fun edited(ref: PageRef): String? = ref.header.modifiedAt.takeIf { it > 
 
 /** A page's top, drawn in the background and faded in when it arrives. */
 @Composable
-private fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier,
+internal fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier,
                       aspect: Float = 1f / PageThumbnail.ASPECT, corner: Dp = 14.dp, shared: Boolean = false) {
     val dark = isSystemInDarkTheme()
     BoxWithConstraints(
