@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.penultimate.format.io.Folder
@@ -98,6 +99,59 @@ class AgendaTest {
             assertEquals(ranks, moved.ranks().map { it.second }, "$move")
             assertEquals(listOf(move.first), moved.stamped(), "$move")
         }
+    }
+
+    private val weekly = Agenda.read(PyJson.parse(
+        """{"todos": [], "events": [
+            {"day": "2026-11-16", "start": 600, "end": 660, "title": "Mathe", "uid": "e1", "edited": 10.0,
+             "location": "", "notes": "", "repeat": "week", "every": 1, "skip": ["2026-11-01"]},
+            {"day": "2026-11-23", "start": 540, "end": 600, "title": "Arzt", "uid": "e2", "edited": 10.0,
+             "location": "", "notes": "", "repeat": "", "every": 1, "skip": []}]}""",
+    ) as JsonObject)
+
+    private fun Agenda.event(uid: String) = events.first { Py.string(it["uid"]) == uid }
+
+    @Test
+    fun `a new event is a one-off on its day, with every field the desktop writes`() {
+        val added = base.addEvent(870, 930, "Physik", today, "e9", noon)
+        val e = added.event("e9")
+        assertEquals(
+            listOf("day", "start", "end", "title", "uid", "edited", "location", "notes", "repeat", "every", "skip"),
+            e.keys.toList(),
+        )
+        assertEquals("""{"day":"2026-11-23","start":870,"end":930,"title":"Physik","uid":"e9","edited":1795435200.0,""" +
+            """"location":"","notes":"","repeat":"","every":1,"skip":[]}""", PyJson.compact(e))
+        assertEquals(listOf("e9"), added.eventsOn(today).map { Py.string(it["uid"]) })
+    }
+
+    @Test
+    fun `changing an event stamps it and keeps its other fields`() {
+        val changed = weekly.updateEvent("e2", noon, mapOf("title" to Py.str("Zahnarzt"), "start" to Py.int(480)))
+        val e = changed.event("e2")
+        assertEquals("Zahnarzt", Py.string(e["title"]))
+        assertEquals(480L, Py.toInt(e["start"]))
+        assertEquals(600L, Py.toInt(e["end"]))
+        assertEquals(noon, Py.toFloat(e["edited"]))
+        assertEquals(10.0, Py.toFloat(changed.event("e1")["edited"]))
+        assertEquals(listOf("e2", "e1"), changed.eventsOn(today).map { Py.string(it["uid"]) })
+    }
+
+    @Test
+    fun `skipping a day leaves a repeating event out of it only, and takes a one-off away`() {
+        val skipped = weekly.skipDay("e1", today, noon)
+        assertEquals(listOf("e2"), skipped.eventsOn(today).map { Py.string(it["uid"]) })
+        assertEquals(listOf("e1"), skipped.eventsOn(today.plusWeeks(1)).map { Py.string(it["uid"]) })
+        assertEquals(noon, Py.toFloat(skipped.event("e1")["edited"]))
+        // The file keeps today's skip but not the past one.
+        assertTrue(skipped.text(today, utc).contains("\"skip\": [\n    \"2026-11-23\"\n   ]"))
+        val gone = weekly.skipDay("e2", today, noon)
+        assertEquals(listOf("e1"), gone.events.map { Py.string(it["uid"]) })
+        assertEquals(weekly.events, weekly.skipDay("nobody", today, noon).events)
+    }
+
+    @Test
+    fun `removing an event takes every repeat of it`() {
+        assertEquals(listOf("e2"), weekly.removeEvent("e1").events.map { Py.string(it["uid"]) })
     }
 
     @Test

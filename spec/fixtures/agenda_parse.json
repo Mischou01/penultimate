@@ -1,0 +1,748 @@
+{
+ "events": [
+  {
+   "text": "14:30 Mathe",
+   "at_600": [
+    870,
+    930,
+    "Mathe"
+   ],
+   "at_none": [
+    870,
+    930,
+    "Mathe"
+   ]
+  },
+  {
+   "text": "Mathe 14:30",
+   "at_600": [
+    870,
+    930,
+    "Mathe"
+   ],
+   "at_none": [
+    870,
+    930,
+    "Mathe"
+   ]
+  },
+  {
+   "text": "9-10:15 Gym",
+   "at_600": [
+    540,
+    615,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    615,
+    "Gym"
+   ]
+  },
+  {
+   "text": "Gym 9-10:15",
+   "at_600": [
+    540,
+    615,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    615,
+    "Gym"
+   ]
+  },
+  {
+   "text": "9 - 10:15 Gym",
+   "at_600": [
+    540,
+    615,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    615,
+    "Gym"
+   ]
+  },
+  {
+   "text": "9 to 10 Gym",
+   "at_600": [
+    540,
+    600,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    600,
+    "Gym"
+   ]
+  },
+  {
+   "text": "9 TO 10 Gym",
+   "at_600": [
+    540,
+    600,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    600,
+    "Gym"
+   ]
+  },
+  {
+   "text": "9–10 Gym",
+   "at_600": [
+    540,
+    600,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    600,
+    "Gym"
+   ]
+  },
+  {
+   "text": "9—10 Gym",
+   "at_600": [
+    540,
+    600,
+    "Gym"
+   ],
+   "at_none": [
+    540,
+    600,
+    "Gym"
+   ]
+  },
+  {
+   "text": "Call at 3pm",
+   "at_600": [
+    900,
+    960,
+    "Call"
+   ],
+   "at_none": [
+    900,
+    960,
+    "Call"
+   ]
+  },
+  {
+   "text": "Call @ 3pm",
+   "at_600": [
+    900,
+    960,
+    "Call"
+   ],
+   "at_none": [
+    900,
+    960,
+    "Call"
+   ]
+  },
+  {
+   "text": "Call at",
+   "at_600": [
+    600,
+    660,
+    "Call at"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "Call at"
+   ]
+  },
+  {
+   "text": "3pm",
+   "at_600": [
+    600,
+    660,
+    "3pm"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "3pm"
+   ]
+  },
+  {
+   "text": "3 pm Call",
+   "at_600": [
+    900,
+    960,
+    "Call"
+   ],
+   "at_none": [
+    900,
+    960,
+    "Call"
+   ]
+  },
+  {
+   "text": "3PM call",
+   "at_600": [
+    900,
+    960,
+    "call"
+   ],
+   "at_none": [
+    900,
+    960,
+    "call"
+   ]
+  },
+  {
+   "text": "2:30pm Zahnarzt",
+   "at_600": [
+    870,
+    930,
+    "Zahnarzt"
+   ],
+   "at_none": [
+    870,
+    930,
+    "Zahnarzt"
+   ]
+  },
+  {
+   "text": "12am Midnight snack",
+   "at_600": [
+    0,
+    60,
+    "Midnight snack"
+   ],
+   "at_none": [
+    0,
+    60,
+    "Midnight snack"
+   ]
+  },
+  {
+   "text": "12pm Lunch",
+   "at_600": [
+    720,
+    780,
+    "Lunch"
+   ],
+   "at_none": [
+    720,
+    780,
+    "Lunch"
+   ]
+  },
+  {
+   "text": "13pm nonsense",
+   "at_600": [
+    600,
+    660,
+    "13pm nonsense"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "13pm nonsense"
+   ]
+  },
+  {
+   "text": "0am nonsense",
+   "at_600": [
+    600,
+    660,
+    "0am nonsense"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "0am nonsense"
+   ]
+  },
+  {
+   "text": "9.30 Seminar",
+   "at_600": [
+    570,
+    630,
+    "Seminar"
+   ],
+   "at_none": [
+    570,
+    630,
+    "Seminar"
+   ]
+  },
+  {
+   "text": "9h30 Seminar",
+   "at_600": [
+    570,
+    630,
+    "Seminar"
+   ],
+   "at_none": [
+    570,
+    630,
+    "Seminar"
+   ]
+  },
+  {
+   "text": "9h Seminar",
+   "at_600": [
+    600,
+    660,
+    "9h Seminar"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "9h Seminar"
+   ]
+  },
+  {
+   "text": "24:00 End of day",
+   "at_600": [
+    1440,
+    1440,
+    "End of day"
+   ],
+   "at_none": [
+    1440,
+    1440,
+    "End of day"
+   ]
+  },
+  {
+   "text": "24:30 Too late",
+   "at_600": [
+    600,
+    660,
+    "24:30 Too late"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "24:30 Too late"
+   ]
+  },
+  {
+   "text": "23:30 Late",
+   "at_600": [
+    1410,
+    1440,
+    "Late"
+   ],
+   "at_none": [
+    1410,
+    1440,
+    "Late"
+   ]
+  },
+  {
+   "text": "23:30-23:00 Backwards",
+   "at_600": [
+    1410,
+    1440,
+    "Backwards"
+   ],
+   "at_none": [
+    1410,
+    1440,
+    "Backwards"
+   ]
+  },
+  {
+   "text": "23:30 - 00:15 Overnight",
+   "at_600": [
+    1410,
+    1440,
+    "Overnight"
+   ],
+   "at_none": [
+    1410,
+    1440,
+    "Overnight"
+   ]
+  },
+  {
+   "text": "10-10 Same",
+   "at_600": [
+    600,
+    660,
+    "Same"
+   ],
+   "at_none": [
+    600,
+    660,
+    "Same"
+   ]
+  },
+  {
+   "text": "25:00 Wrong hour",
+   "at_600": [
+    600,
+    660,
+    "25:00 Wrong hour"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "25:00 Wrong hour"
+   ]
+  },
+  {
+   "text": "9:75 Wrong minute",
+   "at_600": [
+    600,
+    660,
+    "9:75 Wrong minute"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "9:75 Wrong minute"
+   ]
+  },
+  {
+   "text": "3 chapters to read",
+   "at_600": [
+    600,
+    660,
+    "3 chapters to read"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "3 chapters to read"
+   ]
+  },
+  {
+   "text": "read 3 chapters",
+   "at_600": [
+    600,
+    660,
+    "read 3 chapters"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "read 3 chapters"
+   ]
+  },
+  {
+   "text": "Mathe",
+   "at_600": [
+    600,
+    660,
+    "Mathe"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "Mathe"
+   ]
+  },
+  {
+   "text": "  Mathe   Klausur  ",
+   "at_600": [
+    600,
+    660,
+    "Mathe   Klausur"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "Mathe   Klausur"
+   ]
+  },
+  {
+   "text": "",
+   "at_600": null,
+   "at_none": null
+  },
+  {
+   "text": "   ",
+   "at_600": null,
+   "at_none": null
+  },
+  {
+   "text": "14:30",
+   "at_600": [
+    600,
+    660,
+    "14:30"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "14:30"
+   ]
+  },
+  {
+   "text": "9-10",
+   "at_600": [
+    600,
+    660,
+    "9-10"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "9-10"
+   ]
+  },
+  {
+   "text": "at 3pm",
+   "at_600": [
+    600,
+    660,
+    "at 3pm"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "at 3pm"
+   ]
+  },
+  {
+   "text": "Physik 9-10 Raum 3",
+   "at_600": [
+    600,
+    660,
+    "Physik 9-10 Raum 3"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "Physik 9-10 Raum 3"
+   ]
+  },
+  {
+   "text": "meet 10:00 - 11:30",
+   "at_600": [
+    600,
+    690,
+    "meet"
+   ],
+   "at_none": [
+    600,
+    690,
+    "meet"
+   ]
+  },
+  {
+   "text": "meet 10:00 -11:30",
+   "at_600": [
+    600,
+    690,
+    "meet"
+   ],
+   "at_none": [
+    600,
+    690,
+    "meet"
+   ]
+  },
+  {
+   "text": "meet 10:00- 11:30",
+   "at_600": [
+    600,
+    690,
+    "meet"
+   ],
+   "at_none": [
+    600,
+    690,
+    "meet"
+   ]
+  },
+  {
+   "text": "10:00 10:30 two times",
+   "at_600": [
+    600,
+    660,
+    "10:30 two times"
+   ],
+   "at_none": [
+    600,
+    660,
+    "10:30 two times"
+   ]
+  },
+  {
+   "text": "Ölwechsel 7:15",
+   "at_600": [
+    435,
+    495,
+    "Ölwechsel"
+   ],
+   "at_none": [
+    435,
+    495,
+    "Ölwechsel"
+   ]
+  },
+  {
+   "text": "123:45 odd",
+   "at_600": [
+    600,
+    660,
+    "123:45 odd"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "123:45 odd"
+   ]
+  },
+  {
+   "text": "1:5 odd",
+   "at_600": [
+    600,
+    660,
+    "1:5 odd"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "1:5 odd"
+   ]
+  },
+  {
+   "text": "7",
+   "at_600": [
+    600,
+    660,
+    "7"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "7"
+   ]
+  },
+  {
+   "text": "7 Uhr Frühstück",
+   "at_600": [
+    600,
+    660,
+    "7 Uhr Frühstück"
+   ],
+   "at_none": [
+    -1,
+    59,
+    "7 Uhr Frühstück"
+   ]
+  },
+  {
+   "text": "Frühstück um 7:00",
+   "at_600": [
+    420,
+    480,
+    "Frühstück um"
+   ],
+   "at_none": [
+    420,
+    480,
+    "Frühstück um"
+   ]
+  },
+  {
+   "text": "8:00am to 9:30am Run",
+   "at_600": [
+    480,
+    570,
+    "Run"
+   ],
+   "at_none": [
+    480,
+    570,
+    "Run"
+   ]
+  },
+  {
+   "text": "8am-9 Run",
+   "at_600": [
+    480,
+    540,
+    "Run"
+   ],
+   "at_none": [
+    480,
+    540,
+    "Run"
+   ]
+  },
+  {
+   "text": "11pm-1am Party",
+   "at_600": [
+    1380,
+    1440,
+    "Party"
+   ],
+   "at_none": [
+    1380,
+    1440,
+    "Party"
+   ]
+  }
+ ],
+ "clocks": [
+  {
+   "text": "14:30",
+   "minutes": 870
+  },
+  {
+   "text": "9",
+   "minutes": 540
+  },
+  {
+   "text": " 2:30pm ",
+   "minutes": 870
+  },
+  {
+   "text": "12am",
+   "minutes": 0
+  },
+  {
+   "text": "12pm",
+   "minutes": 720
+  },
+  {
+   "text": "13pm",
+   "minutes": null
+  },
+  {
+   "text": "24",
+   "minutes": 1440
+  },
+  {
+   "text": "24:00",
+   "minutes": 1440
+  },
+  {
+   "text": "24:01",
+   "minutes": null
+  },
+  {
+   "text": "9.05",
+   "minutes": 545
+  },
+  {
+   "text": "9h05",
+   "minutes": 545
+  },
+  {
+   "text": "x",
+   "minutes": null
+  },
+  {
+   "text": "",
+   "minutes": null
+  },
+  {
+   "text": "9-10",
+   "minutes": null
+  }
+ ]
+}

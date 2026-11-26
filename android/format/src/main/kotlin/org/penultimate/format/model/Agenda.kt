@@ -90,6 +90,43 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
         return moved.swap(uid, now, "rank" to Py.float(rank))
     }
 
+    /** A one-off event on [day] (`Agenda.add_event`). */
+    fun addEvent(start: Int, end: Int, title: String, day: LocalDate, uid: String, now: Double): Agenda {
+        val event = fields {
+            this["day"] = Py.str(day.toString())
+            this["start"] = Py.int(start.toLong())
+            this["end"] = Py.int(end.toLong())
+            this["title"] = Py.str(title)
+            this["uid"] = Py.str(uid)
+            this["edited"] = Py.float(now)
+            this["location"] = Py.str("")
+            this["notes"] = Py.str("")
+            this["repeat"] = Py.str("")
+            this["every"] = Py.int(1)
+            this["skip"] = JsonArray(emptyList())
+        }
+        return Agenda(todos, events + event)
+    }
+
+    /** Changes some of an event's fields and stamps it (`Agenda.update_event`). */
+    fun updateEvent(uid: String, now: Double, changes: Map<String, JsonElement>) = Agenda(
+        todos,
+        events.map { e ->
+            if (Py.string(e["uid"]) != uid) e
+            else fields { putAll(e); putAll(changes); this["edited"] = Py.float(now) }
+        },
+    )
+
+    fun removeEvent(uid: String) = Agenda(todos, events.filter { Py.string(it["uid"]) != uid })
+
+    /** Leaves [day] out of a repeating event; a one-off goes altogether (`Agenda.skip_day`). */
+    fun skipDay(uid: String, day: LocalDate, now: Double): Agenda {
+        val event = events.firstOrNull { Py.string(it["uid"]) == uid } ?: return this
+        if (Py.string(event["repeat"]) !in REPEATS) return removeEvent(uid)
+        val skip = (event["skip"] as? JsonArray).orEmpty() + Py.str(day.toString())
+        return updateEvent(uid, now, mapOf("skip" to JsonArray(skip)))
+    }
+
     private fun swap(uid: String, now: Double, change: Pair<String, JsonElement>) = Agenda(
         todos.map { t ->
             if (Py.string(t["uid"]) != uid) t

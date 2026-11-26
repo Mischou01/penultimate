@@ -85,7 +85,8 @@ private fun uidOf(t: JsonObject) = Py.string(t["uid"]) ?: ""
 private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
 
 /**
- * The desktop Start page's Today card: today's events, then the to-dos. Tick
+ * The desktop Start page's Today card: today's events (tap one for its
+ * details, or type a new one in), then the to-dos. Tick
  * one and it is struck through and sinks under the open ones; tap its text to
  * change it or take it off; hold it to drag it among the open ones; the line
  * at the bottom adds one.
@@ -169,7 +170,12 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
             val count = if (left > 0) "$left left" else if (todos.isNotEmpty()) "All done" else ""
             Text(count, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        for (e in events) EventLine(e)
+        var opened by remember { mutableStateOf<String?>(null) }
+        for (e in events) key(Py.string(e["uid"])) { EventLine(e) { opened = Py.string(e["uid"]) } }
+        AddEvent(Modifier.padding(top = 4.dp), today, onEdit)
+        agenda.events.firstOrNull { Py.string(it["uid"]) == opened }?.let { e ->
+            key(opened) { EventSheet(e, today, onEdit) { opened = null } }
+        }
         LookaheadScope {
             Column {
                 for (t in shown) key(uidOf(t)) {
@@ -204,21 +210,6 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
                     val at = now()
                     onEdit { addTodo(text, uid, at) }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EventLine(e: JsonObject) {
-    val start = Py.toInt(e["start"]) ?: 0L
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        Text("%02d:%02d".format(start / 60, start % 60), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.width(56.dp))
-        Column {
-            Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium)
-            Py.string(e["location"])?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -321,7 +312,7 @@ private fun AddTodo(modifier: Modifier, focusSignal: Int, onAdd: (String) -> Uni
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LineField(
+internal fun LineField(
     initial: String,
     modifier: Modifier,
     done: Boolean = false,
