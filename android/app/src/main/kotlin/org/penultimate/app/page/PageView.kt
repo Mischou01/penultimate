@@ -179,8 +179,11 @@ class PageView(context: Context) : View(context) {
         override fun onScale(d: ScaleGestureDetector): Boolean {
             if (inking != null) return true
             axis = Axis.FREE
-            offsetX += d.focusX - focusX
-            offsetY += d.focusY - focusY
+            // In a mark-up gesture [twoFingerPan] already moves the page.
+            if (!inkGesture) {
+                offsetX += d.focusX - focusX
+                offsetY += d.focusY - focusY
+            }
             focusX = d.focusX
             focusY = d.focusY
             zoomBy(d.scaleFactor, d.focusX, d.focusY)
@@ -240,10 +243,41 @@ class PageView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (scrub(event)) return true
         ink(event)
+        twoFingerPan(event)
         scaleDetector.onTouchEvent(event)
         if (!inkGesture && !scaleDetector.isInProgress) gestures.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) inkGesture = false
         return true
+    }
+
+    private var panX = Float.NaN
+    private var panY = Float.NaN
+
+    /**
+     * Two fingers in a mark-up gesture move the page by their midpoint. The
+     * pinch detector only starts once the fingers spread or close, and reading
+     * has the scroll detector for this, which a mark-up gesture never feeds.
+     */
+    private fun twoFingerPan(e: MotionEvent) {
+        if (!inkGesture || inking != null || e.pointerCount < 2) {
+            panX = Float.NaN
+            return
+        }
+        val lifting = if (e.actionMasked == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
+        var x = 0f
+        var y = 0f
+        var n = 0
+        for (i in 0 until e.pointerCount) if (i != lifting) { x += e.getX(i); y += e.getY(i); n++ }
+        x /= n
+        y /= n
+        if (e.actionMasked == MotionEvent.ACTION_MOVE && !panX.isNaN()) {
+            offsetX += x - panX
+            offsetY += y - panY
+            clamp()
+            invalidate()
+        }
+        panX = x
+        panY = y
     }
 
     // ── Ink ──────────────────────────────────────────────────────────
