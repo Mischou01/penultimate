@@ -85,15 +85,15 @@ private fun uidOf(t: JsonObject) = Py.string(t["uid"]) ?: ""
 private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
 
 /**
- * The desktop Start page's Today card: today's events (tap one for its
- * details, or type a new one in), then the to-dos. Tick
+ * The desktop Start page's Today card: what is on now and next (tap for
+ * the whole day), then the to-dos. Tick
  * one and it is struck through and sinks under the open ones; tap its text to
  * change it or take it off; hold it to drag it among the open ones; the line
  * at the bottom adds one.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Unit, addFocus: Int = 0) {
+internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Unit, onDay: () -> Unit, addFocus: Int = 0) {
     val events = agenda.eventsOn(today)
     val todos = agenda.visibleTodos(today)
     val byUid = todos.associateBy(::uidOf)
@@ -170,12 +170,7 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
             val count = if (left > 0) "$left left" else if (todos.isNotEmpty()) "All done" else ""
             Text(count, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        var opened by remember { mutableStateOf<String?>(null) }
-        for (e in events) key(Py.string(e["uid"])) { EventLine(e) { opened = Py.string(e["uid"]) } }
-        AddEvent(Modifier.padding(top = 4.dp), today, onEdit)
-        agenda.events.firstOrNull { Py.string(it["uid"]) == opened }?.let { e ->
-            key(opened) { EventSheet(e, today, onEdit) { opened = null } }
-        }
+        ScheduleGlance(events, onDay)
         LookaheadScope {
             Column {
                 for (t in shown) key(uidOf(t)) {

@@ -43,22 +43,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.Agenda
-import org.penultimate.format.model.EventText
 import java.time.LocalDate
-import java.time.LocalTime
-import java.util.UUID
 
 private const val DAY = 24 * 60
 
 internal fun hhmm(minutes: Long): String = minOf(DAY.toLong(), maxOf(0L, minutes)).let { "%02d:%02d".format(it / 60, it % 60) }
 
-private fun startOf(e: JsonObject) = Py.toInt(e["start"]) ?: 0L
-private fun endOf(e: JsonObject) = Py.toInt(e["end"]) ?: 0L
+internal fun startOf(e: JsonObject) = Py.toInt(e["start"]) ?: 0L
+internal fun endOf(e: JsonObject) = Py.toInt(e["end"]) ?: 0L
 private fun repeatOf(e: JsonObject) = Py.string(e["repeat"]).takeIf { it in Agenda.REPEATS } ?: ""
 private fun everyOf(e: JsonObject) = maxOf(1L, Py.toInt(e["every"]) ?: 1L).toInt()
 
@@ -69,39 +67,37 @@ internal fun repeatWords(e: JsonObject): String {
     return if (every == 1) "Every $repeat" else "Every $every ${repeat}s"
 }
 
-/** One of today's events: its time, title, and where or how often under it. Tap for its sheet. */
-@Composable
-internal fun EventLine(e: JsonObject, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp)) {
-        Text(hhmm(startOf(e)), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(56.dp))
-        Column {
-            Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium)
-            val under = listOf(Py.string(e["location"])?.trim().orEmpty(), repeatWords(e)).filter { it.isNotEmpty() }
-            if (under.isNotEmpty()) {
-                Text(under.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
 /**
- * "Add an event": typed as on the desktop, a time leading or trailing the
- * title ("14:30 Mathe", "Gym 9-10:15"); without one it starts at the next
- * whole hour.
+ * Today's schedule at a glance on Home: what is on now and what comes next.
+ * The whole of it opens the day (where events are added and changed).
  */
 @Composable
-internal fun AddEvent(modifier: Modifier, today: LocalDate, onEdit: (AgendaEdit) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
-        Box(Modifier.width(56.dp), contentAlignment = Alignment.CenterStart) {
-            Text("+", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+internal fun ScheduleGlance(events: List<JsonObject>, onOpen: () -> Unit) {
+    val minute = minuteNow()
+    val ahead = events.filter { endOf(it) > minute }
+    val rows = ahead.take(3)
+    val later = ahead.size - rows.size
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen).padding(vertical = 4.dp)) {
+        for (e in rows) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 5.dp)) {
+            val on = startOf(e) <= minute
+            Text(if (on) "Now" else hhmm(startOf(e)), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.width(56.dp))
+            Column(Modifier.weight(1f)) {
+                Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val under = listOf(if (on) "until ${hhmm(endOf(e))}" else "", Py.string(e["location"])?.trim().orEmpty()).filter { it.isNotEmpty() }
+                if (under.isNotEmpty()) Text(under.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        LineField("", Modifier.weight(1f), placeholder = "Add an event", clearOnCommit = true) { typed ->
-            val next = minOf(LocalTime.now().hour + 1, 23) * 60
-            val parsed = EventText.parse(typed, next) ?: return@LineField
-            val uid = UUID.randomUUID().toString().replace("-", "")
-            val at = System.currentTimeMillis() / 1000.0
-            onEdit { addEvent(parsed.start, parsed.end, parsed.title, today, uid, at) }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 5.dp)) {
+            val note = when {
+                events.isEmpty() -> "Nothing planned"
+                rows.isEmpty() -> "Nothing more today"
+                later > 0 -> "$later more later"
+                else -> ""
+            }
+            Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text("Schedule ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -109,7 +105,7 @@ internal fun AddEvent(modifier: Modifier, today: LocalDate, onEdit: (AgendaEdit)
 /** An event's details, as the desktop's details card has them, plus its times. */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun EventSheet(event: JsonObject, today: LocalDate, onEdit: (AgendaEdit) -> Unit, onDismiss: () -> Unit) {
+internal fun EventSheet(event: JsonObject, day: LocalDate, onEdit: (AgendaEdit) -> Unit, onDismiss: () -> Unit) {
     val uid = Py.string(event["uid"]) ?: return
     val oldTitle = Py.string(event["title"]) ?: ""
     var title by remember { mutableStateOf(oldTitle) }
@@ -142,7 +138,7 @@ internal fun EventSheet(event: JsonObject, today: LocalDate, onEdit: (AgendaEdit
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Today", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(dayTitle(day, LocalDate.now()), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             OutlinedTextField(title, { title = it.replace('\n', ' ') }, label = { Text("Title") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), modifier = Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,10 +209,10 @@ internal fun EventSheet(event: JsonObject, today: LocalDate, onEdit: (AgendaEdit
         confirmButton = {
             TextButton(onClick = {
                 val at = System.currentTimeMillis() / 1000.0
-                onEdit { skipDay(uid, today, at) }
+                onEdit { skipDay(uid, day, at) }
                 deleting = false
                 onDismiss()
-            }) { Text("Only today") }
+            }) { Text(if (day == LocalDate.now()) "Only today" else "Only this one") }
         },
         dismissButton = {
             TextButton(onClick = { onEdit { removeEvent(uid) }; deleting = false; onDismiss() }) { Text("Every time") }

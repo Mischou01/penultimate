@@ -24,6 +24,7 @@ import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.Sync
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.ui.ConflictCard
+import org.penultimate.app.ui.DayScreen
 import org.penultimate.app.ui.EventSheet
 import org.penultimate.app.ui.PenultimateTheme
 import org.penultimate.app.ui.SettingsScreen
@@ -61,7 +62,9 @@ class Screenshots {
             {"day": "$today", "start": 615, "end": 705, "title": "Physik", "uid": "e2", "edited": 1.0, "location": "",
              "notes": "", "repeat": "", "every": 1, "skip": []},
             {"day": "$today", "start": 1020, "end": 1110, "title": "Training", "uid": "e3", "edited": 1.0, "location": "Sporthalle Nord",
-             "notes": "", "repeat": "week", "every": 2, "skip": []}]}""",
+             "notes": "", "repeat": "week", "every": 2, "skip": []},
+            {"day": "$today", "start": 1050, "end": 1140, "title": "Nachhilfe", "uid": "e4", "edited": 1.0, "location": "",
+             "notes": "", "repeat": "", "every": 1, "skip": []}]}""",
     ) as JsonObject)
 
     private fun shoot(name: String, night: Boolean, content: @Composable () -> Unit) {
@@ -101,14 +104,14 @@ class Screenshots {
         val list = waiting(folder)
         shoot("home-today", night) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Today(agenda, today, {})
+                Today(agenda, today, {}, {})
                 ConflictCard(list, thumbs) { _, _ -> }
             }
         }
     }
 
     private fun sheet(night: Boolean) = shoot("event-sheet", night) {
-        Column(Modifier.padding(16.dp)) { Today(agenda, today, {}) }
+        Column(Modifier.padding(16.dp)) { Today(agenda, today, {}, {}) }
         EventSheet(agenda.events.first(), today, {}, {})
     }
 
@@ -118,6 +121,10 @@ class Screenshots {
         shoot("settings", night) { SettingsScreen(sync, "Q13", {}, {}) }
     }
 
+    private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
+
+    @Test fun dayLight() = day(false)
+    @Test fun dayDark() = day(true)
     @Test fun homeLight() = home(false)
     @Test fun homeDark() = home(true)
     @Test fun sheetLight() = sheet(false)

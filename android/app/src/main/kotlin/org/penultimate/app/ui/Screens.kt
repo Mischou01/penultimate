@@ -123,6 +123,7 @@ import java.time.LocalDate
 private sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
+    data class Day(val day: String) : Screen
     data class OfSection(val uid: String) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
 }
@@ -136,12 +137,14 @@ private val ScreenSaver = Saver<Screen, String>(
 private fun encode(screen: Screen): String = when (screen) {
     Screen.Home -> "h"
     Screen.Settings -> "g"
+    is Screen.Day -> "d:${screen.day}"
     is Screen.OfSection -> "s:${screen.uid}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
 }
 
 private fun decode(text: String): Screen = when {
     text == "g" -> Screen.Settings
+    text.startsWith("d:") -> Screen.Day(text.substring(2))
     text.startsWith("s:") -> Screen.OfSection(text.substring(2))
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
     else -> Screen.Home
@@ -258,7 +261,12 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
-                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings })
+                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
+                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) })
+                                    is Screen.Day -> agenda?.let { a ->
+                                        val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
+                                        DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
+                                    }
                                     is Screen.Settings -> SettingsScreen(sync, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
@@ -324,7 +332,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -342,7 +350,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
             }
         }
         if (conflicts.isNotEmpty()) item { ConflictCard(conflicts, thumbs, onDecide) }
-        if (agenda != null) item { Today(agenda, today, onAgenda, addFocus) }
+        if (agenda != null) item { Today(agenda, today, onAgenda, onDay, addFocus) }
         recent.firstOrNull()?.let { (ref, section) ->
             item { Label("Continue") }
             item { ContinueCard(ref, section.title, thumbs) { onPage(ref) } }
