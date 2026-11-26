@@ -95,7 +95,7 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
             Choices(listOf("System" to "system", "Light" to "light", "Dark" to "dark"), settings.theme, settings::updateTheme)
             Label("Accent")
             Hint("The laptop's colourways, so the phone can match it.")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 8.dp)) {
                 val dark = isSystemInDarkTheme()
                 for ((id, preset) in Accent.PRESETS) {

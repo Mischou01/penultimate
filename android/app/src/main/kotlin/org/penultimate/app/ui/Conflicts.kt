@@ -86,5 +86,9 @@ private fun Side(ref: PageRef, thumbs: Thumbnails, caption: String, modifier: Mo
     }
 }
 
-private fun arrived(seconds: Double): String =
-    DateUtils.getRelativeTimeSpanString((seconds * 1000).toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+private fun arrived(seconds: Double): String {
+    val ms = (seconds * 1000).toLong()
+    val now = System.currentTimeMillis()
+    return if (now - ms < 60_000) "just now"
+    else DateUtils.getRelativeTimeSpanString(ms, now, DateUtils.MINUTE_IN_MILLIS).toString()
+}

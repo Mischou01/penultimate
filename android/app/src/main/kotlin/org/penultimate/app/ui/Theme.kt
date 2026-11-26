@@ -14,7 +14,7 @@ private fun rgb(value: Int) = Color(0xFF000000.toInt() or value)
 /**
  * The desktop's warm palette (core/theme.py): no blue, no harsh white or
  * black; the accent from the one seed the desktop builds its colourway from
- * (core/accent.py). Selected chips and sheets stay warm, never Material's lilac.
+ * (core/accent.py). Chips, outlines, switches and sheets stay warm, never Material's lilac.
  */
 @Composable
 fun PenultimateTheme(accent: String = Accent.DEFAULT, dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
@@ -35,6 +35,10 @@ fun PenultimateTheme(accent: String = Accent.DEFAULT, dark: Boolean = isSystemIn
             surfaceContainerLow = Color(0xFF2A2927),
             surfaceContainer = Color(0xFF2E2D2A),
             surfaceContainerHigh = Color(0xFF33322F),
+            surfaceContainerHighest = Color(0xFF3A3936),
+            surfaceVariant = Color(0xFF3A3936),
+            outline = Color(0xFF7A776E),
+            outlineVariant = Color(0xFF45433E),
         ) else lightColorScheme(
             primary = rgb(a.border),
             onPrimary = Color(0xFFFDFCF8),
@@ -50,6 +54,10 @@ fun PenultimateTheme(accent: String = Accent.DEFAULT, dark: Boolean = isSystemIn
             surfaceContainerLow = Color(0xFFF5F3EC),
             surfaceContainer = Color(0xFFF1EEE6),
             surfaceContainerHigh = Color(0xFFEDEAE1),
+            surfaceContainerHighest = Color(0xFFE8E4DA),
+            surfaceVariant = Color(0xFFE8E4DA),
+            outline = Color(0xFFA8A598),
+            outlineVariant = Color(0xFFD9D5CA),
         )
     }
     MaterialTheme(colorScheme = scheme, content = content)

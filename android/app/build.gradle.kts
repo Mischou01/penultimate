@@ -31,6 +31,19 @@ android {
         buildConfig = true
     }
 
+    // Screenshots on the JVM (src/test/.../Screenshots.kt): Robolectric draws
+    // with Android's real graphics, Roborazzi saves the picture.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty("roborazzi.test.record", "true")
+                it.systemProperty("fixtures", rootProject.file("../spec/fixtures").absolutePath)
+                it.systemProperty("shots", layout.buildDirectory.dir("shots").get().asFile.absolutePath)
+            }
+        }
+    }
 }
 
 // JDK 17 for both the Kotlin and the Java compiler (see settings.gradle.kts).
@@ -49,4 +62,10 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.glance.appwidget)
     implementation(libs.work.runtime)
+    testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
 }
