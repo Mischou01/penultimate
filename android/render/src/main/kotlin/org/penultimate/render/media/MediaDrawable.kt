@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
  * the zoom grows past it. Until it arrives, a plain card stands in.
  */
 class MediaDrawable(
-    private val item: MediaItem,
+    val item: MediaItem,
     private val notebook: File,
     private val loader: MediaLoader,
     private val onReady: () -> Unit,

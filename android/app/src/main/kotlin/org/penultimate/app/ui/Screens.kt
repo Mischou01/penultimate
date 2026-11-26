@@ -1,6 +1,15 @@
 package org.penultimate.app.ui
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import org.penultimate.app.page.PageEditor
+import org.penultimate.format.io.PageFile
+import org.penultimate.format.model.Page
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
@@ -164,6 +173,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     var missing by remember { mutableStateOf(false) }
     var conflicts by remember { mutableStateOf<List<Waiting>>(emptyList()) }
     var decided by remember { mutableIntStateOf(0) }
+    // Bumped when a marked-up page was written, so Home shows it as it now is.
+    var written by remember { mutableIntStateOf(0) }
     var screen by rememberSaveable(stateSaver = ScreenSaver) { mutableStateOf<Screen>(Screen.Home) }
     val context = LocalContext.current
     val thumbs = remember(store) { Thumbnails(context, store.folder) }
@@ -186,8 +197,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         }
     }
 
-    // Read again after each round that brought something, and after a conflict was decided.
-    LaunchedEffect(sync.generation, decided) {
+    // Read again after each round that brought something, after a conflict was decided, and after a page was written.
+    LaunchedEffect(sync.generation, decided, written) {
         withContext(Dispatchers.IO) {
             if (!store.exists()) missing = true
             else {
@@ -277,8 +288,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
                                         if (wide) Row(Modifier.fillMaxSize()) {
                                             PageRail(section, ref, thumbs, open)
-                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, onBack = { screen = target.from }) }
-                                        } else PageScreen(store, thumbs, ref, onBack = { screen = target.from })
+                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, onWritten = { written++ }, onBack = { screen = target.from }) }
+                                        } else PageScreen(store, thumbs, ref, sync, onWritten = { written++ }, onBack = { screen = target.from })
                                     } ?: LaunchedEffect(target) { screen = target.from }
                                 }
                             }
@@ -483,28 +494,64 @@ private val RAIL_WIDTH = 280.dp
 // ── Page ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, onBack: () -> Unit) {
+private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, sync: Sync, onWritten: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    val palette = if (dark) Palette.DARK else Palette.LIGHT
     // The page's top window sits just under the bar, a little behind it.
     val topInset = with(LocalDensity.current) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx() - COVER_LIFT.toPx()).coerceAtLeast(0f) }
-    var scene by remember(ref) { mutableStateOf<PageScene?>(null) }
+    // Keyed on the uid, not the ref: a sync round lists the notebook again,
+    // and that must not throw away the strokes being drawn or the steps back.
+    var editor by remember(ref.uid) { mutableStateOf<PageEditor?>(null) }
+    var scene by remember(ref.uid) { mutableStateOf<PageScene?>(null) }
     var view by remember { mutableStateOf<PageView?>(null) }
-    var chrome by remember(ref) { mutableStateOf(true) }
-    val loader = remember(ref) { MediaLoader() }
+    var chrome by remember(ref.uid) { mutableStateOf(true) }
+    var tool by remember(ref.uid) { mutableStateOf<PageView.Tool?>(null) }
+    var colour by remember { mutableStateOf("#000000") }
+    val loader = remember(ref.uid) { MediaLoader() }
     val fonts = remember { Fonts(context.assets) }
+    fun build(page: Page) = PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }
+    fun save(done: () -> Unit = {}) = editor?.save({ work -> sync.edit(work = work) }, done)
+    fun changed() {
+        editor?.let { scene?.setStrokes(it.page.strokes) }
+        view?.invalidate()
+    }
 
-    LaunchedEffect(ref) {
-        scene = withContext(Dispatchers.Default) {
+    LaunchedEffect(ref.uid) {
+        val (e, s) = withContext(Dispatchers.Default) {
             val t0 = System.nanoTime()
-            val page = ref.load()
+            val loaded = PageFile.load(ref.file)
             val t1 = System.nanoTime()
-            PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }.also {
+            PageEditor(ref.file, loaded) to build(loaded.page).also {
                 android.util.Log.d("Penultimate", "page ${ref.uid}: read ${(t1 - t0) / 1_000_000} ms, scene ${(System.nanoTime() - t1) / 1_000_000} ms")
             }
         }
+        editor = e
+        scene = s
     }
-    androidx.compose.runtime.DisposableEffect(ref) { onDispose { loader.close() } }
+    // A sync brought another version of the open page: shown, unless ours is still to be written.
+    LaunchedEffect(ref.digest) {
+        val e = editor ?: return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { e.reread() } ?: return@LaunchedEffect
+        if (e.adopt(loaded)) scene = withContext(Dispatchers.Default) { build(e.page) }
+    }
+    // Written a moment after the last change, when the app goes away, and on the way out.
+    LaunchedEffect(editor, editor?.version) {
+        if ((editor?.version ?: 0) == 0) return@LaunchedEffect
+        delay(AUTOSAVE_MS)
+        save()
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(ref.uid, lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) save() }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            save(onWritten)
+            loader.close()
+        }
+    }
+    BackHandler(enabled = tool != null) { tool = null }
 
     Box(Modifier.fillMaxSize()) {
         val links = LocalUriHandler.current
@@ -513,14 +560,20 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, o
                 view = v
                 v.onChrome = { show -> chrome = show }
                 v.onLink = { uri -> runCatching { links.openUri(uri) } }
+                v.onStroke = { stroke -> editor?.add(stroke); changed() }
+                v.onErase = { stroke, first -> editor?.erase(stroke, merge = !first); changed() }
+                v.onStylus = { if (tool == null) tool = PageView.Tool.PEN }
             }
         }, modifier = Modifier.fillMaxSize()) { v ->
-            v.palette = if (dark) Palette.DARK else Palette.LIGHT
+            v.palette = palette
+            v.tool = tool
+            v.penColor = colour
             scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
         }
         PageCover(ref, thumbs, scene != null, topInset)
+        val marking = tool != null
         AnimatedVisibility(
-            visible = chrome,
+            visible = chrome || marking,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
                 slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { -it },
             exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
@@ -532,15 +585,41 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, o
             ) {
                 BackButton(onBack)
                 Spacer(Modifier.width(8.dp))
+                editor?.takeIf { marking }?.let { e ->
+                    e.version // read, so the pill follows each change
+                    UndoPill(e.canUndo, e.canRedo, onUndo = { e.undo(); changed() }, onRedo = { e.redo(); changed() })
+                    Spacer(Modifier.width(8.dp))
+                }
                 Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp) {
                     Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
                 }
             }
         }
+        val e = editor
+        if (e != null) AnimatedContent(
+            targetState = marking,
+            transitionSpec = {
+                (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.85f))
+                    .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
+            },
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
+            label = "tools",
+        ) { markingNow ->
+            if (markingNow) {
+                val colours = remember(e) { recentColours(e.page) }
+                ToolIsland(tool ?: PageView.Tool.PEN, { tool = it }, colours, colour, { colour = it; tool = PageView.Tool.PEN }, palette,
+                    onDone = { tool = null; save() })
+            } else AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut()) {
+                MarkUpButton({ tool = PageView.Tool.PEN })
+            }
+        }
         if (scene == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
     }
 }
+
+/** Long enough after the last stroke that a run of them is one write, short enough to lose little. */
+private const val AUTOSAVE_MS = 1500L
 
 /**
  * The page's card picture laid over its top while the page opens, so the card

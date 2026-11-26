@@ -67,6 +67,24 @@ object PageGeometry {
         return 0.0 to false
     }
 
+    /**
+     * True when ([x], [y]) is on the paper, at least [margin] in from any edge
+     * it has (`page_bounds.contains`): every side of a fixed sheet, the left and
+     * right of an A4/A5 column, the left and top of Semi-Infinite.
+     */
+    fun onPaper(page: Page, x: Double, y: Double, margin: Double = 0.0): Boolean {
+        val sheets = sheetRects(page)
+        if (sheets.isNotEmpty()) return sheets.any {
+            it.width > 2 * margin && it.height > 2 * margin &&
+                x >= it.x + margin && x <= it.right - margin && y >= it.y + margin && y <= it.bottom - margin
+        }
+        return when {
+            page.layout == PageLayout.SEMI_INFINITE -> x >= margin && y >= margin
+            page.layout.isColumn -> templateSize(page)?.let { x >= margin && x <= it.first - margin } ?: true
+            else -> true
+        }
+    }
+
     /** Where content written from outside starts: below the title block (§5.2). */
     const val CONTENT_TOP_Y = 34.0 + 41.0 + 10.0 + 22.0 + 24.0
 }

@@ -77,6 +77,14 @@ class Page private constructor(
 
     private fun requireContent(): Content = content ?: error("page $uid was read from its header only")
 
+    /** This page holding [strokes] instead, in drawing order. */
+    fun withStrokes(strokes: List<Stroke>): Page = requireContent().let { c ->
+        Page(header, extras, Content(strokes, c.textBoxes, c.mediaItems, c.frames, c.presentationMinutes))
+    }
+
+    /** Stamped as edited at [now] (seconds): only a real edit does this, never a save. */
+    fun stamped(now: Double): Page = Page(JsonObject(header + ("modified_at" to Py.float(now))), extras, content)
+
     /**
      * The page as written, content keys last. Unknown keys of the page itself
      * are always kept (the desktop keeps them too); [itemExtras] says whether

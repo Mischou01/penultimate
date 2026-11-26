@@ -59,6 +59,35 @@ class Stroke private constructor(val json: JsonObject, val extras: Map<String, J
             "parent_uid", "created_at", "filled", "fill_color", "points",
         )
 
+        /**
+         * A stroke drawn here, spelled as the desktop's `Stroke.to_dict` spells
+         * one. [points] are x, y, pressure and seconds since the first, in the
+         * coordinates of [parentUid]'s card when there is one.
+         */
+        fun create(
+            color: String,
+            baseWidth: Double,
+            tool: String,
+            points: List<DoubleArray>,
+            createdAt: Double,
+            parentUid: String? = null,
+            uid: String = newUid(),
+        ): Stroke = Stroke(
+            fields {
+                this["uid"] = Py.str(uid)
+                this["color"] = Py.str(color)
+                this["base_width"] = Py.float(baseWidth)
+                this["tool"] = Py.str(tool)
+                this["line_style"] = Py.str("solid")
+                this["shape"] = JsonNull
+                this["rotation"] = Py.float(0.0)
+                this["parent_uid"] = parentUid?.let(Py::str) ?: JsonNull
+                this["created_at"] = Py.float(createdAt)
+                this["points"] = JsonArray(points.map { p -> JsonArray(p.map(Py::float)) })
+            },
+            emptyMap(),
+        )
+
         fun read(d: JsonObject): Stroke {
             val points = d.required("points", "stroke") as? JsonArray
                 ?: throw FormatException("stroke points are not a list")

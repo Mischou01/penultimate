@@ -5,6 +5,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import org.penultimate.format.json.Py
 import org.penultimate.format.model.Stroke
 import org.penultimate.render.Palette
 
@@ -12,7 +13,7 @@ import org.penultimate.render.Palette
  * One stroke, ready to draw: its outline built once (see [StrokeOutline]),
  * drawn the way `StrokeItem.paint` draws it.
  */
-class InkDrawable(private val stroke: Stroke) {
+class InkDrawable(val stroke: Stroke) {
     private val outline = StrokeOutline.of(stroke)
     private val chunks: List<Pair<Path, Float>> = outline.chunks.map { (ops, w) -> ops.toPath() to w.toFloat() }
     private val center: Path = outline.center.toPath()
@@ -31,6 +32,23 @@ class InkDrawable(private val stroke: Stroke) {
             chunks.forEach { (p, _) -> RectF().also { p.computeBounds(it, true) }.let(box::union) }
         }
         box.inset(-pad, -pad)
+    }
+
+    /** True when the stroke passes within [radius] of ([x], [y]), in its own coordinates. */
+    fun hit(x: Float, y: Float, radius: Float): Boolean {
+        if (x < bounds.left - radius || x > bounds.right + radius || y < bounds.top - radius || y > bounds.bottom + radius) return false
+        val reach = radius + stroke.baseWidth.toFloat() / 2
+        val pts = stroke.points
+        var px = Float.NaN
+        var py = Float.NaN
+        for (raw in pts) {
+            val p = raw as kotlinx.serialization.json.JsonArray
+            val qx = Py.toFloat(p[0])!!.toFloat()
+            val qy = Py.toFloat(p[1])!!.toFloat()
+            if (segmentDistance(x, y, if (px.isNaN()) qx else px, if (py.isNaN()) qy else py, qx, qy) <= reach) return true
+            px = qx; py = qy
+        }
+        return false
     }
 
     fun draw(canvas: Canvas, palette: Palette, paint: Paint) {
@@ -93,6 +111,14 @@ class InkDrawable(private val stroke: Stroke) {
         const val HIGHLIGHTER_ALPHA = 90
         const val FILL_ALPHA = 70
     }
+}
+
+private fun segmentDistance(x: Float, y: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+    val dx = bx - ax
+    val dy = by - ay
+    val len = dx * dx + dy * dy
+    val t = if (len == 0f) 0f else (((x - ax) * dx + (y - ay) * dy) / len).coerceIn(0f, 1f)
+    return kotlin.math.hypot(x - (ax + t * dx), y - (ay + t * dy))
 }
 
 fun List<PathOp>.toPath(): Path = Path().also { path ->

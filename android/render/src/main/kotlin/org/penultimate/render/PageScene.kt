@@ -8,6 +8,7 @@ import android.text.TextPaint
 import org.penultimate.format.model.Page
 import org.penultimate.format.model.PageGeometry
 import org.penultimate.format.model.PageGeometry.isColumn
+import org.penultimate.format.model.Stroke
 import org.penultimate.render.ink.InkDrawable
 import org.penultimate.render.media.MediaDrawable
 import org.penultimate.render.media.MediaLoader
@@ -30,12 +31,12 @@ class PageScene(
     mediaMinScale: Float = 1f,
     onChanged: () -> Unit,
 ) {
-    private class Card(val media: MediaDrawable, val transform: Matrix, val ink: List<InkDrawable>, val texts: List<TextDrawable>)
+    private class Card(val media: MediaDrawable, val transform: Matrix, var ink: List<InkDrawable>, val texts: List<TextDrawable>)
 
     private val paper = PaperPainter()
     private val inkPaint = Paint()
     private val cards: List<Card>
-    private val ink: List<InkDrawable>
+    private var ink: List<InkDrawable>
     private val texts: List<TextDrawable>
     private val titlePaint = TextPaint(TextDrawable.TEXT_FLAGS).apply {
         typeface = fonts.face(600, false)
@@ -56,6 +57,54 @@ class PageScene(
         }
         ink = strokesOn[null].orEmpty().map { InkDrawable(it) }
         texts = textsOn[null].orEmpty().map { TextDrawable(it, fonts) }
+    }
+
+    /** The stroke being drawn, in scene units, over everything else. */
+    var wet: InkDrawable? = null
+
+    /**
+     * Shows [strokes] (the page's, after an edit) in place of what is shown:
+     * strokes still there keep their built outlines, so an edit costs only
+     * the ones it added.
+     */
+    fun setStrokes(strokes: List<Stroke>) {
+        val built = java.util.IdentityHashMap<Stroke, InkDrawable>()
+        ink.forEach { built[it.stroke] = it }
+        cards.forEach { c -> c.ink.forEach { built[it.stroke] = it } }
+        val byMedia = cards.associateBy { it.media.item.uid }
+        val on = strokes.groupBy { s -> s.parentUid?.takeIf { it in byMedia } }
+        for ((uid, card) in byMedia) card.ink = on[uid].orEmpty().map { built[it] ?: InkDrawable(it) }
+        ink = on[null].orEmpty().map { built[it] ?: InkDrawable(it) }
+    }
+
+    /**
+     * The card a stroke over [bounds] (scene units) belongs to, as the desktop
+     * decides it: the one covering most of it, if that is more than half.
+     * Returns its uid and the matrix from scene to card coordinates.
+     */
+    fun mediaUnder(bounds: RectF): Pair<String, Matrix>? {
+        fun covered(c: Card): Float {
+            val box = RectF(0f, 0f, c.media.item.width.toFloat(), c.media.item.height.toFloat()).also(c.transform::mapRect)
+            return if (box.intersect(bounds)) box.width() * box.height() else 0f
+        }
+        val best = cards.maxByOrNull(::covered) ?: return null
+        if (covered(best) <= bounds.width() * bounds.height() * 0.5f) return null
+        val inverse = Matrix()
+        return if (best.transform.invert(inverse)) best.media.item.uid to inverse else null
+    }
+
+    /** The topmost stroke passing within [radius] of scene point ([x], [y]). */
+    fun strokeAt(x: Float, y: Float, radius: Float): Stroke? {
+        ink.asReversed().firstOrNull { it.hit(x, y, radius) }?.let { return it.stroke }
+        val p = FloatArray(2)
+        val inverse = Matrix()
+        for (card in cards.asReversed()) {
+            if (card.ink.isEmpty() || !card.transform.invert(inverse)) continue
+            p[0] = x; p[1] = y
+            inverse.mapPoints(p)
+            card.ink.asReversed().firstOrNull { it.hit(p[0], p[1], radius) }?.let { return it.stroke }
+        }
+        return null
     }
 
     /** Where there is something to look at, in scene units: paper, title and every item. */
@@ -98,6 +147,7 @@ class PageScene(
         }
         for (stroke in ink) if (RectF.intersects(stroke.bounds, visible)) stroke.draw(canvas, palette, inkPaint)
         for (text in texts) if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
+        wet?.draw(canvas, palette, inkPaint)
     }
 
     /** Where a tap at scene point ([x], [y]) leads: a link in text or in a PDF, if one is there. */

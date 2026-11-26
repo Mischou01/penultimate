@@ -1,0 +1,89 @@
+{
+ "cases": [
+  {
+   "page": "Mathe/59d7882b7cec.page",
+   "remove": [
+    "acc5e5fb1f93",
+    "1a03a8da47b8"
+   ],
+   "add": [
+    {
+     "uid": "a1b2c3d4e5f6",
+     "color": "#000000",
+     "base_width": 2.5,
+     "tool": "pen",
+     "created_at": 1764150000.123456,
+     "parent_uid": null,
+     "points": [
+      [
+       120.5,
+       300.25,
+       1.0,
+       0.0
+      ],
+      [
+       121.75,
+       301.0,
+       0.37,
+       0.016
+      ],
+      [
+       130.0,
+       310.125,
+       0.5,
+       0.1
+      ]
+     ]
+    },
+    {
+     "uid": "0f9e8d7c6b5a",
+     "color": "#c0392b",
+     "base_width": 4.0,
+     "tool": "pen",
+     "created_at": 1764150002.5,
+     "parent_uid": "75d6e42a9855",
+     "points": [
+      [
+       10.0,
+       20.0,
+       1.0,
+       0.0
+      ]
+     ]
+    }
+   ],
+   "modified_at": 1764150003.75,
+   "written": "{\"uid\":\"59d7882b7cec\",\"title\":\"Tafelbild\",\"layout\":\"infinite\",\"background\":\"blank\",\"background_image_path\":null,\"ruler_style\":\"off\",\"ruler_angle_deg\":0.0,\"ruler_center_x\":120.0,\"ruler_center_y\":110.0,\"sheet_count\":1,\"sheet_layouts\":[],\"created_at\":1794913600.0,\"modified_at\":1764150003.75,\"tags\":[],\"links\":[],\"strokes\":[{\"uid\":\"ad9af7e59e1a\",\"color\":\"#3d3929\",\"base_width\":2.0,\"tool\":\"pen\",\"line_style\":\"dashed\",\"shape\":\"line\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[0.0,507.57323886327106,0.35,0.0],[300.0,492.5651487894702,0.8295,0.012]]},{\"uid\":\"2dc57adc8ebc\",\"color\":\"#6f8f68\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"ellipse\",\"rotation\":15.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"filled\":true,\"fill_color\":\"#6f8f68\",\"points\":[[140.0,700.0,1.0,0.0],[134.64101615137756,720.0,1.0,0.0],[120.0,734.6410161513776,1.0,0.0],[100.0,740.0,1.0,0.0],[80.0,734.6410161513776,1.0,0.0],[65.35898384862244,720.0,1.0,0.0],[60.0,700.0,1.0,0.0],[65.35898384862246,680.0,1.0,0.0],[79.99999999999999,665.3589838486224,1.0,0.0],[99.99999999999999,660.0,1.0,0.0],[120.0,665.3589838486224,1.0,0.0],[134.64101615137753,680.0,1.0,0.0],[140.0,700.0,1.0,0.0]]},{\"uid\":\"62da6e997eb9\",\"color\":\"#3d3929\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"double_arrow\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[300,500,0.6,0.0],[420,540,0.6,0.0]]},{\"uid\":\"2cbc02ab0da2\",\"color\":\"#3d3929\",\"base_width\":1.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"axes\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[300,560,0.6,0.0],[300,680,0.6,0.0],[440,680,0.6,0.0]]},{\"uid\":\"886c51d2aa43\",\"color\":\"#c96442\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"triangle\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[480,680,0.6,0.0],[540,580,0.6,0.0],[600,680,0.6,0.0]]},{\"uid\":\"a17f9cd3bb0e\",\"color\":\"#c96442\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"rectangle\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"filled\":true,\"points\":[[620,580,0.6,0.0],[720,580,0.6,0.0],[720,660,0.6,0.0],[620,660,0.6,0.0]]},{\"uid\":\"36245df2d1db\",\"color\":\"#6f8f68\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"curve\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[300,720,0.6,0.0],[340,690,0.6,0.0],[390,740,0.6,0.0],[440,700,0.6,0.0]]},{\"uid\":\"21db95064da9\",\"color\":\"#6f8f68\",\"base_width\":3.0,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":\"curved_arrow\",\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1794999400.0,\"points\":[[480,720,0.9,0.0],[520,700,0.9,0.0],[560,760,0.9,0.0],[620,730,0.9,0.0]]},{\"uid\":\"a1b2c3d4e5f6\",\"color\":\"#000000\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":null,\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1764150000.123456,\"points\":[[120.5,300.25,1.0,0.0],[121.75,301.0,0.37,0.016],[130.0,310.125,0.5,0.1]]},{\"uid\":\"0f9e8d7c6b5a\",\"color\":\"#c0392b\",\"base_width\":4.0,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":null,\"rotation\":0.0,\"parent_uid\":\"75d6e42a9855\",\"created_at\":1764150002.5,\"points\":[[10.0,20.0,1.0,0.0]]}],\"text_boxes\":[],\"media_items\":[{\"uid\":\"75d6e42a9855\",\"kind\":\"image\",\"x\":-200.0,\"y\":120.0,\"width\":400.0,\"height\":300.0,\"rotation\":-3.5,\"source_path\":null,\"asset_path\":\"assets/2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png\",\"asset_sha256\":\"2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d\",\"pdf_source_uid\":null,\"pdf_page_count\":1,\"page_index\":0,\"tikz_source\":null,\"created_at\":1794995000.0,\"modified_at\":1794995000.0},{\"uid\":\"8ba4eb544b78\",\"kind\":\"pdf\",\"x\":240.0,\"y\":120.0,\"width\":200.0,\"height\":120.0,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/60007612fc8005deb53dced617105da5555bab9d3c0c4dd34e2c6a2b2e85a2e9.pdf\",\"asset_sha256\":\"60007612fc8005deb53dced617105da5555bab9d3c0c4dd34e2c6a2b2e85a2e9\",\"pdf_source_uid\":null,\"pdf_page_count\":1,\"page_index\":0,\"tikz_source\":\"\\\\begin{tikzpicture}\\\\draw (0,0) -- (2,1);\\\\end{tikzpicture}\",\"created_at\":1794995000.0,\"modified_at\":1794996000.0}],\"frames\":[],\"presentation_minutes\":0.0}"
+  },
+  {
+   "page": "Analysis/a8ff2d6d0365.page",
+   "remove": [],
+   "add": [
+    {
+     "uid": "123456abcdef",
+     "color": "#1f5fa8",
+     "base_width": 2.5,
+     "tool": "pen",
+     "created_at": 1764150100.0,
+     "parent_uid": null,
+     "points": [
+      [
+       0.1,
+       1e-05,
+       1.0,
+       0.0
+      ],
+      [
+       -3.5,
+       2.0,
+       0.999,
+       1.5
+      ]
+     ]
+    }
+   ],
+   "modified_at": 1764150101.0,
+   "written": "{\"uid\":\"a8ff2d6d0365\",\"title\":\"Kurvendiskussion\",\"layout\":\"semi_infinite\",\"background\":\"grid\",\"background_image_path\":null,\"ruler_style\":\"off\",\"ruler_angle_deg\":0.0,\"ruler_center_x\":120.0,\"ruler_center_y\":110.0,\"sheet_count\":1,\"sheet_layouts\":[],\"created_at\":1794913600.0,\"modified_at\":1764150101.0,\"tags\":[],\"links\":[],\"strokes\":[{\"uid\":\"123456abcdef\",\"color\":\"#1f5fa8\",\"base_width\":2.5,\"tool\":\"pen\",\"line_style\":\"solid\",\"shape\":null,\"rotation\":0.0,\"parent_uid\":null,\"created_at\":1764150100.0,\"points\":[[0.1,1e-05,1.0,0.0],[-3.5,2.0,0.999,1.5]]}],\"text_boxes\":[{\"uid\":\"ad84464296ef\",\"x\":40.0,\"y\":140.0,\"width\":220.0,\"height\":80.0,\"rotation\":0.0,\"html\":\"<!DOCTYPE HTML PUBLIC \\\"-//W3C//DTD HTML 4.0//EN\\\" \\\"http://www.w3.org/TR/REC-html40/strict.dtd\\\">\\n<html><head><meta name=\\\"qrichtext\\\" content=\\\"1\\\" /><meta charset=\\\"utf-8\\\" /><style type=\\\"text/css\\\">\\np, li { white-space: pre-wrap; }\\nhr { height: 1px; border-width: 0; }\\nli.unchecked::marker { content: \\\"\\\\2610\\\"; }\\nli.checked::marker { content: \\\"\\\\2612\\\"; }\\n</style></head><body style=\\\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\\\">\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\"><span style=\\\" font-size:14pt; font-weight:600;\\\">Vorgehen</span></p>\\n<ul style=\\\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 1;\\\">\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">Nullstellen</li>\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">Extrema\\n<ul style=\\\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 2;\\\">\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">notwendig: f'(x)=0</li>\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">hinreichend: f''(x)\\u22600</li></ul></li>\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">Wendepunkte</li></ul>\\n<ol style=\\\"margin-top: 0px; margin-bottom: 0px; margin-left: 0px; margin-right: 0px; -qt-list-indent: 1;\\\">\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">erste</li>\\n<li style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">zweite</li></ol></body></html>\",\"parent_uid\":null,\"auto_width\":true,\"created_at\":1794999500.0,\"modified_at\":1794999600.0},{\"uid\":\"c781fbf0466b\",\"x\":40.0,\"y\":420.0,\"width\":220.0,\"height\":80.0,\"rotation\":2.0,\"html\":\"<!DOCTYPE HTML PUBLIC \\\"-//W3C//DTD HTML 4.0//EN\\\" \\\"http://www.w3.org/TR/REC-html40/strict.dtd\\\">\\n<html><head><meta name=\\\"qrichtext\\\" content=\\\"1\\\" /><meta charset=\\\"utf-8\\\" /><style type=\\\"text/css\\\">\\np, li { white-space: pre-wrap; }\\nhr { height: 1px; border-width: 0; }\\nli.unchecked::marker { content: \\\"\\\\2610\\\"; }\\nli.checked::marker { content: \\\"\\\\2612\\\"; }\\n</style></head><body style=\\\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\\\">\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\"><span style=\\\" font-weight:700;\\\">fett</span> <span style=\\\" font-style:italic;\\\">kursiv</span> <span style=\\\" text-decoration: underline;\\\">unterstrichen</span> <span style=\\\" text-decoration: line-through;\\\">durch</span> <span style=\\\" color:#2f8a4c;\\\">gr\\u00fcn</span> <span style=\\\" background-color:#fff176;\\\">markiert</span> <a href=\\\"https://example.org/\\\"><span style=\\\" text-decoration: underline; color:#0000ff;\\\">Link</span></a></p></body></html>\",\"parent_uid\":null,\"auto_width\":true,\"created_at\":1794999500.0,\"modified_at\":1794999600.0},{\"uid\":\"e05679e82cc7\",\"x\":40.0,\"y\":560.0,\"width\":300.0,\"height\":80.0,\"rotation\":0.0,\"html\":\"<!DOCTYPE HTML PUBLIC \\\"-//W3C//DTD HTML 4.0//EN\\\" \\\"http://www.w3.org/TR/REC-html40/strict.dtd\\\">\\n<html><head><meta name=\\\"qrichtext\\\" content=\\\"1\\\" /><meta charset=\\\"utf-8\\\" /><style type=\\\"text/css\\\">\\np, li { white-space: pre-wrap; }\\nhr { height: 1px; border-width: 0; }\\nli.unchecked::marker { content: \\\"\\\\2610\\\"; }\\nli.checked::marker { content: \\\"\\\\2612\\\"; }\\n</style></head><body style=\\\" font-family:'Adwaita Sans','Penultimate Emoji'; font-size:10pt; font-weight:400; font-style:normal;\\\">\\n<table border=\\\"1\\\" style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px;\\\" cellspacing=\\\"0\\\" cellpadding=\\\"4\\\">\\n<tr>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">x</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">1</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">2</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">3</p></td></tr>\\n<tr>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">f(x)</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">1</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">4</p></td>\\n<td>\\n<p style=\\\" margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\\\">9</p></td></tr></table></body></html>\",\"parent_uid\":null,\"auto_width\":false,\"created_at\":1794999500.0,\"modified_at\":1794999600.0}],\"media_items\":[],\"frames\":[],\"presentation_minutes\":0.0}"
+  }
+ ]
+}

@@ -23,7 +23,12 @@ import org.junit.runner.RunWith
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.Sync
 import org.penultimate.app.data.Thumbnails
+import org.penultimate.app.page.PageView
 import org.penultimate.app.ui.ConflictCard
+import org.penultimate.app.ui.MarkUpButton
+import org.penultimate.app.ui.ToolIsland
+import org.penultimate.app.ui.UndoPill
+import org.penultimate.render.Palette
 import org.penultimate.app.ui.DayScreen
 import org.penultimate.app.ui.EventSheet
 import org.penultimate.app.ui.PenultimateTheme
@@ -123,6 +128,19 @@ class Screenshots {
 
     private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
 
+    private fun tools(night: Boolean) = shoot("tools", night) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            UndoPill(canUndo = true, canRedo = true, onUndo = {}, onRedo = {})
+            MarkUpButton({})
+            ToolIsland(PageView.Tool.PEN, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#c0392b", {},
+                if (night) Palette.DARK else Palette.LIGHT, {})
+            ToolIsland(PageView.Tool.ERASER, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#000000", {},
+                if (night) Palette.DARK else Palette.LIGHT, {})
+        }
+    }
+
+    @Test fun toolsLight() = tools(false)
+    @Test fun toolsDark() = tools(true)
     @Test fun dayLight() = day(false)
     @Test fun dayDark() = day(true)
     @Test fun homeLight() = home(false)
