@@ -4,8 +4,8 @@
 already uses. It lives *inside* the workspace and is deliberately not marked
 sync-ignored the way ``.history/`` is: recognising a notebook is minutes of CPU,
 the result is a few hundred kilobytes of text, and a second device — or the
-Android build, which cannot run onnxruntime at all — should get handwriting
-search for free rather than doing the work again.
+phone app, which has no recogniser of its own — should get handwriting search
+for free rather than doing the work again.
 
 The index is derived data and never authoritative. A missing, stale or corrupt
 entry costs a re-read and nothing else, which is why every reader here treats a

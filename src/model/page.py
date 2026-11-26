@@ -151,6 +151,9 @@ class Page:
     # save itself — a page opened and written back unchanged was not edited.
     # 0.0 = predates the field; page_dates.edited_at falls back to the file.
     modified_at: float = field(default_factory=time.time)
+    # Keys a newer version (or the phone app) wrote that this one doesn't know,
+    # carried through so saving here doesn't strip them from the file.
+    unknown_fields: dict = field(default_factory=dict, repr=False)
     file_path: str | None = None
     is_loaded: bool = True
     # What ``file_path`` held the last time we read or wrote it, so a save can
@@ -196,6 +199,10 @@ class Page:
         self.links = self._parse_links(d.get("links"))
         self.sheet_count = d.get("sheet_count", 1)
         self.sheet_layouts = self._parse_sheet_layouts(d.get("sheet_layouts"))
+        self._take_unknown(d)
+
+    def _take_unknown(self, d: dict) -> None:
+        self.unknown_fields = {k: v for k, v in d.items() if k not in _KNOWN_KEYS}
 
     def touch(self) -> None:
         """Say this page has just been edited. The counterpart to Section.touch."""
@@ -258,6 +265,8 @@ class Page:
         self.note_disk_text()
         self.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         self.presentation_minutes = self._parse_minutes(d.get("presentation_minutes"))
+        # The whole file this time: a stub read only the header.
+        self._take_unknown(d)
 
         self.resolve_assets(workspace_path)
         self.is_loaded = True
@@ -502,6 +511,8 @@ class Page:
             "modified_at": self.modified_at,
             "tags": self.tags,
             "links": [link.to_dict() for link in self.links],
+            # Before the content keys, so a header-only read still sees them.
+            **self.unknown_fields,
             "strokes": [s.to_dict() for s in self.strokes],
             "text_boxes": [tb.to_dict() for tb in self.text_boxes],
             "media_items": [media.to_dict() for media in self.media_items],
@@ -537,6 +548,7 @@ class Page:
         p.media_items = [MediaItem.from_dict(md) for md in d.get("media_items", [])]
         p.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         p.presentation_minutes = cls._parse_minutes(d.get("presentation_minutes"))
+        p._take_unknown(d)
         return p
 
     @staticmethod
@@ -601,3 +613,8 @@ class Page:
             return max(0.0, float(value))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             return 0.0
+
+
+# Everything to_dict writes itself; any other key in a page file is someone
+# else's and goes into Page.unknown_fields.
+_KNOWN_KEYS = frozenset(Page().to_dict())

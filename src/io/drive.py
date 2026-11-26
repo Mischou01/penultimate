@@ -10,8 +10,6 @@ so the mirror in :mod:`cloud_sync` never sees one.
 
 from __future__ import annotations
 
-import functools
-import ssl
 import time
 import urllib.error
 import urllib.request
@@ -21,22 +19,6 @@ from pathlib import Path
 
 _TIMEOUT_S = 60
 RETRIES = 4
-# Android's trusted roots, newest home first (an APEX since Android 14). They
-# are PEM files under a hash naming OpenSSL no longer reads, so Python's
-# default context there trusts nothing.
-_ANDROID_CA_DIRS = ("/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts")
-
-
-@functools.cache
-def tls() -> ssl.SSLContext | None:
-    for folder in map(Path, _ANDROID_CA_DIRS):
-        certs = sorted(folder.glob("*")) if folder.is_dir() else []
-        if certs:
-            context = ssl.create_default_context()
-            pem = "".join(cert.read_text(encoding="ascii", errors="ignore") for cert in certs)
-            context.load_verify_locations(cadata=pem)
-            return context
-    return None  # not Android: the default context finds the system's roots
 
 
 class DriveError(Exception):
@@ -64,7 +46,7 @@ def send(
     """Open *request*, waiting out what a moment's wait fixes."""
     for attempt in range(RETRIES + 1):
         try:
-            return urllib.request.urlopen(request, timeout=_TIMEOUT_S, context=tls())
+            return urllib.request.urlopen(request, timeout=_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
             if exc.code in (429, 502, 503, 504) and attempt < RETRIES:
                 wait = exc.headers.get("Retry-After", "")

@@ -18,6 +18,10 @@ back exactly, one place on the page, and never over an equation. Connections
 on: they are an index over notes rather than notes. Every one of those writes
 is snapshotted on both sides, so what a page said before is a Restore away.
 
+The Start page's to-do list and schedule are here too, in full: an item can
+be ticked, changed or taken off as well as put on. They are plans rather than
+notes, and the app itself lets them go once their day is past.
+
 Diagrams go on as TikZ, compiled by the machine's own TeX in a sandbox (see
 core/tikz_render.py), and keep their source so they can be redrawn later.
 
@@ -36,14 +40,14 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from .core import mcp_presence, tikz_render
 from .core.markdown_autoformat import HEADING_SCALE
 from .core.text_search import search_notebook
-from .io import file_io, history, templates
+from .io import agenda, file_io, history, templates
 from .model.media_item import MediaItem
 from .model.notebook import Notebook
 from .model.page import NEW_PAGE_LAYOUT, PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
@@ -744,6 +748,101 @@ def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
     return result
 
 
+# ── The agenda ───────────────────────────────────────────────────────
+
+
+_REPEAT_WORDS = {"daily": "day", "weekly": "week", "monthly": "month", "yearly": "year"}
+_AGENDA_DAYS_MAX = 31
+
+
+def _clock(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _parse_time(text: str, what: str) -> int:
+    minutes = agenda.parse_clock(text)
+    if minutes is None:
+        raise ValueError(f"{what} {text!r} is not a time of day; use HH:MM, like 14:30.")
+    return minutes
+
+
+def _parse_day(text: str) -> date:
+    word = text.strip().lower()
+    if word in ("", "today"):
+        return date.today()
+    if word == "tomorrow":
+        return date.today() + timedelta(days=1)
+    try:
+        return date.fromisoformat(word)
+    except ValueError:
+        raise ValueError(
+            f"{text!r} is not a day; use YYYY-MM-DD, 'today' or 'tomorrow'."
+        ) from None
+
+
+def _parse_repeat(text: str) -> str:
+    word = text.strip().lower()
+    word = _REPEAT_WORDS.get(word, word)
+    if word in ("", "none", "never"):
+        return ""
+    if word not in agenda.REPEATS:
+        raise ValueError(f"repeat is one of {', '.join(agenda.REPEATS)}, or empty.")
+    return word
+
+
+def _span(start: int, end: int) -> tuple[int, int]:
+    if not 0 <= start < 24 * 60:
+        raise ValueError("An event starts before midnight.")
+    if end <= start:
+        raise ValueError("An event ends after it starts, on the same day.")
+    return start, end
+
+
+def _todo_summary(todo: agenda.Todo) -> dict:
+    return {"uid": todo.uid, "text": todo.text, "done": bool(todo.done_at)}
+
+
+def _todo_list(plan: agenda.Agenda) -> list[dict]:
+    # As the Start page shows it: what is left first, today's ticked ones under it.
+    todos = sorted(plan.visible_todos(), key=lambda t: bool(t.done_at))
+    return [_todo_summary(t) for t in todos]
+
+
+def _event_summary(event: agenda.Event, day: date | None = None) -> dict:
+    out: dict[str, Any] = {
+        "uid": event.uid,
+        "title": event.title,
+        "day": day.isoformat() if day else event.day,
+        "start": _clock(event.start),
+        "end": _clock(event.end),
+    }
+    if event.location:
+        out["location"] = event.location
+    if event.notes:
+        out["notes"] = event.notes
+    if event.repeat in agenda.REPEATS:
+        out["repeats"] = event.repeat_words()
+        out["since"] = event.day
+    return out
+
+
+def _find_in(items: Sequence, ref: str, kind: str, name) -> Any:
+    """The one item whose uid is *ref*, or whose text is *ref* bar case."""
+    for item in items:
+        if item.uid == ref:
+            return item
+    wanted = ref.strip().casefold()
+    named = [item for item in items if name(item).strip().casefold() == wanted]
+    if len(named) == 1:
+        return named[0]
+    if named:
+        raise ValueError(
+            f"More than one {kind} is called {ref!r}; pass a uid: "
+            + ", ".join(item.uid for item in named)
+        )
+    raise ValueError(f"No {kind} {ref!r}.")
+
+
 # ── The server ───────────────────────────────────────────────────────
 
 
@@ -754,7 +853,8 @@ sections can be made, written on and retitled, and a new page starts from its
 section's template as it would in the app; typed text can be rewritten a
 quoted run at a time, and the #tags and links under a page's title come off as
 readily as they go on. Diagrams can be drawn in TikZ, and redrawn from new
-source later. Nothing here deletes a page or a section, moves anything, or
+source later. The Start page's to-do list and day schedule can be read and
+changed in full. Nothing here deletes a page or a section, moves anything, or
 touches handwriting.
 """
 
@@ -1325,6 +1425,211 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         ]
         pages.sort(key=lambda pair: _page_mtime(pair[1]), reverse=True)
         return [_page_summary(s, p) for s, p in pages[: max(1, limit)]]
+
+    # ── The agenda ───────────────────────────────────────────────────
+    # The Start page's to-do list and schedule, in agenda.json. The app
+    # rereads the file when it changes and merges it with what it holds.
+
+    def _load_agenda() -> agenda.Agenda:
+        try:
+            return agenda.load(workspace.path, strict=True)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"The agenda could not be read, so it was left alone: {exc}") from exc
+
+    def _edit_agenda(mutate):
+        plan = _load_agenda()
+        result = mutate(plan)
+        agenda.save(workspace.path, plan)
+        return result
+
+    @server.tool()
+    def read_agenda(day: str = "today", days: int = 1) -> dict:
+        """The Start page's to-do list, and the schedule for *days* days from *day*.
+
+        The to-dos are one running list rather than a day's: an item stays
+        until it is ticked, and a ticked one shows for the rest of that day.
+        *day* is YYYY-MM-DD, "today" or "tomorrow"; *days* goes up to 31.
+        Times are 24-hour HH:MM.
+        """
+        _check_access(write=False)
+        plan = _load_agenda()
+        first = _parse_day(day)
+        span = min(max(1, days), _AGENDA_DAYS_MAX)
+        return {
+            "today": date.today().isoformat(),
+            "todos": _todo_list(plan),
+            "schedule": [
+                {
+                    "day": d.isoformat(),
+                    "weekday": d.strftime("%A"),
+                    "events": [_event_summary(e, d) for e in plan.events_on(d)],
+                }
+                for d in (first + timedelta(days=i) for i in range(span))
+            ],
+        }
+
+    @server.tool()
+    def add_todo(text: str | list[str]) -> dict:
+        """Add to-dos to the end of the list. Takes one item or a list of them."""
+        _check_access(write=True)
+        items = [text] if isinstance(text, str) else list(text)
+        items = [item.strip() for item in items if item.strip()]
+        if not items:
+            raise ValueError("A to-do needs some text.")
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            added = [_todo_summary(plan.add_todo(item)) for item in items]
+            return {"added": added, "todos": _todo_list(plan)}
+
+        return _edit_agenda(mutate)
+
+    @server.tool()
+    def update_todo(todo: str, text: str | None = None, done: bool | None = None) -> dict:
+        """Tick a to-do off (or back on) with *done*, or reword it with *text*.
+
+        *todo* is its uid or its exact text. Returns the whole list.
+        """
+        _check_access(write=True)
+        if text is None and done is None:
+            raise ValueError("Pass text, done, or both.")
+        if text is not None and not text.strip():
+            raise ValueError("A to-do needs some text; remove_todo takes one off.")
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            found = _find_in(plan.visible_todos(), todo, "to-do", lambda t: t.text)
+            if text is not None:
+                plan.rename_todo(found.uid, text.strip())
+            if done is not None and done != bool(found.done_at):
+                plan.set_done(found.uid, done)
+            return {"todos": _todo_list(plan)}
+
+        return _edit_agenda(mutate)
+
+    @server.tool()
+    def remove_todo(todo: str) -> dict:
+        """Take a to-do off the list without ticking it. *todo* is its uid or exact text."""
+        _check_access(write=True)
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            found = _find_in(plan.visible_todos(), todo, "to-do", lambda t: t.text)
+            plan.remove_todo(found.uid)
+            return {"removed": _todo_summary(found), "todos": _todo_list(plan)}
+
+        return _edit_agenda(mutate)
+
+    @server.tool()
+    def add_event(
+        title: str,
+        start: str,
+        end: str = "",
+        day: str = "today",
+        location: str = "",
+        notes: str = "",
+        repeat: str = "",
+        every: int = 1,
+    ) -> dict:
+        """Put an event on the schedule.
+
+        *start* and *end* are times of day (HH:MM); without *end* it lasts an
+        hour. *day* is YYYY-MM-DD, "today" or "tomorrow". *repeat* is "day",
+        "week", "month" or "year", every *every* of them from *day* on.
+        """
+        _check_access(write=True)
+        name = title.strip()
+        if not name:
+            raise ValueError("An event needs a title.")
+        begin = _parse_time(start, "start")
+        finish = _parse_time(end, "end") if end.strip() else min(begin + 60, 24 * 60)
+        begin, finish = _span(begin, finish)
+        event = agenda.Event(
+            day=_parse_day(day).isoformat(),
+            start=begin,
+            end=finish,
+            title=name,
+            location=location.strip(),
+            notes=notes.strip(),
+            repeat=_parse_repeat(repeat),
+            every=max(1, every),
+        )
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            plan.events.append(event)
+            return _event_summary(event)
+
+        return _edit_agenda(mutate)
+
+    @server.tool()
+    def update_event(
+        event: str,
+        title: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        day: str | None = None,
+        location: str | None = None,
+        notes: str | None = None,
+        repeat: str | None = None,
+        every: int | None = None,
+    ) -> dict:
+        """Change an event; only what is passed changes.
+
+        *event* is its uid or exact title. A new *start* without an *end*
+        keeps the event's length. For a repeating event every occurrence
+        changes, and *day* moves the first one.
+        """
+        _check_access(write=True)
+        given = (title, start, end, day, location, notes, repeat, every)
+        if all(value is None for value in given):
+            raise ValueError("Pass at least one thing to change.")
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            found = _find_in(plan.events, event, "event", lambda e: e.title)
+            changes: dict[str, Any] = {}
+            if title is not None:
+                if not title.strip():
+                    raise ValueError("An event needs a title.")
+                changes["title"] = title.strip()
+            begin = found.start if start is None else _parse_time(start, "start")
+            if end is not None:
+                finish = _parse_time(end, "end")
+            else:
+                finish = min(begin + found.end - found.start, 24 * 60)
+            changes["start"], changes["end"] = _span(begin, finish)
+            if day is not None:
+                changes["day"] = _parse_day(day).isoformat()
+            if location is not None:
+                changes["location"] = location.strip()
+            if notes is not None:
+                changes["notes"] = notes.strip()
+            if repeat is not None:
+                changes["repeat"] = _parse_repeat(repeat)
+            if every is not None:
+                changes["every"] = max(1, every)
+            plan.update_event(found.uid, **changes)
+            return _event_summary(next(e for e in plan.events if e.uid == found.uid))
+
+        return _edit_agenda(mutate)
+
+    @server.tool()
+    def remove_event(event: str, day: str = "") -> dict:
+        """Take an event off the schedule. *event* is its uid or exact title.
+
+        For a repeating event, pass *day* to leave out just that occurrence;
+        without it the whole series goes.
+        """
+        _check_access(write=True)
+
+        def mutate(plan: agenda.Agenda) -> dict:
+            found = _find_in(plan.events, event, "event", lambda e: e.title)
+            if day.strip() and found.repeat in agenda.REPEATS:
+                skipped = _parse_day(day)
+                if not found.occurs_on(skipped):
+                    raise ValueError(f"{found.title!r} does not happen on {skipped.isoformat()}.")
+                plan.skip_day(found.uid, skipped)
+                return {"skipped": _event_summary(found, skipped)}
+            plan.remove_event(found.uid)
+            return {"removed": _event_summary(found)}
+
+        return _edit_agenda(mutate)
 
     return server
 

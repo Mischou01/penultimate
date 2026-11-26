@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     Qt,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QColor, QPainter, QPixmap
@@ -120,6 +121,24 @@ class OverlayPanel(QWidget):
             self._fade_effect.setOpacity(0.0)
         self.show()
         self.raise_()
+
+    def when_settled(self, callback) -> None:
+        """Run *callback* once the card has stopped moving.
+
+        For heavy work a panel fills itself with: started mid-entrance, it
+        holds up the animation frames and the card stutters in. Checked a tick
+        late, because a panel is filled before :meth:`play_open` starts.
+        """
+
+        def check() -> None:
+            if self._transition.state() == QAbstractAnimation.State.Running:
+                self._transition.finished.connect(
+                    callback, Qt.ConnectionType.SingleShotConnection
+                )
+            else:
+                callback()
+
+        QTimer.singleShot(0, check)
 
     def play_open(self) -> None:
         """Run the entrance. Call once the panel has been positioned."""

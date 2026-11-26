@@ -152,8 +152,9 @@ class AxisGuideItem(QGraphicsItem):
         self._color = QColor(150, 150, 150)
 
     def boundingRect(self) -> QRectF:
-        x = self._inner_x + self._arm + 2.0
-        y = self._inner_y + self._arm + 2.0
+        # Room for a cosmetic pen's screen width at zoomed-out scales.
+        x = self._inner_x + self._arm + 8.0
+        y = self._inner_y + self._arm + 8.0
         return QRectF(-x, -y, x * 2.0, y * 2.0)
 
     def set_state(
@@ -190,15 +191,15 @@ class AxisGuideItem(QGraphicsItem):
         if painter is None or self._arm <= 0.0:
             return
         ink = QColor(self._color)
-        ink.setAlpha(int(55 + 150 * self._strength))
-        painter.setPen(
-            QPen(
-                ink,
-                1.3 if self._strength < 1.0 else 1.7,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-            )
+        ink.setAlpha(int(90 + 165 * self._strength))
+        pen = QPen(
+            ink,
+            2.0 if self._strength < 1.0 else 2.8,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
         )
+        pen.setCosmetic(True)  # zoomed out, a scene-width line all but vanished
+        painter.setPen(pen)
         outer_x = self._inner_x + self._arm
         outer_y = self._inner_y + self._arm
         for sign in (-1.0, 1.0):
@@ -645,7 +646,9 @@ class PenTool(CanvasTool):
                 rect.width() * 0.5,
                 rect.height() * 0.5,
                 strength,
-                self.scene.selection_guide_color,
+                # Not the guide colour: that is the pale accent wash, which
+                # these thin marks need the full accent to stand out against.
+                self.scene.selection_outline_color,
             )
         except (RuntimeError, AttributeError):
             self._axis_guide = None

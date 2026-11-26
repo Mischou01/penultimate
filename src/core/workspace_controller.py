@@ -26,6 +26,7 @@ from typing import Callable, Iterator
 
 from PySide6.QtCore import QSettings
 
+from . import platform_paths
 from .workspace_watcher import read_metadata
 from ..io import sync
 from ..io.file_io import load_workspace, refresh_workspace_metadata, save_workspace
@@ -106,7 +107,13 @@ class WorkspaceController:
                 has_legacy_notes=any(directory.glob("*.note")),
             )
 
-        notebook = default_notebook(directory.name or "New Notebook")
+        # The default folder's name is a path, not a name anybody chose; on the
+        # first launch it would title the notebook "penultimate_workspace".
+        if directory.name == platform_paths._WORKSPACE_DIR_NAME:
+            title = "My Notebook"
+        else:
+            title = directory.name or "New Notebook"
+        notebook = default_notebook(title)
         save_workspace(directory, notebook)
         self.adopt(directory, notebook)
         return OpenResult(Opened.CREATED)

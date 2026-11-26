@@ -239,21 +239,35 @@ def print_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF]:
     if page.layout not in BANDED_LAYOUTS:
         return [QRectF(export_rect)]
 
-    template = page.layout_template_size_px
-    band = (
-        float(template[1])
-        if template is not None
-        else PAGE_SIZES_MM[PageLayout.A4][1] * MM_TO_PX
-    )
+    band = _band_height(page)
     # A stroke a few pixels past the fold is not worth a second sheet —
     # the same 2% of slack whether it is the first fold or the fourth.
     if band <= 0.0 or export_rect.height() <= band * 1.02:
         return [QRectF(export_rect)]
-    count = max(1, ceil(export_rect.height() / band - 0.02))
-    return [
-        QRectF(export_rect.x(), export_rect.y() + index * band, export_rect.width(), band)
+    return _bands(export_rect, export_rect.top(), export_rect.bottom(), band)
+
+
+def _band_height(page: Page) -> float:
+    """How tall one piece of paper is on *page*'s format; A4 where it has none."""
+    template = page.layout_template_size_px
+    if template is not None:
+        return float(template[1])
+    return PAGE_SIZES_MM[PageLayout.A4][1] * MM_TO_PX
+
+
+def _bands(
+    export_rect: QRectF, top: float, bottom: float, band: float, *, clip: bool = False
+) -> list[QRectF]:
+    """*top*..*bottom* cut into full-height bands; with *clip*, the last one
+    stops at *bottom* rather than reaching into whatever comes after."""
+    count = max(1, ceil((bottom - top) / band - 0.02))
+    rects = [
+        QRectF(export_rect.x(), top + index * band, export_rect.width(), band)
         for index in range(count)
     ]
+    if clip:
+        rects[-1].setBottom(bottom)
+    return rects
 
 
 def pdf_card_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF] | None:
@@ -285,8 +299,30 @@ def pdf_card_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF] | None
     if any(later <= earlier for earlier, later in zip(folds, folds[1:])):
         return None
 
-    top = min(export_rect.top(), cards[0].y)
-    bottom = max(export_rect.bottom(), cards[-1].y + cards[-1].height)
+    # Notes written above the first card or below the last are not part of
+    # the PDF: given to the end card's sheet, pages of them were squeezed
+    # onto one piece of paper, or cropped off it at actual size. They are
+    # cut into the format's own bands instead, unless they still fit on the
+    # card's paper with it (a title above the PDF, a line under it).
+    first, last = cards[0], cards[-1]
+    half_gap = max(0.0, cards[1].y - first.y - first.height) / 2.0
+    band = _band_height(page)
+    fits = band * 1.02
+    head_cut = first.y - half_gap
+    tail_cut = last.y + last.height + half_gap
+    head = (
+        _bands(export_rect, export_rect.top(), head_cut, band, clip=True)
+        if first.height + 2 * half_gap + head_cut - export_rect.top() > fits
+        else []
+    )
+    tail = (
+        _bands(export_rect, tail_cut, export_rect.bottom(), band)
+        if last.height + 2 * half_gap + export_rect.bottom() - tail_cut > fits
+        else []
+    )
+
+    top = head_cut if head else min(export_rect.top(), first.y)
+    bottom = tail_cut if tail else max(export_rect.bottom(), last.y + last.height)
     edges = [top, *folds, bottom]
     sheets = []
     for index, card in enumerate(cards):
@@ -295,7 +331,7 @@ def pdf_card_sheet_rects(page: Page, export_rect: QRectF) -> list[QRectF] | None
         sheets.append(
             QRectF(export_rect.x(), sheet_top, export_rect.width(), sheet_bottom - sheet_top)
         )
-    return sheets
+    return head + sheets + tail
 
 
 # ── Placing a sheet on a device ──────────────────────────────────────

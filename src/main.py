@@ -105,11 +105,19 @@ def main() -> None:
     elif sys.platform.startswith("linux") and (
         os.environ.get("XDG_SESSION_TYPE") == "wayland"
     ):
-        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+        # wayland after the ';' is Qt's fallback: a system missing one of the
+        # xcb plugin's libraries then still starts, natively, instead of aborting.
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb;wayland")
 
     app = QApplication(sys.argv)
     app.setApplicationName("penultimate")
     app.setOrganizationName("penultimate")
+
+    # Before any worker thread exists: a cycle freed on one takes its Qt
+    # objects down off the GUI thread (see core/gui_gc).
+    from .core import gui_gc
+
+    gui_gc.install(app)
 
     # Before anything is built: an unhandled exception in a slot or a paint
     # otherwise goes to stderr and nowhere else, which in a note-taking app
@@ -161,7 +169,7 @@ def main() -> None:
     # present the first frame, mapping the window blank until a relayout forces
     # an expose. Nudge the geometry once it has mapped; both resizes run in the
     # same tick so it isn't visible. (Native Wayland needs none of this.)
-    if os.environ.get("QT_QPA_PLATFORM") == "xcb":
+    if app.platformName() == "xcb":
 
         def _present_nudge() -> None:
             # A client-side resize drops a maximized window back to normal on

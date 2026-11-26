@@ -179,6 +179,9 @@ Where there is no app to switch anything on — a server, a container —
 | `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
 | `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
 | `add_tikz`, `edit_tikz` | draw a TikZ diagram below the text, or redraw one from new source |
+| `read_agenda` | the Start page's to-do list, and the schedule for a day or several |
+| `add_todo`, `update_todo`, `remove_todo` | put to-dos on, tick or reword them, take them off |
+| `add_event`, `update_event`, `remove_event` | the schedule; one occurrence of a repeating event can be skipped |
 
 TikZ is compiled by the TeX on your machine (`pdflatex`, plus `pdftocairo` from
 poppler-utils). With bubblewrap installed, the compiler runs without your home

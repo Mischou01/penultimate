@@ -236,20 +236,28 @@ class Notebook:
         A parent that is not there any more, or a cycle two devices merged into
         being, would hide a whole branch of the notebook from the sidebar. Both
         resolve the same way: the orphan comes back to the top level.
+
+        The link is cut where it is broken, never at the section the walk began
+        from, so what stays nested does not depend on section order: with B's
+        parent gone, C under B stays under B. A cycle has no broken link, so
+        its member first in section order is the one that comes back.
         """
         by_uid = {s.uid: s for s in self.sections}
+        order = {s.uid: index for index, s in enumerate(self.sections)}
         changed = False
         for section in self.sections:
-            seen = {section.uid}
-            cursor = section
-            while cursor.parent_uid:
-                parent = by_uid.get(cursor.parent_uid)
-                if parent is None or parent.uid in seen:
-                    section.parent_uid = None
-                    changed = True
-                    break
-                seen.add(parent.uid)
-                cursor = parent
+            path = [section.uid]
+            while parent_uid := by_uid[path[-1]].parent_uid:
+                if parent_uid not in by_uid:
+                    by_uid[path[-1]].parent_uid = None
+                elif parent_uid in path:
+                    cycle = path[path.index(parent_uid):]
+                    by_uid[min(cycle, key=order.__getitem__)].parent_uid = None
+                else:
+                    path.append(parent_uid)
+                    continue
+                changed = True
+                break
         return changed
 
     def remove_section(self, section_uid: str) -> bool:

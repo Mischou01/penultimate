@@ -101,10 +101,10 @@ def ink_on(theme: Theme, fill: QColor) -> QColor:
 
 
 class _Field(QLineEdit):
-    """A line edit that tells a phone's keyboard what its Enter key does.
+    """A line edit that tells an on-screen keyboard what its Enter key does.
 
-    Left to itself Qt asks Android for "Next" whenever another field follows,
-    and Next moves the focus on and closes the keyboard instead of entering.
+    Left to itself Qt asks for "Next" whenever another field follows, and Next
+    moves the focus on and closes the keyboard instead of entering.
     """
 
     def __init__(self, text: str = "", parent: QWidget | None = None, *, enter: Qt.EnterKeyType) -> None:
@@ -396,10 +396,14 @@ class TodayPanel(QWidget):
         self.changed.emit()
         return merged
 
-    def _on_clock(self) -> None:
+    def refresh(self) -> None:
+        """Take up a copy written elsewhere, unless a line is being typed into."""
         editing = self.focusWidget() is not None and self.focusWidget().hasFocus()
         if not editing and self._file_stamp() != self._stamp:
-            self._reload()  # sync brought a new copy
+            self._reload()
+
+    def _on_clock(self) -> None:
+        self.refresh()
         if date.today() != self._day:
             self._day = date.today()
             self._timeline.follow_clock()

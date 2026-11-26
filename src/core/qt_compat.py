@@ -1,9 +1,8 @@
 """Binding-level helpers that differ between Qt for Python and PyQt.
 
-The app runs on PySide6 because it is the only binding with an Android build
-(``pyside6-android-deploy``), and a core shared by the desktop and mobile shells
-cannot be split across two bindings. Almost all of the Qt API is spelled the
-same either way — the exceptions live here rather than at each call site.
+The app runs on PySide6 (pyproject.toml says why). Almost all of the Qt API is
+spelled the same either way — the exceptions live here rather than at each call
+site.
 
 The one that matters in practice is liveness. A ``QObject`` owned by C++ can be
 destroyed while Python still holds a reference, and calling into the corpse

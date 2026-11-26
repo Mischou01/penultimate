@@ -150,9 +150,9 @@ def _vault():
 
 
 def key_file() -> Path:
-    from ..platform_paths import secrets_dir
+    from ..platform_paths import app_data_dir
 
-    return secrets_dir() / "api-keys.json"
+    return app_data_dir() / "api-keys.json"
 
 
 def _read_file() -> dict[str, str]:

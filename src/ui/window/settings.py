@@ -96,6 +96,10 @@ class SettingsMixin:
         window.shortcuts_requested.connect(self._open_shortcuts_dialog)
         window.tour_requested.connect(self.start_tour_chapter)
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
+        # Read by text boxes as the caret enters each cell.
+        window.table_cell_glow_toggled.connect(
+            lambda enabled: set_pref("table_cell_glow", bool(enabled))
+        )
         # Read by the selection overlay as each drag starts.
         window.alignment_guides_toggled.connect(
             lambda enabled: set_pref("alignment_guides", bool(enabled))
@@ -372,6 +376,7 @@ class SettingsMixin:
         window.set_stylus_buttons(**self._stylus_buttons)
         window.set_math_suggestions_enabled(self._math_suggestions_enabled)
         window.set_alignment_guides_enabled(bool(get_pref("alignment_guides")))
+        window.set_table_cell_glow(bool(get_pref("table_cell_glow")))
         window.set_start_page_on_launch(bool(get_pref("start_page_on_launch")))
         # The plotter carries the same 3D switch and writes the preference
         # itself, so the preference — not what we last heard — is what the chip

@@ -705,7 +705,6 @@ def _layout_limit_slot(slot: Row | None, base: QFont, base_em: float, style: int
 
 def _layout_limit(node: Limit, base: QFont, base_em: float, style: int) -> LBox:
     """``lim`` with *var* → *to* centred beneath it, as TeX sets display limits."""
-    m = _styled(base, base_em, style)
     word = _layout_atom(Atom(node.name(), latex=node.op), base, base_em, style)
     under_style = _smaller(style)
     parts = [_layout_node(node.var, base, base_em, under_style)]

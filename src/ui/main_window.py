@@ -347,6 +347,9 @@ class MainWindow(
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
         self._history_thumb_queue: list[str] = []
         self._thumb_scene: CanvasScene | None = None
+        # (digest, dark, dpr) → pixmap. A stored version never changes, so
+        # its thumbnail is drawn once per session, not on every panel open.
+        self._history_thumbs: dict[tuple, QPixmap] = {}
         self._tour: TourController | None = None
         # Your year in ink — the overlay, its pool-thread scan, the January offer.
         self._recap = None
@@ -649,6 +652,7 @@ class MainWindow(
         self._watcher.structure_changed.connect(self._on_workspace_structure_changed)
         self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
         self._watcher.assets_arrived.connect(self._on_assets_arrived)
+        self._watcher.agenda_changed.connect(self._start_page.refresh_agenda)
         # ── The same folder, mirrored to a cloud drive by the app itself ──
         self._cloud = CloudSync(self)
         self._cloud.changed.connect(self._push_cloud_state)

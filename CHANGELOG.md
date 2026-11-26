@@ -9,6 +9,44 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- Settings ▸ Typing ▸ Highlight table cells (off by default): moving into a
+  table cell gives it a soft accent glow for a moment, so you can see where
+  the caret landed.
+- Assistants connected over MCP can read and keep your Start page's to-do
+  list and schedule: add, tick off, reword or remove to-dos, and add, move or
+  cancel events, including repeating ones and single occurrences of them.
+  What they change shows on the Start page within a second.
+
+### Changed
+- The marks that appear around a held shape when you turn it level or upright
+  are now drawn in the full accent colour and keep their thickness when you
+  zoom out, so they're easy to see.
+- Page History opens smoothly: its pictures of each version are drawn once
+  the card has arrived, far more cheaply, and are remembered, so opening it
+  again for the same page is instant.
+- A first notebook is called "My Notebook" rather than after its folder,
+  "penultimate_workspace".
+
+### Fixed
+- The Linux AppImage no longer fails to start on systems such as a fresh
+  Ubuntu with "Could not load the Qt platform plugin xcb": it now carries the
+  three X11 libraries it was missing, and if the X11 backend still can't load,
+  it starts on native Wayland instead of quitting.
+- Printing a page that starts with an inserted PDF no longer loses the notes
+  written below it: they went onto the PDF's last sheet, squeezed onto one
+  piece of paper or cropped off it at actual size, and now get pieces of
+  paper of their own. The same goes for notes above the PDF.
+- A page saved here keeps what a newer version or the phone app wrote into it
+  that this version doesn't know about, instead of quietly dropping it.
+- A section whose parent section went missing (for example, deleted on another
+  device) no longer takes the subsections inside it to the top level with it:
+  they stay nested inside it. Whether they did used to depend on the order of
+  the sections.
+- A rare crash at a random moment, more likely while syncing or downloading:
+  memory the app no longer needed could be cleaned up from a background task
+  instead of the main one, and Qt would later reach for what was gone.
+
 ## [0.26.0] — 2026-11-21
 
 ### Added

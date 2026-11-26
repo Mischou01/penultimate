@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -27,6 +27,7 @@ from PySide6.QtGui import (
     QTextList,
     QTextListFormat,
     QTextTable,
+    QTextTableCell,
     QTextTableFormat,
 )
 
@@ -432,6 +433,31 @@ def table_column_edges(table: QTextTable) -> list[float]:
         edges.append((left.right() + right.left()) / 2)
     edges.append(frame.right())
     return edges
+
+
+def table_cell_rect(table: QTextTable, cell: QTextTableCell) -> QRectF:
+    """The box *cell* occupies, centred on its border lines.
+
+    Measured from the cells' text blocks: the table's frameBoundingRect sits
+    several px off the lines Qt actually paints.
+    """
+    layout = table.document().documentLayout()
+    fmt = table.format()
+    pad, border = fmt.cellPadding(), fmt.border()
+    first = layout.blockBoundingRect(cell.firstCursorPosition().block())
+    last_row = cell.row() + cell.rowSpan() - 1
+    text_bottom = max(
+        layout.blockBoundingRect(c.lastCursorPosition().block()).bottom()
+        for c in (table.cellAt(last_row, col) for col in range(table.columns()))
+        if c.row() + c.rowSpan() - 1 == last_row
+    )
+    # A block starts a border and a half plus the padding inside its lines,
+    # and ends half a border plus the padding short of them.
+    left = first.left() - pad - border * 1.5
+    top = first.top() - pad - border * 1.5
+    right = first.right() + pad - border * 0.5
+    bottom = text_bottom + pad - border * 0.5
+    return QRectF(left, top, right - left, bottom - top)
 
 
 # Further off than this, Qt is refusing the width rather than rounding it.

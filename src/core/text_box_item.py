@@ -13,11 +13,11 @@ from typing import Any, NamedTuple, cast
 import uuid
 
 from PySide6.QtCore import (
+    QEasingCurve,
     Qt,
     QMimeData,
     QRectF,
     QEvent,
-    QLineF,
     QPoint,
     QPointF,
     QRect,
@@ -46,8 +46,9 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, note_font, table_series, text_commands, text_dpi, text_markdown
+from . import calc, motion, note_font, table_series, text_commands, text_dpi, text_markdown
 from .canvas_of import canvas_of
+from .preferences import get_pref
 from .math_edit import MathEditController, iter_slots
 from .math_model import (
     ExtArrow,
@@ -287,6 +288,12 @@ class TextBoxItem(QGraphicsTextItem):
         self.setAcceptHoverEvents(True)
         # The row handle beside the caret's table row; see _sync_table_handle.
         self._table_handle: QRectF | None = None
+        # The caret's cell, glowing for a moment after the caret enters it.
+        self._table_cell: QRectF | None = None
+        self._table_cell_key: tuple[int, int, int] | None = None
+        self._cell_glow = 0.0
+        self._cell_glow_hold: QTimer | None = None
+        self._cell_glow_fade: QVariantAnimation | None = None
         self._table_btn_hovered = False
         self._table_btn_pressed = False
         self._calc_ghost: _Ghost | None = None
@@ -2168,6 +2175,7 @@ class TextBoxItem(QGraphicsTextItem):
         announced first: a rect that changes unannounced leaves the item in the
         scene index where it no longer is (see FrameItem).
         """
+        self._sync_table_cell()
         rect = self._table_handle_for_caret()
         old = self._table_handle
         if rect == old:
@@ -2181,6 +2189,114 @@ class TextBoxItem(QGraphicsTextItem):
             self._table_btn_hovered = self._table_btn_pressed = False
         else:
             self.update(rect)
+
+    _CELL_GLOW = 4.0  # how far the halo reaches past the cell's lines
+    _CELL_GLOW_HOLD_MS = 500
+    _CELL_GLOW_FADE_MS = 500
+
+    def _sync_table_cell(self) -> None:
+        key = rect = None
+        if self.is_editing() and self._math_editor is None:
+            cursor = self.textCursor()
+            table = cursor.currentTable()
+            cell = None if table is None else table.cellAt(cursor)
+            if cell is not None and cell.isValid():
+                key = (table.firstPosition(), cell.row(), cell.column())
+                rect = text_commands.table_cell_rect(table, cell)
+        if key != self._table_cell_key:
+            self._table_cell_key = key
+            if key is None or not get_pref("table_cell_glow"):
+                self._set_table_cell(None)
+                return
+            self._cell_glow = 1.0
+            self._start_cell_glow_hold()
+        if self._cell_glow > 0.0:
+            # Same cell, but it may have grown under the typing.
+            self._set_table_cell(rect)
+
+    def _set_table_cell(self, rect: QRectF | None) -> None:
+        old = self._table_cell
+        if rect == old:
+            return
+        if rect is None:
+            self._cell_glow = 0.0
+            if self._cell_glow_hold is not None:
+                self._cell_glow_hold.stop()
+            if self._cell_glow_fade is not None:
+                self._cell_glow_fade.stop()
+        if (rect is None) != (old is None):
+            self.prepareGeometryChange()  # boundingRect makes room for the halo
+        self._table_cell = rect
+        for r in (old, rect):
+            if r is not None:
+                self._update_table_cell(r)
+
+    def _update_table_cell(self, rect: QRectF | None = None) -> None:
+        rect = rect or self._table_cell
+        if rect is not None:
+            g = self._CELL_GLOW + 1.0
+            self.update(rect.adjusted(-g, -g, g, g))
+
+    def _start_cell_glow_hold(self) -> None:
+        if self._cell_glow_fade is not None:
+            self._cell_glow_fade.stop()
+        if self._cell_glow_hold is None:
+            self._cell_glow_hold = QTimer(self)
+            self._cell_glow_hold.setSingleShot(True)
+            self._cell_glow_hold.timeout.connect(self._fade_cell_glow)
+        self._cell_glow_hold.start(self._CELL_GLOW_HOLD_MS)
+        self._update_table_cell()
+
+    def _fade_cell_glow(self) -> None:
+        if self._cell_glow_fade is None:
+            anim = QVariantAnimation(self)
+            anim.setStartValue(1.0)
+            anim.setEndValue(0.0)
+            anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            motion.timed(anim, self._CELL_GLOW_FADE_MS)
+            anim.valueChanged.connect(self._on_cell_glow_value)
+            anim.finished.connect(self._end_cell_glow)
+            self._cell_glow_fade = anim
+        self._cell_glow_fade.start()
+
+    def _end_cell_glow(self) -> None:
+        self._set_table_cell(None)
+
+    def setTextCursor(self, cursor: QTextCursor) -> None:
+        super().setTextCursor(cursor)
+        # Tab between cells moves the caret here, with no key release after.
+        self._sync_table_cell()
+
+    def _on_cell_glow_value(self, value) -> None:
+        self._cell_glow = float(value)
+        self._update_table_cell()
+
+    def _paint_table_cell(self, painter: QPainter, *, under_text: bool) -> None:
+        rect = self._table_cell
+        glow = self._cell_glow
+        if rect is None or glow <= 0.0:
+            return
+        accent = QColor(accent_color("border"))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if under_text:
+            accent.setAlphaF(0.07 * glow)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawRect(rect)
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Widest and faintest first: the strokes stack into a soft falloff.
+            for width, alpha in ((self._CELL_GLOW * 2, 0.07), (self._CELL_GLOW, 0.12)):
+                accent.setAlphaF(alpha * glow)
+                painter.setPen(QPen(accent, width))
+                painter.drawRoundedRect(rect, 2.0, 2.0)
+            accent.setAlphaF(0.8 * glow)
+            line = QPen(accent, 1.4)
+            line.setCosmetic(True)
+            painter.setPen(line)
+            painter.drawRoundedRect(rect, 2.0, 2.0)
+        painter.restore()
 
     def _add_table_actions(self, menu: QMenu) -> None:
         """The row, column and table commands for the caret's table."""
@@ -2718,6 +2834,9 @@ class TextBoxItem(QGraphicsTextItem):
         if self._table_handle is not None:
             reach = self._TABLE_HANDLE_GAP + self._TABLE_HANDLE_W
             rect.setLeft(min(rect.left(), -reach))
+        if self._table_cell is not None:
+            g = self._CELL_GLOW + 1.0
+            rect.adjust(-g, -g, g, g)
         for ghost in self._ghost_rects():
             rect = rect.united(ghost)
         return rect
@@ -3130,7 +3249,9 @@ class TextBoxItem(QGraphicsTextItem):
             # QGraphicsTextItem also draw the document caret shows two at once.
             self._draw_document_without_caret(painter, option)
         else:
+            self._paint_table_cell(painter, under_text=True)
             super().paint(painter, option, widget)
+            self._paint_table_cell(painter, under_text=False)
         self._paint_equations(painter, option)
         self._paint_ghosts(painter)
 

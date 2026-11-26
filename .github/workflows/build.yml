@@ -141,13 +141,15 @@ jobs:
         with:
           python-version: "3.13"
 
-      # libxcb-cursor is what Qt's X11 backend needs and not every distro
-      # installs; present at build time, it gets bundled. PortAudio is only for
-      # the check below: the spec leaves the audio stack to the system.
+      # The xcb libraries are what Qt's X11 backend needs and not every distro
+      # installs; present at build time, they get bundled, absent they are
+      # silently left out (see "Bundle is complete"). PortAudio is only for the
+      # check below: the spec leaves the audio stack to the system.
       - name: Install
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb-cursor0 libegl1 libxkbcommon-x11-0 libportaudio2
+          sudo apt-get install -y libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libegl1 libxkbcommon-x11-0 libportaudio2
           pip install -r requirements.lock pyinstaller
           pip install -e ".[voice,ocr,mcp]" -c requirements.lock
           curl -sSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -157,6 +159,17 @@ jobs:
         run: |
           pyinstaller --noconfirm packaging/penultimate.spec
           APPIMAGETOOL=./appimagetool packaging/build_appimage.sh
+
+      # A library PyInstaller could not find at build time is not bundled, and
+      # the plugin that needs it fails to load on the user's machine (v0.26.0's
+      # xcb plugin lacked three). The audio stack is left out on purpose.
+      - name: Bundle is complete
+        env:
+          LD_LIBRARY_PATH: dist/Penultimate/_internal:dist/Penultimate/_internal/PySide6/Qt/lib
+        run: |
+          missing=$(find dist/Penultimate/_internal -name '*.so*' -type f -exec ldd {} + 2>/dev/null \
+            | grep 'not found' | grep -v -e libportaudio -e libasound -e libjack -e libpipewire | sort -u || true)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
 
       # Same test as Windows, with the notebook seeded in the ini instead.
       - name: Smoke test

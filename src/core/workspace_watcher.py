@@ -26,7 +26,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
-from ..io import sync
+from ..io import agenda, sync
 
 # Long enough that a burst is one scan, short enough that a page edited on the
 # tablet is on screen before you wonder whether it worked.
@@ -45,6 +45,8 @@ class WorkspaceWatcher(QObject):
     # A file landed in assets/. A sync client sends files in no set order, so a
     # page can arrive before the PDF or picture it shows.
     assets_arrived = Signal()
+    # agenda.json was written: by sync, or by an assistant over MCP.
+    agenda_changed = Signal()
 
     def __init__(
         self,
@@ -60,6 +62,7 @@ class WorkspaceWatcher(QObject):
         self._meta: dict[str, tuple[int, int]] = {}
         self._conflicts = 0
         self._assets: set[str] = set()
+        self._agenda: tuple[int, int] | None = None
         self._enabled = True
 
         self._watcher = QFileSystemWatcher(self)
@@ -88,6 +91,7 @@ class WorkspaceWatcher(QObject):
         if self._root is not None:
             self._known_pages, self._meta, self._conflicts = self._scan()
             self._assets = self._scan_assets()
+            self._agenda = sync.file_stamp(agenda.path_for(self._root))
             self._arm()
 
     def pause(self) -> None:
@@ -181,6 +185,9 @@ class WorkspaceWatcher(QObject):
         assets = self._scan_assets()
         arrived = bool(assets - self._assets)
         self._assets = assets
+        agenda_stamp = sync.file_stamp(agenda.path_for(self._root))
+        agenda_moved = agenda_stamp != self._agenda
+        self._agenda = agenda_stamp
 
         changed: list[Path] = []
         for name in sorted(pages):
@@ -211,6 +218,8 @@ class WorkspaceWatcher(QObject):
             self.conflicts_changed.emit(conflicts)
         if arrived:
             self.assets_arrived.emit()
+        if agenda_moved:
+            self.agenda_changed.emit()
 
 
 def read_metadata(path: Path) -> dict | None:

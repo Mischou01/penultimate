@@ -103,6 +103,9 @@ class StartPage(EmptyStateView):
         self._today.set_theme(theme)
         self._queue_thumbs()
 
+    def refresh_agenda(self) -> None:
+        self._today.refresh()
+
     def set_content(
         self,
         notebook: str,

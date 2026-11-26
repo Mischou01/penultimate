@@ -1,10 +1,10 @@
 """The one resolution text boxes are laid out at, on every device.
 
 A point size becomes pixels through the screen's logical dpi, and that differs
-between devices: 96 on a desktop, 72 on Android. Laid out against the screen,
-the same box set its text a quarter smaller on the phone — while equations,
-which size themselves in pixels at 96 dpi, stayed put, so lines wrapped in
-different places on each device. Measuring everything against one fixed device
+between devices and platforms. Laid out against the screen, the same box set its
+text smaller on a 72-dpi device — while equations, which size themselves in
+pixels at 96 dpi, stayed put, so lines wrapped in different places on each
+device. Measuring everything against one fixed device
 keeps a page identical wherever it is opened.
 """
 

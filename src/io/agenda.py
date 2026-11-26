@@ -208,6 +208,12 @@ def _minutes(hour: str, minute: str | None, meridiem: str | None) -> int | None:
     return h * 60 + m
 
 
+def parse_clock(text: str) -> int | None:
+    """Minutes after midnight for one time of day — "14:30", "9", "2:30pm" — or None."""
+    match = _SINGLE.fullmatch(text.strip())
+    return _minutes(*match.group(1, 2, 3)) if match else None
+
+
 def _time_span(text: str) -> tuple[int, int] | None:
     """*text* as a whole is a time or a range of them: "14:30", "9-10:15", "3pm"."""
     text = text.strip()
@@ -255,17 +261,24 @@ def path_for(workspace_path: Path | str) -> Path:
     return Path(workspace_path) / FILE_NAME
 
 
-def load(workspace_path: Path | str) -> Agenda:
+def load(workspace_path: Path | str, *, strict: bool = False) -> Agenda:
+    """The notebook's agenda; empty when there is none. *strict* raises on a
+    file that cannot be read rather than starting empty, for a writer that
+    would otherwise save that empty list over it."""
     try:
         data = json.loads(path_for(workspace_path).read_bytes())
     except FileNotFoundError:
         return Agenda()
     except (OSError, ValueError) as exc:
+        if strict:
+            raise
         print(f"Agenda unreadable, starting empty: {exc}")
         return Agenda()
     try:
         return Agenda.from_dict(data)
     except (TypeError, ValueError, AttributeError) as exc:
+        if strict:
+            raise ValueError(f"agenda.json is malformed: {exc}") from exc
         print(f"Agenda malformed, starting empty: {exc}")
         return Agenda()
 

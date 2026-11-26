@@ -12,12 +12,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QPainter, QPixmap
+from PySide6.QtWidgets import QGraphicsItem
 
 from ...core import page_export
 from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_confirm, glass_info, glass_warn
 from ...core.preferences import get_pref, set_pref
 from ...core.trash_controller import Restore
+from ...core.undo import MEDIA
 from ...io.templates import seed_starters
 from ...model.page import Page
 
@@ -260,11 +262,21 @@ class HistoryMixin:
         )
         self._position_history_panel()
 
-        # Thumbnails are rendered one per event-loop turn: the panel has to be
-        # on screen immediately, and a week of versions is a lot of page renders
-        # to do before showing anything.
-        self._history_thumb_queue = panel.version_hashes()
-        QTimer.singleShot(0, self._render_next_history_thumb)
+        # Thumbnails are rendered one per event-loop turn, and only once the
+        # card has arrived: the panel has to be on screen immediately, a week
+        # of versions is a lot of page renders, and each one is a frame the
+        # entrance would otherwise drop.
+        self._history_thumb_queue = []
+        for digest in panel.version_hashes():
+            cached = self._history_thumbs.get(self._history_thumb_key(digest))
+            if cached is not None:
+                panel.set_thumbnail(digest, cached)
+            else:
+                self._history_thumb_queue.append(digest)
+        panel.when_settled(self._render_next_history_thumb)
+
+    def _history_thumb_key(self, digest: str) -> tuple:
+        return (digest, self._theme_is_dark, self.devicePixelRatioF())
 
     def _position_history_panel(self) -> None:
         self._center_card(self._history_panel, 260)
@@ -289,6 +301,10 @@ class HistoryMixin:
         pixmap = self._render_history_thumb(digest)
         if pixmap is not None:
             panel.set_thumbnail(digest, pixmap)
+            if digest:  # the live page ("") changes; a stored version doesn't
+                if len(self._history_thumbs) >= 128:
+                    del self._history_thumbs[next(iter(self._history_thumbs))]
+                self._history_thumbs[self._history_thumb_key(digest)] = pixmap
         QTimer.singleShot(0, self._render_next_history_thumb)
 
     def _render_history_thumb(self, digest: str) -> QPixmap | None:
@@ -305,6 +321,10 @@ class HistoryMixin:
                 page = self._workspace.find_page(section_uid, page_uid)
                 if page is None:
                     return None
+                if self._scene.current_page is page:
+                    # Already built on the canvas: building it again in a
+                    # second scene was the slowest thumbnail of the lot.
+                    return self._paint_thumbnail(self._scene, page)
                 if not page.is_loaded:
                     page.load_content(self.current_workspace_path)
             return self._render_page_thumbnail(page)
@@ -313,9 +333,7 @@ class HistoryMixin:
             return None
 
     def _render_page_thumbnail(self, page: Page) -> QPixmap:
-        """Render *page* small, through the scene the PDF export already uses."""
-        from ...ui.history_panel import THUMB_H, THUMB_W
-
+        """Render *page* small, in a scene of its own."""
         scene = self._thumb_scene
         if scene is None:
             scene = CanvasScene()
@@ -326,22 +344,46 @@ class HistoryMixin:
             self._thumb_scene = scene
 
         scene.load_page(page)
-        scene.prepare_media_for_export()
-        source = page_export.export_rect(scene, page)
+        scene._is_offscreen_render_target = True
+        for item in scene.items():
+            item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
+        return self._paint_thumbnail(scene, page)
 
+    def _paint_thumbnail(self, scene: CanvasScene, page: Page) -> QPixmap:
+        """The paper, then what is written on it, as the page map draws it.
+
+        The same way for the live scene and the thumbnail scene, so "now" and
+        the stored versions look alike. Not prepare_media_for_export: that
+        rasters every PDF card at print resolution, for a picture 92 px wide.
+        """
+        from ...ui.history_panel import THUMB_H, THUMB_W
+
+        source = page_export.export_rect(scene, page)
+        scale = min(THUMB_W / max(source.width(), 1.0), THUMB_H / max(source.height(), 1.0))
+        target = QRectF(0, 0, source.width() * scale, source.height() * scale)
+        target.moveCenter(QRectF(0, 0, THUMB_W, THUMB_H).center())
         dpr = self.devicePixelRatioF()
+        for media in page.media_items:
+            wake = getattr(scene.item_for(MEDIA, media), "ensure_preview_render", None)
+            if wake is not None:
+                wake(media.width * scale * dpr)
+
+        surround, sheets, paper = scene.paper_regions(source)
         pixmap = QPixmap(round(THUMB_W * dpr), round(THUMB_H * dpr))
         pixmap.setDevicePixelRatio(dpr)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        scene.render(
-            painter,
-            QRectF(0, 0, THUMB_W, THUMB_H),
-            source,
-            Qt.AspectRatioMode.KeepAspectRatio,
-        )
+        painter.save()
+        painter.translate(target.topLeft())
+        painter.scale(scale, scale)
+        painter.translate(-source.topLeft())
+        painter.fillRect(source, surround)
+        for sheet in sheets:
+            painter.fillRect(sheet, paper)
+        painter.restore()
+        scene.render_content(painter, target, source)
         painter.end()
         return pixmap
 

@@ -48,6 +48,7 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPen,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -717,6 +718,7 @@ class SettingsWindow(OverlayPanel):
     shortcuts_requested = Signal()
     tour_requested = Signal(str)  # chapter uid
     math_suggestions_toggled = Signal(bool)
+    table_cell_glow_toggled = Signal(bool)
     voice_assistant_toggled = Signal(bool)
     plots_3d_toggled = Signal(bool)
     handwriting_search_toggled = Signal(bool)
@@ -1655,6 +1657,14 @@ class SettingsWindow(OverlayPanel):
             self._note_font_btn,
         )
         self.set_note_font("")
+        self._cell_glow_btn = self._switch(self.table_cell_glow_toggled)
+        self._row(
+            writing,
+            "Highlight table cells",
+            "Moving into a table cell lights it up for a moment, so you can "
+            "see where the caret landed.",
+            self._cell_glow_btn,
+        )
 
         typing = self._group(page, layout, "Equations")
         self._math_suggest_btn = self._switch(self.math_suggestions_toggled)
@@ -2629,6 +2639,11 @@ class SettingsWindow(OverlayPanel):
     def set_start_page_on_launch(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._start_on_launch_btn)
         self._start_on_launch_btn.setChecked(enabled)
+        del blocker
+
+    def set_table_cell_glow(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._cell_glow_btn)
+        self._cell_glow_btn.setChecked(enabled)
         del blocker
 
     def set_math_suggestions_enabled(self, enabled: bool) -> None:
