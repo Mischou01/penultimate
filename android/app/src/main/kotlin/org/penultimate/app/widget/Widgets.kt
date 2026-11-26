@@ -65,6 +65,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.MainActivity
 import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Settings
 import org.penultimate.app.data.Sync
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.format.json.Py
@@ -87,6 +88,8 @@ object Widgets {
     internal val agenda = MutableStateFlow<Agenda?>(null)
     internal val last = MutableStateFlow<LastPage?>(null)
     internal val recent = MutableStateFlow<List<LastPage>>(emptyList())
+    /** The accent chosen in Settings, read on each [load]. */
+    @Volatile internal var accent = org.penultimate.render.Accent.DEFAULT
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -137,6 +140,7 @@ object Widgets {
     }
 
     internal suspend fun load(context: Context) = withContext(Dispatchers.IO) {
+        accent = Settings.get(context).accent
         val store = NotebookStore(context)
         if (!store.exists()) return@withContext
         agenda.value = store.agenda()
@@ -151,6 +155,7 @@ object Widgets {
         }
         recent.value = found
         last.value = found.firstOrNull()
+        Shortcuts.update(context, found.firstOrNull())
     }
 
     private const val THUMB_PX = 320
@@ -160,11 +165,14 @@ object Widgets {
 
 internal data class LastPage(val uid: String, val title: String, val section: String, val modifiedAt: Double, val picture: Bitmap?)
 
-// The app's warm palette (ui/Theme.kt), day and night.
+// The app's warm palette (ui/Theme.kt), day and night, and the accent chosen in Settings.
 private val Surface = ColorProvider(day = Color(0xFFFAF9F5), night = Color(0xFF262624))
 private val Ink = ColorProvider(day = Color(0xFF3D3929), night = Color(0xFFE8E5DC))
 private val Quiet = ColorProvider(day = Color(0xFF6B6A64), night = Color(0xFFB7B5A9))
-private val Accent = ColorProvider(day = Color(0xFFC96442), night = Color(0xFFD97757))
+private val Accent: androidx.glance.unit.ColorProvider get() = org.penultimate.render.Accent.let { a ->
+    ColorProvider(day = Color(0xFF000000.toInt() or a.derive(Widgets.accent, false).border),
+        night = Color(0xFF000000.toInt() or a.derive(Widgets.accent, true).border))
+}
 private val OnAccent = ColorProvider(day = Color(0xFFFDFCF8), night = Color(0xFF1F1E1D))
 
 private fun open(context: Context, extra: Pair<String, Any>? = null) = actionStartActivity(

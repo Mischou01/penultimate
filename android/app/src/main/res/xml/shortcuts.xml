@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon. "Continue" (the last page) is added at run time: widget/Shortcuts.kt. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_todo"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_todo"
+        android:shortcutShortLabel="@string/widget_new_todo">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="org.penultimate.notes"
+            android:targetClass="org.penultimate.app.MainActivity">
+            <extra android:name="add_todo" android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

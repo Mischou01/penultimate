@@ -6,13 +6,14 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import org.penultimate.app.widget.Widgets
 import org.penultimate.render.Accent
 
 /**
  * The phone's own preferences (design §5.9). They stay on the phone: the
  * laptop keeps its own, as it does for its theme and accent.
  */
-class Settings private constructor(context: Context) {
+class Settings private constructor(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val uiMode = context.getSystemService(UiModeManager::class.java)
 
@@ -42,6 +43,7 @@ class Settings private constructor(context: Context) {
     fun updateAccent(value: String) {
         accent = value
         prefs.edit().putString(ACCENT, value).apply()
+        Widgets.refresh(context)
     }
 
     fun updateSync(`when`: String = syncWhen, minutes: Int = interval, wifi: Boolean = wifiOnly) {
