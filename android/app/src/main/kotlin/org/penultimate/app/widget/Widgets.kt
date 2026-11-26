@@ -114,16 +114,25 @@ object Widgets {
         }
     }
 
-    // The system rate-limits previews, so they're redrawn at most hourly.
+    /**
+     * The system rate-limits previews, so they're redrawn at most hourly. An
+     * update of the app drops them, so one is redrawn soon after; so is one
+     * the system turned away.
+     */
     private suspend fun previews(app: Context) {
         if (Build.VERSION.SDK_INT < 35) return
         val prefs = app.getSharedPreferences("widgets", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        if (now - prefs.getLong("previews_at", 0) < PREVIEW_EVERY_MS) return
+        val build = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+        val drawn = prefs.getLong("previews_for", -1) == build
+        if (now - prefs.getLong("previews_at", 0) < if (drawn) PREVIEW_EVERY_MS else PREVIEW_RETRY_MS) return
         prefs.edit().putLong("previews_at", now).apply()
         val manager = GlanceAppWidgetManager(app)
-        for (receiver in listOf(TodayWidgetReceiver::class, NextUpWidgetReceiver::class, ContinueWidgetReceiver::class,
-            RecentWidgetReceiver::class, NewTodoWidgetReceiver::class)) runCatching { manager.setWidgetPreviews(receiver) }
+        val all = listOf(TodayWidgetReceiver::class, NextUpWidgetReceiver::class, ContinueWidgetReceiver::class,
+            RecentWidgetReceiver::class, NewTodoWidgetReceiver::class).map { receiver ->
+            runCatching { manager.setWidgetPreviews(receiver) }.getOrNull() == GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS
+        }.all { it }
+        prefs.edit().putLong("previews_for", if (all) build else -1).apply()
     }
 
     /** What the picker shows on a day with nothing on it, so the widget's look still comes across. */
@@ -161,6 +170,7 @@ object Widgets {
     private const val THUMB_PX = 320
     private const val RECENT = 4
     private const val PREVIEW_EVERY_MS = 60 * 60 * 1000L
+    private const val PREVIEW_RETRY_MS = 5 * 60 * 1000L
 }
 
 internal data class LastPage(val uid: String, val title: String, val section: String, val modifiedAt: Double, val picture: Bitmap?)
