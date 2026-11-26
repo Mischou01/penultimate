@@ -85,13 +85,21 @@ def test_text_box_html_is_what_qt_writes_back():
             assert make_fixtures.qt_html(box["html"]) == box["html"], (path.name, box["uid"])
 
 
+# Goldens beside the fixtures that other scripts write (checked in test_phone_goldens.py).
+OTHER_GENERATORS = {Path("agenda_parse.json"), Path("history_snapshot.json")}
+
+
 @needs_qt
 def test_fixtures_are_current(tmp_path):
     """Regenerating changes nothing; when it does, the format moved: run
     ``spec/make_fixtures.py`` and commit the result with the change."""
     make_fixtures.build(tmp_path)
     fresh = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-    committed = {p.relative_to(FIXTURES): p.read_bytes() for p in FIXTURES.rglob("*") if p.is_file()}
+    committed = {
+        p.relative_to(FIXTURES): p.read_bytes()
+        for p in FIXTURES.rglob("*")
+        if p.is_file() and p.relative_to(FIXTURES) not in OTHER_GENERATORS
+    }
     assert sorted(fresh) == sorted(committed)
     for rel, data in fresh.items():
         assert data == committed[rel], rel
