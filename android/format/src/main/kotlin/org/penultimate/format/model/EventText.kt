@@ -9,12 +9,14 @@ object EventText {
     data class Parsed(val start: Int, val end: Int, val title: String)
 
     private const val DAY = 24 * 60
-    // Python's \d, \s and IGNORECASE on a str pattern are Unicode-wide.
+    // Python's \d and \s on a str pattern are Unicode-wide. Spelled out,
+    // since Android's ICU regex rejects Java's (?U) flag.
     private val flags = setOf(RegexOption.IGNORE_CASE)
-    private const val TIME = """(?U)(\d{1,2})(?:[:.h](\d{2}))?\s*(am|pm)?"""
-    private val RANGE = Regex("""$TIME\s*(?:-|–|—|to)\s*${TIME.removePrefix("(?U)")}""", flags)
+    private const val S = """[\t\n\x0B\f\r\x1C-\x1F \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"""
+    private const val TIME = """(\p{Nd}{1,2})(?:[:.h](\p{Nd}{2}))?$S*(am|pm)?"""
+    private val RANGE = Regex("""$TIME$S*(?:-|–|—|to)$S*$TIME""", flags)
     private val SINGLE = Regex(TIME, flags)
-    private val SPACE = Regex("""(?U)\s+""")
+    private val SPACE = Regex("""$S+""")
 
     private fun minutes(hour: String, minute: String?, meridiem: String?): Int? {
         var h = hour.toInt()
