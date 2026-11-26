@@ -242,6 +242,12 @@ private fun DayGrid(agenda: Agenda, day: LocalDate, today: LocalDate, onEdit: (A
             }
         }
 
+        // The keyboard shrinks the day: a new event's box is lifted above it.
+        LaunchedEffect(draft, viewport) {
+            val start = draft ?: return@LaunchedEffect
+            val bottom = (yOf(start) + hourPx + padPx).roundToInt()
+            if (bottom > scroll.value + viewport) scroll.animateScrollTo(bottom - viewport)
+        }
         Box(Modifier.fillMaxWidth().verticalScroll(scroll)) {
             Box(
                 Modifier.fillMaxWidth().height(PAD * 2 + HOUR * 24)
