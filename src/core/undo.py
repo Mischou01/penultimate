@@ -185,6 +185,26 @@ class ChangeItems(Command):
         return True
 
 
+@dataclass
+class Steps(Command):
+    """Edits of different kinds that one gesture made, undone as one: an
+    eraser swipe that took strokes and highlights."""
+
+    commands: list[Command]
+    text: str = "Edit"
+
+    def redo(self, canvas: Canvas, page: Any) -> None:
+        for command in self.commands:
+            command.redo(canvas, page)
+
+    def undo(self, canvas: Canvas, page: Any) -> None:
+        for command in reversed(self.commands):
+            command.undo(canvas, page)
+
+    def targets(self) -> list[Any]:
+        return [obj for command in self.commands for obj in command.targets()]
+
+
 class UndoStack(QObject):
     """One page's history. Bounded, so a long session can't grow forever."""
 

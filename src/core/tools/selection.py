@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
 
+from .. import highlight_marks
+from ..highlight_marks import MarkItem
 from .. import align_guides
 from ..canvas_of import as_canvas
 from ..media_item_graphics import MediaGraphicsItem
@@ -223,7 +225,7 @@ class SelectTool(CanvasTool):
         selected = [
             item
             for item in self.scene.selectedItems()
-            if isinstance(item, (StrokeItem, TextBoxItem, MediaGraphicsItem))
+            if isinstance(item, (StrokeItem, TextBoxItem, MediaGraphicsItem, MarkItem))
         ]
         overlay = self._overlay_alive()
         if not selected:
@@ -239,6 +241,7 @@ class SelectTool(CanvasTool):
 
     def _clear_selection_visuals(self) -> None:
         self.scene.clearSelection()
+        highlight_marks.clear(self.scene)
         overlay = self._overlay_alive()
         if overlay is not None:
             try:
@@ -302,6 +305,7 @@ class SelectTool(CanvasTool):
 
     def deactivate(self) -> None:
         self._link_press = None
+        highlight_marks.clear(self.scene)
         self._clear_pdf_text()
         self._remove_lasso_visual()
         overlay = self._overlay_alive()
@@ -400,6 +404,16 @@ class SelectTool(CanvasTool):
             return
 
         hit = self._best_click_item(pos, self._scene_click_tolerance())
+        if not isinstance(hit, StrokeItem) and highlight_marks.mark_at(self.scene, pos):
+            # Tied to its words: selected on the press, never dragged.
+            self._clear_selection_visuals()
+            mark = highlight_marks.mark_at(self.scene, pos)
+            if mark is not None:
+                mark.setSelected(True)
+            self._sync_overlay()
+            self._lasso_points.clear()
+            self._remove_lasso_visual()
+            return
         if isinstance(hit, (StrokeItem, TextBoxItem)):
             if not hit.isSelected():
                 self._clear_selection_visuals()
@@ -567,7 +581,9 @@ class SelectTool(CanvasTool):
             hit = self._clicked_media_candidate or self._nearest_item_for_click(
                 pos, tolerance
             )
-            pickable = isinstance(hit, (StrokeItem, TextBoxItem, MediaGraphicsItem))
+            if self._additive and not isinstance(hit, StrokeItem):
+                hit = highlight_marks.mark_at(self.scene, pos) or hit
+            pickable = isinstance(hit, (StrokeItem, TextBoxItem, MediaGraphicsItem, MarkItem))
             if self._additive:
                 if pickable:
                     hit.setSelected(not hit.isSelected())
@@ -599,6 +615,8 @@ class SelectTool(CanvasTool):
                 item, (StrokeItem, TextBoxItem, MediaGraphicsItem)
             ) and self._item_matches_area_selection(item, select_path):
                 item.setSelected(True)
+        for mark in highlight_marks.marks_in(self.scene, select_path):
+            mark.setSelected(True)
 
         # Remove lasso visual
         self._remove_lasso_visual()

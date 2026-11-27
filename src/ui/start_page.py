@@ -1,8 +1,12 @@
 """The Start page: what the canvas shows while no page is open.
 
-A way back in rather than a page: the page you were last writing on, a few
-one-tap actions, and the pages edited most recently. It keeps the empty
-state's logo animation as its header.
+A way back in rather than a page, in three columns on a wide window: the
+recent pages as a stack of sheets on the left (the newest open on top, the
+rest tucked under it with their names showing; hover one to pull it out),
+the calendar in the middle, and on the right New page and Search, the to-do
+list, this week's writing and how sync stands. Narrower windows fold the
+columns into two, then one, and the page scrolls when it is taller than
+the window.
 
 It is a child of the canvas viewport, under the glass panels, not a page of
 the centre stack beside the canvas — every panel is a viewport child, and a
@@ -11,18 +15,32 @@ sibling of the canvas would have hidden them all.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ..core import motion
 from ..core.glass_popup import radius_for
 from ..core.page_dates import format_when
 from ..core.theme import Theme
+from ..core.week_stats import WeekStats
 from .empty_state import EmptyStateView
-from .start_today import TodayPanel
+from .start_today import TodayPanel, ink_on
 
 
 @dataclass(frozen=True)
@@ -45,26 +63,47 @@ class StartAction:
 
 @dataclass
 class _Layout:
-    top: float  # where the logo's visible part starts
-    name_y: float
-    left: float
-    main_w: float
-    continue_card: QRectF | None = None
+    notebook: QRectF
+    schedule: QRectF
+    todo: QRectF
     actions: list[QRectF] = field(default_factory=list)
-    today: QRectF | None = None
-    recent_label: QRectF | None = None
-    recent: list[QRectF] = field(default_factory=list)
+    stack_label: QRectF | None = None
+    stack: QRectF | None = None
+    stats: QRectF | None = None
+    sync: QRectF | None = None
 
 
-THUMB = QSize(220, 132)
-_GAP = 16.0
-_CARD_RADIUS = 12.0
-_CAPTION_H = 46.0
-_ACTION_H = 40.0
-_LOGO_SCALE = 0.5
-_MAIN_MAX = 3 * THUMB.width() + 2 * _GAP
-# The part of the logo's 300-unit design box the animation actually uses.
-_LOGO_TOP, _LOGO_BOTTOM = 52.0, 214.0
+# Thumbnails are drawn this size, then scaled to the sheet's width.
+THUMB = QSize(320, 168)
+_MARGIN = 28.0
+_GAP = 20.0
+_CARD_RADIUS = 14.0
+_MAX_W = 1440.0
+_LEFT_W = 300.0
+_SIDE_W = 330.0
+# Window widths from which the page has three columns, and two.
+_THREE_FROM = 1180.0
+_TWO_FROM = 820.0
+_TILE_H = 84.0
+_SYNC_H = 28.0
+_NAME_H = 34.0
+# A sheet's name strip, which is also how much of a tucked-in sheet shows.
+_STRIP = 60.0
+# A hovered card rises this far, over a soft shadow.
+_LIFT_PX = 2.0
+_SHEET_LIFT_PX = 9.0
+# Near the stack's top and bottom edges the sheets tilt away and fade.
+_EDGE_FALLOFF = 80.0
+
+
+def _over(base: QColor, top: QColor) -> QColor:
+    """*top* laid over *base*: the opaque colour a translucent fill shows as."""
+    a = top.alphaF()
+    return QColor.fromRgbF(
+        top.redF() * a + base.redF() * (1 - a),
+        top.greenF() * a + base.greenF() * (1 - a),
+        top.blueF() * a + base.blueF() * (1 - a),
+    )
 
 
 class StartPage(EmptyStateView):
@@ -81,16 +120,30 @@ class StartPage(EmptyStateView):
         self._notebook = ""
         self._entries: list[StartEntry] = []
         self._actions: list[StartAction] = []
+        self._stats: WeekStats | None = None
+        self._sync: str | None = None
         self._targets: list[tuple[QRectF, str]] = []
+        self._sheet_rects: dict[str, QRectF] = {}
         self._hover = ""
         self._press = ""
         self._thumbs: dict[tuple, QPixmap | None] = {}
         self._thumb_queue: list[StartEntry] = []
         self._render_thumb = None
         self._touch_start: QPointF | None = None
+        self._touch_stack: tuple[float, float] | None = None  # (finger y, stack scroll) dragging the stack
         self._scroll_y = 0.0
+        self._scroll_goal = 0.0
         self._max_scroll = 0.0
-        self._today = TodayPanel(self)
+        self._stack_y = 0.0
+        self._stack_goal = 0.0
+        self._max_stack = 0.0
+        # How far each card is lifted (springing past 1 and back), and how fast it moves.
+        self._lift: dict[str, float] = {}
+        self._lift_v: dict[str, float] = {}
+        self._glide = QTimer(self)
+        self._glide.setInterval(16)
+        self._glide.timeout.connect(self._step_glide)
+        self._today = TodayPanel(self, split=True)
         self._today.wanted_height_changed.connect(self._on_today_height)
 
     # ── Content ──────────────────────────────────────────────────────
@@ -124,6 +177,17 @@ class StartPage(EmptyStateView):
         self._place_today()
         self.update()
 
+    def set_stats(self, stats: WeekStats | None) -> None:
+        self._stats = stats
+        self.update()
+
+    def set_sync(self, status: str | None) -> None:
+        """The sync line's words, or None for a notebook that does not sync."""
+        if status != self._sync:
+            self._sync = status
+            self._place_today()
+            self.update()
+
     def _thumb_key(self, entry: StartEntry) -> tuple:
         dark = self._theme.dark if self._theme is not None else False
         return (entry.file, entry.edited, dark)
@@ -133,7 +197,7 @@ class StartPage(EmptyStateView):
         # thumbnails fill in after it.
         self._thumb_queue = [e for e in self._entries if self._thumb_key(e) not in self._thumbs]
         if self._thumb_queue and self.isVisible():
-            QTimer.singleShot(0, self._render_next_thumb)
+            QTimer.singleShot(0, self, self._render_next_thumb)
 
     def _render_next_thumb(self) -> None:
         if not self._thumb_queue or not self.isVisible() or self._render_thumb is None:
@@ -147,97 +211,135 @@ class StartPage(EmptyStateView):
                 print(f"Start page thumbnail failed: {exc}")
                 self._thumbs[key] = None
             self.update()
-        QTimer.singleShot(0, self._render_next_thumb)
+        QTimer.singleShot(0, self, self._render_next_thumb)
 
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().showEvent(a0)
-        self._scroll_y = 0.0
+        self._timer.stop()  # the logo is not on this page
+        self._scroll_y = self._scroll_goal = 0.0
+        self._stack_y = self._stack_goal = 0.0
+        self._lift.clear()
+        self._lift_v.clear()
         self._queue_thumbs()
 
     # ── Geometry ─────────────────────────────────────────────────────
-
-    def _scale(self) -> float:
-        return _LOGO_SCALE
 
     def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(a0)
         self._place_today()
 
+    def _side_heights(self, width: float) -> tuple[float, float]:
+        """The to-do card's height and the week card's at *width*."""
+        return float(max(150, self._today.wanted_height())), self._stats_height(width)
+
     def _layout(self) -> _Layout:
-        """Where everything goes, top to bottom: the page to continue, the
-        actions, the Today card across the column, then the recent pages."""
+        """Three columns (recent | calendar | the rest), two (calendar | the
+        rest, the recent sheets at the foot of the rest), or one."""
         W, H = float(self.width()), float(self.height())
-        room = max(THUMB.width(), W - 64.0)
-        cols = max(1, min(3, int((room + _GAP) // (THUMB.width() + _GAP))))
-        main_w = max(cols * THUMB.width() + (cols - 1) * _GAP, min(room, 460.0))
-        left = (W - main_w) * 0.5
+        top = 24.0 - self._scroll_y
+        has_stack = bool(self._entries)
+        if W >= _THREE_FROM:
+            inner = min(W - 2 * _MARGIN, _MAX_W)
+            left = (W - inner) / 2
+            side_x = left + inner - _SIDE_W
+            mid_x = left + _LEFT_W + _GAP
+            todo_h, stats_h = self._side_heights(_SIDE_W)
+            side_h = self._side_total(todo_h, stats_h)
+            col_h = max(H - 48.0, 640.0, side_h)
+            lay = _Layout(
+                notebook=QRectF(left, top, _LEFT_W, _NAME_H),
+                schedule=QRectF(mid_x, top, side_x - _GAP - mid_x, col_h),
+                todo=QRectF(),
+            )
+            self._lay_side(lay, side_x, top, todo_h, stats_h)
+            if has_stack:
+                lay.stack_label = QRectF(left, top + _NAME_H + 8.0, _LEFT_W, 20.0)
+                y = lay.stack_label.bottom() + 6.0
+                lay.stack = QRectF(left - 10.0, y, _LEFT_W + 20.0, top + col_h - y)
+            total = col_h
+        elif W >= _TWO_FROM:
+            inner = W - 2 * _MARGIN
+            left = _MARGIN
+            side_x = left + inner - _SIDE_W
+            todo_h, stats_h = self._side_heights(_SIDE_W)
+            body = top + _NAME_H + 14.0
+            lay = _Layout(
+                notebook=QRectF(left, top, inner, _NAME_H),
+                schedule=QRectF(),
+                todo=QRectF(),
+            )
+            y = self._lay_side(lay, side_x, body, todo_h, stats_h)
+            if has_stack:
+                lay.stack_label = QRectF(side_x, y + 10.0, _SIDE_W, 20.0)
+                lay.stack = QRectF(side_x - 10.0, lay.stack_label.bottom() + 6.0, _SIDE_W + 20.0, 440.0)
+                y = lay.stack.bottom()
+            sched_h = max(H - 48.0 - _NAME_H - 14.0, 600.0, y - body)
+            lay.schedule = QRectF(left, body, side_x - _GAP - left, sched_h)
+            total = max(y, body + sched_h) - top
+        else:
+            inner = min(W - 2 * 20.0, 640.0)
+            left = (W - inner) / 2
+            todo_h, stats_h = self._side_heights(inner)
+            lay = _Layout(notebook=QRectF(left, top, inner, _NAME_H), schedule=QRectF(), todo=QRectF())
+            y = top + _NAME_H + 14.0
+            n = max(1, len(self._actions))
+            w = (inner - (n - 1) * 10.0) / n
+            lay.actions = [QRectF(left + i * (w + 10.0), y, w, _TILE_H) for i in range(len(self._actions))]
+            y += _TILE_H + 16.0
+            lay.schedule = QRectF(left, y, inner, 560.0)
+            y += 560.0 + 16.0
+            lay.todo = QRectF(left, y, inner, todo_h)
+            y += todo_h + 16.0
+            if has_stack:
+                lay.stack_label = QRectF(left, y, inner, 20.0)
+                lay.stack = QRectF(left - 10.0, y + 26.0, inner + 20.0, 420.0)
+                y = lay.stack.bottom() + 12.0
+            lay.stats = QRectF(left, y, inner, stats_h)
+            y += stats_h + 12.0
+            if self._sync is not None:
+                lay.sync = QRectF(left, y, inner, _SYNC_H)
+                y += _SYNC_H
+            total = y - top
 
-        logo_h = (_LOGO_BOTTOM - _LOGO_TOP) * _LOGO_SCALE
-        header_h = logo_h + 8.0 + 48.0 + 28.0
-        continue_h = THUMB.height() + 24.0 if self._entries else 0.0
-        fixed = (continue_h + _GAP if continue_h else 0.0) + _ACTION_H
-        row_h = THUMB.height() + _CAPTION_H + _GAP
-        room = H - header_h - 48.0
-        recent = len(self._entries) - 1
-
-        recent_h = lambda rows: 32.0 + 30.0 + rows * row_h - _GAP if rows else 0.0  # noqa: E731
-        # One row of recent pages, two if the window has the room.
-        today_h = float(self._today.wanted_height(main_w))
-        rows = min(2, max(0, -(-recent // cols)))
-        while rows > 1 and fixed + 24.0 + today_h + recent_h(rows) > room:
-            rows -= 1
-        body_h = fixed + 24.0 + today_h + recent_h(rows)
-
-        # Too tall for the window: it scrolls rather than squeezing the card.
-        total = header_h + body_h
+        # Too tall for the window: it scrolls rather than squeezing the cards.
         self._max_scroll = max(0.0, total + 48.0 - H)
         self._scroll_y = min(self._scroll_y, self._max_scroll)
-        if self._max_scroll:
-            top = 24.0 - self._scroll_y
-        else:
-            top = max(24.0, (H - total) * 0.42)
-        name_y = top + logo_h + 8.0
-        y = top + header_h
-        out = _Layout(top=top, name_y=name_y, left=left, main_w=main_w)
-        if continue_h:
-            out.continue_card = QRectF(left, y, main_w, continue_h)
-            y += continue_h + _GAP
-        n = max(1, len(self._actions))
-        w = (main_w - (n - 1) * 10.0) / n
-        out.actions = [QRectF(left + i * (w + 10.0), y, w, _ACTION_H) for i in range(len(self._actions))]
-        y += _ACTION_H
-        out.today = QRectF(left, y + 24.0, main_w, today_h)
-        y += 24.0 + today_h
-        if rows:
-            grid_w = cols * THUMB.width() + (cols - 1) * _GAP
-            gx = left + (main_w - grid_w) * 0.5
-            y += 32.0
-            out.recent_label = QRectF(gx, y, grid_w, 18.0)
-            y += 30.0
-            for i in range(min(recent, rows * cols)):
-                col, row = i % cols, i // cols
-                out.recent.append(QRectF(
-                    gx + col * (THUMB.width() + _GAP), y + row * row_h,
-                    THUMB.width(), THUMB.height() + _CAPTION_H,
-                ))
-        return out
+        self._scroll_goal = min(self._scroll_goal, self._max_scroll)
+        return lay
+
+    def _side_total(self, todo_h: float, stats_h: float) -> float:
+        total = (_TILE_H + 16.0 if self._actions else 0.0) + todo_h + 16.0 + stats_h
+        return total + (12.0 + _SYNC_H if self._sync is not None else 0.0)
+
+    def _lay_side(self, lay: _Layout, x: float, y: float, todo_h: float, stats_h: float) -> float:
+        """New page and Search, the to-do list, the week and sync, down from *y*."""
+        if self._actions:
+            n = len(self._actions)
+            w = (_SIDE_W - (n - 1) * 10.0) / n
+            lay.actions = [QRectF(x + i * (w + 10.0), y, w, _TILE_H) for i in range(n)]
+            y += _TILE_H + 16.0
+        lay.todo = QRectF(x, y, _SIDE_W, todo_h)
+        y += todo_h + 16.0
+        lay.stats = QRectF(x, y, _SIDE_W, stats_h)
+        y += stats_h
+        if self._sync is not None:
+            lay.sync = QRectF(x, y + 12.0, _SIDE_W, _SYNC_H)
+            y += 12.0 + _SYNC_H
+        return y
 
     def _logo_rect(self) -> QRectF:
-        s = self._scale()
-        w, h = self._BOX_W * s, self._BOX_H * s
-        return QRectF((self.width() - w) * 0.5, self._layout().top - _LOGO_TOP * s, w, h)
+        return QRectF()  # no logo here: its timer has nothing to repaint
 
     def _on_today_height(self) -> None:
         self._place_today()
-        self.update()  # the card behind it is painted here
+        self.update()  # the cards behind it are painted here
 
     def _place_today(self) -> None:
-        rect = self._layout().today
-        if rect is None:
-            self._today.hide()
-            return
-        self._today.setGeometry(rect.toRect())
+        lay = self._layout()
+        self._today.setGeometry(lay.todo.toRect())
+        self._today.schedule.setGeometry(lay.schedule.toRect())
         self._today.show()
+        self._today.schedule.show()
 
     # ── Painting ─────────────────────────────────────────────────────
 
@@ -245,7 +347,6 @@ class StartPage(EmptyStateView):
         painter = QPainter(self)
         painter.fillRect(a0.rect() if a0 is not None else self.rect(), self._bg)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self._paint_logo(painter)
         if self._theme is not None:
             self._paint_content(painter, self._theme)
         painter.end()
@@ -258,98 +359,392 @@ class StartPage(EmptyStateView):
 
     def _paint_content(self, p: QPainter, t: Theme) -> None:
         self._targets = []
+        self._sheet_rects = {}
         lay = self._layout()
-        width = lay.main_w
 
         # The notebook's name is its switcher, as in the sidebar.
-        name_font = self._font(20, QFont.Weight.DemiBold)
+        name_font = self._font(19, QFont.Weight.DemiBold)
         name = f"{self._notebook or 'Notebook'}  ▾"
-        name_w = QFontMetricsF(name_font).horizontalAdvance(name) + 20.0
-        name_rect = QRectF((self.width() - name_w) * 0.5, lay.name_y, name_w, 30.0)
+        name_w = min(lay.notebook.width(), QFontMetricsF(name_font).horizontalAdvance(name) + 20.0)
+        name_rect = QRectF(lay.notebook.left() - 10.0, lay.notebook.top(), name_w, 32.0)
         if self._hover == "notebook":
             self._fill(p, name_rect, t.hover_fill, 8.0)
         p.setFont(name_font)
         p.setPen(QColor(t.text))
-        p.drawText(name_rect, Qt.AlignmentFlag.AlignCenter, name)
+        self._elided(p, name_rect.adjusted(10.0, 0, -4.0, 0), name)
         self._targets.append((name_rect, "notebook"))
-        p.setFont(self._font(13))
-        p.setPen(QColor(t.muted))
-        p.drawText(
-            QRectF(0, lay.name_y + 30.0, self.width(), 18.0),
-            Qt.AlignmentFlag.AlignCenter,
-            date.today().strftime("%A %d %B").replace(" 0", " "),
-        )
 
-        if lay.continue_card is not None:
-            first = self._entries[0]
-            card = lay.continue_card
-            self._paint_card(p, t, card, f"page:{first.section_uid}|{first.page_uid}")
-            thumb = QRectF(card.left() + 12.0, card.top() + 12.0, THUMB.width(), THUMB.height())
-            if width < THUMB.width() + 160.0:
-                thumb.setWidth(0.0)
-            else:
-                self._paint_thumb(p, t, thumb, first)
-            text = QRectF(thumb.right() + 20.0, thumb.top() + 6.0, card.right() - thumb.right() - 36.0, thumb.height() - 12.0)
-            p.setFont(self._font(12, QFont.Weight.DemiBold))
-            p.setPen(QColor(t.accent))
-            p.drawText(QRectF(text.left(), text.top(), text.width(), 18.0), Qt.AlignmentFlag.AlignLeft, "CONTINUE")
-            p.setFont(self._font(19, QFont.Weight.DemiBold))
-            p.setPen(QColor(t.text))
-            self._elided(p, QRectF(text.left(), text.top() + 26.0, text.width(), 28.0), first.title)
-            p.setFont(self._font(13))
-            p.setPen(QColor(t.muted))
-            self._elided(p, QRectF(text.left(), text.top() + 58.0, text.width(), 20.0), first.section)
-            p.setPen(QColor(t.faint))
-            self._elided(p, QRectF(text.left(), text.top() + 80.0, text.width(), 20.0), _when(first.edited))
-
+        self._fill(p, lay.schedule, t.row_fill, _CARD_RADIUS + 4.0, edge=t.chip_edge)
+        self._fill(p, lay.todo, t.row_fill, _CARD_RADIUS + 4.0, edge=t.chip_edge)
         for action, rect in zip(self._actions, lay.actions):
-            self._paint_action(p, t, action, rect)
-
-        if lay.today is not None:
-            self._fill(p, lay.today, t.row_fill, _CARD_RADIUS, edge=t.chip_edge)
-
-        if lay.recent_label is not None:
-            p.setFont(self._font(12, QFont.Weight.DemiBold))
-            p.setPen(QColor(t.muted))
-            p.drawText(lay.recent_label, Qt.AlignmentFlag.AlignLeft, "RECENT")
-        for entry, card in zip(self._entries[1:], lay.recent):
-            x, top = card.left(), card.top()
-            self._paint_card(p, t, card, f"page:{entry.section_uid}|{entry.page_uid}")
-            self._paint_thumb(p, t, QRectF(x, top, THUMB.width(), THUMB.height()), entry, top_only=True)
-            p.setFont(self._font(14, QFont.Weight.Medium))
+            self._paint_tile(p, t, action, rect, primary=action is self._actions[0])
+        if lay.stats is not None:
+            self._paint_stats(p, t, lay.stats)
+        if lay.sync is not None:
+            self._paint_sync(p, t, lay.sync)
+        if lay.stack is not None and lay.stack_label is not None:
+            p.setFont(self._font(15, QFont.Weight.DemiBold))
             p.setPen(QColor(t.text))
-            self._elided(p, QRectF(x + 12.0, top + THUMB.height() + 6.0, THUMB.width() - 24.0, 20.0), entry.title)
+            p.drawText(lay.stack_label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Recent")
+            self._paint_stack(p, t, lay.stack)
+
+    # ── The sheet stack ──────────────────────────────────────────────
+
+    def _stack_geometry(self, area: QRectF) -> tuple[float, float, float]:
+        """(sheet width, sheet height, the stack's full height) in *area*."""
+        width = area.width() - 20.0
+        height = round(width * THUMB.height() / THUMB.width()) + _STRIP
+        full = 14.0 + (len(self._entries) - 1) * _STRIP + height + 48.0
+        return width, height, full
+
+    def _paint_stack(self, p: QPainter, t: Theme, area: QRectF) -> None:
+        """The recent pages as sheets: the newest on top and whole, each
+        older one tucked under the one before with its name strip showing.
+        A hovered sheet slides up out of the stack."""
+        width, height, full = self._stack_geometry(area)
+        self._max_stack = max(0.0, full - area.height())
+        self._stack_y = min(self._stack_y, self._max_stack)
+        self._stack_goal = min(self._stack_goal, self._max_stack)
+        sheets = []
+        for i, entry in enumerate(self._entries):
+            top = area.top() + 14.0 - self._stack_y + i * _STRIP
+            rect = QRectF(area.left() + 10.0, top, width, height)
+            target = f"page:{entry.section_uid}|{entry.page_uid}"
+            # What shows of it in the stack: the whole of the first, the strip of the rest.
+            shown = rect if i == 0 else QRectF(rect.left(), rect.bottom() - _STRIP, width, _STRIP)
+            visible = shown.intersected(area)
+            if visible.height() > 4.0:
+                self._targets.append((visible, target))
+            sheets.append((i, entry, rect, target))
+        p.save()
+        p.setClipRect(area)
+        lifted = []
+        for i, entry, rect, target in reversed(sheets):
+            if rect.bottom() < area.top() - 40.0 or rect.top() > area.bottom() + 40.0:
+                continue
+            if self._lift.get(target, 0.0) > 0.0:
+                lifted.append((i, entry, rect, target))
+                continue
+            self._paint_sheet(p, t, area, i, entry, rect, target, 0.0)
+        # The ones in motion over the rest, the most lifted last.
+        for i, entry, rect, target in sorted(lifted, key=lambda s: self._lift.get(s[3], 0.0)):
+            self._paint_sheet(p, t, area, i, entry, rect, target, self._lift[target])
+        p.restore()
+        # Fade into the page at the top and bottom, where the sheets scroll away.
+        for edge, depth, at_top in ((area.top(), 14.0, True), (area.bottom(), 44.0, False)):
+            band = QRectF(area.left(), edge if at_top else edge - depth, area.width(), depth)
+            ramp = QLinearGradient(band.topLeft(), band.bottomLeft())
+            clear = QColor(self._bg)
+            clear.setAlpha(0)
+            ramp.setColorAt(0.0, QColor(self._bg) if at_top else clear)
+            ramp.setColorAt(1.0, clear if at_top else QColor(self._bg))
+            if at_top and self._stack_y <= 0.5:
+                continue
+            p.fillRect(band, ramp)
+
+    def _paint_sheet(self, p: QPainter, t: Theme, area: QRectF, index: int, entry: StartEntry,
+                     rect: QRectF, target: str, lift: float) -> None:
+        reveal = max(0.0, min(1.0, lift))
+        p.save()
+        if index > 0 and reveal < 1.0:
+            # Sliding out of the stack: only what has come out from under the sheet above.
+            out = (rect.height() - _STRIP) * reveal
+            p.setClipRect(QRectF(rect.left() - 20.0, rect.bottom() - _STRIP - out - 12.0 * reveal,
+                                 rect.width() + 40.0, _STRIP + out + 40.0).intersected(area))
+        # Near the stack's edges the sheet tilts back and fades, like pages in a flip book.
+        strip_mid = rect.bottom() - _STRIP / 2
+        to_edge = min(strip_mid - area.top(), area.bottom() - strip_mid)
+        falloff = max(0.0, min(1.0, 1.0 - to_edge / _EDGE_FALLOFF)) if self._max_stack > 0 else 0.0
+        centre = rect.center()
+        transform = QTransform()
+        transform.translate(centre.x(), centre.y() - _SHEET_LIFT_PX * lift)
+        if falloff > 0.0:
+            towards = -1.0 if strip_mid - area.top() < area.bottom() - strip_mid else 1.0
+            transform.rotate(22.0 * falloff * towards, Qt.Axis.XAxis)
+        scale = (1.0 - 0.06 * falloff) * (1.0 + 0.018 * lift)
+        transform.scale(scale, scale)
+        transform.translate(-centre.x(), -centre.y())
+        p.setTransform(transform, True)
+        p.setOpacity(1.0 - 0.55 * falloff)
+
+        radius = radius_for(_CARD_RADIUS)
+        # Shadow: a soft one for every sheet, a deeper one as it is lifted.
+        p.setPen(Qt.PenStyle.NoPen)
+        depth = 0.35 + max(0.0, lift)
+        strength = 34 if t.dark else 18
+        for ring in range(3):
+            spread = 1.0 + ring * 2.5
+            p.setBrush(QColor(0, 0, 0, round(strength * depth / (ring + 1))))
+            p.drawRoundedRect(rect.adjusted(-spread, -spread + 4.0 * depth, spread, spread + 4.0 * depth),
+                              radius + spread, radius + spread)
+        bg = QColor(self._bg)
+        card = _over(bg, t.chip_fill)
+        paper = _over(card, QColor(t.field))
+        hovered = target == self._hover
+        p.setPen(QPen(t.hover_edge if hovered else t.chip_edge, 1.0))
+        p.setBrush(card)
+        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+        thumb = QRectF(rect.left() + 1.0, rect.top() + 1.0, rect.width() - 2.0, rect.height() - _STRIP - 1.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(thumb, radius - 1.0, radius - 1.0)
+        clip.addRect(thumb.adjusted(0, thumb.height() / 2, 0, 0))
+        clip.setFillRule(Qt.FillRule.WindingFill)
+        p.save()
+        p.setClipPath(clip.simplified(), Qt.ClipOperation.IntersectClip)
+        p.fillRect(thumb, paper)
+        pixmap = self._thumbs.get(self._thumb_key(entry))
+        if pixmap is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            source = QRectF(pixmap.rect())
+            dpr = pixmap.devicePixelRatio()
+            source.setHeight(min(source.height(), thumb.height() * dpr * source.width() / max(1.0, thumb.width() * dpr)))
+            p.drawPixmap(QRectF(thumb.left(), thumb.top(), thumb.width(), thumb.width() * source.height() / source.width()),
+                         pixmap, source)
+        p.restore()
+        p.setPen(QPen(t.chip_edge, 1.0))
+        p.drawLine(QPointF(rect.left() + 1.0, thumb.bottom()), QPointF(rect.right() - 1.0, thumb.bottom()))
+
+        strip = QRectF(rect.left() + 16.0, rect.bottom() - _STRIP, rect.width() - 32.0, _STRIP)
+        arrow = max(0.0, min(1.0, lift * 1.4 if index else lift))
+        text_w = strip.width() - 40.0 * arrow
+        if index == 0:
+            p.setFont(self._font(11, QFont.Weight.DemiBold))
+            p.setPen(QColor(t.accent))
+            p.drawText(QRectF(strip.left(), strip.top() + 7.0, text_w, 14.0), Qt.AlignmentFlag.AlignVCenter, "CONTINUE")
+            title_y, meta_y = strip.top() + 21.0, strip.top() + 39.0
+        else:
+            title_y, meta_y = strip.top() + 11.0, strip.top() + 31.0
+        p.setFont(self._font(14.5, QFont.Weight.DemiBold))
+        p.setPen(QColor(t.text))
+        self._elided(p, QRectF(strip.left(), title_y, text_w, 19.0), entry.title)
+        p.setFont(self._font(12))
+        p.setPen(QColor(t.muted))
+        self._elided(p, QRectF(strip.left(), meta_y, text_w, 16.0), f"{entry.section} · {_when(entry.edited)}")
+        if arrow > 0.0:
+            # A round "open" button slides in from the left as the sheet comes out.
+            p.setOpacity(p.opacity() * arrow)
+            accent = QColor(t.accent)
+            c = QPointF(strip.right() - 14.0 - 6.0 * (1.0 - arrow), strip.center().y())
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+            p.drawEllipse(c, 14.0, 14.0)
+            pen = QPen(ink_on(t, accent), 1.8)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.drawLine(QPointF(c.x() - 5.0, c.y()), QPointF(c.x() + 5.0, c.y()))
+            p.drawPolyline([QPointF(c.x() + 1.0, c.y() - 4.0), QPointF(c.x() + 5.0, c.y()), QPointF(c.x() + 1.0, c.y() + 4.0)])
+        p.restore()
+        mapped = transform.mapRect(rect)
+        self._sheet_rects[target] = mapped.intersected(area)
+
+    # ── The right-hand column ────────────────────────────────────────
+
+    def _paint_tile(self, p: QPainter, t: Theme, action: StartAction, rect: QRectF, *, primary: bool) -> None:
+        """An action as a tile: its mark, its name, and where it goes and its keys."""
+        accent = QColor(t.accent)
+        ink = ink_on(t, accent) if primary else QColor(t.text)
+        fill = accent if primary else None
+        with self._card(p, t, rect, f"action:{action.action_id}", fill=fill):
+            mark = QRectF(rect.left() + 16.0, rect.top() + 16.0, 20.0, 20.0)
+            pen = QPen(ink if primary else accent, 2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            c = mark.center()
+            if action.action_id == "new_page":
+                p.drawLine(QPointF(c.x() - 7, c.y()), QPointF(c.x() + 7, c.y()))
+                p.drawLine(QPointF(c.x(), c.y() - 7), QPointF(c.x(), c.y() + 7))
+            else:
+                p.drawEllipse(QPointF(c.x() - 1.5, c.y() - 1.5), 6.0, 6.0)
+                p.drawLine(QPointF(c.x() + 3.0, c.y() + 3.0), QPointF(c.x() + 7.5, c.y() + 7.5))
+            p.setFont(self._font(14, QFont.Weight.DemiBold))
+            p.setPen(ink)
+            label = QRectF(rect.left() + 16.0, rect.bottom() - 40.0, rect.width() - 28.0, 18.0)
+            self._elided(p, label, action.label)
+            p.setFont(self._font(11.5))
+            under = "  ·  ".join(part for part in (action.detail, action.keys) if part)
+            if action.detail and p.fontMetrics().horizontalAdvance(under) > label.width():
+                under = action.detail  # where it goes matters more than the keys
+            if under:
+                faint = QColor(ink if primary else t.faint)
+                if primary:
+                    faint.setAlphaF(0.8)
+                p.setPen(faint)
+                self._elided(p, label.translated(0, 18.0), under)
+
+    def _stats_height(self, width: float) -> float:
+        rows = 0
+        if self._stats is not None and self._stats.sections:
+            rows = 1 if len(self._stats.sections[:4]) <= 2 or width > 360 else 2
+        return 222.0 + (28.0 + rows * 20.0 if rows else 0.0)
+
+    def _paint_stats(self, p: QPainter, t: Theme, rect: QRectF) -> None:
+        """This week: pages written in, strokes against last week, a bar a
+        day, and the sections most written in."""
+        self._fill(p, rect, t.row_fill, _CARD_RADIUS + 4.0, edge=t.chip_edge)
+        stats = self._stats
+        inner = rect.adjusted(18.0, 16.0, -18.0, -16.0)
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        p.setFont(self._font(15, QFont.Weight.DemiBold))
+        p.setPen(QColor(t.text))
+        p.drawText(QRectF(inner.left(), inner.top(), inner.width(), 20.0), Qt.AlignmentFlag.AlignVCenter, "This week")
+        p.setFont(self._font(12))
+        p.setPen(QColor(t.muted))
+        sunday = monday + timedelta(days=6)
+        p.drawText(QRectF(inner.left(), inner.top(), inner.width(), 20.0),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"Mon {monday.day} – Sun {sunday.day}")
+
+        y = inner.top() + 32.0
+        numbers = [
+            (str(stats.pages) if stats else "–", "page written in" if stats and stats.pages == 1 else "pages written in"),
+            (f"{stats.total:,}" if stats else "–", "stroke" if stats and stats.total == 1 else "strokes"),
+        ]
+        x = inner.left()
+        for value, words in numbers:
+            p.setFont(self._font(24, QFont.Weight.DemiBold))
+            p.setPen(QColor(t.text))
+            value_w = QFontMetricsF(p.font()).horizontalAdvance(value)
+            p.drawText(QRectF(x, y, value_w + 4.0, 28.0), Qt.AlignmentFlag.AlignVCenter, value)
             p.setFont(self._font(12))
-            p.setPen(QColor(t.faint))
-            self._elided(
-                p, QRectF(x + 12.0, top + THUMB.height() + 24.0, THUMB.width() - 24.0, 18.0),
-                f"{entry.section} · {_when(entry.edited)}",
-            )
+            p.setPen(QColor(t.muted))
+            words_w = QFontMetricsF(p.font()).horizontalAdvance(words)
+            p.drawText(QRectF(x, y + 28.0, words_w + 4.0, 16.0), Qt.AlignmentFlag.AlignVCenter, words)
+            x += max(value_w, words_w) + 22.0
+        if stats is not None and stats.last_week_so_far:
+            change = stats.total - stats.last_week_so_far
+            badge_text = f"{'+' if change >= 0 else '−'}{abs(change):,} on last week"
+            p.setFont(self._font(11.5, QFont.Weight.DemiBold))
+            badge_w = QFontMetricsF(p.font()).horizontalAdvance(badge_text) + 18.0
+            if x + badge_w <= inner.right() + 1.0:
+                badge = QRectF(inner.right() - badge_w, y + 2.0, badge_w, 22.0)
+                tint = QColor(t.accent)
+                tint.setAlpha(36)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(tint)
+                p.drawRoundedRect(badge, 11.0, 11.0)
+                p.setPen(QColor(t.accent))
+                p.drawText(badge, Qt.AlignmentFlag.AlignCenter, badge_text)
 
-    def _paint_action(self, p: QPainter, t: Theme, action: StartAction, rect: QRectF) -> None:
-        """Label, then where it goes in a quieter colour, then its keys if they fit."""
-        self._paint_card(p, t, rect, f"action:{action.action_id}", radius=_ACTION_H / 2)
-        parts = [(action.label, self._font(14, QFont.Weight.Medium), t.text)]
-        if action.detail:
-            parts.append((action.detail, self._font(13), t.muted))
-        if action.keys:
-            parts.append((action.keys, self._font(12), t.faint))
-        widths = [QFontMetricsF(font).horizontalAdvance(text) for text, font, _ in parts]
-        while len(parts) > 1 and sum(widths) + 8.0 * (len(parts) - 1) > rect.width() - 28.0:
-            parts.pop()
-            widths.pop()
-        x = rect.center().x() - (sum(widths) + 8.0 * (len(parts) - 1)) / 2
-        for (text, font, color), w in zip(parts, widths):
-            p.setFont(font)
-            p.setPen(QColor(color))
-            shown = p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, int(rect.width() - 28.0))
-            p.drawText(QRectF(x, rect.top(), w + 2.0, rect.height()), Qt.AlignmentFlag.AlignVCenter, shown)
-            x += w + 8.0
+        # A bar a day: today in the accent, the days to come only outlined.
+        y += 58.0
+        bars_h = 50.0
+        counts = stats.strokes if stats else (0,) * 7
+        peak = max(max(counts), 1)
+        gap = 8.0
+        bar_w = (inner.width() - 6 * gap) / 7
+        accent = QColor(t.accent)
+        for i, count in enumerate(counts):
+            day = monday + timedelta(days=i)
+            bx = inner.left() + i * (bar_w + gap)
+            if day > today:
+                box = QRectF(bx, y, bar_w, bars_h)
+                pen = QPen(QColor(t.border), 1.2, Qt.PenStyle.DashLine)
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(box.adjusted(0.6, 0.6, -0.6, -0.6), 5.0, 5.0)
+            else:
+                h = max(4.0, bars_h * count / peak)
+                fill = QColor(accent)
+                if day != today:
+                    fill.setAlpha(110)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(fill)
+                p.drawRoundedRect(QRectF(bx, y + bars_h - h, bar_w, h), 5.0, 5.0)
+            p.setFont(self._font(11, QFont.Weight.Bold if day == today else QFont.Weight.Medium))
+            p.setPen(QColor(t.accent if day == today else t.muted))
+            p.drawText(QRectF(bx - 4.0, y + bars_h + 4.0, bar_w + 8.0, 14.0), Qt.AlignmentFlag.AlignCenter, f"{day:%a}"[0])
 
-    def _paint_card(self, p: QPainter, t: Theme, rect: QRectF, target: str, radius: float = _CARD_RADIUS) -> None:
-        fill = t.hover_fill if self._hover == target else t.row_fill
-        self._fill(p, rect, fill, radius, edge=t.hover_edge if self._hover == target else t.chip_edge)
+        sections = list(stats.sections[:4]) if stats else []
+        if not sections:
+            return
+        y += bars_h + 30.0
+        p.setFont(self._font(12))
+        p.setPen(QColor(t.muted))
+        p.drawText(QRectF(inner.left(), y, inner.width(), 16.0), Qt.AlignmentFlag.AlignVCenter, "Mostly in")
+        y += 22.0
+        total = sum(n for _name, n in sections)
+        shades = (255, 175, 115, 70)
+        x = inner.left()
+        p.setPen(Qt.PenStyle.NoPen)
+        for (name, n), alpha in zip(sections, shades):
+            w = (inner.width() - 2.0 * (len(sections) - 1)) * n / total
+            colour = QColor(accent)
+            colour.setAlpha(alpha)
+            p.setBrush(colour)
+            p.drawRoundedRect(QRectF(x, y, max(3.0, w), 8.0), 3.0, 3.0)
+            x += w + 2.0
+        y += 16.0
+        x = inner.left()
+        p.setFont(self._font(12.5))
+        metrics = QFontMetricsF(p.font())
+        for (name, n), alpha in zip(sections, shades):
+            words = f"{name}  {n}"
+            w = 14.0 + metrics.horizontalAdvance(words) + 14.0
+            if x > inner.left() and x + w > inner.right() + 14.0:
+                x = inner.left()
+                y += 20.0
+            colour = QColor(accent)
+            colour.setAlpha(alpha)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(colour)
+            p.drawRoundedRect(QRectF(x, y + 5.0, 8.0, 8.0), 2.0, 2.0)
+            p.setPen(QColor(t.text))
+            name_w = metrics.horizontalAdvance(name)
+            p.drawText(QRectF(x + 14.0, y, name_w + 2.0, 18.0), Qt.AlignmentFlag.AlignVCenter, name)
+            p.setPen(QColor(t.muted))
+            p.drawText(QRectF(x + 14.0 + name_w + 5.0, y, 40.0, 18.0), Qt.AlignmentFlag.AlignVCenter, str(n))
+            x += w
+
+    def _paint_sync(self, p: QPainter, t: Theme, rect: QRectF) -> None:
+        link = "Sync now"
+        p.setFont(self._font(12.5, QFont.Weight.DemiBold))
+        link_w = QFontMetricsF(p.font()).horizontalAdvance(link) + 14.0
+        link_rect = QRectF(rect.right() - link_w, rect.top(), link_w, rect.height())
+        if self._hover == "sync":
+            self._fill(p, link_rect, t.hover_fill, 8.0)
+        p.setPen(QColor(t.accent))
+        p.drawText(link_rect, Qt.AlignmentFlag.AlignCenter, link)
+        self._targets.append((link_rect, "sync"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(t.faint))
+        p.drawEllipse(QPointF(rect.left() + 10.0, rect.center().y()), 3.5, 3.5)
+        p.setFont(self._font(12.5))
+        p.setPen(QColor(t.muted))
+        self._elided(p, QRectF(rect.left() + 22.0, rect.top(), link_rect.left() - rect.left() - 28.0, rect.height()), self._sync or "")
+
+    @contextmanager
+    def _card(self, p: QPainter, t: Theme, rect: QRectF, target: str, radius: float = _CARD_RADIUS,
+              fill: QColor | None = None) -> Iterator[None]:
+        """A card that can be clicked; what is painted inside rises with it on hover."""
         self._targets.append((rect, target))
+        lift = self._lift.get(target, 0.0)
+        p.save()
+        if lift > 0.0:
+            # A soft shadow: a few widening rings, fainter outwards.
+            p.setPen(Qt.PenStyle.NoPen)
+            strength = 30 if t.dark else 16
+            for ring in range(3):
+                spread = 1.0 + ring * 2.0
+                p.setBrush(QColor(0, 0, 0, max(0, round(strength * lift / (ring + 1)))))
+                r = radius_for(radius) + spread
+                p.drawRoundedRect(rect.adjusted(-spread, -spread + 3.0 * lift, spread, spread + 3.0 * lift), r, r)
+            p.translate(0.0, -_LIFT_PX * lift)
+        # The lift says it is hovered; a wash only while motion is off.
+        hovered = self._hover == target
+        if fill is not None:
+            shade = QColor(fill).lighter(108) if hovered and motion.factor() == 0 else QColor(fill)
+            self._fill(p, rect, shade, radius)
+        else:
+            wash = t.hover_fill if hovered and motion.factor() == 0 else t.row_fill
+            self._fill(p, rect, wash, radius, edge=t.hover_edge if hovered else t.chip_edge)
+        try:
+            yield
+        finally:
+            p.restore()
 
     @staticmethod
     def _fill(p: QPainter, rect: QRectF, fill: QColor, radius: float, edge: QColor | None = None) -> None:
@@ -357,24 +752,6 @@ class StartPage(EmptyStateView):
         p.setBrush(fill)
         radius = radius_for(radius)
         p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-
-    def _paint_thumb(self, p: QPainter, t: Theme, rect: QRectF, entry: StartEntry, top_only: bool = False) -> None:
-        path = QPainterPath()
-        if top_only:
-            # Rounded where the card is, square where the caption meets it.
-            path.addRoundedRect(rect, radius_for(_CARD_RADIUS), radius_for(_CARD_RADIUS))
-            path.addRect(rect.adjusted(0, rect.height() / 2, 0, 0))
-            path.setFillRule(Qt.FillRule.WindingFill)
-            path = path.simplified()
-        else:
-            path.addRoundedRect(rect, radius_for(8.0), radius_for(8.0))
-        p.save()
-        p.setClipPath(path)
-        p.fillRect(rect, QColor(t.field))
-        pixmap = self._thumbs.get(self._thumb_key(entry))
-        if pixmap is not None:
-            p.drawPixmap(rect.topLeft(), pixmap)
-        p.restore()
 
     @staticmethod
     def _elided(p: QPainter, rect: QRectF, text: str) -> None:
@@ -385,6 +762,8 @@ class StartPage(EmptyStateView):
 
     def card_rect(self, section_uid: str, page_uid: str) -> QRectF | None:
         target = f"page:{section_uid}|{page_uid}"
+        if target in self._sheet_rects:
+            return QRectF(self._sheet_rects[target])
         return next((QRectF(r) for r, name in self._targets if name == target), None)
 
     def _target_at(self, pos: QPointF) -> str:
@@ -393,11 +772,58 @@ class StartPage(EmptyStateView):
                 return target
         return ""
 
+    def _stack_area(self) -> QRectF | None:
+        return self._layout().stack
+
     def _set_hover(self, target: str) -> None:
         if target == self._hover:
             return
         self._hover = target
         self.setCursor(Qt.CursorShape.PointingHandCursor if target else Qt.CursorShape.ArrowCursor)
+        self._glide.start()
+        self.update()
+
+    def _step_glide(self) -> None:
+        """One frame of the hover lifts (a spring, a touch past and back) and
+        of a wheel scroll easing to its goal."""
+        speed = motion.factor()
+        k = 1.0 if speed == 0 else min(1.0, 0.28 / speed)
+        pull = 1.0 if speed == 0 else min(1.0, 0.16 / speed)
+        moving = False
+        for target in set(self._lift) | ({self._hover} - {""}):
+            goal = 1.0 if target == self._hover else 0.0
+            value = self._lift.get(target, 0.0)
+            velocity = self._lift_v.get(target, 0.0)
+            if speed == 0:
+                value, velocity = goal, 0.0
+            else:
+                velocity = velocity * 0.7 + (goal - value) * pull
+                value += velocity
+            if abs(goal - value) < 0.004 and abs(velocity) < 0.004:
+                value, velocity = goal, 0.0
+            else:
+                moving = True
+            if value or velocity:
+                self._lift[target] = value
+                self._lift_v[target] = velocity
+            else:
+                self._lift.pop(target, None)
+                self._lift_v.pop(target, None)
+        if self._scroll_y != self._scroll_goal:
+            self._scroll_y += (self._scroll_goal - self._scroll_y) * k
+            if abs(self._scroll_goal - self._scroll_y) < 0.5:
+                self._scroll_y = self._scroll_goal
+            else:
+                moving = True
+            self._place_today()
+        if self._stack_y != self._stack_goal:
+            self._stack_y += (self._stack_goal - self._stack_y) * k
+            if abs(self._stack_goal - self._stack_y) < 0.5:
+                self._stack_y = self._stack_goal
+            else:
+                moving = True
+        if not moving:
+            self._glide.stop()
         self.update()
 
     def _activate(self, target: str) -> None:
@@ -407,6 +833,8 @@ class StartPage(EmptyStateView):
             self.page_requested.emit(section_uid, page_uid)
         elif kind == "action":
             self.action_requested.emit(value)
+        elif kind == "sync":
+            self.action_requested.emit("sync_now")
         elif kind == "notebook":
             rect = next(r for r, name in self._targets if name == "notebook")
             self.notebook_menu_requested.emit(self.mapToGlobal(rect.bottomLeft().toPoint() + QPoint(0, 6)))
@@ -419,7 +847,7 @@ class StartPage(EmptyStateView):
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         focused = QApplication.focusWidget()
-        if focused is not None and self._today.isAncestorOf(focused):
+        if focused is not None and self._today.owns_focus():
             focused.clearFocus()  # commits the edit, as clicking away from a field does
         self._press = self._target_at(a0.position()) if a0.button() == Qt.MouseButton.LeftButton else ""
         a0.accept()
@@ -436,12 +864,30 @@ class StartPage(EmptyStateView):
 
     def wheelEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()
+        stack = self._stack_area()
+        on_stack = stack is not None and stack.contains(a0.position()) and self._max_stack > 0
+        pixels = a0.pixelDelta().y()
+        notches = a0.angleDelta().y() / 120.0
+        if on_stack:
+            if pixels:
+                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, self._stack_y - pixels))
+                self.update()
+            else:
+                self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - notches * _STRIP * 1.5))
+                self._glide.start()
+            # The pointer stays put while the sheets move under it.
+            QTimer.singleShot(0, self, lambda: self._set_hover(self._target_at(QPointF(self.mapFromGlobal(self.cursor().pos())))))
+            return
         if not self._max_scroll:
             return
-        delta = a0.pixelDelta().y() or a0.angleDelta().y() / 120.0 * 60.0
-        self._scroll_y = max(0.0, min(self._max_scroll, self._scroll_y - delta))
-        self._place_today()
-        self.update()
+        if pixels:  # a touchpad: already smooth, followed as it comes
+            self._scroll_y = self._scroll_goal = max(0.0, min(self._max_scroll, self._scroll_y - pixels))
+            self._place_today()
+            self.update()
+            return
+        # A wheel's notches ease to where they point.
+        self._scroll_goal = max(0.0, min(self._max_scroll, self._scroll_goal - notches * 80.0))
+        self._glide.start()
 
     def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         self._set_hover("")
@@ -453,12 +899,21 @@ class StartPage(EmptyStateView):
             points = e.points()
             if etype == QEvent.Type.TouchBegin:
                 self._touch_start = points[0].position() if len(points) == 1 else None
+                stack = self._stack_area()
+                on_stack = self._touch_start is not None and stack is not None and stack.contains(self._touch_start)
+                self._touch_stack = (self._touch_start.y(), self._stack_y) if on_stack and self._max_stack else None
             elif len(points) != 1:
-                self._touch_start = None
+                self._touch_start = self._touch_stack = None
+            elif etype == QEvent.Type.TouchUpdate and self._touch_stack is not None:
+                # A finger drags the stack through its sheets.
+                y0, scroll0 = self._touch_stack
+                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, scroll0 - (points[0].position().y() - y0)))
+                self.update()
             elif etype == QEvent.Type.TouchEnd and self._touch_start is not None:
                 pos = points[0].position()
                 start, self._touch_start = self._touch_start, None
-                # A tap, not the start of a scroll that the page has no use for.
+                self._touch_stack = None
+                # A tap, not the start of a scroll.
                 if (pos - start).manhattanLength() < 12.0:
                     target = self._target_at(pos)
                     if target and target == self._target_at(start):

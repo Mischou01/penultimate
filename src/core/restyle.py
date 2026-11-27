@@ -39,8 +39,14 @@ def restyle_strokes(
     color: str | None = None,
     width: float | None = None,
 ) -> bool:
-    """Recolour and/or re-width the strokes among *items*. False if nothing changed."""
+    """Recolour and/or re-width the strokes among *items*, and recolour the
+    highlights among them. False if nothing changed."""
+    from .highlight_marks import MarkItem, recolour
+
+    items = list(items)
     patches: list[Patch] = []
+    if color is not None:
+        patches += recolour([i for i in items if isinstance(i, MarkItem)], color)
     for item in items:
         if not isinstance(item, StrokeItem):
             continue
@@ -63,11 +69,10 @@ def restyle_strokes(
     key = None
     if width is not None:
         key = "stroke-width:" + ",".join(p.obj.uid for p in patches)
-    scene.push_command(
-        ChangeItems(
-            patches, text=f"{what} {_count(len(patches), 'stroke')}", merge_key=key
-        )
-    )
+    strokes = sum(p.kind == STROKE for p in patches)
+    noun = _count(strokes, "stroke") if strokes == len(patches) else (
+        _count(len(patches) - strokes, "highlight") if not strokes else _count(len(patches), "item"))
+    scene.push_command(ChangeItems(patches, text=f"{what} {noun}", merge_key=key))
     return True
 
 

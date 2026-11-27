@@ -91,15 +91,19 @@ from .widgets import Switch as _Switch
 
 _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
 
-# "Sync every": (label, seconds).
+# "Every": (label, seconds). The phone offers the same stops.
 SYNC_STOPS = [
-    ("30 sec", 30),
-    ("1 min", 60),
     ("2 min", 120),
     ("5 min", 300),
     ("10 min", 600),
     ("15 min", 900),
     ("30 min", 1800),
+    ("1 hour", 3600),
+]
+SYNC_MODES = [
+    ("Automatically", "auto"),
+    ("Opening and closing", "open"),
+    ("Only by hand", "hand"),
 ]
 # (label, stored value). "Off"/"Forever" are the zero sentinels the preferences
 # already use; they sit at the end of the ramp they belong to.
@@ -736,6 +740,8 @@ class SettingsWindow(OverlayPanel):
     cloud_open_requested = Signal(str)
     cloud_forget_requested = Signal(str)
     cloud_interval_changed = Signal(int)  # seconds
+    cloud_mode_changed = Signal(str)
+    cloud_wifi_only_changed = Signal(bool)
     publish_requested = Signal()
     publish_preview_requested = Signal()
     unpublish_requested = Signal()
@@ -2059,8 +2065,7 @@ class SettingsWindow(OverlayPanel):
             page,
             layout,
             "Sync",
-            "Keep this notebook the same on your other computers and your phone. "
-            "It syncs on opening and closing, on Sync now, and at the interval below.",
+            "Keep this notebook the same on your other computers and your phone.",
         )
         self._cloud_rows: dict[str, SimpleNamespace] = {}
         for provider, name, what, forget in CLOUD_DRIVES:
@@ -2094,13 +2099,29 @@ class SettingsWindow(OverlayPanel):
             soon = self._chip(None, "Coming later")
             soon.setEnabled(False)
             self._row(syncing, name, what, soon)
-        self._cloud_interval = self._stops_slider(SYNC_STOPS, self.cloud_interval_changed)
+        self._cloud_mode_buttons: dict[str, QPushButton] = {}
+        self._cloud_mode_hint = self._wrapping(self._hint(None, ""))
         self._row(
             syncing,
-            "Sync every",
+            "When to sync",
+            "",
+            self._segmented(SYNC_MODES, self._cloud_mode_buttons, self.cloud_mode_changed),
+            below=(self._cloud_mode_hint,),
+        )
+        self._cloud_interval = self._stops_slider(SYNC_STOPS, self.cloud_interval_changed)
+        self._cloud_interval_row = self._row(
+            syncing,
+            "Every",
             "How often your changes go up and other devices' come down while "
             "the notebook is open.",
             self._cloud_interval,
+        )
+        self._cloud_wifi_switch = self._switch(self.cloud_wifi_only_changed)
+        self._cloud_wifi_row = self._row(
+            syncing,
+            "Wi-Fi only",
+            "On a metered connection, such as a phone's hotspot, wait. Sync now still works.",
+            self._cloud_wifi_switch,
         )
 
         publishing = self._group(
@@ -2273,7 +2294,16 @@ class SettingsWindow(OverlayPanel):
         self._history_status.setText(text)
 
     def set_cloud_state(
-        self, status: str, *, provider: str, running: bool, signed_in: Collection[str], interval_s: int
+        self,
+        status: str,
+        *,
+        provider: str,
+        running: bool,
+        signed_in: Collection[str],
+        interval_s: int,
+        mode: str = "auto",
+        wifi_only: bool = False,
+        can_tell_metered: bool = True,
     ) -> None:
         """Push the sync's status; nothing here is remembered.
 
@@ -2281,6 +2311,19 @@ class SettingsWindow(OverlayPanel):
         *signed_in* the drives this computer holds an account for.
         """
         self._cloud_interval.set_value(interval_s)
+        for value, button in self._cloud_mode_buttons.items():
+            with QSignalBlocker(button):
+                button.setChecked(value == mode)
+        self._cloud_mode_hint.setText({
+            "auto": "On opening, at the interval below while the notebook is open, "
+            "half a minute after a change, and on closing.",
+            "open": "When the notebook opens, half a minute after a change, and when the app closes.",
+            "hand": "Only when you press Sync now.",
+        }.get(mode, ""))
+        self._cloud_interval_row.set_shown(mode == "auto")
+        with QSignalBlocker(self._cloud_wifi_switch):
+            self._cloud_wifi_switch.setChecked(wifi_only)
+        self._cloud_wifi_row.set_shown(mode != "hand" and can_tell_metered)
         for name, row in self._cloud_rows.items():
             linked = name == provider
             row.status.setText(status if linked else "")

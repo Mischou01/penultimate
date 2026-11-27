@@ -2,16 +2,43 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF
+import time
+from datetime import date, datetime, timedelta
+
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPixmap
 
 from ...core import motion
-
+from ...core import week_stats
 from ...core.page_dates import edited_at
 from ...core.page_export import build_export_scene, page_thumbnail
 from ...ui.start_page import THUMB, StartAction, StartEntry, StartPage
 
-_RECENT = 7  # the Continue card and two rows of three
+_RECENT = 14  # the sheets in the Start page's stack
+
+
+class _StatsSignals(QObject):
+    done = Signal(object, object)  # the key it was asked for, WeekStats | None
+
+
+class _StatsTask(QRunnable):
+    """This week's writing, read off the GUI thread: every candidate page is parsed."""
+
+    def __init__(self, signals: _StatsSignals, key, pages) -> None:
+        super().__init__()
+        self._signals, self._key, self._pages = signals, key, pages
+
+    def run(self) -> None:
+        # Nothing may escape a pool thread: an exception there aborts the app.
+        try:
+            result = week_stats.scan(self._pages)
+        except Exception as exc:  # noqa: BLE001 - see above
+            print(f"Week stats failed: {exc}")
+            result = None
+        try:
+            self._signals.done.emit(self._key, result)
+        except RuntimeError:
+            pass  # the window closed meanwhile
 
 
 class StartPageMixin:
@@ -22,6 +49,9 @@ class StartPageMixin:
         self._start_page.page_requested.connect(self._open_from_start)
         self._start_page.action_requested.connect(self._on_start_action)
         self._start_page.notebook_menu_requested.connect(self._open_start_notebook_menu)
+        self._stats_signals = _StatsSignals(self)
+        self._stats_signals.done.connect(self._on_week_stats)
+        self._stats_key = None
 
     def _sync_start_page(self) -> None:
         """Show the Start page over the active canvas exactly when it has no page."""
@@ -44,9 +74,48 @@ class StartPageMixin:
             self._start_actions(),
             self._render_start_thumb,
         )
+        self._refresh_start_sync()
+        self._refresh_week_stats()
         # Under the glass panels, which are its siblings on the viewport.
         start.lower()
         start.show()
+
+    def _refresh_week_stats(self) -> None:
+        """Count this week's writing again if a page changed since the last count."""
+        since = datetime.combine(week_stats.monday_of(date.today()) - timedelta(days=7), datetime.min.time()).timestamp()
+        pages = sorted(
+            (section.title, str(page.file_path or ""), stamp)
+            for section in self._notebook.sections
+            for page in section.pages
+            if (stamp := edited_at(page)) >= since
+        )
+        key = (date.today(), tuple(pages))
+        if key == self._stats_key:
+            return
+        self._stats_key = key
+        QThreadPool.globalInstance().start(_StatsTask(self._stats_signals, key, pages))
+
+    def _on_week_stats(self, key, stats) -> None:
+        if key == self._stats_key:
+            self._start_page.set_stats(stats)
+
+    def _refresh_start_sync(self) -> None:
+        """The Start page's line on sync: where to, and when it last went."""
+        cloud = getattr(self, "_cloud", None)
+        if cloud is None or not cloud.configured:
+            self._start_page.set_sync(None)
+            return
+        if cloud.running:
+            status = f"Syncing with {cloud.label}…"
+        elif cloud.error:
+            status = f"Couldn't sync with {cloud.label}"
+        elif cloud.last_sync:
+            when = cloud.last_sync
+            day = "" if date.fromtimestamp(when) == date.today() else f" on {date.fromtimestamp(when):%-d %b}"
+            status = f"Synced with {cloud.label}{day} at {time.strftime('%H:%M', time.localtime(when))}"
+        else:
+            status = f"Not synced with {cloud.label} yet"
+        self._start_page.set_sync(status)
 
     def _position_start_page(self) -> None:
         if self._start_page.isVisible():
@@ -148,6 +217,8 @@ class StartPageMixin:
     def _on_start_action(self, action_id: str) -> None:
         if action_id == "new_page":
             self._new_page_from_start()
+        elif action_id == "sync_now":
+            self._cloud.sync_now()
         else:
             self._shortcuts.trigger(action_id)
 

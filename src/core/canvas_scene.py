@@ -73,6 +73,7 @@ from .undo import (
     Entry,
     Patch,
     RemoveItems,
+    Steps,
     UndoStack,
 )
 
@@ -2298,6 +2299,11 @@ class CanvasScene(QGraphicsScene):
         page = self.current_page
         if page is None:
             return
+        from .highlight_marks import MarkItem, remove
+
+        pool = self.selectedItems() if targets is None else targets
+        # Highlights leave their words, not the page: a change, not a removal.
+        marks = remove([item for item in pool if isinstance(item, MarkItem)])
 
         selected: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
         if targets is None:
@@ -2310,6 +2316,8 @@ class CanvasScene(QGraphicsScene):
             selected = []
             seen_ids: set[int] = set()
             for item in targets:
+                if isinstance(item, MarkItem):
+                    continue
                 iid = id(item)
                 if iid in seen_ids:
                     continue
@@ -2348,13 +2356,21 @@ class CanvasScene(QGraphicsScene):
             self.removeItem(item)
             self.repaint_vacated(vacated)
 
-        if not entries:
-            return
+        if marks:
+            from .highlight_marks import clear
 
-        command = RemoveItems(entries, text=_describe(entries, "Delete"))
-        command.redo(self, page)
+            clear(self)
+        if not entries and not marks:
+            return
+        steps: list[Command] = []
+        if entries:
+            removal = RemoveItems(entries, text=_describe(entries, "Delete"))
+            removal.redo(self, page)
+            steps.append(removal)
+        if marks:
+            steps.append(ChangeItems(marks, text="Delete highlight" if len(marks) == 1 else "Delete highlights"))
         self.clearSelection()
-        self.push_command(command)
+        self.push_command(steps[0] if len(steps) == 1 else Steps(steps, text="Delete"))
 
     def repaint_vacated(self, dirty: QRectF) -> None:
         """Force a repaint of a region items were just removed from."""

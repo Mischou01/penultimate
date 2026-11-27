@@ -234,8 +234,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
     def set_targets(
         self, targets: list[StrokeItem | TextBoxItem | MediaGraphicsItem]
     ) -> None:
+        from ..highlight_marks import MarkItem
+
         self._sync_text_outline_claim(release_all=True)
-        self._targets = targets
+        # Highlights are held and framed, never moved: they stay with their words.
+        self._marks = [t for t in targets if isinstance(t, MarkItem)]
+        self._targets = [t for t in targets if not isinstance(t, MarkItem)]
         self._rebuild_geometry()
         self._sync_text_outline_claim()
 
@@ -297,7 +301,8 @@ class SelectionOverlayItem(QGraphicsPathItem):
             return
 
         self.prepareGeometryChange()
-        if not self._targets:
+        marks = getattr(self, "_marks", [])
+        if not self._targets and not marks:
             self.setPos(0, 0)
             self.setRotation(0)
             self.setTransformOriginPoint(0, 0)
@@ -312,7 +317,15 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self.setPath(QPainterPath())
             return
 
-        if len(self._targets) == 1:
+        if not self._targets or (marks and len(self._targets) == 1):
+            self.setPos(0, 0)
+            self.setRotation(0)
+            self.setTransformOriginPoint(0, 0)
+            bounds = QRectF()
+            for item in self._targets + marks:
+                bounds = bounds.united(item.sceneBoundingRect())
+            self._bounds = bounds
+        elif len(self._targets) == 1:
             target = self._targets[0]
             # Match scene position and rotation perfectly
             self.setPos(target.scenePos())
@@ -324,7 +337,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self.setRotation(0)
             self.setTransformOriginPoint(0, 0)
             bounds = self._targets[0].sceneBoundingRect()
-            for target in self._targets[1:]:
+            for target in self._targets[1:] + marks:
                 bounds = bounds.united(target.sceneBoundingRect())
             self._bounds = bounds
 
@@ -391,6 +404,10 @@ class SelectionOverlayItem(QGraphicsPathItem):
         self._rotation_handle = grip(
             cx, bottom + (self._ROTATE_OFFSET + self._ROTATE_KNOB / 2) * scale, knob
         )
+        if not self._targets:
+            # Only highlights: nothing to scale or turn, only to delete or recolour.
+            self._handles = {}
+            self._rotation_handle = QRectF()
         self._place_pill()
 
         path = QPainterPath()
@@ -499,7 +516,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         else:
             self._paint_grips(painter, accent)
 
-        if not self._interacting:
+        if not self._interacting and not self._rotation_handle.isEmpty():
             self._paint_rotate_knob(painter, accent, handle_fill)
             painter.save()
             # The pill is laid out in the scene, upright whatever this overlay's
@@ -866,8 +883,9 @@ class SelectionOverlayItem(QGraphicsPathItem):
         elif self._delete_button.contains(scene_pos):
             canvas = canvas_of(self)
             if canvas is not None:
-                canvas.delete_selected_items(list(self._targets))
+                canvas.delete_selected_items(list(self._targets) + getattr(self, "_marks", []))
             self._targets = []
+            self._marks = []
             self.hide()
             self._mode = "delete"
             return True
@@ -892,7 +910,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
                     break
         if self._mode is None and self._rotation_handle.contains(pos):
             self._mode = "rotate"
-        if self._mode is None and grab_body and self._frame.contains(pos):
+        if self._mode is None and grab_body and self._targets and self._frame.contains(pos):
             self._mode = "move"
         if self._mode is None:
             return False

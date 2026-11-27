@@ -95,6 +95,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     # A launch after a long break opens on the Start page; off, it opens the
     # page you were last on.
     "start_page_on_launch": (True, bool),
+    # The Start page's calendar: "day" or "week".
+    "start_calendar_view": ("day", str),
     # A highlighter stroke started on typed words marks them instead of inking.
     "highlighter_snap": (True, bool),
     # Colours picked in the colour picker, newest first, comma-joined.
@@ -192,7 +194,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     # one. Which notebook syncs where is per device and lives with the sync
     # state (core/cloud_sync_controller); the token is in the keyring.
     "kdrive_drive_id": (0, int),
-    "cloud_sync_interval_s": (120, int),
+    # When rounds run, as on the phone: "auto" (every interval while open),
+    # "open" (opening and closing) or "hand".
+    "cloud_sync_mode": ("auto", str),
+    "cloud_sync_interval_s": (300, int),
+    "cloud_sync_wifi_only": (False, bool),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window

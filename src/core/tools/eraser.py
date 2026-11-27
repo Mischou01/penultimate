@@ -1,20 +1,43 @@
 """The eraser: rubs out the strokes its swept capsule touches — whole, or in
-partial mode only the bits of them under it."""
+partial mode only the bits of them under it — and the highlights on typed and
+PDF text, a highlight at a time, as it does a highlighter stroke."""
 
 from __future__ import annotations
 
 import math
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QTextCursor,
+)
 
 from ...model.stroke import Point, Stroke
 from ..hidpi import pixmap_cursor
 from ..shape_recognition import CLOSED_SHAPES
+from ..highlight_marks import text_runs
+from ..media_item_graphics import MediaGraphicsItem
+from ..restyle import set_highlight
 from ..stroke_item import StrokeItem
 from ..stroke_split import cut, densify
-from ..undo import STROKE, Entry, RemoveItems, ReplaceItems
+from ..text_box_item import TextBoxItem
+from ..undo import (
+    MEDIA,
+    STROKE,
+    TEXT,
+    ChangeItems,
+    Command,
+    Entry,
+    Patch,
+    RemoveItems,
+    ReplaceItems,
+    Steps,
+)
 from .base import CanvasTool, KeyboardModifiers, ToolType, _count_label
 
 if TYPE_CHECKING:
@@ -41,6 +64,8 @@ class EraserTool(CanvasTool):
         # an index taken mid-swipe is relative to a list the earlier erasures
         # have already shortened — undo would put the ink back in the wrong z-order.
         self._slots: dict[int, int] = {}
+        # Cards and boxes whose highlights this swipe took: (kind, model, field, before).
+        self._marked: dict[int, tuple[str, object, str, object]] = {}
 
     # Do not be tempted to hand this gesture to the render buffer the way the
     # pen and the lasso take it.  Measured: 1.83 ms a sample live, 8.47 ms
@@ -97,12 +122,27 @@ class EraserTool(CanvasTool):
 
     def commit_erasure(self) -> None:
         """Bank the swipe as one history step."""
+        steps = [c for c in (self._stroke_command(), self._marks_command()) if c]
+        self._erased, self._marked = [], {}
+        if steps:
+            self.scene.push_command(
+                steps[0] if len(steps) == 1 else Steps(steps, text="Erase")
+            )
+
+    def _stroke_command(self) -> Command | None:
         if not self._erased:
-            return
-        self.scene.push_command(
-            RemoveItems(self._erased, text=_describe_entries(self._erased, "Erase"))
-        )
-        self._erased = []
+            return None
+        return RemoveItems(self._erased, text=_describe_entries(self._erased, "Erase"))
+
+    def _marks_command(self) -> Command | None:
+        patches = [
+            Patch(kind, obj, {name: before}, {name: getattr(obj, name)})
+            for kind, obj, name, before in self._marked.values()
+            if getattr(obj, name) != before
+        ]
+        if not patches:
+            return None
+        return ChangeItems(patches, text="Erase highlight" if len(patches) == 1 else "Erase highlights")
 
     def _erase_at(self, start: QPointF, end: QPointF) -> None:
         """Remove any StrokeItem intersecting the swept eraser capsule.
@@ -142,6 +182,52 @@ class EraserTool(CanvasTool):
                 local_path = item.mapFromScene(eraser_path)
                 if item.shape().intersects(local_path):
                     self._erase_item(page, item, start, end, radius)
+            elif isinstance(item, MediaGraphicsItem) and item.media_item.highlights:
+                self._erase_pdf_marks(item, item.mapFromScene(eraser_path))
+            elif isinstance(item, TextBoxItem) and not item.is_editing():
+                self._erase_text_marks(item, item.mapFromScene(eraser_path))
+
+    def _erase_pdf_marks(self, card: MediaGraphicsItem, path: QPainterPath) -> None:
+        """Take off the highlights on a PDF card that *path* (card coordinates) touches."""
+        media = card.media_item
+        rect = card.boundingRect()
+
+        def hit(h: dict) -> bool:
+            return h["page"] == media.page_index and any(
+                path.intersects(QRectF(
+                    rect.x() + left * rect.width(), rect.y() + top * rect.height(),
+                    width * rect.width(), height * rect.height(),
+                ))
+                for left, top, width, height in h["rects"]
+            )
+
+        kept = [h for h in media.highlights if not hit(h)]
+        if len(kept) == len(media.highlights):
+            return
+        self._marked.setdefault(id(media), (MEDIA, media, "highlights", media.highlights))
+        media.highlights = kept
+        card.highlights_changed()
+
+    def _erase_text_marks(self, box: TextBoxItem, path: QPainterPath) -> None:
+        """Take off the highlights on typed text that *path* (box coordinates) touches."""
+        from .highlighter import HighlighterTool
+
+        runs = [
+            (start, end) for start, end in text_runs(box)
+            if any(path.intersects(r) for r in HighlighterTool._range_rects(box, start, end))
+        ]
+        if not runs:
+            return
+        box.sync_to_model()
+        self._marked.setdefault(id(box.text_box), (TEXT, box.text_box, "html", box.text_box.html))
+        for start, end in runs:
+            cursor = QTextCursor(box.document())
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            set_highlight(cursor, None)
+        # Our history holds this step; Qt's own must not undo it later.
+        box.document().clearUndoRedoStacks()
+        box.sync_to_model()
 
     def _erase_item(
         self, page: Page, item: StrokeItem, start: QPointF, end: QPointF, radius: float
@@ -197,28 +283,28 @@ class PartialEraserTool(EraserTool):
         super().on_press(pos, pressure, modifiers)
 
     def commit_erasure(self) -> None:
+        super().commit_erasure()
+        self._pieces = []
+
+    def _stroke_command(self) -> Command | None:
         page = self.scene.current_page
         if not self._erased or page is None:
-            self._erased, self._pieces = [], []
-            return
+            return None
         added = [
             Entry(STROKE, piece, i)
             for i, stroke in enumerate(page.strokes)
             for piece in self._pieces
             if stroke is piece
         ]
-        self.scene.push_command(
-            ReplaceItems(
-                self._erased,
-                added,
-                text=(
-                    "Erase part of a stroke"
-                    if len(self._erased) == 1
-                    else f"Erase part of {len(self._erased)} strokes"
-                ),
-            )
+        return ReplaceItems(
+            self._erased,
+            added,
+            text=(
+                "Erase part of a stroke"
+                if len(self._erased) == 1
+                else f"Erase part of {len(self._erased)} strokes"
+            ),
         )
-        self._erased, self._pieces = [], []
 
     def _erase_item(
         self, page: Page, item: StrokeItem, start: QPointF, end: QPointF, radius: float

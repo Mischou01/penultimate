@@ -576,8 +576,9 @@ class NotebookMixin:
             return
         self._adopt_notebook(path)
 
-    def _autosave_pane(self, pane: CanvasPane) -> None:
+    def _autosave_pane(self, pane: CanvasPane) -> bool:
         """Write one pane's page, if it holds anything the last write did not.
+        True when it did.
 
         Gated per pane rather than per window: with a split open, one global
         "last written" would have every tick decide the other half's page had
@@ -586,10 +587,10 @@ class NotebookMixin:
         pane.scene.sync_text_items_to_model()
         page = pane.scene.current_page
         if page is None:
-            return
+            return False
         token = (self.current_workspace_path, page.save_state_token())
         if not (pane.dirty or token != pane.saved_page_token):
-            return
+            return False
         section = next(
             (
                 candidate
@@ -599,7 +600,7 @@ class NotebookMixin:
             None,
         )
         if section is None:
-            return
+            return False
         # A token nobody recorded (another notebook was just adopted) says
         # nothing about edits, so only a scene signal counts then.
         moved = pane.saved_page_token is not None and token != pane.saved_page_token
@@ -613,6 +614,7 @@ class NotebookMixin:
         # overwritten. Say so where it can be acted on.
         if conflict is not None:
             self._refresh_conflicts()
+        return True
 
     def _autosave(self) -> None:
         """Silent autosave of every open page to the workspace.
@@ -627,8 +629,9 @@ class NotebookMixin:
             if not self.current_workspace_path:
                 return
 
+            wrote = False
             for pane in self._panes:
-                self._autosave_pane(pane)
+                wrote = self._autosave_pane(pane) or wrote
             checkpoint_token = (
                 self.current_workspace_path,
                 self._notebook.checkpoint_token(),
@@ -647,6 +650,9 @@ class NotebookMixin:
                     )
                     self._sidebar.refresh()
                 self._saved_checkpoint_token = checkpoint_token
+                wrote = True
+            if wrote:
+                self._cloud.note_edit()
             # Snapshot count should track hours of work, not keystrokes: only a
             # dirty tick is a candidate, and the interval floor does the rest.
             if self._dirty:

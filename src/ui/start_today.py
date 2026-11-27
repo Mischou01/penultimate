@@ -1,8 +1,13 @@
-"""The Start page's Today card: a running to-do list and today's schedule.
+"""The Start page's Today card: a running to-do list and the schedule.
 
 The schedule is a window of hours that follows the clock: it opens an hour
 before now and runs as far as the card has room, with whatever falls outside
-it counted at the edges. Click an empty slot to add an event there, click an
+it counted at the edges. What is over today is not shown at all. It shows one
+day or the whole week (Monday to Sunday), under a strip of the week's days.
+The arrows by its heading (or a sideways swipe on a touchpad) page through
+the days or weeks ahead, up to a year; earlier days are not kept, so there is
+nothing to go back to before today, and this week's past days show only what
+repeats. Click an empty slot to add an event there, click an
 event to change it, drag or scroll to move through the day; emptying an
 event's or a to-do's text removes it. Right-click an event (hold it, by finger)
 for its details: where, notes, and whether it repeats. To-dos are reordered by
@@ -17,10 +22,22 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -34,6 +51,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QApplication,
     QBoxLayout,
     QButtonGroup,
     QFrame,
@@ -43,6 +61,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -53,8 +72,10 @@ from ..core import motion
 from ..core.glass_dialog import glass_choose, glass_form
 from ..core.glass_menu import GlassMenu, add_glass_submenu
 from ..core.glass_popup import css_radius, radius_for
+from ..core.preferences import get_pref, set_pref
 from ..core.sliding_pill import spring_curve
 from ..core.theme import Theme
+from ..core.week_stats import monday_of
 from ..io import agenda as agenda_io
 from ..io.agenda import REPEATS, Agenda, Event, Todo
 
@@ -62,6 +83,8 @@ _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
 # From this width the card lays its two halves side by side.
 WIDE_FROM = 560
 _LABEL_W = 46.0
+# Between the week view's day columns, and the day strip's tiles over them.
+_COL_GAP = 4.0
 # A drag shorter than this is a click, which is what a finger's tap wobbles by.
 _DRAG_SLOP = 8.0
 # Events move and stretch in steps of this many minutes.
@@ -72,6 +95,10 @@ _EDGE_PX = 6.0
 _EDGE_ZONE = 28.0
 # A finger held still on an event this long opens its details.
 _HOLD_MS = 450
+# How far ahead the schedule pages: what the phone's day view reaches too.
+_DAYS_AHEAD = 365
+# Sideways touchpad travel that turns one day.
+_SWIPE_PX = 90.0
 
 
 def _edge_push(y: float, top: float, bottom: float) -> float:
@@ -124,6 +151,16 @@ class _Field(QLineEdit):
         return self.text().strip()
 
 
+def event_colour(theme: Theme, event: Event) -> QColor:
+    """The colour an event is drawn in: its calendar's. There is only the
+    notebook's own calendar so far; an imported one would bring its own here."""
+    return QColor(theme.accent)
+
+
+def _lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
 def _font(widget: QWidget, px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     font = QFont(widget.font())
     font.setPixelSize(round(px))
@@ -132,14 +169,22 @@ def _font(widget: QWidget, px: float, weight: QFont.Weight = QFont.Weight.Normal
 
 
 class TodayPanel(QWidget):
-    """Lives on the Start page; the page paints the card behind it."""
+    """Lives on the Start page; the page paints the card behind it.
+
+    With ``split`` the panel is only the to-do list, and the schedule is a
+    widget of its own, :attr:`schedule`, beside it on *parent*: the Start page
+    places the two as separate cards. Otherwise the schedule is inside the panel.
+    """
 
     changed = Signal()
     wanted_height_changed = Signal()  # the list grew or shrank: see wanted_height
 
-    def __init__(self, parent: QWidget | None = None, *, touch: bool = False) -> None:
+    def __init__(self, parent: QWidget | None = None, *, touch: bool = False, split: bool = False) -> None:
         super().__init__(parent)
         self.touch = touch
+        self._split = split
+        # Day or week: remembered on the Start page, always the day elsewhere.
+        self._week = split and get_pref("start_calendar_view") == "week"
         self.row_h = 44 if touch else 30
         self.text_px = 15 if touch else 14
         self._theme: Theme | None = None
@@ -155,7 +200,14 @@ class TodayPanel(QWidget):
         self._list_edge.setInterval(16)
         self._list_edge.timeout.connect(self._on_list_edge)
         self._drag_gy = 0.0
+        # A to-do just ticked stays put a moment, so the tick is seen, then sinks.
+        self._resort = QTimer(self)
+        self._resort.setSingleShot(True)
+        self._resort.setInterval(450)
+        self._resort.timeout.connect(self._on_resort)
         self._day = date.today()
+        # The day the schedule shows: today, or one ahead of it.
+        self._shown = self._day
         self._list_wanted = 0
 
         # Given the width, the to-dos and the schedule sit side by side;
@@ -169,14 +221,15 @@ class TodayPanel(QWidget):
         self._title = QLabel("Today")
         self._title.setObjectName("todayTitle")
         layout.addWidget(self._title)
+        self._title.setVisible(not split)
 
         self._body = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         layout.addLayout(self._body, 1)
 
         self._todo_col = QVBoxLayout()
         self._todo_col.setSpacing(6)
-        self._todo_label = QLabel("TO-DO")
-        self._todo_label.setObjectName("todayHeading")
+        self._todo_label = QLabel("To-do" if split else "TO-DO")
+        self._todo_label.setObjectName("todayTitle" if split else "todayHeading")
         self._todo_count = QLabel()
         self._todo_count.setObjectName("todayAside")
         self._todo_col.addLayout(self._heading(self._todo_label, self._todo_count))
@@ -209,6 +262,8 @@ class TodayPanel(QWidget):
             # scrolled the page to it and raised the keyboard unasked.
             self._add.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._todo_col.addWidget(self._add)
+        if split:
+            self._todo_col.addStretch(1)  # sized to fit; any spare room goes under the list
         self._body.addLayout(self._todo_col)
 
         self._rule = QFrame()
@@ -217,21 +272,59 @@ class TodayPanel(QWidget):
         self._rule.hide()
         self._body.addWidget(self._rule)
 
-        self._sched_col = QVBoxLayout()
-        self._sched_col.setSpacing(6)
-        self._schedule_label = QLabel("SCHEDULE")
-        self._schedule_label.setObjectName("todayHeading")
-        # Shown once the schedule has been moved off the present hour.
+        self.schedule = QWidget(parent if split else None)
+        self.schedule.setObjectName("todaySchedule")
+        self._sched_col = QVBoxLayout(self.schedule)
+        self._sched_col.setContentsMargins(*((22, 18, 22, 14) if split else (0, 0, 0, 0)))
+        self._sched_col.setSpacing(12 if split else 8)
+        self._schedule_label = QLabel()
+        self._schedule_label.setObjectName("todayKicker")
+        self._day_heading = QLabel()
+        self._day_heading.setObjectName("todayDay")
+        for label in (self._schedule_label, self._day_heading):
+            # Cut rather than widen the card: the header stacks first (_arrange_header).
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(self._schedule_label)
+        names.addWidget(self._day_heading)
+        # Shown once the schedule has been moved off the present hour or day.
         self._now_link = QPushButton("Back to now")
         self._now_link.setObjectName("todayLink")
         self._now_link.setCursor(Qt.CursorShape.PointingHandCursor)
         self._now_link.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._now_link.hide()
-        self._sched_col.addLayout(self._heading(self._schedule_label, self._now_link))
+        self._prev_day = _DayArrow(self, -1)
+        self._next_day = _DayArrow(self, 1)
+        self._prev_day.clicked.connect(lambda: self.step(-1))
+        self._next_day.clicked.connect(lambda: self.step(1))
+        self._view_switch = _ViewSwitch(self)
+        self._tools = QHBoxLayout()
+        self._tools.setContentsMargins(0, 0, 0, 0)
+        self._tools.setSpacing(2)
+        self._tools.addStretch(1)
+        self._tools.addWidget(self._now_link)
+        self._tools.addSpacing(8)
+        self._tools.addWidget(self._prev_day)
+        self._tools.addWidget(self._next_day)
+        self._tools.addSpacing(10)
+        self._tools.addWidget(self._view_switch)
+        # Names and tools in a row; one over the other when the card is narrow.
+        self._header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._header.setContentsMargins(0, 0, 0, 0)
+        self._header.setSpacing(8)
+        self._header.addLayout(names, 1)
+        self._header.addLayout(self._tools)
+        self._sched_col.addLayout(self._header)
+        self.schedule.installEventFilter(self)
+        self._strip = _DayStrip(self)
+        self._sched_col.addWidget(self._strip)
         self._timeline = _Timeline(self)
-        self._now_link.clicked.connect(self._timeline.back_to_now)
+        self._now_link.clicked.connect(self._on_now_link)
         self._sched_col.addWidget(self._timeline, 1)
-        self._body.addLayout(self._sched_col, 1)
+        if not split:
+            self._body.addWidget(self.schedule, 1)
+        self._update_day_heading()
         self._arrange()
 
         # The now line moves, and the day can turn over while the page is up.
@@ -276,8 +369,11 @@ class TodayPanel(QWidget):
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(t.faint))
         self.setPalette(palette)
-        self.setStyleSheet(f"""
-            QLabel#todayTitle {{ color: {t.text}; }}
+        self.schedule.setPalette(palette)
+        css = f"""
+            QLabel#todayTitle, QLabel#todayDay {{ color: {t.text}; }}
+            QLabel#todayKicker {{ color: {t.accent}; }}
+            QWidget#todaySchedule {{ background: transparent; }}
             QLabel#todayHeading {{ color: {t.muted}; }}
             QLabel#todayAside {{ color: {t.faint}; }}
             QFrame#todayRule {{ background: {t.border}; }}
@@ -310,17 +406,29 @@ class TodayPanel(QWidget):
             QScrollBar::handle:vertical {{ background: {t.slider}; border-radius: {r(3)}px; min-height: 24px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-        """)
+        """
+        self.setStyleSheet(css)
+        if self._split:  # not a child of the panel, so not styled by it
+            self.schedule.setStyleSheet(css)
         self._title.setFont(_font(self, 17, QFont.Weight.DemiBold))
-        for label in (self._todo_label, self._schedule_label):
-            label.setFont(_font(self, 11, QFont.Weight.DemiBold))
-        for aside in (self._todo_count, self._now_link):
-            aside.setFont(_font(self, 11))
-        # As tall as the heading beside it, so showing it moves nothing.
-        self._now_link.setFixedHeight(self._schedule_label.sizeHint().height())
+        if self._split:
+            self._todo_label.setFont(_font(self, 15, QFont.Weight.DemiBold))
+            self._todo_count.setFont(_font(self, 12))
+        else:
+            self._todo_label.setFont(_font(self, 11, QFont.Weight.DemiBold))
+            self._todo_count.setFont(_font(self, 11))
+        self._schedule_label.setFont(_font(self, 13 if self._split else 11, QFont.Weight.DemiBold))
+        self._day_heading.setFont(_font(self, 25 if self._split else 17, QFont.Weight.Bold))
+        self._now_link.setFont(_font(self, 12, QFont.Weight.Medium))
+        self._now_link.setFixedHeight(28)
+        for arrow in (self._prev_day, self._next_day):
+            arrow.setFixedSize(28, 28)
+        self._view_switch.update_size()
         self._add.setFont(_font(self, self.text_px))
         self._rebuild_rows()
         self._timeline.update()
+        self._strip.update()
+        self.wanted_height_changed.emit()  # the fonts moved the heading and the field
 
     def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(a0)
@@ -333,7 +441,27 @@ class TodayPanel(QWidget):
             QTimer.singleShot(0, self, self._fit_list)
 
     def _is_wide(self, width: float) -> bool:
-        return not self.touch and width >= WIDE_FROM
+        return not self.touch and not self._split and width >= WIDE_FROM
+
+    def eventFilter(self, obj, e) -> bool:  # noqa: N802 (Qt override)
+        if obj is self.schedule and e.type() == QEvent.Type.Resize:
+            self._arrange_header()
+        return super().eventFilter(obj, e)
+
+    def _arrange_header(self) -> None:
+        margins = self._sched_col.contentsMargins()
+        room = self.schedule.width() - margins.left() - margins.right()
+        names = max(self._schedule_label.sizeHint().width(), self._day_heading.sizeHint().width())
+        tools = sum(
+            self._tools.itemAt(i).sizeHint().width() for i in range(1, self._tools.count())
+        ) + self._tools.spacing() * (self._tools.count() - 2)
+        row = room >= names + tools + 24
+        self._header.setDirection(QBoxLayout.Direction.LeftToRight if row else QBoxLayout.Direction.TopToBottom)
+
+    def owns_focus(self) -> bool:
+        """Whether a field of the list or the schedule is being typed into."""
+        focused = QApplication.focusWidget()
+        return focused is not None and (self.isAncestorOf(focused) or self.schedule.isAncestorOf(focused))
 
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().showEvent(a0)
@@ -374,6 +502,7 @@ class TodayPanel(QWidget):
         self._stamp = self._file_stamp()
         self._rebuild_rows()
         self._timeline.update()
+        self._strip.update()
 
     def _save(self) -> bool:
         """Write the agenda. True when a copy synced in meanwhile was merged
@@ -393,26 +522,156 @@ class TodayPanel(QWidget):
                 print(f"Agenda not saved: {exc}")
             self._stamp = self._file_stamp()
             self._base = self._agenda.to_dict()
+        self._strip.update()  # its dots
         self.changed.emit()
         return merged
 
     def refresh(self) -> None:
         """Take up a copy written elsewhere, unless a line is being typed into."""
-        editing = self.focusWidget() is not None and self.focusWidget().hasFocus()
-        if not editing and self._file_stamp() != self._stamp:
+        if not self.owns_focus() and self._file_stamp() != self._stamp:
             self._reload()
 
     def _on_clock(self) -> None:
         self.refresh()
         if date.today() != self._day:
             self._day = date.today()
+            # Midnight passed on what was today: the new today takes its place.
+            self._shown = max(self._shown, self._day)
+            self._update_day_heading()
             self._timeline.follow_clock()
             self._rebuild_rows()
         self._timeline.update()
+        self._strip.update()
+
+    # ── Days ─────────────────────────────────────────────────────────
+
+    def shown_day(self) -> date:
+        return self._shown
+
+    def showing_today(self) -> bool:
+        return self._shown == self._day
+
+    def week_mode(self) -> bool:
+        return self._week
+
+    def week_days(self) -> list[date]:
+        """Monday to Sunday of the week the shown day is in."""
+        monday = monday_of(self._shown)
+        return [monday + timedelta(days=i) for i in range(7)]
+
+    def on_present(self) -> bool:
+        """Showing today, or in the week view this week."""
+        if self._week:
+            return monday_of(self._shown) == monday_of(self._day)
+        return self.showing_today()
+
+    def show_day(self, day: date, *, animate: bool = True) -> None:
+        """Page the schedule to *day*, sliding the way time goes."""
+        day = max(self._day, min(self._day + timedelta(days=_DAYS_AHEAD), day))
+        if day == self._shown:
+            return
+        self._timeline.cancel_edit()
+        if animate and (not self._week or monday_of(day) != monday_of(self._shown)):
+            self._timeline.begin_slide(1 if day > self._shown else -1)
+        self._shown = day
+        self._update_day_heading()
+        self._timeline.follow_clock()
+        self._timeline.update()
+
+    def step(self, direction: int) -> None:
+        """A day on or back, or in the week view a week."""
+        self.show_day(self._shown + timedelta(days=direction * (7 if self._week else 1)))
+
+    def select_day(self, day: date) -> None:
+        """In the week view, make *day* the one an edit there belongs to. Nothing moves."""
+        if day >= self._day and day != self._shown:
+            self._shown = day
+            self._strip.update()
+
+    def pick_day(self, day: date) -> None:
+        """A day chosen from the strip: shown on its own."""
+        if day < self._day:
+            return
+        was_week = self._week
+        self.set_view(False)
+        self.show_day(day, animate=not was_week)
+
+    def set_view(self, week: bool) -> None:
+        if week == self._week:
+            return
+        self._timeline.cancel_edit()
+        self._timeline.begin_fade()
+        self._week = week
+        if self._split:
+            set_pref("start_calendar_view", "week" if week else "day")
+        self._view_switch.set_week(week)
+        self._strip.set_week(week)
+        self._update_day_heading()
+        self._timeline.follow_clock()
+        self._timeline.update()
+
+    def events_shown(self, day: date) -> list[Event]:
+        """*day*'s events as the schedule shows them: on today, what is over is gone."""
+        events = self._agenda.events_on(day)
+        if day != date.today():
+            return events
+        now = datetime.now()
+        return [e for e in events if e.end > now.hour * 60 + now.minute]
+
+    def day_name(self) -> str:
+        """The shown day as a heading or a title says it."""
+        day = self._shown
+        if day == self._day:
+            return "Today"
+        if day == self._day + timedelta(days=1):
+            return "Tomorrow"
+        if day < self._day + timedelta(days=7):
+            return f"{day:%A}"
+        return f"{day:%a} {day.day} {day:%b}" + (f" {day.year}" if day.year != self._day.year else "")
+
+    def _week_name(self) -> str:
+        weeks = (monday_of(self._shown) - monday_of(self._day)).days // 7
+        if weeks == 0:
+            return "This week"
+        if weeks == 1:
+            return "Next week"
+        return f"Week {self._shown.isocalendar()[1]}"
+
+    def _heading_text(self) -> str:
+        year = lambda d: f" {d.year}" if d.year != self._day.year else ""  # noqa: E731
+        if not self._week:
+            day = self._shown
+            return f"{day:%A}, {day.day} {day:%B}{year(day)}"
+        first, last = self.week_days()[0], self.week_days()[-1]
+        if first.month == last.month:
+            return f"{first.day} – {last.day} {last:%B}{year(last)}"
+        return f"{first.day} {first:%B} – {last.day} {last:%B}{year(last)}"
+
+    def _update_day_heading(self) -> None:
+        present = self.on_present()
+        self._schedule_label.setText(self._week_name() if self._week else self.day_name())
+        self._day_heading.setText(self._heading_text())
+        self._now_link.setText("Back to now" if present else "Today")
+        self._now_link.setVisible(not present)
+        self._arrange_header()
+        unit = "week" if self._week else "day"
+        self._prev_day.setToolTip(f"{unit.capitalize()} before")
+        self._next_day.setToolTip(f"Next {unit}")
+        self._prev_day.setEnabled(monday_of(self._shown) > monday_of(self._day) if self._week else not self.showing_today())
+        self._next_day.setEnabled(self._shown < self._day + timedelta(days=_DAYS_AHEAD))
+        self._strip.update()
+
+    def _on_now_link(self) -> None:
+        if self.on_present():
+            self._timeline.back_to_now()
+        else:
+            self.show_day(self._day)
 
     # ── To-dos ───────────────────────────────────────────────────────
 
-    def _rebuild_rows(self) -> None:
+    def _rebuild_rows(self, *, glide: bool = False) -> None:
+        """Rows afresh from the agenda; with *glide*, each slides from where it was."""
+        was = {w.uid: w.pos() for w in self._row_widgets()} if glide else {}
         while self._rows.count() > 1:
             item = self._rows.takeAt(0)
             if item.widget() is not None:
@@ -427,6 +686,11 @@ class TodayPanel(QWidget):
             self._rows.insertWidget(self._rows.count() - 1, _TodoRow(todo, self))
         rows = len(todos)
         self._fit_list()
+        if was:
+            self._rows.activate()
+            for row in self._row_widgets():
+                if row.uid in was and was[row.uid] != row.pos():
+                    _slide(row, was[row.uid])
         left = sum(1 for todo in todos if not todo.done_at)
         self._todo_count.setText(f"{left} left" if left else "All done" if rows else "")
 
@@ -439,7 +703,9 @@ class TodayPanel(QWidget):
             overflows = wanted > self._scroll.height()
         else:
             cap = wanted
-            if not self.touch:
+            if self._split:
+                cap = max(3 * self.row_h, self.height() - self._chrome_height())
+            elif not self.touch:
                 # Whatever the card has left once the schedule keeps four hours.
                 cap = max(3 * self.row_h, self.height() - self._chrome_height() - self._timeline.wanted_height())
             overflows = wanted > cap
@@ -452,11 +718,15 @@ class TodayPanel(QWidget):
 
     def _chrome_height(self) -> int:
         """Stacked: everything but the list and the schedule."""
+        if self._split:
+            return self.layout().minimumSize().height() - self._scroll.height()
         return self.layout().minimumSize().height() - self._scroll.height() - self._timeline.minimumHeight()
 
     def wanted_height(self, width: float | None = None) -> int:
         """The height that suits the card at *width*. The Start page gives it
         this much, and scrolls if the window is shorter."""
+        if self._split:  # the list alone, up to eight rows of it
+            return self._chrome_height() + min(self._list_wanted, 8 * self.row_h)
         if not self._is_wide(self.width() if width is None else width):
             # The list up to six rows of it, over four hours of schedule.
             return self._chrome_height() + min(self._list_wanted, 6 * self.row_h) + self._timeline.wanted_height()
@@ -480,8 +750,19 @@ class TodayPanel(QWidget):
 
     def _on_todo_toggled(self, uid: str, done: bool) -> None:
         self._agenda.set_done(uid, done)
-        self._save()
-        self._rebuild_rows()
+        if self._save():
+            self._rebuild_rows()  # a synced copy came in: show it now
+        else:
+            self._resort.start()
+        left = sum(1 for todo in self._agenda.visible_todos() if not todo.done_at)
+        self._todo_count.setText(f"{left} left" if left else "All done")
+
+    def _on_resort(self) -> None:
+        focused = self.focusWidget()
+        if focused is not None and focused.hasFocus() and self._rows_host.isAncestorOf(focused):
+            self._resort.start()  # not while a to-do is being typed into
+            return
+        self._rebuild_rows(glide=True)
 
     def _on_todo_edited(self, uid: str, text: str) -> None:
         current = next((t for t in self._agenda.todos if t.uid == uid), None)
@@ -587,7 +868,7 @@ class TodayPanel(QWidget):
     def _commit_event(self, uid: str, text: str, default_start: int) -> None:
         parsed = agenda_io.parse_event(text, default_start)
         if uid and parsed is None:
-            self._agenda.skip_day(uid)  # a repeating one only loses today
+            self._agenda.skip_day(uid, self._shown)  # a repeating one only loses this day
         elif uid:
             start, end, title = parsed
             if agenda_io.parse_event(text, -1)[0] < 0:  # no time typed: a rename
@@ -595,7 +876,7 @@ class TodayPanel(QWidget):
             else:
                 self._agenda.update_event(uid, start=start, end=end, title=title)
         elif parsed is not None:
-            self._agenda.add_event(*parsed)
+            self._agenda.add_event(*parsed, day=self._shown)
         else:
             return
         self._save()
@@ -632,7 +913,8 @@ class TodayPanel(QWidget):
         custom.triggered.connect(lambda: self._event_details(event))
         menu.addSeparator()
         if event.repeat in REPEATS:
-            menu.addAction("Skip Today").triggered.connect(lambda: self._delete_event(event, only_today=True))
+            skip = "Skip Today" if self.showing_today() else "Skip This Day"
+            menu.addAction(skip).triggered.connect(lambda: self._delete_event(event, only_today=True))
             menu.addAction("Delete All Repeats").triggered.connect(lambda: self._delete_event(event))
         else:
             menu.addAction("Delete").triggered.connect(lambda: self._delete_event(event))
@@ -640,7 +922,7 @@ class TodayPanel(QWidget):
 
     def _delete_event(self, event: Event, *, only_today: bool = False) -> None:
         if only_today:
-            self._agenda.skip_day(event.uid)
+            self._agenda.skip_day(event.uid, self._shown)
         else:
             self._agenda.remove_event(event.uid)
         self._save()
@@ -652,7 +934,7 @@ class TodayPanel(QWidget):
         form = _EventForm(event, self)
         answer = glass_form(
             self,
-            f"Today, {_hhmm(event.start)}–{_hhmm(event.end)}",
+            f"{self.day_name()}, {_hhmm(event.start)}–{_hhmm(event.end)}",
             form,
             buttons=[("Delete", "delete", "ghost"), ("Cancel", None, "ghost"), ("Save", "save", "primary")],
         )
@@ -662,7 +944,7 @@ class TodayPanel(QWidget):
             if event.repeat in REPEATS:
                 which = glass_choose(
                     self, "Delete a repeating event", f"“{event.title}” repeats {event.repeat_words().lower()}.",
-                    [("Only today", "today"), ("Every time", "all")], default=0,
+                    [("Only today" if self.showing_today() else "Only this day", "today"), ("Every time", "all")], default=0,
                 )
                 if which is None:
                     return
@@ -708,6 +990,23 @@ class _Check(QAbstractButton):
         self.setChecked(done)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         _touch_sized(self, panel, 22)
+        # How far the tick has filled in: springs to 1 when ticked, back to 0 when not.
+        self._fill = 1.0 if done else 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(spring_curve())
+        motion.timed(self._anim, 260)
+        self._anim.valueChanged.connect(self._on_fill)
+        self.toggled.connect(self._animate)
+
+    def _animate(self, done: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._fill)
+        self._anim.setEndValue(1.0 if done else 0.0)
+        self._anim.start()
+
+    def _on_fill(self, value) -> None:
+        self._fill = float(value)
+        self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802 (Qt override)
         return self.size()
@@ -720,20 +1019,24 @@ class _Check(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         _centred(p, self, 22)
         r = QRectF(3.5, 3.5, 15, 15)
-        if self.isChecked():
+        fill = self._fill
+        if fill < 1.0:
+            edge = QColor(t.accent if self.underMouse() or fill > 0.0 else t.muted)
+            p.setPen(QPen(edge, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(r)
+        if fill > 0.0:
+            # The dot grows from the middle, a touch past full size and back.
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(t.accent))
-            p.drawEllipse(r)
+            grow = 7.5 * fill
+            p.drawEllipse(r.center(), grow, grow)
+            p.setOpacity(max(0.0, min(1.0, fill * 1.6 - 0.6)))
             pen = QPen(ink_on(t, QColor(t.accent)), 1.8)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             p.setPen(pen)
             p.drawPolyline([QPointF(7.2, 11.2), QPointF(9.8, 13.8), QPointF(14.8, 8.4)])
-        else:
-            edge = QColor(t.accent if self.underMouse() else t.muted)
-            p.setPen(QPen(edge, 1.4))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(r)
         p.end()
 
 
@@ -879,6 +1182,7 @@ class _TodoRow(QWidget):
         row.addWidget(self.grip, 0, Qt.AlignmentFlag.AlignTop)
         self.grip.setVisible(panel.touch and not self.done)  # once parented, or it is a window
         check = _Check(panel, bool(todo.done_at))
+        check.toggled.connect(self._show_done)
         check.toggled.connect(lambda done: panel._on_todo_toggled(self._uid, done))
         row.addWidget(check, 0, Qt.AlignmentFlag.AlignTop)
         font = _font(panel, panel.text_px)
@@ -922,6 +1226,17 @@ class _TodoRow(QWidget):
     @property
     def uid(self) -> str:
         return self._uid
+
+    def _show_done(self, done: bool) -> None:
+        """Struck through at once; the row moves to its place a moment later."""
+        self.done = done
+        font = self._edit.font()
+        font.setStrikeOut(done)
+        self._edit.setFont(font)
+        self._edit.setProperty("done", done)
+        self._edit.style().unpolish(self._edit)
+        self._edit.style().polish(self._edit)
+        self.grip.setVisible(self._touch and not done)
 
     def set_lifted(self, lifted: bool) -> None:
         self.lifted = lifted
@@ -980,8 +1295,265 @@ class _TodoRow(QWidget):
         return super().eventFilter(obj, e)
 
 
+class _DayArrow(QAbstractButton):
+    """‹ or ›: a step to the day before or after, drawn to sit on the heading's line."""
+
+    def __init__(self, panel: TodayPanel, step: int) -> None:
+        super().__init__(panel)
+        self._panel = panel
+        self._step = step
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip("Next day" if step > 0 else "Day before")
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt override)
+        return QSize(22, 16)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        t = self._panel._theme
+        if t is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self.underMouse() and self.isEnabled():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(t.hover_fill)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 0, -1, 0), radius_for(5), radius_for(5))
+        colour = QColor(t.muted if self.isEnabled() else t.faint)
+        if not self.isEnabled():
+            colour.setAlphaF(0.45)
+        p.setPen(QPen(colour, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        c = QRectF(self.rect()).center()
+        h = self.height() * 0.22
+        w = h * 0.6 * self._step
+        p.drawPolyline([QPointF(c.x() - w, c.y() - h), QPointF(c.x() + w, c.y()), QPointF(c.x() - w, c.y() + h)])
+        p.end()
+
+    def enterEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().enterEvent(a0)
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.update()
+        super().leaveEvent(a0)
+
+
+class _ViewSwitch(QWidget):
+    """Day | Week, with a pill that slides to the one shown."""
+
+    _LABELS = ("Day", "Week")
+
+    def __init__(self, panel: TodayPanel) -> None:
+        super().__init__(panel)
+        self._panel = panel
+        self._pos = 1.0 if panel.week_mode() else 0.0
+        self._hover = -1
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(spring_curve())
+        motion.timed(self._anim, 380)
+        self._anim.valueChanged.connect(self._on_pos)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setMouseTracking(True)
+        self.update_size()
+
+    def update_size(self) -> None:
+        metrics = QFontMetrics(_font(self, 13, QFont.Weight.DemiBold))
+        half = max(metrics.horizontalAdvance(word) for word in self._LABELS) + 30
+        self.setFixedSize(2 * half + 6, 32)
+
+    def set_week(self, week: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if week else 0.0)
+        self._anim.start()
+
+    def _on_pos(self, value) -> None:
+        self._pos = float(value)
+        self.update()
+
+    def _halves(self) -> list[QRectF]:
+        inner = QRectF(self.rect()).adjusted(3, 3, -3, -3)
+        w = inner.width() / 2
+        return [QRectF(inner.left() + i * w, inner.top(), w, inner.height()) for i in range(2)]
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        t = self._panel._theme
+        if t is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(t.chip_fill)
+        p.drawRoundedRect(QRectF(self.rect()), radius_for(10), radius_for(10))
+        halves = self._halves()
+        pill = halves[0].translated(halves[0].width() * self._pos, 0)
+        p.setBrush(QColor(t.field))
+        p.setPen(QPen(t.chip_edge, 1.0))
+        p.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), radius_for(8), radius_for(8))
+        p.setFont(_font(self, 13, QFont.Weight.DemiBold))
+        shown = round(self._pos)
+        for i, (half, word) in enumerate(zip(halves, self._LABELS)):
+            p.setPen(QColor(t.text if i == shown or i == self._hover else t.muted))
+            p.drawText(half, Qt.AlignmentFlag.AlignCenter, word)
+        p.end()
+
+    def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        hover = 0 if a0.position().x() < self.width() / 2 else 1
+        if hover != self._hover:
+            self._hover = hover
+            self.update()
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self._hover = -1
+        self.update()
+        super().leaveEvent(a0)
+
+    def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        a0.accept()
+        if a0.button() == Qt.MouseButton.LeftButton:
+            self._panel.set_view(a0.position().x() >= self.width() / 2)
+
+
+class _DayStrip(QWidget):
+    """The shown week's days, Monday to Sunday: a click shows that day.
+
+    Over the day view each day is a tile with a dot per calendar it has
+    events from; over the week view the tiles shrink into the columns' heads.
+    """
+
+    def __init__(self, panel: TodayPanel) -> None:
+        super().__init__(panel)
+        self._panel = panel
+        self._t = 1.0 if panel.week_mode() else 0.0
+        self._hover = -1
+        self._press = -1
+        self._anim = QVariantAnimation(self)
+        self._anim.setEasingCurve(spring_curve())
+        motion.timed(self._anim, 380)
+        self._anim.valueChanged.connect(self._on_t)
+        self.setMouseTracking(True)
+        self.setFixedHeight(self._height())
+
+    def _height(self) -> int:
+        return round(_lerp(58.0, 42.0, self._t))
+
+    def set_week(self, week: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._t)
+        self._anim.setEndValue(1.0 if week else 0.0)
+        self._anim.start()
+
+    def _on_t(self, value) -> None:
+        self._t = float(value)
+        self.setFixedHeight(self._height())
+        self.update()
+
+    def _cells(self) -> list[tuple[QRectF, date]]:
+        """Lined up with the week view's columns, however far the morph has got."""
+        left = _LABEL_W * self._t
+        gap = _lerp(6.0, _COL_GAP, self._t)
+        width = self.width() - left - 2.0 * self._t
+        cell_w = (width - 6 * gap) / 7
+        return [
+            (QRectF(left + i * (cell_w + gap), 0.0, cell_w, self.height()), day)
+            for i, day in enumerate(self._panel.week_days())
+        ]
+
+    def _index_at(self, pos: QPointF) -> int:
+        today = date.today()
+        for i, (rect, day) in enumerate(self._cells()):
+            if rect.contains(pos) and day >= today:
+                return i
+        return -1
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        t = self._panel._theme
+        if t is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        today = date.today()
+        shown = self._panel.shown_day()
+        accent = QColor(t.accent)
+        day_view = self._t < 0.5
+        dots_alpha = max(0.0, 1.0 - self._t * 2.0)
+        name_font = _font(self, 10.5, QFont.Weight.DemiBold)
+        name_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.6)
+        num_font = _font(self, _lerp(18.0, 15.0, self._t), QFont.Weight.DemiBold)
+        name_h = QFontMetrics(name_font).height()
+        num_h = QFontMetrics(num_font).height()
+        for i, (rect, day) in enumerate(self._cells()):
+            past = day < today
+            fill, edge = t.chip_fill, t.chip_edge
+            ink, name_ink = QColor(t.text), QColor(t.muted)
+            if day == today:
+                fill = QColor(accent)
+                fill.setAlpha(34)
+                edge = QColor(accent)
+                edge.setAlpha(110)
+                ink = name_ink = QColor(accent)
+            if i == self._hover:
+                fill = t.hover_fill
+            if day_view and day == shown:
+                fill = edge = QColor(accent)
+                ink = name_ink = ink_on(t, accent)
+            p.setOpacity(0.45 if past else 1.0)
+            p.setPen(QPen(edge, 1.0))
+            p.setBrush(fill)
+            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius_for(10), radius_for(10))
+            content = name_h + num_h + 8.0 * dots_alpha
+            top = rect.top() + (rect.height() - content) / 2
+            p.setFont(name_font)
+            p.setPen(name_ink)
+            p.drawText(QRectF(rect.left(), top, rect.width(), name_h), Qt.AlignmentFlag.AlignCenter, f"{day:%a}".upper())
+            p.setFont(num_font)
+            p.setPen(ink)
+            p.drawText(QRectF(rect.left(), top + name_h - 1, rect.width(), num_h), Qt.AlignmentFlag.AlignCenter, str(day.day))
+            if dots_alpha > 0.0:
+                colours = []
+                for event in self._panel.agenda().events_on(day):
+                    colour = event_colour(t, event)
+                    if colour not in colours:
+                        colours.append(colour)
+                colours = colours[:3]
+                y = top + name_h + num_h + 3.0
+                x = rect.center().x() - (len(colours) * 8 - 3) / 2
+                p.setPen(Qt.PenStyle.NoPen)
+                for colour in colours:
+                    dot = QColor(ink if day_view and day == shown else colour)
+                    dot.setAlphaF(dot.alphaF() * dots_alpha)
+                    p.setBrush(dot)
+                    p.drawEllipse(QRectF(x, y, 5, 5))
+                    x += 8
+        p.end()
+
+    def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        hover = self._index_at(a0.position())
+        if hover != self._hover:
+            self._hover = hover
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hover >= 0 else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self._hover = -1
+        self.update()
+        super().leaveEvent(a0)
+
+    def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        a0.accept()
+        self._press = self._index_at(a0.position()) if a0.button() == Qt.MouseButton.LeftButton else -1
+
+    def mouseReleaseEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        a0.accept()
+        index, self._press = self._press, -1
+        if index >= 0 and index == self._index_at(a0.position()):
+            self._panel.pick_day(self._cells()[index][1])
+
+
 class _Timeline(QWidget):
-    """Today's hours from a little before now, with the events laid on them."""
+    """The shown day's hours (on today from a little before now), with the
+    events laid on them; in the week view, the week's seven days side by side."""
 
     def __init__(self, panel: TodayPanel) -> None:
         super().__init__(panel)
@@ -997,6 +1569,7 @@ class _Timeline(QWidget):
         # (where the press was, the first hour then, whether it became a drag)
         self._press: tuple[QPointF, float, bool] | None = None
         self._hover_slot = -1
+        self._hover_col = -1  # the week view's column under the pointer
         # An event being moved or stretched with the mouse: (the event,
         # "move" | "top" | "bottom", where the press was, moved yet, first hour then)
         self._grab: tuple[Event, str, float, bool, float] | None = None
@@ -1011,8 +1584,8 @@ class _Timeline(QWidget):
         self._hold.setSingleShot(True)
         self._hold.setInterval(_HOLD_MS)
         self._hold.timeout.connect(self._on_hold)
-        self._hold_event: Event | None = None
-        self._event_rects: list[tuple[QRectF, Event]] = []
+        self._hold_event: tuple[Event, date] | None = None
+        self._event_rects: list[tuple[QRectF, Event, date]] = []
         # The "earlier"/"later" notes at the edges, and the hour each jumps to.
         self._jump_rects: list[tuple[QRectF, int]] = []
         self._editor = _Field(parent=self, enter=Qt.EnterKeyType.EnterKeyDone)
@@ -1021,6 +1594,31 @@ class _Timeline(QWidget):
         self._editor.editingFinished.connect(self._finish_edit)
         self._editor.installEventFilter(self)
         self._editing: tuple[str, int] | None = None  # (event uid or "", default start)
+        # Paging to another day: the day left behind slides out as the new one slides in.
+        self._slide_from: date | None = None
+        self._slide_dir = 1
+        self._slide = QVariantAnimation(self)
+        self._slide.setStartValue(0.0)
+        self._slide.setEndValue(1.0)
+        self._slide.setEasingCurve(spring_curve())
+        motion.timed(self._slide, 320)
+        self._slide.valueChanged.connect(self.update)
+        self._slide.finished.connect(self._end_slide)
+        # Switching between day and week: the one left fades as the other comes up.
+        self._fade_from: bool | None = None  # whether it was the week
+        self._fade = QVariantAnimation(self)
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        motion.timed(self._fade, 260)
+        self._fade.valueChanged.connect(self.update)
+        self._fade.finished.connect(self._end_fade)
+        # A sideways swipe turns one day, then waits for the fingers to rest.
+        self._swipe_travel = 0.0
+        self._swipe_spent = False
+        self._swipe_rest = QTimer(self)
+        self._swipe_rest.setSingleShot(True)
+        self._swipe_rest.setInterval(220)
+        self._swipe_rest.timeout.connect(self._rest_swipe)
 
     def wanted_height(self) -> int:
         """Room for four hours and the note under them."""
@@ -1035,26 +1633,83 @@ class _Timeline(QWidget):
     def _scroll_to(self, first_hour: float) -> None:
         self._first_hour = max(0.0, min(24 - self._hours_shown(), first_hour))
         self._hover_slot = -1
-        self._panel._now_link.setVisible(abs(self._first_hour - self._clock_hour()) > 0.05)
+        moved = abs(self._first_hour - self._clock_hour()) > 0.05
+        self._panel._now_link.setVisible(moved or not self._panel.on_present())
         self.update()
 
     def _clock_hour(self) -> float:
-        return max(0.0, min(24 - self._hours_shown(), datetime.now().hour - 1.0))
+        """Where the window opens: an hour before now today (this week, in the
+        week view); otherwise an hour before the first event, or at eight."""
+        panel = self._panel
+        if panel.on_present():
+            hour = datetime.now().hour - 1.0
+        else:
+            days = panel.week_days() if panel.week_mode() else [panel.shown_day()]
+            starts = [e.start for day in days for e in panel.agenda().events_on(day)]
+            hour = min(starts) // 60 - 1.0 if starts else 8.0
+        return max(0.0, min(24 - self._hours_shown(), hour))
 
     def follow_clock(self) -> None:
         self._first_hour = self._clock_hour()
-        self._panel._now_link.hide()
+        self._panel._now_link.setVisible(not self._panel.on_present())
+
+    def begin_slide(self, direction: int) -> None:
+        if motion.factor() == 0 or not self.isVisible():
+            return
+        self._slide_from = self._panel.shown_day()
+        self._slide_dir = direction
+        self._hover_slot = -1
+        self._slide.stop()
+        self._slide.start()
+
+    def _end_slide(self) -> None:
+        self._slide_from = None
+        self.update()
+
+    def begin_fade(self) -> None:
+        if motion.factor() == 0 or not self.isVisible():
+            return
+        self._fade_from = self._panel.week_mode()
+        self._hover_slot = -1
+        self._fade.stop()
+        self._fade.start()
+
+    def _end_fade(self) -> None:
+        self._fade_from = None
+        self.update()
+
+    def _swipe(self, px: float) -> None:
+        self._swipe_rest.start()
+        if self._swipe_spent:
+            return
+        self._swipe_travel += px
+        if abs(self._swipe_travel) >= _SWIPE_PX:
+            # Content pushed left (scrolling right) brings on the next day.
+            step = 1 if self._swipe_travel < 0 else -1
+            self._swipe_spent = True
+            self._swipe_travel = 0.0
+            self._panel.step(step)
+
+    def _rest_swipe(self) -> None:
+        self._swipe_spent = False
+        self._swipe_travel = 0.0
 
     def back_to_now(self) -> None:
         self._scroll_to(self._clock_hour())
 
     def resizeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(a0)
-        self.follow_clock()
+        if a0.oldSize().height() != a0.size().height():  # only the height changes the hours
+            self.follow_clock()
 
     def wheelEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        self._scroll_to(round(self._first_hour) + (-1 if a0.angleDelta().y() > 0 else 1))
         a0.accept()
+        angle = a0.angleDelta()
+        if abs(angle.x()) > abs(angle.y()):
+            pixels = a0.pixelDelta().x()
+            self._swipe(pixels if pixels else angle.x() * _SWIPE_PX / 120)
+        elif angle.y():
+            self._scroll_to(round(self._first_hour) + (-1 if angle.y() > 0 else 1))
 
     def _y_for(self, minutes: float) -> float:
         return (minutes / 60.0 - self._first_hour) * self._hour_h + 8.0
@@ -1062,6 +1717,31 @@ class _Timeline(QWidget):
     def _minutes_at(self, y: float) -> int:
         minutes = ((y - 8.0) / self._hour_h + self._first_hour) * 60.0
         return max(0, min(23 * 60 + 30, int(minutes // 30) * 30))
+
+    def _columns(self) -> list[tuple[QRectF, date]]:
+        """The week view's seven columns, Monday first."""
+        lane_w = self.width() - _LABEL_W - 2.0
+        col_w = (lane_w - 6 * _COL_GAP) / 7
+        return [
+            (QRectF(_LABEL_W + i * (col_w + _COL_GAP), 0.0, col_w, self.height()), day)
+            for i, day in enumerate(self._panel.week_days())
+        ]
+
+    def _col_at(self, pos: QPointF) -> int:
+        if not self._panel.week_mode():
+            return -1
+        return next((i for i, (rect, _day) in enumerate(self._columns()) if rect.left() <= pos.x() <= rect.right()), -1)
+
+    def _with_grab(self, events: list[Event]) -> list[Event]:
+        """*events* with the one being dragged where it is held."""
+        if self._grab is None or self._grab_span is None:
+            return events
+        held = self._grab[0].uid
+        start, end = self._grab_span
+        return sorted(
+            (replace(e, start=start, end=end) if e.uid == held else e for e in events),
+            key=lambda e: e.start,
+        )
 
     # ── Painting ─────────────────────────────────────────────────────
 
@@ -1075,36 +1755,38 @@ class _Timeline(QWidget):
         last_hour = self._first_hour + hours
         lane_left = _LABEL_W
         lane_w = self.width() - lane_left - 2.0
+        day = self._panel.shown_day()
+        week = self._panel.week_mode()
 
-        events = self._panel.agenda().events_on()
-        if self._grab is not None and self._grab_span is not None:
-            held = self._grab[0].uid
-            start, end = self._grab_span
-            events = sorted(
-                (replace(e, start=start, end=end) if e.uid == held else e for e in events),
-                key=lambda e: e.start,
-            )
-        self._event_rects = []
-        now = datetime.now()
-        now_min = now.hour * 60 + now.minute
-        first, last = self._first_hour * 60, last_hour * 60
-        shown = [e for e in events if e.end > first and e.start < last]
-        earlier = [e for e in events if e.end <= first]
-        later = [e for e in events if e.start >= last]
+        # Paging between days: only the events travel; the hours down the
+        # side are the same for both days and stay put.
+        sliding = self._slide_from is not None
+        progress = float(self._slide.currentValue() or 0.0) if sliding else 1.0
+        travel = min(lane_w * 0.3, 120.0) * self._slide_dir
+        shift_in = travel * (1.0 - progress)
+        fading = self._fade_from is not None
+        fade = float(self._fade.currentValue() or 0.0) if fading else 1.0
 
         # The notes at the edges: what lies outside the window (a click goes
-        # there), or how to begin on an empty day.
+        # there), or how to begin on an empty day. The week view notes each
+        # column's own, at its head and foot.
         notes: list[tuple[QRectF, str]] = []
         self._jump_rects = []
-        if earlier:
-            notes.append(self._note(f"↑ {len(earlier)} earlier", top=True))
-            self._jump_rects.append((notes[-1][0], earlier[-1].start // 60))
-        if later:
-            nxt = later[0]
-            notes.append(self._note(f"↓ {len(later)} later · {_hhmm(nxt.start)} {nxt.title}", top=False))
-            self._jump_rects.append((notes[-1][0], nxt.start // 60 - hours + 2))
-        elif not events and self._editing is None and self._hover_slot < 0:
-            notes.append(self._note("Click a time to add an event", top=False))
+        if not week:
+            events = self._with_grab(self._panel.events_shown(day))
+            first, last = self._first_hour * 60, last_hour * 60
+            earlier = [e for e in events if e.end <= first]
+            later = [e for e in events if e.start >= last]
+            if earlier:
+                notes.append(self._note(f"↑ {len(earlier)} earlier", top=True))
+                self._jump_rects.append((notes[-1][0], earlier[-1].start // 60))
+            if later:
+                nxt = later[0]
+                notes.append(self._note(f"↓ {len(later)} later · {_hhmm(nxt.start)} {nxt.title}", top=False))
+                self._jump_rects.append((notes[-1][0], nxt.start // 60 - hours + 2))
+            elif not events and self._editing is None and self._hover_slot < 0:
+                hint = "Click a time to add an event" if self._panel.showing_today() else "Nothing planned · click a time to add"
+                notes.append(self._note(hint, top=False))
 
         p.setFont(_font(self, 11))
         for h in range(math.floor(self._first_hour), math.ceil(last_hour) + 1):
@@ -1121,49 +1803,133 @@ class _Timeline(QWidget):
             right = min([r.left() - 6 for r, _ in notes if r.top() <= y <= r.bottom()], default=self.width())
             p.drawLine(QPointF(lane_left, y), QPointF(right, y))
 
-        if self._hover_slot >= 0 and self._editing is None and self._grab is None:
+        if self._hover_slot >= 0 and self._editing is None and self._grab is None and not sliding and not fading:
             y = self._y_for(self._hover_slot)
-            ghost = QRectF(lane_left + 4, y + 1, lane_w - 4, self._hour_h / 2 - 2)
-            fill = t.hover_fill
+            if week and 0 <= self._hover_col < 7:
+                col = self._columns()[self._hover_col][0]
+                ghost = QRectF(col.left() + 2, y + 1, col.width() - 4, self._hour_h / 2 - 2)
+                label = _hhmm(self._hover_slot)
+            else:
+                ghost = QRectF(lane_left + 4, y + 1, lane_w - 4, self._hour_h / 2 - 2)
+                label = f"+  {_hhmm(self._hover_slot)}"
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(fill)
+            p.setBrush(t.hover_fill)
             p.drawRoundedRect(ghost, radius_for(6), radius_for(6))
             p.setPen(QColor(t.muted))
-            p.drawText(ghost.adjusted(8, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, f"+  {_hhmm(self._hover_slot)}")
+            p.drawText(ghost.adjusted(8, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, label)
 
-        for event, lane, lanes in _lanes(shown):
+        p.save()
+        p.setClipRect(QRectF(lane_left, 0, self.width() - lane_left, self.height()))
+        self._event_rects = []
+        if fading:
+            self._paint_view(p, t, self._fade_from, day, 0.0, 1.0 - fade, record=False)
+        if sliding:
+            self._paint_view(p, t, week, self._slide_from, -travel * progress, max(0.0, 1.0 - progress) * fade, record=False)
+        self._paint_view(p, t, week, day, shift_in, min(1.0, progress) * fade, record=True)
+        p.restore()
+
+        p.setFont(_font(self, 11))
+        p.setPen(QColor(t.muted))
+        p.setOpacity(min(1.0, progress))
+        for rect, text in notes:
+            p.drawText(rect.translated(shift_in, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
+        p.end()
+
+    def _paint_view(self, p: QPainter, t: Theme, week: bool, day: date, dx: float, opacity: float, *, record: bool) -> None:
+        if opacity <= 0.0:
+            return
+        p.setOpacity(opacity)
+        if week:
+            self._paint_week(p, t, day, dx, opacity, record=record)
+        else:
+            events = self._with_grab(self._panel.events_shown(day))
+            self._paint_blocks(p, t, events, day, QRectF(_LABEL_W + 4 + dx, 0, self.width() - _LABEL_W - 6, 0), record=record)
+            if day == date.today():
+                self._paint_now(p, t, _LABEL_W, self.width())
+        p.setOpacity(1.0)
+
+    def _paint_week(self, p: QPainter, t: Theme, day: date, dx: float, opacity: float, *, record: bool) -> None:
+        """The week *day* is in, a column a day; this week's past days dimmed."""
+        today = date.today()
+        first = self._first_hour * 60
+        last = (self._first_hour + self._hours_shown()) * 60
+        monday = monday_of(day)
+        small = _font(self, 10.5, QFont.Weight.Medium)
+        for i, (rect, _shown_day) in enumerate(self._columns()):
+            col_day = monday + timedelta(days=i)
+            rect = rect.translated(dx, 0)
+            if col_day == today:
+                tint = QColor(t.accent)
+                tint.setAlpha(16)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(tint)
+                p.drawRoundedRect(rect, radius_for(8), radius_for(8))
+            p.setOpacity(opacity * (0.5 if col_day < today else 1.0))
+            events = self._with_grab(self._panel.events_shown(col_day))
+            self._paint_blocks(p, t, events, col_day, rect.adjusted(2, 0, -2, 0), compact=True, record=record)
+            # What lies above or below the window, counted at the column's head and foot.
+            earlier = [e for e in events if e.end <= first]
+            later = [e for e in events if e.start >= last]
+            p.setFont(small)
+            p.setPen(QColor(t.muted))
+            if earlier:
+                note = QRectF(rect.left(), 0.0, rect.width(), 14.0)
+                p.drawText(note, Qt.AlignmentFlag.AlignCenter, f"↑ {len(earlier)}")
+                if record:
+                    self._jump_rects.append((note, earlier[-1].start // 60))
+            if later:
+                note = QRectF(rect.left(), self.height() - 16.0, rect.width(), 14.0)
+                p.drawText(note, Qt.AlignmentFlag.AlignCenter, f"↓ {len(later)}")
+                if record:
+                    self._jump_rects.append((note, round(later[0].start // 60 - self._hours_shown() + 2)))
+            p.setOpacity(opacity)
+            if col_day == today:
+                self._paint_now(p, t, rect.left(), rect.right(), dot=True)
+
+    def _paint_blocks(self, p: QPainter, t: Theme, events: list[Event], day: date, lane: QRectF,
+                      *, compact: bool = False, record: bool) -> None:
+        """*events* as blocks across *lane*'s width, side by side where they overlap."""
+        first = self._first_hour * 60
+        last = (self._first_hour + self._hours_shown()) * 60
+        shown = [e for e in events if e.end > first and e.start < last]
+        for event, index, lanes in _lanes(shown):
             top = self._y_for(max(event.start, first))
             bottom = self._y_for(min(event.end, last))
-            w = (lane_w - 4) / lanes
-            rect = QRectF(lane_left + 4 + lane * w, top + 1, w - 3, max(18.0, bottom - top - 2))
-            past = event.end <= now_min
-            fill = QColor(t.accent)
-            fill.setAlpha(26 if past else 46)
+            w = lane.width() / lanes
+            rect = QRectF(lane.left() + index * w, top + 1, w - (2 if compact else 3), max(18.0, bottom - top - 2))
+            colour = event_colour(t, event)
+            fill = QColor(colour)
+            fill.setAlpha(46)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(fill)
             p.drawRoundedRect(rect, radius_for(6), radius_for(6))
-            bar = QColor(t.accent)
-            bar.setAlpha(110 if past else 255)
-            p.setBrush(bar)
+            p.setBrush(colour)
             p.drawRoundedRect(QRectF(rect.left(), rect.top(), 3, rect.height()), 1.5, 1.5)
-            p.setPen(QColor(t.muted if past else t.text))
-            p.setFont(_font(self, 13, QFont.Weight.Medium))
-            text_rect = rect.adjusted(10, 2, -6, -2)
+            text_rect = rect.adjusted(9 if compact else 10, 2, -4 if compact else -6, -2)
             if event.repeat in REPEATS and text_rect.width() > 60:
                 _paint_repeat_mark(p, QPointF(rect.right() - 9, rect.top() + 9), QColor(t.faint))
                 text_rect.setRight(text_rect.right() - 12)
+            p.setPen(QColor(t.text))
+            p.setFont(_font(self, 12 if compact else 13, QFont.Weight.Medium))
             title = p.fontMetrics().elidedText(event.title, Qt.TextElideMode.ElideRight, int(text_rect.width()))
-            if rect.height() >= 36:
+            span = f"{_hhmm(event.start)}–{_hhmm(event.end)}"
+            if compact:
+                if rect.height() >= 34:
+                    p.drawText(QRectF(text_rect.left(), text_rect.top(), text_rect.width(), 16), Qt.AlignmentFlag.AlignVCenter, title)
+                    p.setFont(_font(self, 10.5))
+                    p.setPen(QColor(t.faint))
+                    p.drawText(QRectF(text_rect.left(), text_rect.top() + 15, text_rect.width(), 14),
+                               Qt.AlignmentFlag.AlignVCenter, _hhmm(event.start))
+                else:
+                    p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, title)
+            elif rect.height() >= 36:
                 p.drawText(QRectF(text_rect.left(), text_rect.top(), text_rect.width(), 18), Qt.AlignmentFlag.AlignVCenter, title)
                 p.setFont(_font(self, 11))
                 p.setPen(QColor(t.faint))
-                when = f"{_hhmm(event.start)}–{_hhmm(event.end)}"
-                if event.location:
-                    when += f" · {event.location}"
+                when = span + (f" · {event.location}" if event.location else "")
                 when = p.fontMetrics().elidedText(when, Qt.TextElideMode.ElideRight, int(text_rect.width()))
                 p.drawText(QRectF(text_rect.left(), text_rect.top() + 17, text_rect.width(), 15), Qt.AlignmentFlag.AlignVCenter, when)
             else:
-                span = f"{_hhmm(event.start)}–{_hhmm(event.end)}"
                 small = QFontMetrics(_font(self, 11))
                 span_w = small.horizontalAdvance(span) + 8
                 if text_rect.width() - span_w > 60:
@@ -1174,26 +1940,31 @@ class _Timeline(QWidget):
                     p.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, span)
                 else:
                     p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter, title)
-            self._event_rects.append((rect, event))
+            if record:
+                self._event_rects.append((rect, event, day))
 
-        if first <= now_min <= last:
-            y = self._y_for(now_min)
-            accent = QColor(t.accent)
-            p.setPen(QPen(accent, 1.6))
-            p.drawLine(QPointF(lane_left, y), QPointF(self.width(), y))
-            pill = QRectF(2, y - 9, _LABEL_W - 6, 18)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(accent)
-            p.drawRoundedRect(pill, 9, 9)
-            p.setPen(ink_on(t, accent))
-            p.setFont(_font(self, 11, QFont.Weight.DemiBold))
-            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, now.strftime("%H:%M"))
-
-        p.setFont(_font(self, 11))
-        p.setPen(QColor(t.muted))
-        for rect, text in notes:
-            p.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, text)
-        p.end()
+    def _paint_now(self, p: QPainter, t: Theme, left: float, right: float, *, dot: bool = False) -> None:
+        """The now line from *left* to *right*, its time pill in the hours column."""
+        now = datetime.now()
+        now_min = now.hour * 60 + now.minute
+        if not self._first_hour * 60 <= now_min <= (self._first_hour + self._hours_shown()) * 60:
+            return
+        y = self._y_for(now_min)
+        accent = QColor(t.accent)
+        p.setPen(QPen(accent, 2.0 if dot else 1.6))
+        p.drawLine(QPointF(left, y), QPointF(right, y))
+        p.save()
+        p.setClipping(False)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(accent)
+        if dot:
+            p.drawEllipse(QPointF(left, y), 3.5, 3.5)
+        pill = QRectF(2, y - 9, _LABEL_W - 6, 18)
+        p.drawRoundedRect(pill, 9, 9)
+        p.setPen(ink_on(t, accent))
+        p.setFont(_font(self, 11, QFont.Weight.DemiBold))
+        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, now.strftime("%H:%M"))
+        p.restore()
 
     def _note(self, text: str, *, top: bool) -> tuple[QRectF, str]:
         """Where a small label at the lane's top or bottom right goes."""
@@ -1207,23 +1978,23 @@ class _Timeline(QWidget):
 
     # ── Input ────────────────────────────────────────────────────────
 
-    def _event_at(self, pos: QPointF) -> Event | None:
-        for rect, event in self._event_rects:
+    def _event_at(self, pos: QPointF) -> tuple[Event, date] | None:
+        for rect, event, day in self._event_rects:
             if rect.contains(pos):
-                return event
+                return event, day
         return None
 
-    def _grip_at(self, pos: QPointF) -> tuple[Event, str] | None:
-        """The event under *pos* and what a drag from there does to it."""
-        for rect, event in self._event_rects:
+    def _grip_at(self, pos: QPointF) -> tuple[Event, str, date] | None:
+        """The event under *pos*, what a drag from there does to it, and its day."""
+        for rect, event, day in self._event_rects:
             if rect.contains(pos):
                 edge = min(_EDGE_PX, rect.height() / 4)
                 # An end that is off the window has no edge here to pull.
                 if pos.y() - rect.top() <= edge and event.start >= self._first_hour * 60:
-                    return event, "top"
+                    return event, "top", day
                 if rect.bottom() - pos.y() <= edge and self._y_for(event.end) <= rect.bottom() + 3:
-                    return event, "bottom"
-                return event, "move"
+                    return event, "bottom", day
+                return event, "move", day
         return None
 
     def _drag_event(self, y: float) -> None:
@@ -1265,6 +2036,16 @@ class _Timeline(QWidget):
             return
         self._drag_event(self._grab_y)
 
+    def _slot_at(self, pos: QPointF) -> tuple[int, int]:
+        """(minutes, column) a click at *pos* would add an event at; minutes -1 when none."""
+        if pos.x() < _LABEL_W:
+            return -1, -1
+        col = self._col_at(pos)
+        if self._panel.week_mode():
+            if col < 0 or self._columns()[col][1] < date.today():
+                return -1, -1
+        return self._minutes_at(pos.y()), col
+
     def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         pos = a0.position()
         if self._grab is not None and a0.buttons() & Qt.MouseButton.LeftButton:
@@ -1289,13 +2070,13 @@ class _Timeline(QWidget):
         grip = None if self._jump_at(pos) is not None else self._grip_at(pos)
         over_event = grip is not None or self._jump_at(pos) is not None
         self.setToolTip(_event_tip(grip[0]) if grip is not None else "")
-        slot = -1 if over_event or pos.x() < _LABEL_W else self._minutes_at(pos.y())
+        slot, col = (-1, -1) if over_event else self._slot_at(pos)
         if grip is not None and grip[1] != "move":
             self.setCursor(Qt.CursorShape.SizeVerCursor)
         else:
             self.setCursor(Qt.CursorShape.PointingHandCursor if over_event or slot >= 0 else Qt.CursorShape.ArrowCursor)
-        if slot != self._hover_slot:
-            self._hover_slot = slot
+        if (slot, col) != (self._hover_slot, self._hover_col):
+            self._hover_slot, self._hover_col = slot, col
             self.update()
         a0.accept()
 
@@ -1311,9 +2092,12 @@ class _Timeline(QWidget):
         pos = a0.position()
         # Under a finger a drag moves through the day, wherever it starts.
         grip = None if self._panel.touch or self._jump_at(pos) is not None else self._grip_at(pos)
+        if grip is not None and grip[2] < date.today():
+            grip = None  # this week's past days are only to look at
         if grip is not None:
             self._grab, self._grab_span = (grip[0], grip[1], pos.y(), False, self._first_hour), None
             self._grab_y = pos.y()
+            self._panel.select_day(grip[2])
         else:
             self._press = (pos, self._first_hour, False)
             self._hold_event = self._event_at(pos) if self._panel.touch else None
@@ -1333,38 +2117,49 @@ class _Timeline(QWidget):
                     self._panel._retime_event(event.uid, *span)
                 self.update()
             else:  # a click: rename it
-                self._edit_event(event)
+                self._edit_event(event, self._panel.shown_day())
             return
         press, self._press = self._press, None
         if press is None or press[2] or a0.button() != Qt.MouseButton.LeftButton:
             return
         pos = press[0]
         jump = self._jump_at(pos)
-        event = self._event_at(pos)
+        hit = self._event_at(pos)
         if jump is not None:
             self._scroll_to(jump)
-        elif event is not None:
-            self._edit_event(event)
-        elif pos.x() >= _LABEL_W:
-            start = self._minutes_at(pos.y())
-            self._open_editor("", start, "", self._y_for(start))
+        elif hit is not None:
+            if hit[1] >= date.today():
+                self._panel.select_day(hit[1])
+                self._edit_event(*hit)
+        else:
+            start, col = self._slot_at(pos)
+            if start < 0:
+                return
+            over = None
+            if col >= 0:
+                rect, day = self._columns()[col]
+                self._panel.select_day(day)
+                over = rect.adjusted(2, 0, -2, 0)
+            self._open_editor("", start, "", self._y_for(start), over)
 
     def _on_hold(self) -> None:
-        event, self._hold_event = self._hold_event, None
-        if event is not None and self._press is not None and not self._press[2]:
+        held, self._hold_event = self._hold_event, None
+        if held is not None and self._press is not None and not self._press[2] and held[1] >= date.today():
             self._press = None  # the lift is not a tap as well
-            self._panel._event_details(event)
+            self._panel.select_day(held[1])
+            self._panel._event_details(held[0])
 
     def contextMenuEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()
-        event = self._event_at(QPointF(a0.pos()))
-        if event is not None and self._editing is None:
-            self._panel._event_menu(event, a0.globalPos())
+        hit = self._event_at(QPointF(a0.pos()))
+        if hit is not None and self._editing is None and hit[1] >= date.today():
+            self._panel.select_day(hit[1])
+            self._panel._event_menu(hit[0], a0.globalPos())
 
-    def _edit_event(self, event: Event) -> None:
-        """Rename *event* where it sits. Its times are dragged, or typed in
-        front of the title ("9-10:30 Gym")."""
-        rect = next((r for r, e in self._event_rects if e.uid == event.uid), None)
+    def _edit_event(self, event: Event, day: date | None = None) -> None:
+        """Rename *event* where it sits (on *day*, in the week view). Its times
+        are dragged, or typed in front of the title ("9-10:30 Gym")."""
+        rect = next((r for r, e, d in self._event_rects if e.uid == event.uid and day in (None, d)), None)
         y = rect.top() - 1 if rect is not None else self._y_for(event.start)
         self._open_editor(event.uid, event.start, event.title, y, rect)
 
@@ -1374,7 +2169,8 @@ class _Timeline(QWidget):
         editor = self._editor
         editor.setFont(_font(self, 15 if self._panel.touch else 13))
         editor_h = 36.0 if self._panel.touch else 26.0
-        editor.setPlaceholderText("Event title" if uid else f"{_hhmm(start)}  New event")
+        narrow = over is not None and over.width() < 140
+        editor.setPlaceholderText("Event title" if uid or narrow else f"{_hhmm(start)}  New event")
         editor.setText(text)
         left, width = _LABEL_W + 4, self.width() - _LABEL_W - 6
         if over is not None:  # exactly over the event, however wide its lane

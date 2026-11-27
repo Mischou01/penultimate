@@ -25,6 +25,7 @@ from ...core.restyle import (
     text_boxes,
     toggle_highlight,
 )
+from ...core.highlight_marks import MarkItem
 from ...core.stroke_item import StrokeItem, picked_ink, theme_ink
 from ...core.tools import (
     EraserTool,
@@ -479,7 +480,11 @@ class ToolsMixin:
     def _sync_toolbar_to_selection(self) -> None:
         items = self._selection_held()
         strokes = [item for item in items if isinstance(item, StrokeItem)]
+        marks = [item for item in items if isinstance(item, MarkItem)]
         boxes = text_boxes(items)
+        if marks and not strokes:
+            self._toolbar.set_color_is_auto(False)
+            self._toolbar.set_current_color(marks[0].color)
         if strokes:
             self._toolbar.set_color_is_auto(False)
             # As drawn: default ink is white on a dark page.
@@ -496,7 +501,8 @@ class ToolsMixin:
             color, size = text_box_style(boxes[0])
             self._toolbar.set_current_text_color(color)
             self._toolbar.set_selection_text_size(size)
-        self._toolbar.set_selection_kinds(bool(strokes), bool(boxes))
+        # Highlights take the ink swatch: a colour is all they have to change.
+        self._toolbar.set_selection_kinds(bool(strokes or marks), bool(boxes))
 
     def _on_fill_toggled(self, filled: bool) -> None:
         items = self._selection_held()

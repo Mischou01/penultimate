@@ -43,6 +43,7 @@ def _busy():
 
 class CloudSyncMixin:
     def _push_cloud_state(self) -> None:
+        self._refresh_start_sync()
         if self._settings_window is not None:
             self._settings_window.set_cloud_state(
                 self._cloud.status(),
@@ -50,6 +51,9 @@ class CloudSyncMixin:
                 running=self._cloud.running,
                 signed_in={name for name in cloud.LABELS if cloud.saved_token(name)},
                 interval_s=int(get_pref("cloud_sync_interval_s")),
+                mode=cloud.sync_mode(),
+                wifi_only=bool(get_pref("cloud_sync_wifi_only")),
+                can_tell_metered=cloud.can_tell_metered(),
             )
 
     def _cloud_account(self, provider: str):
@@ -258,6 +262,14 @@ class CloudSyncMixin:
     def _cloud_interval(self, seconds: int) -> None:
         set_pref("cloud_sync_interval_s", seconds)
         self._cloud.reschedule()
+
+    def _cloud_mode(self, mode: str) -> None:
+        set_pref("cloud_sync_mode", mode)
+        self._cloud.reschedule()
+        self._push_cloud_state()
+
+    def _cloud_wifi_only(self, on: bool) -> None:
+        set_pref("cloud_sync_wifi_only", on)
 
     def _cloud_forget(self, provider: str = "kdrive") -> None:
         if provider == "gdrive":

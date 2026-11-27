@@ -17,8 +17,46 @@ the git history and are summaries rather than complete lists.
   list and schedule: add, tick off, reword or remove to-dos, and add, move or
   cancel events, including repeating ones and single occurrences of them.
   What they change shows on the Start page within a second.
+- The Start page's calendar pages through the days ahead: the arrows by its
+  heading, or a sideways swipe on a touchpad, move a day (or in the week view
+  a week) at a time, up to a year ahead, with "Today" to return. Events added,
+  skipped or deleted there belong to the day shown.
+- The Start page's calendar has a week view beside the day view: Monday to
+  Sunday side by side, switched with Day | Week in its corner and remembered.
+  Click a time in any day's column to add an event there. A strip of the
+  week's days sits above both: click a day to see it on its own; dots show
+  which days have something on.
+- The Start page shows this week's writing: how many pages you wrote in, how
+  many strokes against the same point last week, a bar a day, and the
+  sections you wrote in most.
 
 ### Changed
+- A page edited on two devices between syncs is now merged: strokes, text
+  boxes and other items changed on each side all stay. Only when the same item
+  was changed on both, such as one text box rewritten twice, is the other
+  version still kept as a conflict copy to choose from in Page History.
+- Sync settings now offer the same three choices as the phone app:
+  Automatically (every 2 minutes to 1 hour while the notebook is open),
+  When opening and closing, or Only by hand. A new Wi-Fi only switch holds
+  automatic syncs while the connection is metered, such as a phone's hotspot.
+  The default interval is now 5 minutes. Unless you sync only by hand, a
+  change goes out on its own half a minute after it's saved, and the next
+  automatic sync counts from the last one.
+- The eraser takes highlights off typed text and PDF text as it does
+  highlighter strokes: touch a highlight and it goes, the words stay. One
+  swipe is one undo step, whatever it took.
+- Highlights on typed text and PDF text can be selected like ink: click one,
+  or take it in a lasso with whatever else is inside. A held highlight is
+  outlined in the accent colour, line by line. Delete takes it off and
+  the colour swatch recolours it. It stays with its words, so it has no
+  handles to scale or turn, moving the rest of a selection leaves it where it
+  is, and copying leaves it out.
+- The Start page is laid out in three columns on a wide window: your recent
+  pages as a stack of sheets on the left (the latest open on top, the rest
+  tucked under it with their names showing; hover one to pull it out, scroll
+  to go through them), the calendar in the middle, and New page, Search, the
+  to-do list, the week and the sync status with Sync now on the right.
+  Narrower windows fold it into two columns, then one.
 - The marks that appear around a held shape when you turn it level or upright
   are now drawn in the full accent colour and keep their thickness when you
   zoom out, so they're easy to see.
@@ -43,6 +81,8 @@ the git history and are summaries rather than complete lists.
   device) no longer takes the subsections inside it to the top level with it:
   they stay nested inside it. Whether they did used to depend on the order of
   the sections.
+- The graph plotter's 3D button is wide enough for its BETA label, which used
+  to run over the edge.
 - A rare crash at a random moment, more likely while syncing or downloading:
   memory the app no longer needed could be cleaned up from a background task
   instead of the main one, and Qt would later reach for what was gone.

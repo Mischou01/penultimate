@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -1139,7 +1140,7 @@ class GraphPlotterWindow(QWidget):
 
         top = QHBoxLayout()
         top.setSpacing(8)
-        self._modes = Segmented([("fn", ""), ("polar", ""), ("param", "Parametric"), ("surf", "3D")], "fn")
+        self._modes = Segmented([("fn", ""), ("polar", ""), ("param", "Parametric"), ("surf", "")], "fn")
         for key, latex in (("fn", "y=f(x)"), ("polar", r"r(\theta)")):
             btn = self._modes.buttons[key]
             lay = QHBoxLayout(btn)
@@ -1149,12 +1150,17 @@ class GraphPlotterWindow(QWidget):
             btn.setMinimumWidth(label.sizeHint().width() + 24)
             btn.math_label = label  # type: ignore[attr-defined]
         surf = self._modes.buttons["surf"]
-        surf.setText("3D")
-        self._beta = QLabel("BETA", surf)
+        lay = QHBoxLayout(surf)
+        lay.setContentsMargins(12, 0, 12, 0)
+        lay.setSpacing(6)
+        label = QLabel("3D")
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        lay.addWidget(label)
+        self._beta = QLabel("BETA")
         self._beta.setObjectName("plotterBeta")
         self._beta.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        surf.setStyleSheet("padding-right: 44px;")
-        self._beta.adjustSize()
+        lay.addWidget(self._beta)
+        lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self._modes.picked.connect(self._set_mode)
         top.addWidget(self._modes)
         top.addStretch()
@@ -1642,18 +1648,12 @@ class GraphPlotterWindow(QWidget):
             self._set_mode("fn")
         self._modes.buttons["surf"].setVisible(self._exp_3d)
         QTimer.singleShot(0, self._modes._pill.sync)
-        QTimer.singleShot(0, self._place_beta)
 
     # ── plot overlays ────────────────────────────────────────────────
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
         if obj is self._card and event.type() == event.Type.Resize:
             self._place_overlays()
         return super().eventFilter(obj, event)
-
-    def _place_beta(self) -> None:
-        surf = self._modes.buttons["surf"]
-        self._beta.adjustSize()
-        self._beta.move(surf.width() - self._beta.width() - 11, (surf.height() - self._beta.height()) // 2)
 
     def _place_overlays(self) -> None:
         card = self._card

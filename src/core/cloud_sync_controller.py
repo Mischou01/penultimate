@@ -7,14 +7,21 @@ that arrives mid-round is folded into one more round after it. What the round
 writes into the folder, the WorkspaceWatcher picks up like any other device's
 edits.
 
-A round runs on opening the notebook, every ``cloud_sync_interval_s`` while it
-is open, on Sync now, and once more on the way out; the windows add their own
-moments (a phone leaving the screen, and coming back).
+When rounds run is the ``cloud_sync_mode`` preference, the same three choices
+the phone offers: "auto" (on opening, ``cloud_sync_interval_s`` after the last
+round while the notebook is open, and once more on the way out), "open" (on
+opening and on the way out) or "hand". In the first two, what a save wrote goes
+out ``EDIT_DELAY_S`` after the last save unless a round took it first. Sync now
+always runs one. With ``cloud_sync_wifi_only`` the
+automatic rounds wait while the connection is metered. Nothing syncs while the
+app is closed: the laptop only makes changes while it is open, and the round on
+opening brings in the other devices' in seconds.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -22,6 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtNetwork import QNetworkInformation
 
 from ..io import gdrive, kdrive
 from ..io.cloud_sync import Report, SyncError, SyncState, scan, sync_once
@@ -32,6 +40,38 @@ from . import platform_paths
 from .preferences import get_pref
 
 LABELS = {"kdrive": "kDrive", "gdrive": "Google Drive"}
+MODES = ("auto", "open", "hand")
+# The shortest gap between automatic rounds. kDrive allows 60 requests a
+# minute per token, shared by every device on it.
+MIN_INTERVAL_S = 120
+# How long after the last save a change goes out on its own: a run of saves
+# while writing is one round, and the phone sees it within a minute.
+EDIT_DELAY_S = 30
+
+
+def _network() -> QNetworkInformation | None:
+    if QNetworkInformation.instance() is None:
+        QNetworkInformation.loadBackendByFeatures(QNetworkInformation.Feature.Metered)
+    info = QNetworkInformation.instance()
+    return info if info is not None and info.supports(QNetworkInformation.Feature.Metered) else None
+
+
+def can_tell_metered() -> bool:
+    """Whether this computer says when its connection is metered (Wi-Fi only needs it)."""
+    return _network() is not None
+
+
+def metered() -> bool:
+    """On a metered connection, such as a phone's hotspot, as far as the system knows."""
+    info = _network()
+    return info is not None and (
+        info.isMetered() or info.transportMedium() == QNetworkInformation.TransportMedium.Cellular
+    )
+
+
+def sync_mode() -> str:
+    mode = str(get_pref("cloud_sync_mode"))
+    return mode if mode in MODES else "auto"
 
 
 # ── The tokens ───────────────────────────────────────────────────────
@@ -138,6 +178,10 @@ class CloudSync(QObject):
         self._answered.connect(lambda then, result, error: then(result, error))
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
+        self._edit_pending = False
+        self._edit_timer = QTimer(self)
+        self._edit_timer.setSingleShot(True)
+        self._edit_timer.timeout.connect(self._after_edit)
 
     # ── Which notebook ───────────────────────────────────────────────
     def set_workspace(self, path: Path | str | None) -> None:
@@ -150,7 +194,7 @@ class CloudSync(QObject):
                 self._state = state
         if self.configured:
             self.reschedule()
-            self.sync_now()
+            self.sync_now(manual=False)
         else:
             self._timer.stop()
         self.changed.emit()
@@ -172,6 +216,16 @@ class CloudSync(QObject):
     def error(self) -> str:
         """Why the last round failed; "" once one succeeds."""
         return self._state.last_error if self.configured else ""
+
+    @property
+    def last_sync(self) -> float:
+        """When the last round finished; 0 when none has yet."""
+        return float(self._state.last_sync or 0.0) if self.configured else 0.0
+
+    @property
+    def label(self) -> str:
+        """The drive as the status line names it: the folder's label or the provider."""
+        return (self._state.config.get("folder_label") or LABELS[self.provider]) if self.configured else ""
 
     @property
     def config(self) -> dict:
@@ -206,6 +260,7 @@ class CloudSync(QObject):
         """Stop mirroring the open notebook. Neither side's files are touched."""
         if self._state is not None:
             self._state.path.unlink(missing_ok=True)
+            shutil.rmtree(self._state.page_bases, ignore_errors=True)
         self._state = None
         self._timer.stop()
         self.changed.emit()
@@ -247,22 +302,43 @@ class CloudSync(QObject):
         threading.Thread(target=work, name="cloud-ask", daemon=True).start()
 
     # ── When ─────────────────────────────────────────────────────────
-    def sync_now(self) -> None:
-        if not self.configured or self._root is None:
+    def held(self) -> bool:
+        """Whether a round that wasn't asked for waits: by hand only, or Wi-Fi only on a metered line."""
+        if sync_mode() == "hand":
+            return True
+        return bool(get_pref("cloud_sync_wifi_only")) and metered()
+
+    def sync_now(self, manual: bool = True) -> None:
+        if not self.configured or self._root is None or (not manual and self.held()):
             return
+        # The round asked for here takes every save made before it.
+        self._edit_pending = False
         if self.running:
             self._again = True
             return
         self._start(self._root, self._state)
 
+    def note_edit(self) -> None:
+        """A save just wrote something: it goes out EDIT_DELAY_S after the last one."""
+        if not self.configured or sync_mode() == "hand":
+            return
+        self._edit_pending = True
+        self._edit_timer.start(EDIT_DELAY_S * 1000)
+
+    def _after_edit(self) -> None:
+        if self._edit_pending:
+            self.sync_now(manual=False)
+
     def reschedule(self) -> None:
-        """Take up the "Sync every" preference, counting from now."""
-        if self.configured:
-            self._timer.start(max(30, int(get_pref("cloud_sync_interval_s"))) * 1000)
+        """Take up the sync preferences, counting the interval from now."""
+        if self.configured and sync_mode() == "auto":
+            self._timer.start(max(MIN_INTERVAL_S, int(get_pref("cloud_sync_interval_s"))) * 1000)
+        else:
+            self._timer.stop()
 
     def _tick(self) -> None:
         if not self.running:
-            self.sync_now()
+            self.sync_now(manual=False)
 
     def _local_moved(self) -> bool:
         known = self._state.files
@@ -276,11 +352,12 @@ class CloudSync(QObject):
         """Send what the last save wrote. The thread outlives the window."""
         self._quitting = True
         self._timer.stop()
+        self._edit_timer.stop()
         if not self.configured or self._root is None:
             return
         if self.running:
             self._again = True
-        elif self._local_moved():
+        elif not self.held() and self._local_moved():
             self._start(self._root, self._state)
 
     # ── The round itself ─────────────────────────────────────────────
@@ -336,6 +413,8 @@ class CloudSync(QObject):
             self.clone_progress.emit(root, done, total)
 
     def _on_finished(self, root: Path, report: Report | None, error: str) -> None:
+        if root == self._root:
+            self.reschedule()  # the next automatic round counts from this one
         self._cloning.pop(root, None)
         then = self._after.pop(root, None)
         if then is not None:
