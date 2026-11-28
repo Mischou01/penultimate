@@ -20,7 +20,7 @@ env:
 
 # The builds attach straight to a draft release rather than going through
 # artifacts, whose storage quota a private repo runs out of; the draft is
-# published once both are on it.
+# published once all three are on it.
 
 jobs:
   draft:
@@ -197,8 +197,53 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload ${{ env.TAG }} Penultimate-x86_64.AppImage --clobber
 
+  # The phone app lives on the android branch: the release takes its tip,
+  # the foss build (no Google libraries), signed with the key in the
+  # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets.
+  android:
+    needs: draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: android
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::the ANDROID_KEYSTORE_BASE64 secret is not set"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      # The runner has the Android SDK (ANDROID_HOME), so settings include :app.
+      - name: Build
+        working-directory: android
+        env:
+          PENULTIMATE_KEYSTORE: ${{ runner.temp }}/release.jks
+          PENULTIMATE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: ./gradlew :format:test :sync:test :app:assembleFossRelease -PpenultimateVersion="${TAG#v}"
+
+      # An APK without a signature does not install, so a missing or wrong key fails here.
+      - name: Signed
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          "$apksigner" verify --print-certs android/app/build/outputs/apk/foss/release/app-foss-release.apk
+          cp android/app/build/outputs/apk/foss/release/app-foss-release.apk Penultimate-android.apk
+
+      - name: Attach to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload ${{ env.TAG }} Penultimate-android.apk --clobber
+
   publish:
-    needs: [windows, linux]
+    needs: [windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - name: Publish

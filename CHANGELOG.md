@@ -10,6 +10,9 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Releases carry the Android app: `Penultimate-android.apk` sits next to the
+  Windows installer and the AppImage. It's the build without Google's
+  libraries, so it runs on phones without Google Play too.
 - Settings ▸ Typing ▸ Highlight table cells (off by default): moving into a
   table cell gives it a soft accent glow for a moment, so you can see where
   the caret landed.
