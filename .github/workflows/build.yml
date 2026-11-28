@@ -198,8 +198,8 @@ jobs:
         run: gh release upload ${{ env.TAG }} Penultimate-x86_64.AppImage --clobber
 
   # The phone app lives on the android branch: the release takes its tip,
-  # the foss build (no Google libraries), signed with the key in the
-  # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets.
+  # signed with the key in the ANDROID_KEYSTORE_BASE64 and
+  # ANDROID_KEYSTORE_PASSWORD secrets.
   android:
     needs: draft
     runs-on: ubuntu-latest
@@ -228,14 +228,14 @@ jobs:
         env:
           PENULTIMATE_KEYSTORE: ${{ runner.temp }}/release.jks
           PENULTIMATE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: ./gradlew :format:test :sync:test :app:assembleFossRelease -PpenultimateVersion="${TAG#v}"
+        run: ./gradlew :format:test :sync:test :app:assembleRelease -PpenultimateVersion="${TAG#v}"
 
       # An APK without a signature does not install, so a missing or wrong key fails here.
       - name: Signed
         run: |
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
-          "$apksigner" verify --print-certs android/app/build/outputs/apk/foss/release/app-foss-release.apk
-          cp android/app/build/outputs/apk/foss/release/app-foss-release.apk Penultimate-android.apk
+          "$apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Penultimate-android.apk
 
       - name: Attach to draft release
         env:
