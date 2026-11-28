@@ -14,8 +14,31 @@ android {
         applicationId = "org.penultimate.notes"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // A release takes the desktop's version from its tag (-PpenultimateVersion=0.27.0):
+        // one release page carries both. The code grows with it, 0.27.0 -> 27000.
+        val release = providers.gradleProperty("penultimateVersion").orNull
+        versionName = release ?: "0.1.0"
+        versionCode = release?.split(".")?.map(String::toInt)
+            ?.let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch } ?: 1
+    }
+
+    // The release key comes from the environment (build.yml decodes it from a
+    // GitHub secret); without it a release build is left unsigned.
+    val keystore = System.getenv("PENULTIMATE_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("PENULTIMATE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PENULTIMATE_KEY_ALIAS") ?: "penultimate"
+                keyPassword = System.getenv("PENULTIMATE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
+        }
     }
 
     // play: Google Play, with Google's libraries (ML Kit, sign-in, billing).
