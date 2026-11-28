@@ -46,7 +46,7 @@ import java.time.LocalDate
 
 /**
  * Pictures of screens with made-up data, for looking at without a phone:
- * `./gradlew :app:testFossDebugUnitTest --tests '*Screenshots*'`, then
+ * `./gradlew :app:testDebugUnitTest --tests '*Screenshots*'`, then
  * android/app/build/shots/. Not a check: nothing is compared.
  */
 @RunWith(RobolectricTestRunner::class)

@@ -41,14 +41,6 @@ android {
         }
     }
 
-    // play: Google Play, with Google's libraries (ML Kit, sign-in, billing).
-    // foss: F-Droid and GitHub, none of them. See docs/mobile_app_design.md §10.
-    flavorDimensions += "store"
-    productFlavors {
-        create("play") { dimension = "store" }
-        create("foss") { dimension = "store" }
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
