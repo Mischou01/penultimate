@@ -9,10 +9,12 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-11-28
+
 ### Added
 - Releases carry the Android app: `Penultimate-android.apk` sits next to the
-  Windows installer and the AppImage. It's the build without Google's
-  libraries, so it runs on phones without Google Play too.
+  Windows installer and the AppImage. It contains none of Google's
+  libraries, so it also runs on phones without Google Play.
 - Settings ▸ Typing ▸ Highlight table cells (off by default): moving into a
   table cell gives it a soft accent glow for a moment, so you can see where
   the caret landed.
@@ -61,8 +63,9 @@ the git history and are summaries rather than complete lists.
 - The Start page is laid out in three columns on a wide window: your recent
   pages as a stack of sheets on the left (the latest open on top, the rest
   tucked under it with their names showing; hover one and the stack opens
-  around it to show its page, scroll to go through them), the calendar in the middle, and New page, Search, the
-  to-do list, the week and the sync status with Sync now on the right.
+  around it to show its page, scroll to go through them), the calendar in
+  the middle, and New page, Search, the to-do list, the week and the sync
+  status with Sync now on the right.
   Narrower windows fold it into two columns, then one.
 - The marks that appear around a held shape when you turn it level or upright
   are now drawn in the full accent colour and keep their thickness when you
