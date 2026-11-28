@@ -92,6 +92,9 @@ _STRIP = 60.0
 # A hovered card rises this far, over a soft shadow.
 _LIFT_PX = 2.0
 _SHEET_LIFT_PX = 9.0
+# A sheet sliding out of the stack opens a gap this much taller than its page,
+# so it floats clear of the sheet above.
+_GAP_EXTRA = _SHEET_LIFT_PX + 6.0
 # Near the stack's top and bottom edges the sheets tilt away and fade.
 _EDGE_FALLOFF = 80.0
 
@@ -141,7 +144,15 @@ class StartPage(EmptyStateView):
         self._lift: dict[str, float] = {}
         self._lift_v: dict[str, float] = {}
         self._glide = QTimer(self)
+        self._glide.setTimerType(Qt.TimerType.PreciseTimer)
         self._glide.setInterval(16)
+        # While the stack scrolls the hovered sheet stays the one that was:
+        # re-hovering on every step would open and close sheets as they pass.
+        self._rehover = QTimer(self)
+        self._rehover.setSingleShot(True)
+        self._rehover.setInterval(160)
+        self._rehover.timeout.connect(self._hover_at_cursor)
+        self._stack_rect: QRectF | None = None
         self._glide.timeout.connect(self._step_glide)
         self._today = TodayPanel(self, split=True)
         self._today.wanted_height_changed.connect(self._on_today_height)
@@ -360,6 +371,7 @@ class StartPage(EmptyStateView):
     def _paint_content(self, p: QPainter, t: Theme) -> None:
         self._targets = []
         self._sheet_rects = {}
+        self._stack_rect = None
         lay = self._layout()
 
         # The notebook's name is its switcher, as in the sidebar.
@@ -397,21 +409,50 @@ class StartPage(EmptyStateView):
         full = 14.0 + (len(self._entries) - 1) * _STRIP + height + 48.0
         return width, height, full
 
+    def _sheet_tops(self, area: QRectF, height: float) -> list[float]:
+        """Each sheet's top. A tucked sheet sits a strip below the one before;
+        one sliding out opens a gap above its strip for its page, so it covers
+        none of the others. The gap pushes the sheets below it down, unless
+        that would take its strip past the stack's foot: then the ones above
+        make the rest of the room."""
+        page = height - _STRIP + _GAP_EXTRA
+        base = [area.top() + 14.0 - self._stack_y + i * _STRIP for i in range(len(self._entries))]
+        down = [0.0] * len(base)
+        up = [0.0] * len(base)
+        for i, entry in enumerate(self._entries[1:], start=1):
+            reveal = max(0.0, min(1.0, self._lift.get(self._sheet_target(entry), 0.0)))
+            if reveal:
+                room = max(0.0, area.bottom() - 48.0 - (base[i] + height))
+                down[i] = min(page, room) * reveal
+                up[i] = page * reveal - down[i]
+        tops, pushed_down, pushed_up = [], 0.0, sum(up)
+        for i, y in enumerate(base):
+            pushed_down += down[i]
+            pushed_up -= up[i]
+            tops.append(float(round(y + pushed_down - pushed_up)))
+        return tops
+
+    @staticmethod
+    def _sheet_target(entry: StartEntry) -> str:
+        return f"page:{entry.section_uid}|{entry.page_uid}"
+
     def _paint_stack(self, p: QPainter, t: Theme, area: QRectF) -> None:
         """The recent pages as sheets: the newest on top and whole, each
         older one tucked under the one before with its name strip showing.
-        A hovered sheet slides up out of the stack."""
+        A hovered sheet slides out of the stack, which parts to make room."""
+        self._stack_rect = QRectF(area)
         width, height, full = self._stack_geometry(area)
         self._max_stack = max(0.0, full - area.height())
         self._stack_y = min(self._stack_y, self._max_stack)
         self._stack_goal = min(self._stack_goal, self._max_stack)
+        page = height - _STRIP + _GAP_EXTRA
         sheets = []
-        for i, entry in enumerate(self._entries):
-            top = area.top() + 14.0 - self._stack_y + i * _STRIP
+        for i, (entry, top) in enumerate(zip(self._entries, self._sheet_tops(area, height))):
             rect = QRectF(area.left() + 10.0, top, width, height)
-            target = f"page:{entry.section_uid}|{entry.page_uid}"
-            # What shows of it in the stack: the whole of the first, the strip of the rest.
-            shown = rect if i == 0 else QRectF(rect.left(), rect.bottom() - _STRIP, width, _STRIP)
+            target = self._sheet_target(entry)
+            # What shows of it: the whole of the first, the strip of the rest and what has slid out.
+            out = page * max(0.0, min(1.0, self._lift.get(target, 0.0)))
+            shown = rect if i == 0 else QRectF(rect.left(), rect.bottom() - _STRIP - out, width, _STRIP + out)
             visible = shown.intersected(area)
             if visible.height() > 4.0:
                 self._targets.append((visible, target))
@@ -451,10 +492,12 @@ class StartPage(EmptyStateView):
             out = (rect.height() - _STRIP) * reveal
             p.setClipRect(QRectF(rect.left() - 20.0, rect.bottom() - _STRIP - out - 12.0 * reveal,
                                  rect.width() + 40.0, _STRIP + out + 40.0).intersected(area))
-        # Near the stack's edges the sheet tilts back and fades, like pages in a flip book.
+        # Near the stack's edges the sheet tilts back and fades, like pages in a
+        # flip book; one sliding out straightens up.
         strip_mid = rect.bottom() - _STRIP / 2
         to_edge = min(strip_mid - area.top(), area.bottom() - strip_mid)
         falloff = max(0.0, min(1.0, 1.0 - to_edge / _EDGE_FALLOFF)) if self._max_stack > 0 else 0.0
+        falloff *= 1.0 - reveal
         centre = rect.center()
         transform = QTransform()
         transform.translate(centre.x(), centre.y() - _SHEET_LIFT_PX * lift)
@@ -492,8 +535,11 @@ class StartPage(EmptyStateView):
         clip.setFillRule(Qt.FillRule.WindingFill)
         p.save()
         p.setClipPath(clip.simplified(), Qt.ClipOperation.IntersectClip)
-        p.fillRect(thumb, paper)
-        pixmap = self._thumbs.get(self._thumb_key(entry))
+        # A tucked sheet is all card above its strip: the sheet over it shrinks
+        # as it tilts at the stack's edges, and its paper would show round it.
+        tucked = index > 0 and reveal == 0.0
+        p.fillRect(thumb, card if tucked else paper)
+        pixmap = None if tucked else self._thumbs.get(self._thumb_key(entry))
         if pixmap is not None:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             source = QRectF(pixmap.rect())
@@ -790,7 +836,9 @@ class StartPage(EmptyStateView):
         k = 1.0 if speed == 0 else min(1.0, 0.28 / speed)
         pull = 1.0 if speed == 0 else min(1.0, 0.16 / speed)
         moving = False
+        whole = False  # whether more than the stack needs repainting
         for target in set(self._lift) | ({self._hover} - {""}):
+            whole = whole or not target.startswith("page:")
             goal = 1.0 if target == self._hover else 0.0
             value = self._lift.get(target, 0.0)
             velocity = self._lift_v.get(target, 0.0)
@@ -815,6 +863,7 @@ class StartPage(EmptyStateView):
                 self._scroll_y = self._scroll_goal
             else:
                 moving = True
+            whole = True
             self._place_today()
         if self._stack_y != self._stack_goal:
             self._stack_y += (self._stack_goal - self._stack_y) * k
@@ -824,7 +873,24 @@ class StartPage(EmptyStateView):
                 moving = True
         if not moving:
             self._glide.stop()
-        self.update()
+        if whole:
+            self.update()
+        else:
+            self._update_stack()
+
+    def _update_stack(self) -> None:
+        # Only the stack: the calendar and to-do widgets under a whole-page
+        # update would repaint on every frame of a scroll.
+        if self._stack_rect is None:
+            self.update()
+        else:
+            self.update(self._stack_rect.toAlignedRect())
+
+    def _hover_at_cursor(self) -> None:
+        if self._stack_y != self._stack_goal:
+            self._rehover.start()
+            return
+        self._set_hover(self._target_at(QPointF(self.mapFromGlobal(self.cursor().pos()))))
 
     def _activate(self, target: str) -> None:
         kind, _, value = target.partition(":")
@@ -842,8 +908,9 @@ class StartPage(EmptyStateView):
     # Every event is taken here: anything let through lands on the canvas
     # underneath, which would start a stroke on a page that is not there.
     def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        self._set_hover(self._target_at(a0.position()))
         a0.accept()
+        if not self._rehover.isActive():
+            self._set_hover(self._target_at(a0.position()))
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         focused = QApplication.focusWidget()
@@ -871,12 +938,11 @@ class StartPage(EmptyStateView):
         if on_stack:
             if pixels:
                 self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, self._stack_y - pixels))
-                self.update()
+                self._update_stack()
             else:
                 self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - notches * _STRIP * 1.5))
                 self._glide.start()
-            # The pointer stays put while the sheets move under it.
-            QTimer.singleShot(0, self, lambda: self._set_hover(self._target_at(QPointF(self.mapFromGlobal(self.cursor().pos())))))
+            self._rehover.start()
             return
         if not self._max_scroll:
             return
@@ -908,7 +974,7 @@ class StartPage(EmptyStateView):
                 # A finger drags the stack through its sheets.
                 y0, scroll0 = self._touch_stack
                 self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, scroll0 - (points[0].position().y() - y0)))
-                self.update()
+                self._update_stack()
             elif etype == QEvent.Type.TouchEnd and self._touch_start is not None:
                 pos = points[0].position()
                 start, self._touch_start = self._touch_start, None

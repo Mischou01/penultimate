@@ -9,8 +9,11 @@ edits.
 
 When rounds run is the ``cloud_sync_mode`` preference, the same three choices
 the phone offers: "auto" (on opening, ``cloud_sync_interval_s`` after the last
-round while the notebook is open, and once more on the way out), "open" (on
-opening and on the way out) or "hand". In the first two, what a save wrote goes
+round while the window has focus — ``BACKGROUND_FACTOR`` times that while it
+hasn't —, at once on coming back when the plain interval has passed, and once
+more on the way out), "open" (on opening and on the way out) or "hand". Due
+rounds are found by a minute's check against the wall clock rather than a timer
+for the whole interval: a Qt timer stands still while the laptop sleeps. In the first two, what a save wrote goes
 out ``EDIT_DELAY_S`` after the last save unless a round took it first. Sync now
 always runs one. With ``cloud_sync_wifi_only`` the
 automatic rounds wait while the connection is metered. Nothing syncs while the
@@ -28,7 +31,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QNetworkInformation
 
 from ..io import gdrive, kdrive
@@ -47,6 +51,10 @@ MIN_INTERVAL_S = 120
 # How long after the last save a change goes out on its own: a run of saves
 # while writing is one round, and the phone sees it within a minute.
 EDIT_DELAY_S = 30
+# While the window is in the background, rounds come this many intervals apart;
+# coming back brings it up to date at once. The phone's closed app uses the same.
+BACKGROUND_FACTOR = 3
+CHECK_S = 60
 
 
 def _network() -> QNetworkInformation | None:
@@ -177,7 +185,14 @@ class CloudSync(QObject):
         self._progress.connect(self._on_progress)
         self._answered.connect(lambda then, result, error: then(result, error))
         self._timer = QTimer(self)
+        self._timer.setInterval(CHECK_S * 1000)
         self._timer.timeout.connect(self._tick)
+        # Wall clock: when the last round in this window ended, 0 before one has.
+        self._last_round = 0.0
+        app = QGuiApplication.instance()
+        self._active = app is None or app.applicationState() == Qt.ApplicationState.ApplicationActive
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_app_state)
         self._edit_pending = False
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
@@ -330,15 +345,28 @@ class CloudSync(QObject):
             self.sync_now(manual=False)
 
     def reschedule(self) -> None:
-        """Take up the sync preferences, counting the interval from now."""
+        """Take up the sync preferences."""
         if self.configured and sync_mode() == "auto":
-            self._timer.start(max(MIN_INTERVAL_S, int(get_pref("cloud_sync_interval_s"))) * 1000)
+            if not self._timer.isActive():
+                self._timer.start()
         else:
             self._timer.stop()
 
+    def interval_s(self, background: bool = False) -> int:
+        seconds = max(MIN_INTERVAL_S, int(get_pref("cloud_sync_interval_s")))
+        return seconds * BACKGROUND_FACTOR if background else seconds
+
+    def _due(self) -> bool:
+        return time.time() - self._last_round >= self.interval_s(background=not self._active)
+
     def _tick(self) -> None:
-        if not self.running:
+        if self._timer.isActive() and not self.running and self._due():
             self.sync_now(manual=False)
+
+    def _on_app_state(self, state) -> None:
+        self._active = state == Qt.ApplicationState.ApplicationActive
+        if self._active:
+            self._tick()
 
     def _local_moved(self) -> bool:
         known = self._state.files
@@ -414,7 +442,7 @@ class CloudSync(QObject):
 
     def _on_finished(self, root: Path, report: Report | None, error: str) -> None:
         if root == self._root:
-            self.reschedule()  # the next automatic round counts from this one
+            self._last_round = time.time()  # the next automatic round counts from this one
         self._cloning.pop(root, None)
         then = self._after.pop(root, None)
         if then is not None:

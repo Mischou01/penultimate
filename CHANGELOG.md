@@ -31,6 +31,10 @@ the git history and are summaries rather than complete lists.
   sections you wrote in most.
 
 ### Changed
+- Cloud sync keeps going while the app is in the background: at three times
+  the sync interval (15 minutes at the default 5), and at once when you come
+  back if the interval has passed. Time the laptop spends asleep now counts,
+  so the first round after waking up isn't kept waiting.
 - A page edited on two devices between syncs is now merged: strokes, text
   boxes and other items changed on each side all stay. Only when the same item
   was changed on both, such as one text box rewritten twice, is the other
@@ -53,8 +57,8 @@ the git history and are summaries rather than complete lists.
   is, and copying leaves it out.
 - The Start page is laid out in three columns on a wide window: your recent
   pages as a stack of sheets on the left (the latest open on top, the rest
-  tucked under it with their names showing; hover one to pull it out, scroll
-  to go through them), the calendar in the middle, and New page, Search, the
+  tucked under it with their names showing; hover one and the stack opens
+  around it to show its page, scroll to go through them), the calendar in the middle, and New page, Search, the
   to-do list, the week and the sync status with Sync now on the right.
   Narrower windows fold it into two columns, then one.
 - The marks that appear around a held shape when you turn it level or upright
@@ -67,6 +71,9 @@ the git history and are summaries rather than complete lists.
   "penultimate_workspace".
 
 ### Fixed
+- Notebook search (Ctrl+F) no longer freezes on the first search after
+  launch: pages you haven't opened yet are read in the background while the
+  panel is open, rather than all at once in the middle of your typing.
 - The Linux AppImage no longer fails to start on systems such as a fresh
   Ubuntu with "Could not load the Qt platform plugin xcb": it now carries the
   three X11 libraries it was missing, and if the X11 backend still can't load,

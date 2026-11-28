@@ -2113,7 +2113,8 @@ class SettingsWindow(OverlayPanel):
             syncing,
             "Every",
             "How often your changes go up and other devices' come down while "
-            "the notebook is open.",
+            "you're in the app. In the background it's three times as long, "
+            "and coming back catches up at once.",
             self._cloud_interval,
         )
         self._cloud_wifi_switch = self._switch(self.cloud_wifi_only_changed)
@@ -2315,7 +2316,8 @@ class SettingsWindow(OverlayPanel):
             with QSignalBlocker(button):
                 button.setChecked(value == mode)
         self._cloud_mode_hint.setText({
-            "auto": "On opening, at the interval below while the notebook is open, "
+            "auto": "On opening, at the interval below (three times as long while "
+            "the app is in the background), on coming back once that has passed, "
             "half a minute after a change, and on closing.",
             "open": "When the notebook opens, half a minute after a change, and when the app closes.",
             "hand": "Only when you press Sync now.",

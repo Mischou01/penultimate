@@ -181,6 +181,7 @@ class FindersMixin:
         self._search_panel.set_theme(self._theme)
         self._present_overlay(self._search_panel, self._position_search_panel)
         self._search_panel.focus_input()
+        self._search_loader.start()
         self._on_search_query(self._search_panel.query())
 
     def _position_search_panel(self) -> None:
@@ -194,9 +195,22 @@ class FindersMixin:
     def _on_search_query(self, query: str) -> None:
         if not self._search_panel.isVisible():
             return
-        hits = self._search.search(query, ink=self._ink_lookup() if query else None)
+        hits = self._search.search(
+            query, ink=self._ink_lookup() if query else None, load=False
+        )
         self._search_panel.set_results(hits)
         self._position_search_panel()
+
+    def _load_search_slice(self) -> None:
+        """Read a few unopened pages, then let the event loop breathe.
+
+        Queries meanwhile search what is already loaded; once the last page is
+        in, the current query runs again so nothing is left out.
+        """
+        if self._search.load_some():
+            return
+        self._search_loader.stop()
+        self._on_search_query(self._search_panel.query())
 
     def _on_search_activated(
         self, section_uid: str, page_uid: str, text_box_uid: str, ink_rect
@@ -244,5 +258,6 @@ class FindersMixin:
             self._search_panel.close_animated()
 
     def _on_search_closed(self) -> None:
+        self._search_loader.stop()
         self._release_overlay_filter()
         self._return_focus_to_canvas()

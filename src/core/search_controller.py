@@ -27,6 +27,8 @@ Nothing here imports a widget.
 
 from __future__ import annotations
 
+import time
+
 from .text_search import SearchHit, search_notebook
 
 
@@ -39,19 +41,30 @@ class SearchController:
         #: into the model. Without it, a search run while a text box is being
         #: typed into misses the words just typed.
         self._before_search = before_search or (lambda: None)
+        #: Pages load_some has already tried, so one whose file is gone or
+        #: unreadable (it never becomes loaded) cannot keep the slicer running.
+        self._tried: set[str] = set()
 
-    def search(self, query: str, *, limit: int = 60, ink=None) -> list[SearchHit]:
+    def search(
+        self, query: str, *, limit: int = 60, ink=None, load: bool = True
+    ) -> list[SearchHit]:
         """Every page matching *query*, in notebook order.
 
         An empty query is not "match everything" — it is the state the panel
         is in before anything is typed, and it matches nothing. *ink* is the
         handwriting lookup :func:`~.text_search.search_notebook` takes.
+
+        ``load=False`` searches only what is already in memory: the panel
+        loads stubs a slice at a time with :meth:`load_some` instead, because
+        loading a whole notebook inside one keystroke froze the first search
+        for most of a second.
         """
         notebook = self._workspace.notebook
         if not query or notebook is None:
             return []
         self._before_search()
-        self.load_every_page()
+        if load:
+            self.load_every_page()
         return search_notebook(notebook.sections, query, limit=limit, ink=ink)
 
     def load_every_page(self) -> int:
@@ -69,6 +82,27 @@ class SearchController:
                 page.load_content(path)
                 loaded += 1
         return loaded
+
+    def load_some(self, budget_s: float = 0.008) -> bool:
+        """Load stubs until *budget_s* has passed. True while any are left.
+
+        Always loads at least one page, so a page slower than the budget still
+        gets through.
+        """
+        path = self._workspace.path
+        if not path:
+            return False
+        deadline = time.perf_counter() + budget_s
+        out_of_time = False
+        for _, page in self._workspace.pages():
+            if page.is_loaded or not page.file_path or page.uid in self._tried:
+                continue
+            if out_of_time:
+                return True
+            self._tried.add(page.uid)
+            page.load_content(path)
+            out_of_time = time.perf_counter() >= deadline
+        return False
 
     @staticmethod
     def match_span(text: str, query: str) -> tuple[int, int] | None:

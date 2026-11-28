@@ -425,6 +425,10 @@ class MainWindow(
         self._search_panel.activated.connect(self._on_search_activated)
         # Emitted once the exit animation has finished, not when it starts.
         self._search_panel.closed.connect(self._on_search_closed)
+        # Loads stubs between events while the panel is open; see _load_search_slice.
+        self._search_loader = QTimer(self)
+        self._search_loader.setInterval(0)
+        self._search_loader.timeout.connect(self._load_search_slice)
 
         # ── Presentation (Ctrl+Shift+P / F5) ─────────────────────────
         self._presentation = PresentationController(self._view, self._scene, self)
