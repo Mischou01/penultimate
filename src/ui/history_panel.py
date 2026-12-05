@@ -13,10 +13,11 @@ owning one.
 from __future__ import annotations
 
 from PySide6.QtCore import (
+    QRectF,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -35,7 +36,33 @@ from ..core.emoji_font import font_stack_css
 from ..core.page_dates import format_when
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.theme import SANS, Theme, build
-from ..io.history import ASSISTANT_LABEL, SYNC_LABEL
+from ..core.hidpi import blank_pixmap
+from ..io.history import ASSISTANT_LABEL, OVERRULED_LABEL, SYNC_LABEL
+from .palette_glyphs import paint_glyph
+
+DEVICE_KINDS = ("phone", "tablet", "laptop", "desktop")
+_DEVICE_ICON = 14
+
+
+def device_of(version: dict) -> tuple[str, str]:
+    """(kind, name) of the device a version was last edited on; kind is ""
+    when the page didn't say (written before pages recorded it)."""
+    device = version.get("edited_on")
+    if not isinstance(device, dict):
+        return "", ""
+    kind = device.get("kind") if device.get("kind") in DEVICE_KINDS else ""
+    name = device.get("name") if isinstance(device.get("name"), str) else ""
+    return kind, name.strip()
+
+
+def device_pixmap(kind: str, color: QColor) -> QPixmap:
+    pixmap = blank_pixmap(_DEVICE_ICON)
+    painter = QPainter(pixmap)
+    scale = _DEVICE_ICON / 16.0
+    painter.scale(scale, scale)
+    paint_glyph(painter, QRectF(0, 0, 16, 16), f"device-{kind}", color)
+    painter.end()
+    return pixmap
 
 THUMB_W = 92
 THUMB_H = 64
@@ -106,6 +133,8 @@ class HistoryPanel(OverlayPanel):
         self._caption_count = 0
         self._showing_empty = False
         self._thumb_labels: dict[str, QLabel] = {}
+        self._device_icons: list[QLabel] = []
+        self._muted = QColor("#888888")
         self._build_ui()
 
         self.set_theme(build(dark=True))
@@ -192,6 +221,7 @@ class HistoryPanel(OverlayPanel):
         self._row_count = len(versions) + len(conflicts) + 1
         self._caption_count = 2 if conflicts else 0
         self._thumb_labels.clear()
+        self._device_icons.clear()
         while self._body.count():
             item = self._body.takeAt(0)
             widget = item.widget()
@@ -230,6 +260,8 @@ class HistoryPanel(OverlayPanel):
                     # spend — better spent on where it came from.
                     conflict.get("origin", ""),
                     kind="conflict",
+                    device=device_of(conflict)[0],
+                    device_name=device_of(conflict)[1],
                 )
             )
         if conflicts:
@@ -244,16 +276,23 @@ class HistoryPanel(OverlayPanel):
                 # same tint, because nobody at this machine typed it.
                 by_assistant = version.get("label") == ASSISTANT_LABEL
                 size = _size_label(int(version.get("size", 0)))
+                device, device_name = device_of(version)
+                # One short line: the icon says which device, and what
+                # happened says more than the size, so it takes its place.
                 self._body.addWidget(
                     self._build_row(
                         version["hash"],
                         format_when(version.get("created_at", 0.0)),
-                        f"❖ MCP · {size}"
+                        "❖ MCP"
                         if by_assistant
-                        else f"⇄ Before sync · {size}"
+                        else "⇄ Before sync"
                         if version.get("label") == SYNC_LABEL
+                        else "⇄ Replaced by sync"
+                        if version.get("label") == OVERRULED_LABEL
                         else size,
                         kind="assistant" if by_assistant else "version",
+                        device=device,
+                        device_name=device_name,
                     )
                 )
         else:
@@ -278,6 +317,8 @@ class HistoryPanel(OverlayPanel):
         # this machine typed — but only a conflict copy is a *file* sitting in
         # the folder waiting to be kept or thrown away.
         kind: str = "version",
+        device: str = "",
+        device_name: str = "",
     ) -> QWidget:
         row = QWidget(self)
         row.setObjectName("hiRow" if kind == "version" else "hiRowSynced")
@@ -301,7 +342,22 @@ class HistoryPanel(OverlayPanel):
         subtitle = _ElidedLabel(detail, row)
         subtitle.setObjectName("hiRowSub")
         subtitle.setVisible(bool(detail))
-        labels.addWidget(subtitle)
+        if device:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(4)
+            icon = QLabel(row)
+            icon.setObjectName("hiDevice")
+            icon.setFixedSize(_DEVICE_ICON, _DEVICE_ICON)
+            icon.setToolTip(f"Last edited on {device_name or 'a ' + device}")
+            icon.setProperty("device", device)
+            icon.setPixmap(device_pixmap(device, self._muted))
+            self._device_icons.append(icon)
+            line.addWidget(icon)
+            line.addWidget(subtitle, 1)
+            labels.addLayout(line)
+        else:
+            labels.addWidget(subtitle)
         layout.addLayout(labels, 1)
 
         if digest is not None:
@@ -361,6 +417,9 @@ class HistoryPanel(OverlayPanel):
     def set_theme(self, theme: Theme) -> None:
         super().set_theme(theme)
         t = theme
+        self._muted = QColor(t.muted)
+        for icon in self._device_icons:
+            icon.setPixmap(device_pixmap(icon.property("device"), self._muted))
         # The one row in the list that is not this device's own past wears the
         # accent, so it is told apart before a word of it has been read.
         synced_fill = QColor(t.accent)

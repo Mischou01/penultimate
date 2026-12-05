@@ -82,8 +82,25 @@ class Page private constructor(
         Page(header, extras, Content(strokes, c.textBoxes, c.mediaItems, c.frames, c.presentationMinutes))
     }
 
-    /** Stamped as edited at [now] (seconds): only a real edit does this, never a save. */
-    fun stamped(now: Double): Page = Page(JsonObject(header + ("modified_at" to Py.float(now))), extras, content)
+    /** This page holding [media] instead, in stacking order. */
+    fun withMedia(media: List<MediaItem>): Page = requireContent().let { c ->
+        Page(header, extras, Content(c.strokes, c.textBoxes, media, c.frames, c.presentationMinutes))
+    }
+
+    /** This page holding these items instead. */
+    fun withItems(strokes: List<Stroke>, textBoxes: List<TextBox>, media: List<MediaItem>): Page = requireContent().let { c ->
+        Page(header, extras, Content(strokes, textBoxes, media, c.frames, c.presentationMinutes))
+    }
+
+    /**
+     * Stamped as edited at [now] (seconds), on [device] when given (`edited_on`):
+     * only a real edit does this, never a save.
+     */
+    fun stamped(now: Double, device: JsonObject? = null): Page = Page(
+        JsonObject(header + ("modified_at" to Py.float(now))),
+        if (device != null) JsonObject(extras + ("edited_on" to device)) else extras,
+        content,
+    )
 
     /**
      * The page as written, content keys last. Unknown keys of the page itself

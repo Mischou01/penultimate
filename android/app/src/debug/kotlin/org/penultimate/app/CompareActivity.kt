@@ -39,6 +39,12 @@ class CompareActivity : Activity() {
             finish()
             return
         }
+        intent.getStringExtra("pdf")?.let { name ->
+            // A PDF page's characters as the highlighter reads them (path under the app's data dir): cache/pdf_probe.json.
+            pdfProbe(File(filesDir.parentFile, name), intent.getIntExtra("page", 0))
+            finish()
+            return
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         TextDrawable.RECORD = true
         val status = TextView(this).apply { textSize = 18f; setPadding(48, 200, 48, 48) }
@@ -129,5 +135,27 @@ class CompareActivity : Activity() {
         if (box.kids.isNotEmpty()) put("kids", JSONArray().apply {
             for (k in box.kids) put(JSONArray().put(k.dx.toDouble()).put(k.dy.toDouble()).put(tree(k.box)))
         })
+    }
+
+    private fun pdfProbe(file: File, index: Int) {
+        val loader = org.penultimate.render.media.MediaLoader()
+        val out = JSONObject()
+        val done = java.util.concurrent.CountDownLatch(1)
+        loader.submit {
+            runCatching {
+                val t0 = System.nanoTime()
+                val text = loader.pdfText(file, index)
+                out.put("ms", (System.nanoTime() - t0) / 1_000_000)
+                if (text != null) {
+                    out.put("count", text.count).put("size", "${text.width}x${text.height}").put("text", text.text)
+                    out.put("boxes", JSONArray().apply { for (i in 0 until minOf(text.count, 40)) put(JSONArray(text.box(i).map { it.toDouble() })) })
+                    out.put("lines 0-end", JSONArray().apply { text.highlightRects(0, text.count - 1).forEach { put(JSONArray(it.toList())) } })
+                }
+            }.onFailure { out.put("error", it.toString()) }
+            done.countDown()
+        }
+        done.await(20, java.util.concurrent.TimeUnit.SECONDS)
+        loader.close()
+        File(cacheDir, "pdf_probe.json").writeText(out.toString(1))
     }
 }

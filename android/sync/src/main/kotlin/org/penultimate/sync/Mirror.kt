@@ -19,7 +19,7 @@ object Mirror {
 
     fun skipped(rel: String) = Folder.skipped(rel)
 
-    fun pull(root: File, remote: DriveFolder, state: SyncState, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): Report {
+    fun pull(root: File, remote: Remote, state: SyncState, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): Report {
         val there = remote.listing().filterKeys { !skipped(it) }
         if (WORKSPACE !in there) throw SyncError("The cloud folder holds no notebook. Nothing was changed here.")
         val here = scan(root)
@@ -77,7 +77,7 @@ object Mirror {
         return base.r != entry.rev || !f.isFile || stampOf(f) != base.m to base.s
     }
 
-    private fun fetch(root: File, rel: String, entry: RemoteFile, remote: DriveFolder, state: SyncState) {
+    private fun fetch(root: File, rel: String, entry: RemoteFile, remote: Remote, state: SyncState) {
         val target = File(root, rel)
         target.parentFile.mkdirs()
         val temp = File(target.parentFile, ".${target.name}${Folder.TEMP_SUFFIX}")

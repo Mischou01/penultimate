@@ -11,6 +11,8 @@ How a scenario becomes a round (the Kotlin test builds it the same way):
 - ``base`` (or null for a first sync) becomes ``SyncState.files`` with
   ``{"d": sha256(text), "m": 0, "s": 0, "r": rev(text)}`` per file, and
   ``bases`` for the merged files (workspace.json, section.json, agenda.json);
+  each page's text is also kept as a page base (named by its digest), unless
+  ``no_page_bases`` says the state is from before they were kept;
 - ``sent`` entries are ``{"text" | "rev"}``: ``d`` is sha256 of the text;
 - a conflict copy's time stamp is written ``<stamp>``.
 ``then`` is what a second round moves straight after: settled means zero.
@@ -30,6 +32,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from src.core.device import set_this_device  # noqa: E402
+
+# Pages record the device that edited them: never the machine that ran this.
+set_this_device({"kind": "laptop", "name": "Spec laptop"})
 
 OUT = Path(__file__).resolve().parent / "sync_scenarios" / "scenarios.json"
 _STAMP = re.compile(r"\d{8}-\d{6}")
@@ -101,12 +108,16 @@ def run(scenario: dict) -> dict:
             state.files[rel] = {"d": sha(text), "m": 0, "s": 0, "id": rel, "r": rev(text)}
             if cloud_sync._is_merged(rel):
                 state.bases[rel] = text
+            elif cloud_sync._is_page(rel) and not scenario.get("no_page_bases"):
+                state.page_bases.mkdir(exist_ok=True)
+                (state.page_bases / sha(text)).write_text(text, encoding="utf-8")
         for rel, sent in scenario.get("sent", {}).items():
             state.sent[rel] = {"d": sha(sent["text"]) if "text" in sent else None, "r": sent.get("rev")}
 
         expect: dict = {}
         try:
-            report = cloud_sync.sync_once(root, remote, state)
+            kept: list[bytes] = []
+            report = cloud_sync.sync_once(root, remote, state, keep_version=kept.append)
         except cloud_sync.SyncError as exc:
             expect["error"] = str(exc)
         else:
@@ -116,7 +127,11 @@ def run(scenario: dict) -> dict:
                 "deleted_here": report.deleted_here,
                 "deleted_there": report.deleted_there,
                 "conflicts": report.conflicts,
+                "merged": report.merged,
+                "overruled": report.overruled,
             }
+            # The pages a settled clash went against, as the round handed them to history.
+            expect["kept"] = [raw.decode("utf-8") for raw in kept]
         expect["local"] = _read_tree(root)
         expect["remote"] = {_norm(rel): text for rel, text in sorted(remote.files.items())}
         expect["state"] = {
@@ -124,6 +139,7 @@ def run(scenario: dict) -> dict:
         }
         expect["bases"] = dict(sorted(state.bases.items()))
         expect["sent"] = dict(sorted(state.sent.items()))
+        expect["page_bases"] = sorted(p.name for p in state.page_bases.glob("*")) if state.page_bases.is_dir() else []
         if "error" not in expect:
             again = cloud_sync.sync_once(root, remote, state)
             expect["then"] = again.moved + again.conflicts
@@ -167,6 +183,22 @@ def page(uid: str, title: str) -> str:
     return json.dumps({"uid": uid, "title": title, "strokes": []}, ensure_ascii=False, separators=(",", ":"))
 
 
+def stroke(uid: str, colour: str = "#1f5fa8") -> dict:
+    return {"uid": uid, "color": colour, "base_width": 2.5, "points": [[0.1, 1e-05, 0.5], [12.75, 3.0, 0.6]]}
+
+
+def inked(title: str = "Säuren", strokes=(), boxes=(), **header) -> str:
+    """Page a as the apps write it: compact, ASCII-escaped, content last."""
+    data = {"uid": "a", "title": title, "modified_at": 1764000000.25, "tags": [], "links": [], **header,
+            "strokes": list(strokes), "text_boxes": list(boxes), "media_items": [], "frames": [],
+            "presentation_minutes": 0.0}
+    return json.dumps(data, separators=(",", ":"))
+
+
+def box(uid: str, html: str) -> dict:
+    return {"uid": uid, "x": 10.0, "y": 20.0, "html": html}
+
+
 def section(**fields) -> str:
     data = {"uid": "s1", "title": "Chemie", "hidden": False, "page_order": ["a", "b"]}
     data.update(fields)
@@ -207,9 +239,42 @@ SCENARIOS: list[dict] = [
          local=nb(Chemie__b_dot_page=None), remote=nb(Chemie__b_dot_page=page("b", "Basen 2"))),
     dict(name="deleted on both sides: forgotten", base=NB,
          local=nb(Chemie__b_dot_page=None), remote=nb(Chemie__b_dot_page=None)),
-    dict(name="a page edited on both sides: ours keeps the name, theirs is a conflict copy", base=NB,
+    dict(name="a page retitled on both sides: a tie goes to ours, theirs is kept", base=NB,
          local=nb(Chemie__a_dot_page=page("a", "Säuren (Laptop)")),
          remote=nb(Chemie__a_dot_page=page("a", "Säuren (Phone)"))),
+    dict(name="ink drawn on both sides: every stroke stays",
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")])),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("laptop")], modified_at=1764000100.5)),
+         remote=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("phone", "#c0392b")], modified_at=1764000050.0))),
+    dict(name="ink here, a text box and the title edited there",
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")], boxes=[box("t1", "<p>Notiz</p>")])),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("s2")], boxes=[box("t1", "<p>Notiz</p>")])),
+         remote=nb(Chemie__a_dot_page=inked("Säuren & Basen", strokes=[stroke("s1")], boxes=[box("t1", "<p>Notiz – ergänzt</p>")], tags=["abi"]))),
+    dict(name="a stroke erased here, another drawn there",
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("s2")])),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")])),
+         remote=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("s2"), stroke("s3")]))),
+    dict(name="the same text box rewritten on both sides: the page edited last wins",
+         base=nb(Chemie__a_dot_page=inked(boxes=[box("t1", "<p>Notiz</p>")])),
+         local=nb(Chemie__a_dot_page=inked(boxes=[box("t1", "<p>Laptop</p>")], modified_at=1764000100.5)),
+         remote=nb(Chemie__a_dot_page=inked(boxes=[box("t1", "<p>Phone</p>")], modified_at=1764000200.0))),
+    dict(name="a text box rewritten on both sides: its own newer stamp wins over the page's",
+         base=nb(Chemie__a_dot_page=inked(boxes=[{**box("t1", "<p>Notiz</p>"), "modified_at": 1764000000.0}])),
+         local=nb(Chemie__a_dot_page=inked(boxes=[{**box("t1", "<p>Laptop</p>"), "modified_at": 1764000300.0}], modified_at=1764000050.0)),
+         remote=nb(Chemie__a_dot_page=inked(boxes=[{**box("t1", "<p>Phone</p>"), "modified_at": 1764000100.0}], modified_at=1764000400.0))),
+    dict(name="a stroke recoloured on both sides, the device marker follows the page edited last",
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")], edited_on={"kind": "laptop", "name": "ThinkPad"})),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1", "#c0392b")], modified_at=1764000100.5, edited_on={"kind": "laptop", "name": "ThinkPad"})),
+         remote=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1", "#2e86c1")], modified_at=1764000050.0, edited_on={"kind": "phone", "name": "Pixel 7"}))),
+    dict(name="a stroke recoloured here and erased there: the edit beats the erase",
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("s2")])),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("s2", "#000000")])),
+         remote=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")]))),
+    dict(name="no page base kept yet (an older state): a conflict copy, as before",
+         no_page_bases=True,
+         base=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1")])),
+         local=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("laptop")])),
+         remote=nb(Chemie__a_dot_page=inked(strokes=[stroke("s1"), stroke("phone")]))),
     dict(name="a page edited the same way on both sides", base=NB,
          local=nb(Chemie__a_dot_page=page("a", "Säuren 2")),
          remote=nb(Chemie__a_dot_page=page("a", "Säuren 2"))),
@@ -280,7 +345,7 @@ def build() -> list[dict]:
     out = []
     for s in SCENARIOS:
         entry = {k: s[k] for k in ("name", "base", "local", "remote")}
-        for k in ("remote_revs", "sent"):
+        for k in ("remote_revs", "sent", "no_page_bases"):
             if k in s:
                 entry[k] = s[k]
         entry["expect"] = run(s)

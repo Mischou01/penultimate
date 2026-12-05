@@ -254,6 +254,7 @@ ink:
 | `created_at`, `modified_at` | float | `0.0` | Negative or non-numeric reads as `0.0`. `modified_at` is stamped by a **real edit**, never by a save |
 | `tags` | [str] | `[]` | `null` reads as `[]` |
 | `links` | [{kind, uid}] | `[]` | `kind` is `page` or `section`; any other entry is dropped |
+| `edited_on` | {kind, name} \| absent | absent | The device that last edited the page: `kind` is `phone`, `tablet`, `laptop` or `desktop`, `name` what that device is called. Stamped with `modified_at` on a real edit; a page only opened and saved keeps the one it had. Written where unknown keys go (before the content); readers that don't know it carry it as an unknown key |
 | `strokes` | [Stroke] | `[]` | §6 |
 | `text_boxes` | [TextBox] | `[]` | §7 |
 | `media_items` | [MediaItem] | `[]` | §9 |
@@ -594,7 +595,11 @@ outside the folder (`~/.local/share/penultimate/history/`).
   the page bytes. Object files are **extension-less** on purpose, so nothing
   reads them as pages.
 - `snapshots/<id>.json` are manifests:
-  `{"version":1,"created_at","label","workspace":{…},"sections":{uid:{title,hidden,page_order}},"pages":{uid:{hash,size,title,section_uid}}}`.
+  `{"version":1,"created_at","label","workspace":{…},"sections":{uid:{title,hidden,page_order}},"pages":{uid:{hash,size,title,section_uid[,edited_on]}}}`.
+  `edited_on` is copied from the page when it has one.
+- A snapshot labelled `overruled` holds one page only (empty `workspace` and
+  `sections`): a side a page merge settled a clash against (§13). In a run of
+  snapshots holding the same bytes, that label wins over the run's first.
 - Each device keeps its own history.
 
 ---
@@ -638,9 +643,32 @@ they are offered to the user as conflicts instead.
 remembers the sha256 and `(mtime_ns, size)` it had here and the revision it had
 there when both sides last agreed. Changed on one side → copied over; deleted on
 one side and unchanged on the other → deleted; changed on both → identical
-bytes are agreed, metadata and agenda merge, a page keeps ours under its name
-and theirs as a conflict copy, assets are taken as equal, anything else is ours.
-No memory → nothing is deleted. Refused outright: a different notebook uid in
+bytes are agreed, metadata and agenda merge, a page merges item by item,
+assets are taken as equal, anything else is ours.
+No memory → nothing is deleted.
+
+**A page changed on both sides** (`src/io/page_merge.py:merge_page`) merges
+over the copy both last agreed on, kept per device beside the state as
+`<state>.bases/<sha256>` (pruned to the digests the state still names):
+- `strokes`, `text_boxes`, `media_items`, `frames`: per item by `uid`. Changed,
+  added or deleted on one side → that side's; the same on both → agreed. Order:
+  if our order of the items all three hold is the base's, theirs is the
+  arrangement and ours' new items are woven after their nearest predecessor;
+  otherwise the reverse.
+- `tags`, `links`: as sets: what either side added or removed.
+- `modified_at`: the later one. `edited_on`: the newer page's (by
+  `modified_at`, a tie to ours). Any other key: three-way as one value.
+- A clash is settled, never parked: an item changed on one side and deleted on
+  the other stays, changed (**an edit beats an erase**); an item or value
+  changed differently on both goes to the newer edit: the items' own
+  `modified_at` when both have one and they differ, else the page with the
+  later `modified_at`, a tie to ours. The side that lost is handed to the
+  device's history whole, labelled `overruled` (§12), and the round reports
+  the page as `overruled`.
+- Only items that can't be lined up (one without a uid, or a repeated uid), or
+  no kept base → ours under its name and theirs as a conflict copy.
+- The merge is written as the apps write a page: compact, `ensure_ascii=True`,
+  keys in ours' order with theirs' new ones after, the content keys last. Refused outright: a different notebook uid in
 the cloud, workspace.json missing on either side, most known files gone from
 one side. `spec/sync_scenarios/scenarios.json` (`spec/make_sync_scenarios.py`)
 holds rounds run by the desktop's own engine, with what each side holds after.
@@ -652,6 +680,6 @@ holds rounds run by the desktop's own engine, with what each side holds after.
 3. Never modify a file under `assets/`; a new image is a new file.
 4. An unedited text box keeps its html byte-identical (§7.1).
 5. Keep unknown keys.
-6. Don't add keys the desktop doesn't write.
+6. Don't add keys the desktop doesn't write. `edited_on` (§5.1) is one it writes.
 7. Never write a device path into `source_path`.
 8. Write atomically (§2).

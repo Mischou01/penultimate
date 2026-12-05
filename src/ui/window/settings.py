@@ -127,6 +127,8 @@ class SettingsMixin:
         window.cloud_open_requested.connect(self._cloud_open)
         window.cloud_forget_requested.connect(self._cloud_forget)
         window.cloud_interval_changed.connect(self._cloud_interval)
+        window.cloud_mode_changed.connect(self._cloud_mode)
+        window.cloud_wifi_only_changed.connect(self._cloud_wifi_only)
         window.publish_requested.connect(self._publish_to_web)
         window.publish_preview_requested.connect(self._preview_site)
         window.unpublish_requested.connect(self._unpublish_site)

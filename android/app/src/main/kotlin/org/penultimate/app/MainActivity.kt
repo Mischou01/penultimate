@@ -38,11 +38,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        org.penultimate.app.data.ThisDevice.init(this)
         enableEdgeToEdge()
         val store = NotebookStore(applicationContext)
         if (savedInstanceState == null) request = Launch.from(intent)
         Widgets.publishPreviews(this)
-        SyncWorker.schedule(this, Settings.get(this), sync.source != null)
+        SyncWorker.schedule(this, Settings.get(this), sync.source != null, network = !sync.onPhone)
+        sync.opened()
         setContent {
             PenultimateTheme(accent = Settings.get(this).accent) {
                 App(store, request) { request = null }

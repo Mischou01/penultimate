@@ -1,10 +1,12 @@
-"""spec/fixtures/agenda_parse.json, history_snapshot.json and ink_edits.json are
-what the desktop does today with a typed event, with a snapshot of the fixture
-notebook, and with a page ink was drawn on and erased from.
+"""spec/fixtures/agenda_parse.json, history_snapshot.json, ink_edits.json,
+highlight_edits.json and selection_edits.json are what the desktop does today
+with a typed event, with a snapshot of the fixture notebook, with a page ink was
+drawn on and erased from, with PDF text marked by the highlighter, and with a
+selection moved or scaled.
 
 When this fails, the desktop changed: run the matching ``spec/make_*_golden.py``
 and commit the result with the change; the phone's ``EventTextTest``,
-``HistoryTest`` and ``InkEditTest`` then say what it has to follow.
+``HistoryTest``, ``InkEditTest``, ``HighlightEditTest`` and ``SelectionEditTest`` then say what it has to follow.
 """
 
 import json
@@ -29,3 +31,26 @@ def test_ink_edits_are_current():
 
     committed = json.loads(make_ink_golden.OUT.read_text(encoding="utf-8"))
     assert make_ink_golden.build() == committed
+
+
+def test_highlight_edits_are_current():
+    import make_highlight_golden
+
+    committed = json.loads(make_highlight_golden.OUT.read_text(encoding="utf-8"))
+    assert make_highlight_golden.build() == committed
+
+
+def test_selection_edits_are_current():
+    # In a process of its own: the scene needs a QApplication, and the
+    # fixture check before it already made a QGuiApplication here.
+    import subprocess
+    import sys
+
+    import make_selection_golden
+
+    built = subprocess.run(
+        [sys.executable, "-c", "import json, make_selection_golden as m; print(json.dumps(m.build()))"],
+        cwd=make_selection_golden.OUT.parents[1], capture_output=True, text=True, check=True,
+    ).stdout
+    committed = json.loads(make_selection_golden.OUT.read_text(encoding="utf-8"))
+    assert json.loads(built) == committed

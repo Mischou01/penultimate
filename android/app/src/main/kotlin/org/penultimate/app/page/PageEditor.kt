@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.io.Folder
 import org.penultimate.format.io.PageFile
 import org.penultimate.format.model.Page
@@ -21,8 +22,8 @@ import java.util.IdentityHashMap
 class PageEditor(val file: File, loaded: PageFile.Loaded) {
     var page: Page = loaded.page; private set
     @Volatile private var digest: String = loaded.digest
-    private val back = ArrayList<List<Stroke>>()
-    private val forward = ArrayList<List<Stroke>>()
+    private val back = ArrayList<Page>()
+    private val forward = ArrayList<Page>()
     private var unsaved = false
     private var writing = 0
     private val main = Handler(Looper.getMainLooper())
@@ -33,34 +34,55 @@ class PageEditor(val file: File, loaded: PageFile.Loaded) {
     val canRedo: Boolean get() = forward.isNotEmpty()
 
     /** [stroke] is drawn. */
-    fun add(stroke: Stroke) = change(page.strokes + stroke)
+    fun add(stroke: Stroke) = change(page.withStrokes(page.strokes + stroke))
 
     /** [stroke] is erased; [merge] folds it into the step before (one eraser drag is one step). */
     fun erase(stroke: Stroke, merge: Boolean) {
         val gone = IdentityHashMap<Stroke, Unit>().apply { put(stroke, Unit) }
-        change(page.strokes.filter { it !in gone }, merge)
+        change(page.withStrokes(page.strokes.filter { it !in gone }), merge)
+    }
+
+    /** PDF card [uid] wears [highlights] now; nothing happens when it already did. */
+    fun highlight(uid: String, highlights: List<JsonObject>) {
+        val card = page.mediaItems.firstOrNull { it.uid == uid } ?: return
+        if (card.highlights == highlights) return
+        change(page.withMedia(page.mediaItems.map { if (it === card) it.withHighlights(highlights) else it }))
+    }
+
+    /** [mark] comes off PDF card [uid]; [merge] as for [erase]. */
+    fun unmark(uid: String, mark: JsonObject, merge: Boolean) {
+        val card = page.mediaItems.firstOrNull { it.uid == uid } ?: return
+        val kept = card.highlights.filter { it != mark }
+        if (kept.size == card.highlights.size) return
+        change(page.withMedia(page.mediaItems.map { if (it === card) it.withHighlights(kept) else it }), merge)
+    }
+
+    /** Any change to the page as one step back; nothing happens when [next] leaves it as it was. */
+    fun edit(next: (Page) -> Page) {
+        val p = next(page)
+        if (p !== page) change(p)
     }
 
     fun undo() {
         if (back.isEmpty()) return
-        forward += page.strokes
+        forward += page
         set(back.removeAt(back.lastIndex))
     }
 
     fun redo() {
         if (forward.isEmpty()) return
-        back += page.strokes
+        back += page
         set(forward.removeAt(forward.lastIndex))
     }
 
-    private fun change(strokes: List<Stroke>, merge: Boolean = false) {
-        if (!merge || back.isEmpty()) back += page.strokes
+    private fun change(next: Page, merge: Boolean = false) {
+        if (!merge || back.isEmpty()) back += page
         forward.clear()
-        set(strokes)
+        set(next)
     }
 
-    private fun set(strokes: List<Stroke>) {
-        page = page.withStrokes(strokes)
+    private fun set(next: Page) {
+        page = next
         unsaved = true
         version++
     }
@@ -72,7 +94,7 @@ class PageEditor(val file: File, loaded: PageFile.Loaded) {
      */
     fun save(run: (() -> Unit) -> Unit, done: () -> Unit = {}) {
         if (!unsaved) return done()
-        val toWrite = page.stamped(System.currentTimeMillis() / 1000.0)
+        val toWrite = page.stamped(System.currentTimeMillis() / 1000.0, org.penultimate.app.data.ThisDevice.json)
         unsaved = false
         writing++
         run {

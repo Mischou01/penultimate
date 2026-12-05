@@ -659,6 +659,7 @@ class MainWindow(
         self._cloud.changed.connect(self._refresh_activity)
         # What another device is about to overwrite stays in this one's history.
         self._cloud.before_overwrite = lambda: self._history.snapshot(SYNC_LABEL)
+        self._cloud.keep_version = self._history.keep_page_version
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()

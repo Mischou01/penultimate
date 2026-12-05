@@ -27,6 +27,19 @@ import org.penultimate.app.page.PageView
 import org.penultimate.app.ui.ConflictCard
 import org.penultimate.app.ui.MarkUpButton
 import org.penultimate.app.ui.ToolIsland
+import org.penultimate.app.ui.ToolOptions
+import org.penultimate.app.ui.PageHistorySheet
+import org.penultimate.render.PageThumbnail
+import org.penultimate.app.ui.refOf
+import org.penultimate.format.io.History
+import org.penultimate.app.ui.SelectionActions
+import org.penultimate.format.io.PageFile
+import org.penultimate.format.model.Lasso
+import org.penultimate.render.PageScene
+import org.penultimate.render.media.MediaLoader
+import org.penultimate.render.text.Fonts
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.graphics.toArgb
 import org.penultimate.app.ui.UndoPill
 import org.penultimate.render.Palette
 import org.penultimate.app.ui.DayScreen
@@ -129,18 +142,77 @@ class Screenshots {
     private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
 
     private fun tools(night: Boolean) = shoot("tools", night) {
+        val palette = if (night) Palette.DARK else Palette.LIGHT
+        val dots = listOf("#000000", "#c0392b", "#1f5fa8")
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             UndoPill(canUndo = true, canRedo = true, onUndo = {}, onRedo = {})
             MarkUpButton({})
-            ToolIsland(PageView.Tool.PEN, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#c0392b", {},
-                if (night) Palette.DARK else Palette.LIGHT, {})
-            ToolIsland(PageView.Tool.ERASER, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#000000", {},
-                if (night) Palette.DARK else Palette.LIGHT, {})
+            ToolIsland(PageView.Tool.PEN, {}, dots, "#c0392b", {}, showColours = true, palette = palette, onDone = {})
+            ToolIsland(PageView.Tool.ERASER, {}, dots, "#000000", {}, showColours = false, palette = palette, onDone = {})
+            SelectionActions(canDuplicate = true, onDuplicate = {}, onDelete = {})
+            ToolIsland(PageView.Tool.LASSO, {}, dots, "#000000", {}, showColours = true, palette = palette, onDone = {})
         }
     }
 
+    /** The fixture page with three saved versions: two earlier ones and what it holds now. */
+    private fun history(night: Boolean) {
+        val folder = conflicted()
+        val page = Folder.children(folder).filter(Folder::isSectionDir).flatMap(Folder::pageFiles)
+            .maxBy { (Folder.readObject(it)?.get("strokes") as? JsonArray)?.size ?: 0 }
+        val now = System.currentTimeMillis() / 1000.0
+        val body = Folder.readObject(page)!!
+        val strokes = body["strokes"] as JsonArray
+        page.writeText(PyJson.compact(JsonObject(body + ("strokes" to JsonArray(strokes.take(strokes.size / 3))))))
+        History.snapshot(folder, History.OPEN, now - 26 * 3600)
+        page.writeText(PyJson.compact(JsonObject(body + ("strokes" to JsonArray(strokes.take(2 * strokes.size / 3))))))
+        History.snapshot(folder, History.BEFORE_SYNC, now - 3 * 3600)
+        page.writeText(PyJson.compact(body))
+        History.snapshot(folder, History.AUTOSAVE, now - 600)
+        val ref = refOf(page)!!
+        // Robolectric's native graphics look their JNI classes up on first use, and only find them from the
+        // test thread: draw once here, or the sheet's first picture (drawn off-thread) aborts the JVM.
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        PageThumbnail.render(ref.load(), folder, Fonts(context.assets), 64, Palette.LIGHT)
+            .compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 85, java.io.ByteArrayOutputStream())
+        shoot("page-history", night) { PageHistorySheet(ref, folder, keeping = true, onRestore = {}, onDismiss = {}) }
+    }
+
+    private fun toolOptions(night: Boolean) = shoot("tool-options", night) {
+        ToolOptions(false, 2.5, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#c0392b", {},
+            if (night) Palette.DARK else Palette.LIGHT, zoom = 1.4f, onDismiss = {})
+    }
+
+    /** A fixture page with a loop's worth of it selected, the way the lasso shows it. */
+    private fun lasso(night: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File(System.getProperty("fixtures"), "notebook/Mathe/59d7882b7cec.page")
+        val page = PageFile.load(file).page
+        val scene = PageScene(page, file.parentFile!!.parentFile!!, Fonts(context.assets), MediaLoader()) {}
+        val b = scene.contentBounds
+        // A loop round the left half of what is written.
+        val loop = doubleArrayOf(b.left - 10.0, b.top - 10.0, b.centerX().toDouble(), b.top - 10.0, b.centerX().toDouble(), b.bottom + 10.0, b.left - 10.0, b.bottom + 10.0)
+        val sel = Lasso.pick(page, loop)
+        shoot("lasso", night) {
+            val accent = MaterialTheme.colorScheme.primary.toArgb()
+            AndroidView(factory = { PageView(it).apply {
+                palette = if (night) Palette.DARK else Palette.LIGHT
+                show(scene, 0f)
+                tool = PageView.Tool.LASSO
+                selection = sel
+                this.accent = accent
+            } }, modifier = Modifier.fillMaxSize())
+        }
+    }
+
+    @Test fun lassoLight() = lasso(false)
+    @Test fun lassoDark() = lasso(true)
+
     @Test fun toolsLight() = tools(false)
     @Test fun toolsDark() = tools(true)
+    @Test fun toolOptionsLight() = toolOptions(false)
+    @Test fun historyLight() = history(false)
+    @Test fun historyDark() = history(true)
+    @Test fun toolOptionsDark() = toolOptions(true)
     @Test fun dayLight() = day(false)
     @Test fun dayDark() = day(true)
     @Test fun homeLight() = home(false)

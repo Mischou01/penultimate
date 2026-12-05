@@ -28,6 +28,12 @@ class MediaItem private constructor(val json: JsonObject, val extras: Map<String
     val highlights: List<JsonObject>
         get() = (json["highlights"] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
 
+    /** This card wearing [highlights] instead; the key is written only when there are some. */
+    fun withHighlights(highlights: List<JsonObject>): MediaItem =
+        MediaItem(JsonObject(if (highlights.isEmpty()) json - "highlights" else json + ("highlights" to JsonArray(highlights))), extras)
+
+    internal fun withJson(json: JsonObject): MediaItem = MediaItem(json, extras)
+
     fun toJson(withExtras: Boolean = true): JsonObject = appendExtras(json, extras, withExtras)
 
     companion object {

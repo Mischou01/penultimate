@@ -64,58 +64,94 @@
  ],
  "pages": {
   "a8ff2d6d0365": {
-   "hash": "75bd5eb27aa3dfe79146ce49fac928a175f0e5717d352805d010fcb69cbb71ff",
-   "size": 5879,
+   "hash": "11bda3470ea6ddd3e4104e0aff2b244f074fcfdfdbeb644eae7fa569e9d428ed",
+   "size": 5930,
    "title": "Kurvendiskussion",
-   "section_uid": "661763841790"
+   "section_uid": "661763841790",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "b846a8f3f5b2": {
-   "hash": "d532471a2d5c80cc96f0de73830a8205283dc8b42055919592a0ec6175193b17",
-   "size": 380,
+   "hash": "ae5f1ffeb84e9f022a2904add7abe6a5435bcaadf60d3d94befb0827f2e79ddf",
+   "size": 431,
    "title": "Alte Notiz",
-   "section_uid": "0b0a973f1810"
+   "section_uid": "0b0a973f1810",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "36a954296732": {
-   "hash": "06ed5139c2c9d1e33e864175aa0aa566266e8d91c2edb28810d75d8b9b55df31",
-   "size": 12059,
+   "hash": "bdc316aa361af63a50d2b22f9e8a783ebf0d5a31aca38fe6b2da0fe174ebc791",
+   "size": 12110,
    "title": "Integralrechnung",
-   "section_uid": "ead4ba21caf4"
+   "section_uid": "ead4ba21caf4",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "59d7882b7cec": {
-   "hash": "b949e0f54c28767af8c2a7217179d9644a0416c02a775cfec7e3e1e0caa5fd6d",
-   "size": 4208,
+   "hash": "cdb78c5dacf479ff2c7460575cecae3702f538299a771d7ebf2ee37d84412d1b",
+   "size": 4259,
    "title": "Tafelbild",
-   "section_uid": "ead4ba21caf4"
+   "section_uid": "ead4ba21caf4",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "3fb97adfd831": {
-   "hash": "e1115ef55e31b9040c5185031525418fd88db6e6c34e4297093639632c9ad3a2",
-   "size": 400,
+   "hash": "2a48c041e3a8f0f5b3f07e8d9e11070a77a4b85d778987453bfb4bdd00d5974d",
+   "size": 451,
    "title": "Legal \u00b7 Blank",
-   "section_uid": "c809705f1c94"
+   "section_uid": "c809705f1c94",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "b82d2b24364e": {
-   "hash": "6822aa32315b40ef3e1b75ab0cc3558797cf40238a18605253e3c4f2c00bafd7",
-   "size": 416,
+   "hash": "5556332df770fb1066a8d655077c2729f46ce80df0a122ee7433f73b50842f09",
+   "size": 467,
    "title": "A5 Infinite \u00b7 Cornell",
-   "section_uid": "c809705f1c94"
+   "section_uid": "c809705f1c94",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "c0d99a70cf43": {
-   "hash": "75272c9c68d7f6b81c8088e4f77655df988ca70f8c898d2266550ba593091d3b",
-   "size": 398,
+   "hash": "29a840ae48c3d360c444e6db15895a1697729c2226546fb8e8f104d2a4dc7407",
+   "size": 449,
    "title": "A5 \u00b7 Squares",
-   "section_uid": "c809705f1c94"
+   "section_uid": "c809705f1c94",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "cb499372aed3": {
-   "hash": "c4de4804491d8024d284ca6c71175f8fc16fd9cd91e7fca1b134293ac1cc2736",
-   "size": 408,
+   "hash": "bd1fb2a745c0279906e4fb7a0ca31f528176c32d9d90be6ba930580de8d55c89",
+   "size": 459,
    "title": "Letter \u00b7 Music",
-   "section_uid": "c809705f1c94"
+   "section_uid": "c809705f1c94",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   },
   "9e04e9a6e223": {
-   "hash": "c05aef164b3c4767faf01ec42ac66d2d6f1e3f0a74515d8213587e24b8d064a9",
-   "size": 3052,
+   "hash": "1cac91269004493e97fbc4ffe4dd00dfd16b800c084b08641996a4b6c8500752",
+   "size": 3103,
    "title": "Kinematik",
-   "section_uid": "e4d6bb41560f"
+   "section_uid": "e4d6bb41560f",
+   "edited_on": {
+    "kind": "laptop",
+    "name": "Spec laptop"
+   }
   }
  }
 }

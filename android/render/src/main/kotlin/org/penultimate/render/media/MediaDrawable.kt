@@ -6,14 +6,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.graphics.pdf.RenderParams
 import android.graphics.pdf.component.PdfPageImageObject
+import android.graphics.pdf.models.selection.SelectionBoundary
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.ext.SdkExtensions
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.MediaItem
 import org.penultimate.render.Palette
@@ -50,6 +53,28 @@ class MediaDrawable(
     @Volatile private var failed = false
     @Volatile private var links: List<PdfLink> = emptyList()
 
+    /** The card's highlights as they are now (the item is as the page was read). */
+    var highlights: List<JsonObject> = item.highlights
+
+    /** A highlight being made: its colour and lines, `[x, y, w, h]` fractions of the page. */
+    var preview: Pair<String, List<DoubleArray>>? = null
+
+    /**
+     * Shows [old]'s picture while this card's own is drawn: the same file page
+     * moved or resized by an edit, which would otherwise flash blank.
+     */
+    fun takeOver(old: MediaDrawable) {
+        if (old.item.assetPath != item.assetPath || old.item.pageIndex != item.pageIndex || old.item.kind != item.kind) return
+        bitmap = old.bitmap
+        bitmapScale = old.bitmapScale * old.rect.width() / max(1f, rect.width())
+        bitmapDark = old.bitmapDark
+        links = old.links
+        failed = old.failed
+    }
+
+    /** The PDF file behind this card, when it is one. */
+    val pdfFile: File? get() = if (item.kind == "pdf") item.assetPath?.let { File(notebook, it) } else null
+
     /** Scene-space box, for culling (rotation is ignored; boxes are rarely turned far). */
     val bounds: RectF = RectF(rect).apply { inset(-rect.width() * 0.2f, -rect.height() * 0.2f) }
 
@@ -83,19 +108,24 @@ class MediaDrawable(
     }
 
     private fun drawHighlights(canvas: Canvas) {
-        val marks = item.highlights.filter { (Py.toInt(it["page"]) ?: -1L).toInt() == item.pageIndex }
-        if (marks.isEmpty()) return
         paint.style = Paint.Style.FILL
-        for (mark in marks) {
-            paint.color = Palette.parse(Py.string(mark["color"]) ?: "#ffd34d")
-            paint.alpha = 90
-            for (r in (mark["rects"] as? JsonArray).orEmpty()) {
-                val v = (r as? JsonArray)?.mapNotNull { Py.toFloat(it) } ?: continue
-                if (v.size < 4) continue
-                val l = rect.left + v[0].toFloat() * rect.width()
-                val t = rect.top + v[1].toFloat() * rect.height()
-                canvas.drawRect(l, t, l + v[2].toFloat() * rect.width(), t + v[3].toFloat() * rect.height(), paint)
+        for (mark in highlights) {
+            if ((Py.toInt(mark["page"]) ?: -1L).toInt() != item.pageIndex) continue
+            val rects = (mark["rects"] as? JsonArray).orEmpty().mapNotNull { r ->
+                (r as? JsonArray)?.mapNotNull { Py.toFloat(it) }?.takeIf { it.size >= 4 }?.toDoubleArray()
             }
+            fill(canvas, Py.string(mark["color"]) ?: "#ffd34d", rects)
+        }
+        preview?.let { (colour, rects) -> fill(canvas, colour, rects) }
+    }
+
+    private fun fill(canvas: Canvas, colour: String, rects: List<DoubleArray>) {
+        paint.color = Palette.parse(colour)
+        paint.alpha = 90
+        for (v in rects) {
+            val l = rect.left + v[0].toFloat() * rect.width()
+            val t = rect.top + v[1].toFloat() * rect.height()
+            canvas.drawRect(l, t, l + v[2].toFloat() * rect.width(), t + v[3].toFloat() * rect.height(), paint)
         }
     }
 
@@ -189,11 +219,13 @@ class MediaLoader {
         return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
+    private fun renderer(file: File): PdfRenderer = pdfs.getOrPut(file.path) {
+        PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+    }
+
     /** Runs on the loader thread only: PdfRenderer allows one open page at a time. */
     fun renderPdf(file: File, index: Int, width: Int, height: Int): Bitmap? {
-        val renderer = pdfs.getOrPut(file.path) {
-            PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
-        }
+        val renderer = renderer(file)
         if (index !in 0 until renderer.pageCount) return null
         renderer.openPage(index).use { page ->
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -242,6 +274,34 @@ class MediaLoader {
                 if (PdfLink.SCHEMES.none { uri.startsWith(it, ignoreCase = true) }) null
                 else PdfLink(link.bounds.map { RectF(it.left / w, it.top / h, it.right / w, it.bottom / h) }, uri)
             }
+        }
+    }
+
+    private val texts = HashMap<String, PdfText?>()
+
+    /**
+     * Page [index]'s characters and where each sits, read once and kept; null
+     * on an Android whose PDF renderer can't select text. Loader thread only.
+     */
+    fun pdfText(file: File, index: Int): PdfText? = texts.getOrPut("${file.path}#$index") { readText(file, index) }
+
+    private fun readText(file: File, index: Int): PdfText? {
+        if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13 || !file.isFile) return null
+        val renderer = runCatching { renderer(file) }.getOrNull() ?: return null
+        if (index !in 0 until renderer.pageCount) return null
+        return renderer.openPage(index).use { page ->
+            // The page's text, generated line breaks and all, is pdfium's numbering;
+            // Android gives a box for a run of characters but never a character
+            // for a point, so the boxes come one character at a time.
+            val text = page.textContents.joinToString("") { it.text }
+            val boxes = FloatArray(text.length * 4)
+            for (i in text.indices) {
+                val bounds = runCatching { page.selectContent(SelectionBoundary(i), SelectionBoundary(i + 1)) }.getOrNull()
+                    ?.selectedTextContents?.flatMap { it.bounds }.orEmpty()
+                val box = bounds.reduceOrNull { u, r -> RectF(u).apply { union(r) } } ?: continue
+                boxes[i * 4] = box.left; boxes[i * 4 + 1] = box.top; boxes[i * 4 + 2] = box.right; boxes[i * 4 + 3] = box.bottom
+            }
+            PdfText(text, boxes, page.width.toFloat(), page.height.toFloat())
         }
     }
 

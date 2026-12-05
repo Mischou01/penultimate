@@ -5,10 +5,16 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.text.TextPaint
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import org.penultimate.format.json.Py
 import org.penultimate.format.model.Page
 import org.penultimate.format.model.PageGeometry
 import org.penultimate.format.model.PageGeometry.isColumn
+import org.penultimate.format.model.Lasso
+import org.penultimate.format.model.Selection
 import org.penultimate.format.model.Stroke
+import org.penultimate.format.model.TextBox
 import org.penultimate.render.ink.InkDrawable
 import org.penultimate.render.media.MediaDrawable
 import org.penultimate.render.media.MediaLoader
@@ -16,6 +22,7 @@ import org.penultimate.render.paper.PaperPainter
 import org.penultimate.render.text.Fonts
 import org.penultimate.render.text.TextDrawable
 import java.io.File
+import java.util.IdentityHashMap
 
 /**
  * Everything drawn for one page, stacked as the desktop stacks it
@@ -23,58 +30,91 @@ import java.io.File
  * and text drawn onto it in its own coordinates; then free ink; then free text.
  */
 class PageScene(
-    val page: Page,
-    notebook: File,
+    page: Page,
+    private val notebook: File,
     private val fonts: Fonts,
-    loader: MediaLoader,
+    val loader: MediaLoader,
     /** See [MediaDrawable]: below 1 only for pictures of the page smaller than life. */
-    mediaMinScale: Float = 1f,
-    onChanged: () -> Unit,
+    private val mediaMinScale: Float = 1f,
+    private val onChanged: () -> Unit,
 ) {
     private class Card(val media: MediaDrawable, val transform: Matrix, var ink: List<InkDrawable>, val texts: List<TextDrawable>)
 
+    /** The page shown; [update] moves it on after an edit. */
+    var page: Page = page
+        private set
     private val paper = PaperPainter()
     private val inkPaint = Paint()
-    private val cards: List<Card>
-    private var ink: List<InkDrawable>
-    private val texts: List<TextDrawable>
+    private var cards: List<Card> = emptyList()
+    private var ink: List<InkDrawable> = emptyList()
+    private var texts: List<TextDrawable> = emptyList()
     private val titlePaint = TextPaint(TextDrawable.TEXT_FLAGS).apply {
         typeface = fonts.face(600, false)
         textSize = TextDrawable.pt(18.0)
     }
 
     init {
+        build(IdentityHashMap(), IdentityHashMap(), emptyMap())
+    }
+
+    /**
+     * Builds what is drawn from [page], reusing what an edit left alone: ink
+     * and text are kept by identity, and a card that moved keeps showing its
+     * picture while the new one is drawn.
+     */
+    private fun build(inks: IdentityHashMap<Stroke, InkDrawable>, boxes: IdentityHashMap<TextBox, TextDrawable>, media: Map<String, MediaDrawable>) {
         val byMedia = page.mediaItems.associateBy { it.uid }
         val strokesOn = page.strokes.groupBy { s -> s.parentUid?.takeIf { it in byMedia } }
         val textsOn = page.textBoxes.groupBy { t -> t.parentUid?.takeIf { it in byMedia } }
+        fun ink(s: Stroke) = inks[s] ?: InkDrawable(s)
+        fun text(t: TextBox) = boxes[t] ?: TextDrawable(t, fonts)
         cards = page.mediaItems.map { m ->
+            val old = media[m.uid]
             Card(
-                MediaDrawable(m, notebook, loader, onChanged, mediaMinScale),
+                if (old != null && old.item === m) old else MediaDrawable(m, notebook, loader, onChanged, mediaMinScale).also { d -> old?.let(d::takeOver) },
                 Matrix().apply { setRotate(m.rotation.toFloat()); postTranslate(m.x.toFloat(), m.y.toFloat()) },
-                strokesOn[m.uid].orEmpty().map { InkDrawable(it) },
-                textsOn[m.uid].orEmpty().map { TextDrawable(it, fonts) },
+                strokesOn[m.uid].orEmpty().map(::ink),
+                textsOn[m.uid].orEmpty().map(::text),
             )
         }
-        ink = strokesOn[null].orEmpty().map { InkDrawable(it) }
-        texts = textsOn[null].orEmpty().map { TextDrawable(it, fonts) }
+        ink = strokesOn[null].orEmpty().map(::ink)
+        texts = textsOn[null].orEmpty().map(::text)
+        bounds = null
+    }
+
+    /** Shows [next] (the page after an edit) in place of what is shown. */
+    fun update(next: Page) {
+        if (next === page) return
+        val inks = IdentityHashMap<Stroke, InkDrawable>()
+        ink.forEach { inks[it.stroke] = it }
+        cards.forEach { c -> c.ink.forEach { inks[it.stroke] = it } }
+        val boxes = IdentityHashMap<TextBox, TextDrawable>()
+        texts.forEach { boxes[it.box] = it }
+        cards.forEach { c -> c.texts.forEach { boxes[it.box] = it } }
+        val media = cards.associate { it.media.item.uid to it.media }
+        page = next
+        build(inks, boxes, media)
     }
 
     /** The stroke being drawn, in scene units, over everything else. */
     var wet: InkDrawable? = null
 
-    /**
-     * Shows [strokes] (the page's, after an edit) in place of what is shown:
-     * strokes still there keep their built outlines, so an edit costs only
-     * the ones it added.
-     */
-    fun setStrokes(strokes: List<Stroke>) {
-        val built = java.util.IdentityHashMap<Stroke, InkDrawable>()
-        ink.forEach { built[it.stroke] = it }
-        cards.forEach { c -> c.ink.forEach { built[it.stroke] = it } }
-        val byMedia = cards.associateBy { it.media.item.uid }
-        val on = strokes.groupBy { s -> s.parentUid?.takeIf { it in byMedia } }
-        for ((uid, card) in byMedia) card.ink = on[uid].orEmpty().map { built[it] ?: InkDrawable(it) }
-        ink = on[null].orEmpty().map { built[it] ?: InkDrawable(it) }
+    /** A PDF card under a scene point, with the matrix from scene to card coordinates. */
+    class PdfSpot(val media: MediaDrawable, val file: File, val toCard: Matrix, val loader: MediaLoader)
+
+    /** The topmost PDF card under scene point ([x], [y]), if any. */
+    fun pdfAt(x: Float, y: Float): PdfSpot? {
+        val p = FloatArray(2)
+        for (card in cards.asReversed()) {
+            val file = card.media.pdfFile ?: continue
+            val inverse = Matrix()
+            if (!card.transform.invert(inverse)) continue
+            p[0] = x; p[1] = y
+            inverse.mapPoints(p)
+            val item = card.media.item
+            if (p[0] in 0f..item.width.toFloat() && p[1] in 0f..item.height.toFloat()) return PdfSpot(card.media, file, inverse, loader)
+        }
+        return null
     }
 
     /**
@@ -107,21 +147,49 @@ class PageScene(
         return null
     }
 
+    /** The topmost PDF highlight within [radius] of scene point ([x], [y]): its card's uid and the highlight. */
+    fun highlightAt(x: Float, y: Float, radius: Float): Pair<String, JsonObject>? {
+        val p = FloatArray(2)
+        val inverse = Matrix()
+        for (card in cards.asReversed()) {
+            val item = card.media.item
+            if (card.media.highlights.isEmpty() || !card.transform.invert(inverse)) continue
+            p[0] = x; p[1] = y
+            inverse.mapPoints(p)
+            val w = item.width.toFloat()
+            val h = item.height.toFloat()
+            for (mark in card.media.highlights.asReversed()) {
+                if ((Py.toInt(mark["page"]) ?: -1L).toInt() != item.pageIndex) continue
+                val hit = (mark["rects"] as? JsonArray).orEmpty().any { r ->
+                    val v = (r as? JsonArray)?.mapNotNull { Py.toFloat(it)?.toFloat() } ?: return@any false
+                    if (v.size < 4) return@any false
+                    // The nearest point of the rect to the eraser's middle.
+                    val nx = p[0].coerceIn(v[0] * w, (v[0] + v[2]) * w)
+                    val ny = p[1].coerceIn(v[1] * h, (v[1] + v[3]) * h)
+                    (nx - p[0]) * (nx - p[0]) + (ny - p[1]) * (ny - p[1]) <= radius * radius
+                }
+                if (hit) return item.uid to mark
+            }
+        }
+        return null
+    }
+
+    private var bounds: RectF? = null
+
     /** Where there is something to look at, in scene units: paper, title and every item. */
-    val contentBounds: RectF by lazy {
+    val contentBounds: RectF get() = bounds ?: run {
         val box = RectF(titleBox())
         PageGeometry.sheetRects(page).forEach { box.union(it.x.toFloat(), it.y.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
         if (page.layout.isColumn) PageGeometry.templateSize(page)?.let { box.union(0f, 0f, it.first.toFloat(), it.second.toFloat()) }
         ink.forEach { box.union(it.bounds) }
         texts.forEach { box.union(it.bounds) }
         cards.forEach { box.union(it.media.bounds) }
-        box
+        box.also { bounds = it }
     }
 
     /** The page's sheets top to bottom, where its paper has them. */
-    val sheets: List<RectF> by lazy {
+    val sheets: List<RectF> get() =
         PageGeometry.sheetRects(page).map { RectF(it.x.toFloat(), it.y.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
-    }
 
     /** The paper's own extent left to right, when it has edges (fixed sheets, A4/A5 column). */
     val paperSpan: Pair<Float, Float>? get() {
@@ -131,23 +199,150 @@ class PageScene(
         return null
     }
 
+    /**
+     * A selection being dragged, drawn where [matrix] (scene units) takes it
+     * until the edit lands: ink follows the matrix, boxes and cards move to
+     * where it takes their corner, and a lone card being resized ([loneCard])
+     * takes the whole matrix with all that is on it.
+     */
+    class Lift(val sel: Selection, val matrix: Matrix, val loneCard: String?)
+
+    var lift: Lift? = null
+
+    private val shift = Matrix()
+    private val pt = FloatArray(2)
+
+    /** The pure shift [l] gives a box whose corner is at scene ([x], [y]). */
+    private fun shiftFor(l: Lift, x: Float, y: Float): Matrix {
+        pt[0] = x; pt[1] = y
+        l.matrix.mapPoints(pt)
+        shift.setTranslate(pt[0] - x, pt[1] - y)
+        return shift
+    }
+
     /** Draw the [visible] scene rect; the canvas already maps scene units to the screen at [scale]. */
     fun draw(canvas: Canvas, visible: RectF, scale: Float, palette: Palette) {
         paper.draw(canvas, page, visible, scale, palette)
         drawTitle(canvas, palette)
+        val l = lift
         for (card in cards) {
-            if (!RectF.intersects(card.media.bounds, visible)) continue
-            card.media.draw(canvas, scale, palette)
-            if (card.ink.isEmpty() && card.texts.isEmpty()) continue
+            val item = card.media.item
+            val lifted = l != null && item.uid in l.sel.media
+            if (!lifted && !RectF.intersects(card.media.bounds, visible)) continue
             canvas.save()
-            canvas.concat(card.transform)
-            card.ink.forEach { it.draw(canvas, palette, inkPaint) }
-            card.texts.forEach { it.draw(canvas, palette) }
+            if (lifted) canvas.concat(if (l!!.loneCard == item.uid) l.matrix else shiftFor(l, item.x.toFloat(), item.y.toFloat()))
+            card.media.draw(canvas, scale, palette)
+            if (l == null || lifted) {
+                canvas.concat(card.transform)
+                card.ink.forEach { it.draw(canvas, palette, inkPaint) }
+                card.texts.forEach { it.draw(canvas, palette) }
+            } else {
+                // Ink or text taken without its card moves by itself.
+                for (s in card.ink) {
+                    canvas.save()
+                    if (s.stroke.uid in l.sel.strokes) canvas.concat(l.matrix)
+                    canvas.concat(card.transform)
+                    s.draw(canvas, palette, inkPaint)
+                    canvas.restore()
+                }
+                for (t in card.texts) {
+                    canvas.save()
+                    if (t.box.uid in l.sel.texts) {
+                        pt[0] = t.box.x.toFloat(); pt[1] = t.box.y.toFloat()
+                        card.transform.mapPoints(pt)
+                        canvas.concat(shiftFor(l, pt[0], pt[1]))
+                    }
+                    canvas.concat(card.transform)
+                    t.draw(canvas, palette)
+                    canvas.restore()
+                }
+            }
             canvas.restore()
         }
-        for (stroke in ink) if (RectF.intersects(stroke.bounds, visible)) stroke.draw(canvas, palette, inkPaint)
-        for (text in texts) if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
+        for (stroke in ink) {
+            if (l != null && stroke.stroke.uid in l.sel.strokes) {
+                canvas.save()
+                canvas.concat(l.matrix)
+                stroke.draw(canvas, palette, inkPaint)
+                canvas.restore()
+            } else if (RectF.intersects(stroke.bounds, visible)) stroke.draw(canvas, palette, inkPaint)
+        }
+        for (text in texts) {
+            if (l != null && text.box.uid in l.sel.texts) {
+                canvas.save()
+                canvas.concat(shiftFor(l, text.box.x.toFloat(), text.box.y.toFloat()))
+                text.draw(canvas, palette)
+                canvas.restore()
+            } else if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
+        }
         wet?.draw(canvas, palette, inkPaint)
+    }
+
+    /** The scene box round what [sel] holds, with what rides on a selected card; null when it holds nothing here. */
+    fun boundsOf(sel: Selection): RectF? {
+        val box = RectF()
+        var any = false
+        fun add(r: RectF) {
+            if (any) box.union(r) else box.set(r)
+            any = true
+        }
+        for (s in ink) if (s.stroke.uid in sel.strokes) add(s.bounds)
+        for (t in texts) if (t.box.uid in sel.texts) add(boxRect(t.box, null))
+        for (c in cards) {
+            val item = c.media.item
+            val whole = item.uid in sel.media
+            if (whole) add(RectF(0f, 0f, item.width.toFloat(), item.height.toFloat()).also(c.transform::mapRect))
+            for (s in c.ink) if (whole || s.stroke.uid in sel.strokes) add(RectF(s.bounds).also(c.transform::mapRect))
+            for (t in c.texts) if (whole || t.box.uid in sel.texts) add(boxRect(t.box, c.transform))
+            if (sel.marks.none { it.card == item.uid }) continue
+            for (h in c.media.highlights) {
+                if (Selection.Mark.of(item.uid, h) !in sel.marks) continue
+                for (r in Lasso.rects(h)) {
+                    val w = item.width
+                    val ht = item.height
+                    add(RectF((r[0] * w).toFloat(), (r[1] * ht).toFloat(), ((r[0] + r[2]) * w).toFloat(), ((r[1] + r[3]) * ht).toFloat()).also(c.transform::mapRect))
+                }
+            }
+        }
+        return if (any) box else null
+    }
+
+    /** A text box's own rect in scene units, turned as it is and placed on its card if [parent]. */
+    private fun boxRect(tb: TextBox, parent: Matrix?): RectF {
+        val m = boxMatrix(tb, parent)
+        return RectF(0f, 0f, tb.width.toFloat(), tb.height.toFloat()).also(m::mapRect)
+    }
+
+    private fun boxMatrix(tb: TextBox, parent: Matrix?) = Matrix().apply {
+        setRotate(tb.rotation.toFloat())
+        postTranslate(tb.x.toFloat(), tb.y.toFloat())
+        parent?.let { postConcat(it) }
+    }
+
+    /**
+     * What a tap at scene point ([x], [y]) picks, as the desktop's select tool
+     * does: ink within [radius], else the smallest text box under it, else the
+     * topmost card.
+     */
+    fun pickAt(x: Float, y: Float, radius: Float): Selection {
+        strokeAt(x, y, radius)?.let { return Selection(strokes = setOf(it.uid)) }
+        val inverse = Matrix()
+        fun under(tb: TextBox, parent: Matrix?): Boolean {
+            if (!boxMatrix(tb, parent).invert(inverse)) return false
+            pt[0] = x; pt[1] = y
+            inverse.mapPoints(pt)
+            return pt[0] in 0f..tb.width.toFloat() && pt[1] in 0f..tb.height.toFloat()
+        }
+        val boxes = texts.map { it.box }.filter { under(it, null) } + cards.flatMap { c -> c.texts.map { it.box }.filter { under(it, c.transform) } }
+        boxes.minByOrNull { it.width * it.height }?.let { return Selection(texts = setOf(it.uid)) }
+        for (card in cards.asReversed()) {
+            if (!card.transform.invert(inverse)) continue
+            pt[0] = x; pt[1] = y
+            inverse.mapPoints(pt)
+            val item = card.media.item
+            if (pt[0] in 0f..item.width.toFloat() && pt[1] in 0f..item.height.toFloat()) return Selection(media = setOf(item.uid))
+        }
+        return Selection()
     }
 
     /** Where a tap at scene point ([x], [y]) leads: a link in text or in a PDF, if one is there. */

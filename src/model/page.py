@@ -164,6 +164,10 @@ class Page:
         default=None, repr=False, compare=False
     )
     disk_digest: str | None = field(default=None, repr=False, compare=False)
+    # The modified_at this device last recorded itself against in
+    # ``edited_on`` (or read from the file). A save that finds modified_at moved
+    # past it is an edit made here, and says so.
+    _edited_stamp: float | None = field(default=None, repr=False, compare=False)
     # {text box uid: html} as of that same read or write. A stamp says the file
     # changed; this says what it changed *from*, which is what lets an edit
     # that arrived while the page was open be merged rather than parked as a
@@ -200,6 +204,14 @@ class Page:
         self.sheet_count = d.get("sheet_count", 1)
         self.sheet_layouts = self._parse_sheet_layouts(d.get("sheet_layouts"))
         self._take_unknown(d)
+        self._edited_stamp = self.modified_at
+
+    def stamp_edited_on(self, device: dict) -> None:
+        """Record *device* as the last to edit this page, if it has been edited
+        since the file was read or last stamped."""
+        if self.modified_at != self._edited_stamp:
+            self.unknown_fields["edited_on"] = device
+            self._edited_stamp = self.modified_at
 
     def _take_unknown(self, d: dict) -> None:
         self.unknown_fields = {k: v for k, v in d.items() if k not in _KNOWN_KEYS}
@@ -549,6 +561,7 @@ class Page:
         p.frames = [Frame.from_dict(fd) for fd in d.get("frames", [])]
         p.presentation_minutes = cls._parse_minutes(d.get("presentation_minutes"))
         p._take_unknown(d)
+        p._edited_stamp = p.modified_at
         return p
 
     @staticmethod

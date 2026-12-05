@@ -2641,6 +2641,10 @@ class TextBoxItem(QGraphicsTextItem):
 
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
+        # A width someone set is an edit; an auto-width box re-measuring itself
+        # (on every load) is not. sync_to_model leaves width out of its compare.
+        if width != self.text_box.width and not self.text_box.auto_width:
+            self.text_box.modified_at = time.time()
         self.text_box.width = width
         if self._transform_preview:
             # A resize drag calls this every frame; syncing there costs a

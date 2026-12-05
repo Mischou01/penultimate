@@ -21,8 +21,12 @@ data class Report(
     var deletedHere: Int = 0,
     var deletedThere: Int = 0,
     var conflicts: Int = 0,
+    /** Pages changed on both sides whose edits were folded together here. */
+    var merged: Int = 0,
     /** Files left for the next round: changed under us mid-sync. */
     val deferred: MutableList<String> = mutableListOf(),
+    /** Merged pages where a clash went against a side, whose page was kept in history. */
+    val overruled: MutableList<String> = mutableListOf(),
 ) {
     val moved get() = uploaded + downloaded + deletedHere + deletedThere
 }
@@ -50,6 +54,33 @@ class SyncState(val file: File) {
         files.remove(rel)
         bases.remove(rel)
         sent.remove(rel)
+    }
+
+    /**
+     * Where the last agreed copy of each page is kept, named by its digest:
+     * files rather than [bases], as pages are too big to rewrite into this
+     * state on every save of it.
+     */
+    val pageBases get() = File(file.parentFile, file.nameWithoutExtension + ".bases")
+
+    fun keepPageBase(rel: String, path: File) {
+        val name = files[rel]?.d ?: return
+        val target = File(pageBases, name)
+        if (target.exists()) return
+        pageBases.mkdirs()
+        val tmp = File(pageBases, "$name.tmp")
+        path.copyTo(tmp, overwrite = true)
+        if (!tmp.renameTo(target)) tmp.delete()
+    }
+
+    fun hasPageBase(rel: String) = files[rel]?.d?.let { File(pageBases, it).isFile } == true
+
+    fun pageBase(rel: String): String? = files[rel]?.d?.let { File(pageBases, it) }?.takeIf { it.isFile }?.readText()
+
+    /** Drop the copies no page is at any more. */
+    fun prunePageBases() {
+        val wanted = files.filterKeys { Folder.isPage(it) }.values.mapTo(HashSet()) { it.d }
+        pageBases.listFiles()?.forEach { if (it.name !in wanted) it.delete() }
     }
 
     fun save() {

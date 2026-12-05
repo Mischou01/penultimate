@@ -11,7 +11,8 @@ import kotlinx.serialization.json.doubleOrNull
 /**
  * The two merges of a file changed on both sides, as the desktop does them:
  * `src/io/sync.py:merge_metadata` for workspace.json and section.json, and
- * `src/io/agenda.py:merge` for agenda.json (spec/format.md §13).
+ * `src/io/agenda.py:merge` for agenda.json (spec/format.md §13), and
+ * `src/io/page_merge.py` for a page ([page]).
  */
 object Merge {
     /**
@@ -75,6 +76,126 @@ object Merge {
             out[key] = JsonArray(merged)
         }
         return JsonObject(out)
+    }
+
+    private class Clash : Exception()
+
+    private val ITEM_LISTS = setOf("strokes", "text_boxes", "media_items", "frames")
+    private val SET_LISTS = setOf("tags", "links")
+    private val CONTENT = listOf("strokes", "text_boxes", "media_items", "frames", "presentation_minutes")
+
+    /** A merged page, and whose edits lost a clash in it: "ours" and/or "theirs". */
+    data class Merged(val page: JsonObject, val overruled: Set<String>)
+
+    /**
+     * A page changed on both sides folded together over [base], item by item
+     * by uid, as `src/io/page_merge.py:merge_page` does it. A clash is settled:
+     * an edit beats an erase, and two edits go to the newer one (the item's own
+     * `modified_at`, else the page edited last, a tie to ours). Null only when
+     * the items can't be lined up (a missing or repeated uid).
+     */
+    fun page(base: JsonObject, ours: JsonObject, theirs: JsonObject): Merged? = try {
+        val pick = Picker(ours, theirs)
+        val merged = LinkedHashMap<String, JsonElement>()
+        for (key in ours.keys + theirs.keys.filter { it !in ours }) {
+            val b = base[key]
+            val o = ours[key]
+            val t = theirs[key]
+            val value = when {
+                key == "modified_at" && plainNumber(o) && plainNumber(t) ->
+                    if (number(t as JsonPrimitive)!! > number(o as JsonPrimitive)!!) t else o
+                // Who edited it last: the page edited last says.
+                key == "edited_on" && o != null && t != null -> if (pick.newer == THEIRS) t else o
+                key in ITEM_LISTS && o is JsonArray && t is JsonArray -> mergeItems(b as? JsonArray ?: JsonArray(emptyList()), o, t, pick)
+                key in SET_LISTS && o is JsonArray && t is JsonArray -> mergeSet(b as? JsonArray ?: JsonArray(emptyList()), o, t)
+                else -> pick(b, o, t)
+            }
+            if (value != null) merged[key] = value
+        }
+        // Content last, so a header-only read still works.
+        val tail = CONTENT.filter { it in merged }.associateWith { merged.remove(it)!! }
+        Merged(JsonObject(merged + tail), pick.overruled.toSet())
+    } catch (e: Clash) {
+        null
+    }
+
+    private const val OURS = "ours"
+    private const val THEIRS = "theirs"
+
+    private fun plainNumber(e: JsonElement?) = e is JsonPrimitive && !e.isString && e.booleanOrNull == null && e.doubleOrNull != null
+
+    private fun stamp(page: JsonObject): Double = page["modified_at"].takeIf(::plainNumber)?.let { number(it as JsonPrimitive) } ?: 0.0
+
+    private fun same(a: JsonElement?, b: JsonElement?) = if (a == null || b == null) a == null && b == null else pyEq(a, b)
+
+    /** Decides each value; null is "not there". */
+    private class Picker(ours: JsonObject, theirs: JsonObject) {
+        val newer = if (stamp(theirs) > stamp(ours)) THEIRS else OURS
+        val overruled = mutableSetOf<String>()
+
+        operator fun invoke(base: JsonElement?, ours: JsonElement?, theirs: JsonElement?): JsonElement? {
+            if (same(ours, theirs) || same(theirs, base)) return ours
+            if (same(ours, base)) return theirs
+            val winner = when {
+                ours == null -> THEIRS // an edit beats an erase
+                theirs == null -> OURS
+                else -> newerItem(ours, theirs) ?: newer
+            }
+            overruled += if (winner == THEIRS) OURS else THEIRS
+            return if (winner == THEIRS) theirs else ours
+        }
+
+        private fun newerItem(ours: JsonElement, theirs: JsonElement): String? {
+            if (ours !is JsonObject || theirs !is JsonObject) return null
+            val o = ours["modified_at"]
+            val t = theirs["modified_at"]
+            if (!plainNumber(o) || !plainNumber(t)) return null
+            val on = number(o as JsonPrimitive)!!
+            val tn = number(t as JsonPrimitive)!!
+            return if (on == tn) null else if (tn > on) THEIRS else OURS
+        }
+    }
+
+    private fun mergeSet(base: JsonArray, ours: JsonArray, theirs: JsonArray): JsonArray {
+        val gone = base.filter { !theirs.has(it) }
+        val merged = ours.filterTo(mutableListOf()) { !gone.has(it) }
+        for (value in theirs) if (!merged.has(value) && !base.has(value) && !ours.has(value)) merged += value
+        return JsonArray(merged)
+    }
+
+    private fun byUid(items: JsonArray): LinkedHashMap<String, JsonObject> {
+        val found = LinkedHashMap<String, JsonObject>()
+        for (item in items) {
+            val uid = ((item as? JsonObject)?.get("uid") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (uid == null || uid in found) throw Clash() // not ours to line up
+            found[uid] = item
+        }
+        return found
+    }
+
+    private fun mergeItems(base: JsonArray, ours: JsonArray, theirs: JsonArray, pick: Picker): JsonArray {
+        val was = byUid(base)
+        val mine = byUid(ours)
+        val other = byUid(theirs)
+        val kept = HashMap<String, JsonElement>()
+        for (uid in (was.keys + mine.keys + other.keys).distinct()) pick(was[uid], mine[uid], other[uid])?.let { kept[uid] = it }
+        val baseOrder = was.keys.filter { it in kept }
+        val ourOrder = mine.keys.filter { it in kept }
+        val theirOrder = other.keys.filter { it in kept }
+        // Whoever rearranged what both held sets the order; the other side's
+        // new items go in after what they followed there.
+        val common = baseOrder.filter { it in mine && it in other }
+        val (winner, loser) = if (ourOrder.filter { it in common } == common) theirOrder to ourOrder else ourOrder to theirOrder
+        val merged = winner.toMutableList()
+        for (uid in loser.filter { it !in winner }) {
+            var at = 0
+            for (before in loser.subList(0, loser.indexOf(uid))) {
+                val i = merged.indexOf(before)
+                if (i >= 0) at = i + 1
+            }
+            merged.add(at, uid)
+        }
+        return JsonArray(merged.map { kept.getValue(it) })
     }
 
     private fun items(obj: JsonObject?, key: String) = (obj?.get(key) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()

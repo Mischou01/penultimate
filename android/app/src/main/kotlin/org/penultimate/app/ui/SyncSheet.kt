@@ -1,5 +1,6 @@
 package org.penultimate.app.ui
 
+import android.net.Uri
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -93,34 +95,121 @@ fun SyncSheet(sync: Sync, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val source = sync.source
-            var google by remember { mutableStateOf<Boolean?>(null) }
+            var via by remember { mutableStateOf<Via?>(null) }
+            var another by remember { mutableStateOf(false) }
             when {
-                source != null -> Linked(sync, source, onDismiss)
-                google == null -> {
-                    Text("Connect a drive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("Which one does the laptop sync to?", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Choice("kDrive") { google = false }
-                    Choice("Google Drive") { google = true }
+                source != null && !another -> Linked(sync, source, onDismiss) { another = true }
+                via == null -> {
+                    Text(if (source == null) "Connect a drive" else "Use another drive or folder", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(if (source == null) "Which one does the laptop sync to?"
+                        else "The notebook open now stays on the phone, still signed in, so you can switch back to it.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Choice("kDrive") { via = Via.KDRIVE }
+                    Choice("Google Drive") { via = Via.GOOGLE }
+                    Choice("A folder on this phone", "Kept in step by Syncthing or another sync app") { via = Via.FOLDER }
+                    if (source != null) TextButton(onClick = { another = false }) { Text("Back") }
+                    else KeptOnPhone(sync, onDismiss)
                 }
-                google == true -> ConnectGoogle(sync, onDismiss) { google = null }
+                via == Via.GOOGLE -> ConnectGoogle(sync, onDismiss) { via = null }
+                via == Via.FOLDER -> ConnectFolder(sync, onDismiss) { via = null }
                 else -> Connect(sync, onDismiss)
             }
         }
     }
 }
 
+private enum class Via { KDRIVE, GOOGLE, FOLDER }
+
 @Composable
-private fun Linked(sync: Sync, source: String, onDismiss: () -> Unit) {
+private fun Linked(sync: Sync, source: String, onDismiss: () -> Unit, onAnother: () -> Unit) {
     Text("Sync", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-    Text("This phone syncs with $source on ${sync.providerLabel}: what you write on the laptop shows up here, and to-dos and events you change here go back.",
+    Text(if (sync.onPhone) "This phone syncs with the folder $source: what reaches it from the laptop shows up here, and what you change here goes back into it."
+        else "This phone syncs with $source on ${sync.providerLabel}: what you write on the laptop shows up here, and what you change here goes back.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     SyncStatus(sync) {}
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { sync.now() }, enabled = !sync.running) { Text("Sync now") }
-        TextButton(onClick = { sync.unlink(); onDismiss() }) { Text("Disconnect") }
+        TextButton(onClick = onAnother) { Text("Use another") }
+        TextButton(onClick = { sync.unlink(); onDismiss() }) { Text("Stop syncing") }
     }
-    Text("Disconnecting forgets the sign-in; the notebook stays on the phone.", style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(STOP_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    KeptOnPhone(sync, onDismiss)
+}
+
+internal const val STOP_HINT = "Stopping keeps the notebook on the phone but forgets the sign-in. " +
+    "To sync with another drive or folder for a while, choose Use another: this notebook stays here, signed in, until you switch back."
+
+/** Notebooks kept on the phone besides the open one: a tap opens one again, signed in as it was left. */
+@Composable
+private fun KeptOnPhone(sync: Sync, onDismiss: () -> Unit) {
+    if (sync.kept.isEmpty()) return
+    var removing by remember { mutableStateOf<Sync.Kept?>(null) }
+    Text("Also on this phone", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+    for (kept in sync.kept) Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            Choice(kept.label, kept.provider?.let { "On $it · switch back without signing in again" } ?: "Not syncing") {
+                sync.switchTo(kept.slot)
+                onDismiss()
+            }
+        }
+        TextButton(onClick = { removing = kept }) { Text("Remove") }
+    }
+    removing?.let { kept ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${kept.label} from this phone?") },
+            text = {
+                Text(kept.provider?.let { "Its copy here and its sign-in go. What it synced stays on $it; anything changed here since its last sync is lost." }
+                    ?: "Its copy here goes, and nothing else has it.")
+            },
+            confirmButton = { TextButton(onClick = { sync.forget(kept.slot); removing = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** A folder a sync app keeps on the phone: pick it, then the notebook in it. */
+@Composable
+private fun ConnectFolder(sync: Sync, onDismiss: () -> Unit, onBack: () -> Unit) {
+    var tree by remember { mutableStateOf<Uri?>(null) }
+    var notebooks by remember { mutableStateOf<List<Item>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        problem = ""
+        scope.launch {
+            try {
+                notebooks = withContext(Dispatchers.IO) { sync.notebooks(uri) }
+                tree = uri
+                if (notebooks.isEmpty()) problem = "There's no notebook in that folder. Pick the notebook's own folder (the one holding workspace.json) or the one above it."
+            } catch (e: Exception) {
+                problem = e.message ?: "Couldn't read that folder."
+            }
+            busy = false
+        }
+    }
+
+    Text("Connect a folder", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    if (tree == null || notebooks.isEmpty()) {
+        Text("Pick the folder your sync app keeps the notebook in. Penultimate works on its own copy and keeps the two level, both ways.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Busy(busy) {
+            Button(enabled = !busy, onClick = { pick.launch(null) }) { Text("Choose folder") }
+            TextButton(onClick = onBack) { Text("Back") }
+        }
+    } else {
+        Text("Which notebook should this phone show? The one open now stays on the phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (folder in notebooks) Choice(folder.name) {
+            sync.link(tree!!, folder)
+            onDismiss()
+        }
+        TextButton(onClick = { tree = null }) { Text("Back") }
+    }
+    if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(4.dp))
 }
 
 /** Where the connect steps are. */
@@ -201,7 +290,7 @@ private fun Connect(sync: Sync, onDismiss: () -> Unit) {
             }
         }
         Step.NOTEBOOK -> {
-            Text(if (notebooks.isEmpty()) "No notebooks in the Penultimate folder yet." else "Which notebook should this phone show? It replaces what is on the phone now.",
+            Text(if (notebooks.isEmpty()) "No notebooks in the Penultimate folder yet." else "Which notebook should this phone show? The one open now stays on the phone.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (folder in notebooks) Choice(folder.name) {
                 sync.link(token, driveId!!, folder)
@@ -230,10 +319,13 @@ private fun Numbered(n: Int, title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Choice(label: String, onClick: () -> Unit) {
+private fun Choice(label: String, detail: String? = null, onClick: () -> Unit) {
     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
-        Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp))
+        Column(Modifier.padding(16.dp)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -305,7 +397,7 @@ private fun ConnectGoogle(sync: Sync, onDismiss: () -> Unit, onBack: () -> Unit)
             }
         }
     } else {
-        Text(if (notebooks.isEmpty()) "No notebooks in the Penultimate folder yet." else "Which notebook should this phone show? It replaces what is on the phone now.",
+        Text(if (notebooks.isEmpty()) "No notebooks in the Penultimate folder yet." else "Which notebook should this phone show? The one open now stays on the phone.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         for (folder in notebooks) Choice(folder.name) {
             sync.link(client!!, refresh!!, folder)

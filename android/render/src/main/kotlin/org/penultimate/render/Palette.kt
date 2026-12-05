@@ -67,9 +67,13 @@ class Palette private constructor(
             text = 0xFFE8E5DC.toInt(),
         )
 
-        /** Qt's QColor reading: #rgb, #rrggbb, #aarrggbb, or a name; unreadable is black. */
+        /**
+         * Qt's QColor reading: #rgb, #rrggbb, #aarrggbb, a name, or the html's
+         * `rgb(r,g,b)` / `rgba(r,g,b,a)` (a text highlight is written as rgba); unreadable is black.
+         */
         fun parse(value: String): Int {
             val v = value.trim()
+            if (v.startsWith("rgb", ignoreCase = true)) return parseCssRgb(v) ?: Color.BLACK
             if (v.startsWith("#") && v.length == 4) {
                 val r = v[1].digitToIntOrNull(16) ?: return Color.BLACK
                 val g = v[2].digitToIntOrNull(16) ?: return Color.BLACK
@@ -79,4 +83,26 @@ class Palette private constructor(
             return try { Color.parseColor(v) } catch (e: IllegalArgumentException) { Color.BLACK }
         }
     }
+}
+
+/** Qt's css reading: an alpha of 1 or less, or a percentage, is a fraction of 255 (cut, not rounded). */
+internal fun parseCssRgb(v: String): Int? {
+    val open = v.indexOf('(')
+    val close = v.lastIndexOf(')')
+    if (open < 0 || close < open) return null
+    val parts = v.substring(open + 1, close).split(',').map { it.trim() }
+    if (parts.size !in 3..4) return null
+    fun channel(s: String): Int? = if (s.endsWith('%')) {
+        s.dropLast(1).toDoubleOrNull()?.let { (it * 255 / 100).toInt() }
+    } else s.toDoubleOrNull()?.toInt()
+    val (r, g, b) = parts.take(3).map { channel(it)?.coerceIn(0, 255) ?: return null }
+    val a = parts.getOrNull(3)?.let { s ->
+        val n = s.removeSuffix("%").toDoubleOrNull() ?: return null
+        when {
+            s.endsWith('%') -> (n * 255 / 100).toInt()
+            n <= 1.0 -> (n * 255).toInt()
+            else -> n.toInt()
+        }.coerceIn(0, 255)
+    } ?: 255
+    return (a shl 24) or (r shl 16) or (g shl 8) or b
 }

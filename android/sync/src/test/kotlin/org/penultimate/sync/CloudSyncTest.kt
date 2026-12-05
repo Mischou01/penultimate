@@ -62,6 +62,7 @@ class CloudSyncTest {
         for ((rel, text) in s.texts("base")) {
             state.files[rel] = SyncState.Entry(sha(text), 0, 0, "", rev(text))
             if (Folder.isMerged(rel)) state.bases[rel] = text
+            else if (Folder.isPage(rel) && s["no_page_bases"] == null) File(state.pageBases.apply { mkdirs() }, sha(text)).writeText(text)
         }
         (s["sent"] as? JsonObject)?.forEach { (rel, v) ->
             v as JsonObject
@@ -71,13 +72,16 @@ class CloudSyncTest {
         val expect = s["expect"] as JsonObject
         val error = expect.str("error")
         try {
-            val report = CloudSync.syncOnce(root, remote, state)
+            val kept = mutableListOf<String>()
+            val report = CloudSync.syncOnce(root, remote, state, keepVersion = { kept += it.toString(Charsets.UTF_8) })
             val counts = expect["report"] as JsonObject
             assertEquals(
-                listOf("uploaded", "downloaded", "deleted_here", "deleted_there", "conflicts").map { counts[it]!!.jsonPrimitive.int },
-                listOf(report.uploaded, report.downloaded, report.deletedHere, report.deletedThere, report.conflicts),
+                listOf("uploaded", "downloaded", "deleted_here", "deleted_there", "conflicts", "merged").map { counts[it]!!.jsonPrimitive.int },
+                listOf(report.uploaded, report.downloaded, report.deletedHere, report.deletedThere, report.conflicts, report.merged),
                 "report",
             )
+            assertEquals((counts["overruled"] as JsonArray).map { it.jsonPrimitive.content }, report.overruled, "overruled")
+            assertEquals((expect["kept"] as JsonArray).map { it.jsonPrimitive.content }, kept, "kept in history")
             assertEquals(null, error, "no error")
         } catch (e: SyncError) {
             assertEquals(error, e.message)
@@ -94,6 +98,11 @@ class CloudSyncTest {
             (expect["sent"] as JsonObject).mapValues { (_, v) -> (v as JsonObject).let { SyncState.Sent(it.str("d"), it.str("r")) } },
             state.sent.toSortedMap(),
             "sent",
+        )
+        assertEquals(
+            (expect["page_bases"] as JsonArray).map { it.jsonPrimitive.content },
+            state.pageBases.list().orEmpty().sorted(),
+            "page bases",
         )
         expect["then"]?.let {
             val again = CloudSync.syncOnce(root, remote, state)

@@ -38,7 +38,7 @@ import kotlin.math.max
  * line layout ([QtLineLayout], [QtBreaks]) from each letter's advance as
  * Android shapes it; Android only draws each piece where it is told.
  */
-class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
+class TextDrawable(val box: TextBox, private val fonts: Fonts) {
     private val rich: RichText = QtHtml.parse(box.html)
     // The desktop wraps every box at its saved width, an auto-width one too
     // (it saves the width it measured, plus a pixel).
@@ -461,9 +461,13 @@ class TextDrawable(private val box: TextBox, private val fonts: Fonts) {
         if (s.underline || s.href != null) sb.setSpan(UnderlineSpan(), start, end, flags)
         s.href?.let { sb.setSpan(Href(it), start, end, flags) }
         if (s.strike) sb.setSpan(StrikethroughSpan(), start, end, flags)
-        s.color?.let { sb.setSpan(ForegroundColorSpan(Palette.parse(it)), start, end, flags) }
+        val (color, background) = Readable.run(
+            s.color?.let(Palette::parse), s.background?.let(Palette::parse),
+            palette.dark, palette.pageFill, palette.ink("#000000"),
+        )
+        color?.let { sb.setSpan(ForegroundColorSpan(it), start, end, flags) }
             ?: s.href?.let { sb.setSpan(ForegroundColorSpan(if (palette.dark) 0xFFD97757.toInt() else 0xFFA34E2F.toInt()), start, end, flags) }
-        s.background?.let { sb.setSpan(BackgroundColorSpan(Palette.parse(it)), start, end, flags) }
+        background?.let { sb.setSpan(BackgroundColorSpan(it), start, end, flags) }
     }
 
     private fun paint(palette: Palette) = TextPaint(TEXT_FLAGS).apply {

@@ -1,0 +1,1478 @@
+{
+ "now": 1764300000.25,
+ "before": {
+  "uid": "5e1ec7ed0001",
+  "title": "Lasso",
+  "layout": "infinite",
+  "background": "dot_grid",
+  "background_image_path": null,
+  "ruler_style": "off",
+  "ruler_angle_deg": 0.0,
+  "ruler_center_x": 120.0,
+  "ruler_center_y": 110.0,
+  "sheet_count": 1,
+  "sheet_layouts": [],
+  "created_at": 1764000000.0,
+  "modified_at": 1764000000.0,
+  "tags": [],
+  "links": [],
+  "strokes": [
+   {
+    "uid": "a00000000001",
+    "color": "#1f5fa8",
+    "base_width": 2.5,
+    "tool": "pen",
+    "line_style": "solid",
+    "shape": null,
+    "rotation": 0.0,
+    "parent_uid": null,
+    "created_at": 1764000000.0,
+    "points": [
+     [
+      100.1,
+      200.2,
+      0.8,
+      0.0
+     ],
+     [
+      130.7,
+      215.3,
+      0.8,
+      0.01
+     ],
+     [
+      160.05,
+      190.9,
+      0.8,
+      0.02
+     ]
+    ]
+   },
+   {
+    "uid": "b00000000002",
+    "color": "#1f5fa8",
+    "base_width": 2.5,
+    "tool": "pen",
+    "line_style": "solid",
+    "shape": null,
+    "rotation": 0.0,
+    "parent_uid": null,
+    "created_at": 1764000000.0,
+    "points": [
+     [
+      90.0,
+      260.0,
+      0.8,
+      0.0
+     ],
+     [
+      150.5,
+      262.25,
+      0.8,
+      0.01
+     ]
+    ]
+   },
+   {
+    "uid": "c00000000003",
+    "color": "#1f5fa8",
+    "base_width": 2.5,
+    "tool": "pen",
+    "line_style": "solid",
+    "shape": null,
+    "rotation": 0.0,
+    "parent_uid": "ca7d00000001",
+    "created_at": 1764000000.0,
+    "points": [
+     [
+      20.5,
+      30.25,
+      0.8,
+      0.0
+     ],
+     [
+      60.0,
+      70.125,
+      0.8,
+      0.01
+     ],
+     [
+      90.75,
+      40.0,
+      0.8,
+      0.02
+     ]
+    ]
+   },
+   {
+    "uid": "d00000000004",
+    "color": "#1f5fa8",
+    "base_width": 2.5,
+    "tool": "pen",
+    "line_style": "solid",
+    "shape": null,
+    "rotation": 0.0,
+    "parent_uid": "ca7d00000002",
+    "created_at": 1764000000.0,
+    "points": [
+     [
+      10.0,
+      10.0,
+      0.8,
+      0.0
+     ],
+     [
+      50.0,
+      30.0,
+      0.8,
+      0.01
+     ]
+    ]
+   }
+  ],
+  "text_boxes": [
+   {
+    "uid": "7e0000000001",
+    "x": 120.5,
+    "y": 320.25,
+    "width": 180.0,
+    "height": 40.0,
+    "rotation": 0.0,
+    "html": "<p>free</p>",
+    "parent_uid": null,
+    "auto_width": false,
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0
+   },
+   {
+    "uid": "7e0000000002",
+    "x": 30.0,
+    "y": 110.5,
+    "width": 120.0,
+    "height": 30.0,
+    "rotation": 0.0,
+    "html": "<p>on the card</p>",
+    "parent_uid": "ca7d00000001",
+    "auto_width": false,
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0
+   }
+  ],
+  "media_items": [
+   {
+    "uid": "ca7d00000001",
+    "kind": "image",
+    "x": 300.25,
+    "y": 400.5,
+    "width": 240.0,
+    "height": 180.0,
+    "rotation": 0.0,
+    "source_path": null,
+    "asset_path": null,
+    "asset_sha256": null,
+    "pdf_source_uid": null,
+    "pdf_page_count": 1,
+    "page_index": 0,
+    "tikz_source": null,
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0
+   },
+   {
+    "uid": "ca7d00000002",
+    "kind": "image",
+    "x": 700.0,
+    "y": 120.0,
+    "width": 200.0,
+    "height": 150.0,
+    "rotation": 30.0,
+    "source_path": null,
+    "asset_path": null,
+    "asset_sha256": null,
+    "pdf_source_uid": null,
+    "pdf_page_count": 1,
+    "page_index": 0,
+    "tikz_source": null,
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0
+   }
+  ],
+  "frames": [],
+  "presentation_minutes": 0.0
+ },
+ "cases": [
+  {
+   "name": "ink, a free box and a card with what is on it",
+   "select": [
+    "a00000000001",
+    "7e0000000001",
+    "ca7d00000001"
+   ],
+   "move": [
+    37.5,
+    -12.25
+   ],
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        137.6,
+        187.95,
+        0.8,
+        0.0
+       ],
+       [
+        168.2,
+        203.05,
+        0.8,
+        0.01
+       ],
+       [
+        197.55,
+        178.65,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        90.0,
+        260.0,
+        0.8,
+        0.0
+       ],
+       [
+        150.5,
+        262.25,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        20.5,
+        30.25,
+        0.8,
+        0.0
+       ],
+       [
+        60.0,
+        70.125,
+        0.8,
+        0.01
+       ],
+       [
+        90.75,
+        40.0,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        10.0,
+        10.0,
+        0.8,
+        0.0
+       ],
+       [
+        50.0,
+        30.0,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 158.0,
+      "y": 308.0,
+      "width": 180.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 30.0,
+      "y": 110.5,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 337.75,
+      "y": 388.25,
+      "width": 240.0,
+      "height": 180.0,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  },
+  {
+   "name": "ink and a box on a card, without the card",
+   "select": [
+    "c00000000003",
+    "7e0000000002"
+   ],
+   "move": [
+    10.1,
+    20.3
+   ],
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        100.1,
+        200.2,
+        0.8,
+        0.0
+       ],
+       [
+        130.7,
+        215.3,
+        0.8,
+        0.01
+       ],
+       [
+        160.05,
+        190.9,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        90.0,
+        260.0,
+        0.8,
+        0.0
+       ],
+       [
+        150.5,
+        262.25,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        30.600000000000023,
+        50.55000000000001,
+        0.8,
+        0.0
+       ],
+       [
+        70.10000000000002,
+        90.42500000000001,
+        0.8,
+        0.01
+       ],
+       [
+        100.85000000000002,
+        60.30000000000001,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        10.0,
+        10.0,
+        0.8,
+        0.0
+       ],
+       [
+        50.0,
+        30.0,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 120.5,
+      "y": 320.25,
+      "width": 180.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 40.10000000000002,
+      "y": 130.79999999999995,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 300.25,
+      "y": 400.5,
+      "width": 240.0,
+      "height": 180.0,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  },
+  {
+   "name": "ink on a turned card",
+   "select": [
+    "d00000000004"
+   ],
+   "move": [
+    15.0,
+    5.0
+   ],
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        100.1,
+        200.2,
+        0.8,
+        0.0
+       ],
+       [
+        130.7,
+        215.3,
+        0.8,
+        0.01
+       ],
+       [
+        160.05,
+        190.9,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        90.0,
+        260.0,
+        0.8,
+        0.0
+       ],
+       [
+        150.5,
+        262.25,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        20.5,
+        30.25,
+        0.8,
+        0.0
+       ],
+       [
+        60.0,
+        70.125,
+        0.8,
+        0.01
+       ],
+       [
+        90.75,
+        40.0,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        25.490381056766523,
+        6.830127018922212,
+        0.8,
+        0.0
+       ],
+       [
+        65.49038105676652,
+        26.830127018922212,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 120.5,
+      "y": 320.25,
+      "width": 180.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 30.0,
+      "y": 110.5,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 300.25,
+      "y": 400.5,
+      "width": 240.0,
+      "height": 180.0,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  },
+  {
+   "name": "a group grown from a corner",
+   "select": [
+    "a00000000001",
+    "b00000000002",
+    "7e0000000001"
+   ],
+   "scale": [
+    "se",
+    1.5
+   ],
+   "pivot": [
+    86.81248428325542,
+    187.7124694704607
+   ],
+   "factor": 1.5157740894587035,
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        106.95335631997214,
+        206.64074468846087,
+        0.8,
+        0.0
+       ],
+       [
+        153.33604345740844,
+        229.5289334392873,
+        0.8,
+        0.01
+       ],
+       [
+        197.82401298302142,
+        192.54404565649497,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        91.64403801643924,
+        297.28403523809135,
+        0.8,
+        0.0
+       ],
+       [
+        183.34837042869083,
+        300.6945269393734,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        20.5,
+        30.25,
+        0.8,
+        0.0
+       ],
+       [
+        60.0,
+        70.125,
+        0.8,
+        0.01
+       ],
+       [
+        90.75,
+        40.0,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        10.0,
+        10.0,
+        0.8,
+        0.0
+       ],
+       [
+        50.0,
+        30.0,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 137.87514774492968,
+      "y": 388.60942412797823,
+      "width": 180.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 30.0,
+      "y": 110.5,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 300.25,
+      "y": 400.5,
+      "width": 240.0,
+      "height": 180.0,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  },
+  {
+   "name": "a lone card shrunk",
+   "select": [
+    "ca7d00000001"
+   ],
+   "scale": [
+    "se",
+    0.8
+   ],
+   "pivot": [
+    300.25,
+    400.5
+   ],
+   "factor": 0.7944,
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        100.1,
+        200.2,
+        0.8,
+        0.0
+       ],
+       [
+        130.7,
+        215.3,
+        0.8,
+        0.01
+       ],
+       [
+        160.05,
+        190.9,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        90.0,
+        260.0,
+        0.8,
+        0.0
+       ],
+       [
+        150.5,
+        262.25,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        20.5,
+        30.25,
+        0.8,
+        0.0
+       ],
+       [
+        60.0,
+        70.125,
+        0.8,
+        0.01
+       ],
+       [
+        90.75,
+        40.0,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        10.0,
+        10.0,
+        0.8,
+        0.0
+       ],
+       [
+        50.0,
+        30.0,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 120.5,
+      "y": 320.25,
+      "width": 180.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 30.0,
+      "y": 110.5,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 300.25,
+      "y": 400.5,
+      "width": 190.656,
+      "height": 142.992,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  },
+  {
+   "name": "a lone box widened",
+   "select": [
+    "7e0000000001"
+   ],
+   "scale": [
+    "e",
+    1.25
+   ],
+   "pivot": [
+    120.5,
+    328.75
+   ],
+   "factor": 1.2583333333333333,
+   "after": {
+    "uid": "5e1ec7ed0001",
+    "title": "Lasso",
+    "layout": "infinite",
+    "background": "dot_grid",
+    "background_image_path": null,
+    "ruler_style": "off",
+    "ruler_angle_deg": 0.0,
+    "ruler_center_x": 120.0,
+    "ruler_center_y": 110.0,
+    "sheet_count": 1,
+    "sheet_layouts": [],
+    "created_at": 1764000000.0,
+    "modified_at": 1764000000.0,
+    "tags": [],
+    "links": [],
+    "strokes": [
+     {
+      "uid": "a00000000001",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        100.1,
+        200.2,
+        0.8,
+        0.0
+       ],
+       [
+        130.7,
+        215.3,
+        0.8,
+        0.01
+       ],
+       [
+        160.05,
+        190.9,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "b00000000002",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": null,
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        90.0,
+        260.0,
+        0.8,
+        0.0
+       ],
+       [
+        150.5,
+        262.25,
+        0.8,
+        0.01
+       ]
+      ]
+     },
+     {
+      "uid": "c00000000003",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000001",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        20.5,
+        30.25,
+        0.8,
+        0.0
+       ],
+       [
+        60.0,
+        70.125,
+        0.8,
+        0.01
+       ],
+       [
+        90.75,
+        40.0,
+        0.8,
+        0.02
+       ]
+      ]
+     },
+     {
+      "uid": "d00000000004",
+      "color": "#1f5fa8",
+      "base_width": 2.5,
+      "tool": "pen",
+      "line_style": "solid",
+      "shape": null,
+      "rotation": 0.0,
+      "parent_uid": "ca7d00000002",
+      "created_at": 1764000000.0,
+      "points": [
+       [
+        10.0,
+        10.0,
+        0.8,
+        0.0
+       ],
+       [
+        50.0,
+        30.0,
+        0.8,
+        0.01
+       ]
+      ]
+     }
+    ],
+    "text_boxes": [
+     {
+      "uid": "7e0000000001",
+      "x": 120.5,
+      "y": 320.25,
+      "width": 226.5,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">free</p></body></html>",
+      "parent_uid": null,
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764300000.25
+     },
+     {
+      "uid": "7e0000000002",
+      "x": 30.0,
+      "y": 110.5,
+      "width": 120.0,
+      "height": 24.0,
+      "rotation": 0.0,
+      "html": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0//EN\" \"http://www.w3.org/TR/REC-html40/strict.dtd\">\n<html><head><meta name=\"qrichtext\" content=\"1\" /><meta charset=\"utf-8\" /><style type=\"text/css\">\np, li { white-space: pre-wrap; }\nhr { height: 1px; border-width: 0; }\nli.unchecked::marker { content: \"\\2610\"; }\nli.checked::marker { content: \"\\2612\"; }\n</style></head><body style=\" font-family:'Sans Serif'; font-size:9pt; font-weight:400; font-style:normal;\">\n<p style=\" margin-top:12px; margin-bottom:12px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;\">on the card</p></body></html>",
+      "parent_uid": "ca7d00000001",
+      "auto_width": false,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "media_items": [
+     {
+      "uid": "ca7d00000001",
+      "kind": "image",
+      "x": 300.25,
+      "y": 400.5,
+      "width": 240.0,
+      "height": 180.0,
+      "rotation": 0.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     },
+     {
+      "uid": "ca7d00000002",
+      "kind": "image",
+      "x": 700.0,
+      "y": 120.0,
+      "width": 200.0,
+      "height": 150.0,
+      "rotation": 30.0,
+      "source_path": null,
+      "asset_path": null,
+      "asset_sha256": null,
+      "pdf_source_uid": null,
+      "pdf_page_count": 1,
+      "page_index": 0,
+      "tikz_source": null,
+      "created_at": 1764000000.0,
+      "modified_at": 1764000000.0
+     }
+    ],
+    "frames": [],
+    "presentation_minutes": 0.0
+   }
+  }
+ ]
+}

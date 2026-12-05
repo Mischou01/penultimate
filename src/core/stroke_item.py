@@ -43,6 +43,10 @@ _CR_ALPHA = 0.5
 _DEFAULT_INK = {"#000000", "#ffffff"}
 
 
+def is_theme_ink(color: str) -> bool:
+    return QColor(color).name().lower() in _DEFAULT_INK
+
+
 def theme_ink(color: str, dark: bool) -> str:
     """The colour ink stored as *color* actually comes out as under *dark*.
 
@@ -50,7 +54,7 @@ def theme_ink(color: str, dark: bool) -> str:
     resolve through here rather than reading the raw pen colour, or it ends up
     promising black while the stroke lands white.
     """
-    if QColor(color).name().lower() in _DEFAULT_INK:
+    if is_theme_ink(color):
         return "#ffffff" if dark else "#000000"
     return color
 

@@ -22,6 +22,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from src.core.device import set_this_device  # noqa: E402
+
+# Pages record the device that edited them: never the machine that ran this.
+set_this_device({"kind": "laptop", "name": "Spec laptop"})
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 OUT = Path(__file__).resolve().parent / "render" / "tables.json"

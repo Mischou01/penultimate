@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.core.device import set_this_device  # noqa: E402
+
+# Pages record the device that edited them: never the machine that ran this.
+set_this_device({"kind": "laptop", "name": "Spec laptop"})
+
 HERE = Path(__file__).resolve().parent
 NOTEBOOK = HERE / "fixtures" / "notebook"
 OUT = HERE / "fixtures" / "history_snapshot.json"

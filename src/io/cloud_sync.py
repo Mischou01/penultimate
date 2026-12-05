@@ -15,6 +15,10 @@ that has not arrived yet. With no memory (a first sync, or a lost state file)
 nothing is ever deleted: both sides' files are kept, and where they disagree
 the remote one is set aside as a conflict copy.
 
+A page changed on both sides is merged item by item (src/io/page_merge) over
+the copy both last agreed on, which the state keeps beside itself; only a real
+clash, the same item changed differently, still makes a conflict copy.
+
 No Qt here; :mod:`..core.cloud_sync_controller` runs this on a worker thread.
 """
 
@@ -29,6 +33,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from . import agenda, sync
+from .page_merge import merge_page
 from .history import HISTORY_DIR_NAME
 from .drive import RemoteFile
 
@@ -58,8 +63,12 @@ class Report:
     deleted_here: int = 0
     deleted_there: int = 0
     conflicts: int = 0
+    # Pages changed on both sides whose edits were folded together here.
+    merged: int = 0
     # Files left for the next round: changed under us mid-sync, or refused.
     deferred: list[str] = field(default_factory=list)
+    # Merged pages where a clash went against a side, whose page was kept in history.
+    overruled: list[str] = field(default_factory=list)
 
     @property
     def moved(self) -> int:
@@ -167,6 +176,40 @@ class SyncState:
         self.files.clear()
         self.bases.clear()
         self.sent.clear()
+        self.prune_page_bases()
+
+    @property
+    def page_bases(self) -> Path:
+        """Where the last agreed copy of each page is kept, named by its digest.
+
+        Files rather than ``bases``: pages are too big to rewrite into this
+        state on every save of it.
+        """
+        return self.path.with_name(self.path.stem + ".bases")
+
+    def keep_page_base(self, rel: str, path: Path) -> None:
+        name = self.files[rel]["d"]
+        target = self.page_bases / name
+        if name and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temp = target.with_name(name + ".tmp")
+            temp.write_bytes(path.read_bytes())
+            os.replace(temp, target)
+
+    def page_base(self, rel: str) -> dict | None:
+        entry = self.files.get(rel)
+        return _read_json(self.page_bases / entry["d"]) if entry and entry.get("d") else None
+
+    def prune_page_bases(self) -> None:
+        """Drop the copies no page is at any more."""
+        wanted = {entry.get("d") for rel, entry in self.files.items() if _is_page(rel)}
+        try:
+            found = list(self.page_bases.iterdir())
+        except OSError:
+            return
+        for path in found:
+            if path.name not in wanted:
+                path.unlink(missing_ok=True)
 
 
 # ── One round ────────────────────────────────────────────────────────
@@ -187,12 +230,25 @@ def _is_page(rel: str) -> bool:
     return name.endswith(".page") and not sync.is_conflict_name(name)
 
 
-def _read_json(path: Path) -> dict | None:
+def _read_bytes(path: Path) -> bytes | None:
     try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _parse_json(raw: bytes | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _read_json(path: Path) -> dict | None:
+    return _parse_json(_read_bytes(path))
 
 
 def _conflict_name(rel: str) -> str:
@@ -208,9 +264,11 @@ class _Round:
         remote: Remote,
         state: SyncState,
         before_overwrite: Callable[[], None] | None = None,
+        keep_version: Callable[[bytes], None] | None = None,
     ):
         self.root = root
         self._before_overwrite = before_overwrite
+        self._keep_version = keep_version
         self.remote = remote
         self.state = state
         self.report = Report()
@@ -239,6 +297,14 @@ class _Round:
             except Exception:  # noqa: BLE001 - a failed backup must not stop the sync
                 pass
 
+    def _keep(self, raw: bytes) -> None:
+        if self._keep_version is None:
+            return
+        try:
+            self._keep_version(raw)
+        except Exception:  # noqa: BLE001 - a failed backup must not stop the sync
+            pass
+
     def _unmoved(self, rel: str) -> bool:
         """The local file is still as this round found it (or still absent)."""
         return sync.file_stamp(self.root / rel) == self.local.get(rel)
@@ -261,6 +327,11 @@ class _Round:
                 self.state.bases[rel] = path.read_text(encoding="utf-8")
             except OSError:
                 self.state.bases.pop(rel, None)
+        elif _is_page(rel):
+            try:
+                self.state.keep_page_base(rel, path)
+            except OSError:
+                pass  # without it the next clash is a conflict copy, as before
 
     def _forget(self, rel: str) -> None:
         self.state.files.pop(rel, None)
@@ -331,6 +402,19 @@ class _Round:
         self._forget(rel)
         self.report.deleted_there += 1
 
+    def _put_merged(self, rel: str, temp: Path) -> bool:
+        """Put a merge of both sides in place and send it, unless the app wrote the file meanwhile."""
+        if not self._unmoved(rel):
+            temp.unlink(missing_ok=True)
+            self.report.deferred.append(rel)
+            return False
+        self._replacing(rel)
+        os.replace(temp, self.root / rel)
+        self.local[rel] = sync.file_stamp(self.root / rel)
+        self._digests.pop(rel, None)
+        self.upload(rel)
+        return True
+
     def sent_by_us(self, rel: str, entry: RemoteFile, fetched: Path | None = None) -> bool:
         """What the cloud holds is an upload of ours that was never recorded."""
         sent = self.state.sent.get(rel)
@@ -365,17 +449,24 @@ class _Round:
             merge = agenda.merge if rel == agenda.FILE_NAME else sync.merge_metadata
             merged = merge(base, ours, theirs)
             temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-            if not self._unmoved(rel):
-                temp.unlink(missing_ok=True)
-                self.report.deferred.append(rel)
-                return
-            self._replacing(rel)
-            os.replace(temp, self.root / rel)
-            self.local[rel] = sync.file_stamp(self.root / rel)
-            self._digests.pop(rel, None)
-            self.upload(rel)
+            self._put_merged(rel, temp)
             return
         if _is_page(rel):
+            base = self.state.page_base(rel)
+            ours_raw, theirs_raw = _read_bytes(self.root / rel), _read_bytes(temp)
+            ours, theirs = _parse_json(ours_raw), _parse_json(theirs_raw)
+            merged = merge_page(base, ours, theirs) if base and ours and theirs else None
+            if merged is not None:
+                # Written as the app writes a page (file_io.save_page).
+                temp.write_bytes(json.dumps(merged.page, separators=(",", ":")).encode("utf-8"))
+                if self._put_merged(rel, temp):
+                    self.report.merged += 1
+                    # A clash settled against a side: that side's page stays in history.
+                    for side, raw in (("ours", ours_raw), ("theirs", theirs_raw)):
+                        if side in merged.overruled and raw is not None:
+                            self._keep(raw)
+                            self.report.overruled.append(rel)
+                return
             # Ours keeps the name; theirs becomes a conflict copy, decided in
             # the page's History panel like any other.
             copy = _conflict_name(rel)
@@ -441,6 +532,7 @@ def sync_once(
     state: SyncState,
     progress: Callable[[int, int], None] | None = None,
     before_overwrite: Callable[[], None] | None = None,
+    keep_version: Callable[[bytes], None] | None = None,
 ) -> Report:
     """Bring *root* and *remote* level. Saves *state* as it goes.
 
@@ -448,7 +540,7 @@ def sync_once(
     called once, just before the first local file is replaced or removed.
     """
     root = Path(root)
-    round_ = _Round(root, remote, state, before_overwrite)
+    round_ = _Round(root, remote, state, before_overwrite, keep_version)
     remote_files = remote.listing()
     _check_identity(round_, remote_files)
 
@@ -469,6 +561,7 @@ def sync_once(
                 progress(count, len(order))
     finally:
         state.save()
+    state.prune_page_bases()
     state.last_sync = time.time()
     state.last_error = ""
     state.save()
@@ -498,6 +591,12 @@ def _settle(r: _Round, rel: str, there: RemoteFile | None) -> None:
             r.download(rel, there)
         elif base is not None and [base.get("m"), base.get("s")] != list(r.local[rel]):
             r._record(rel, there)  # touched, not changed
+        elif base is not None and _is_page(rel) and not (r.state.page_bases / base.get("d", "")).is_file():
+            # Agreed on before page bases were kept: the next clash can merge.
+            try:
+                r.state.keep_page_base(rel, r.root / rel)
+            except OSError:
+                pass
         return
 
     if here:

@@ -42,6 +42,10 @@
        "uid": "e4d6bb41560f"
       }
      ],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [
       {
        "uid": "011a09aa7562",
@@ -1223,6 +1227,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [
       {
        "uid": "acc5e5fb1f93",
@@ -1671,6 +1679,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [
       {
@@ -1747,6 +1759,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [
       {
@@ -1972,6 +1988,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [],
      "media_items": [],
@@ -1994,6 +2014,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [],
      "media_items": [],
@@ -2016,6 +2040,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [],
      "media_items": [],
@@ -2038,6 +2066,10 @@
      "modified_at": 1794996400.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [],
      "media_items": [],
@@ -2071,6 +2103,10 @@
      "modified_at": 0.0,
      "tags": [],
      "links": [],
+     "edited_on": {
+      "kind": "laptop",
+      "name": "Spec laptop"
+     },
      "strokes": [],
      "text_boxes": [],
      "media_items": [],

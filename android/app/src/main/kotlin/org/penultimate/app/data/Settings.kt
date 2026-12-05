@@ -21,11 +21,18 @@ class Settings private constructor(private val context: Context) {
     var theme by mutableStateOf(prefs.getString(THEME, "system")!!); private set
     /** One of [Accent.PRESETS]' ids, as on the desktop. */
     var accent by mutableStateOf(prefs.getString(ACCENT, Accent.DEFAULT)!!); private set
-    /** When rounds run: [BACKGROUND], [OPEN] or [HAND]. */
-    var syncWhen by mutableStateOf(prefs.getString(SYNC_WHEN, BACKGROUND)!!); private set
-    /** Minutes between background rounds. */
-    var interval by mutableStateOf(prefs.getInt(INTERVAL, 30)); private set
+    /** When rounds run: [AUTO], [OPEN] or [HAND], the laptop's three choices. */
+    var syncWhen by mutableStateOf(prefs.getString(SYNC_WHEN, AUTO)!!.let { if (it == "background") AUTO else it }); private set
+    /** Minutes between automatic rounds, one of [INTERVALS]. */
+    var interval by mutableStateOf(prefs.getInt(INTERVAL, 5).takeIf { it in INTERVALS } ?: 5); private set
     var wifiOnly by mutableStateOf(prefs.getBoolean(WIFI_ONLY, false)); private set
+    /** Base widths in scene px, as the desktop's width slider sets them. */
+    var penWidth by mutableStateOf(prefs.getFloat(PEN_WIDTH, 2.5f).toDouble()); private set
+    var markerWidth by mutableStateOf(prefs.getFloat(MARKER_WIDTH, 14f).toDouble()); private set
+    /** One finger draws in Mark up; off, only a stylus does and fingers always move the page. */
+    var fingerDraws by mutableStateOf(prefs.getBoolean(FINGER_DRAWS, true)); private set
+    /** Snapshots of the notebook on this phone, for a page's history. */
+    var keepHistory by mutableStateOf(prefs.getBoolean(KEEP_HISTORY, true)); private set
 
     /** Android keeps the app's night mode itself, so the canvas, thumbnails and widgets all follow it. */
     fun updateTheme(value: String) {
@@ -53,18 +60,46 @@ class Settings private constructor(private val context: Context) {
         prefs.edit().putString(SYNC_WHEN, `when`).putInt(INTERVAL, minutes).putBoolean(WIFI_ONLY, wifi).apply()
     }
 
+    fun updateFingerDraws(value: Boolean) {
+        fingerDraws = value
+        prefs.edit().putBoolean(FINGER_DRAWS, value).apply()
+    }
+
+    fun updateKeepHistory(value: Boolean) {
+        keepHistory = value
+        prefs.edit().putBoolean(KEEP_HISTORY, value).apply()
+    }
+
+    fun updateWidth(highlighter: Boolean, value: Double) {
+        if (highlighter) markerWidth = value else penWidth = value
+        prefs.edit().putFloat(if (highlighter) MARKER_WIDTH else PEN_WIDTH, value.toFloat()).apply()
+    }
+
     companion object {
-        const val BACKGROUND = "background"
+        /** The desktop's slider ranges (`window/tools.py`), in its half-pixel steps. */
+        val PEN_WIDTHS = 0.5..15.0
+        val MARKER_WIDTHS = 4.0..48.0
+        const val AUTO = "auto"
         const val OPEN = "open"
         const val HAND = "hand"
-        /** Android runs periodic work at most every 15 minutes. */
-        val INTERVALS = listOf(15, 30, 60, 180)
+        /** The laptop's stops. With the app closed Android runs no more often than [CLOSED_MIN]. */
+        val INTERVALS = listOf(2, 5, 10, 15, 30, 60)
+        const val CLOSED_MIN = 15
+        /** With the app away, rounds come this many intervals apart, as on the laptop in the background. */
+        const val BACKGROUND_FACTOR = 3
+
+        /** Minutes between rounds while the app is closed. */
+        fun closedInterval(interval: Int) = maxOf(CLOSED_MIN, BACKGROUND_FACTOR * interval)
 
         private const val THEME = "theme"
         private const val ACCENT = "accent"
         private const val SYNC_WHEN = "sync_when"
-        private const val INTERVAL = "sync_interval"
+        private const val INTERVAL = "sync_every"
         private const val WIFI_ONLY = "wifi_only"
+        private const val PEN_WIDTH = "pen_width"
+        private const val MARKER_WIDTH = "marker_width"
+        private const val FINGER_DRAWS = "finger_draws"
+        private const val KEEP_HISTORY = "keep_history"
 
         @Volatile private var instance: Settings? = null
 

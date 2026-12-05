@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..model.media_item import MediaItem
 from ..model.notebook import Notebook
+from ..core.device import this_device
 from ..model.page import Page
 from ..model.section import Section
 from . import sync
@@ -261,6 +262,7 @@ def save_page(
 
     _save_page_assets(assets_dir, page)
 
+    page.stamp_edited_on(this_device())
     page_dict = page.to_dict()
     page_file = section_dir / f"{page.uid}.page"
     conflict = _guard_page_file(page_file, page)

@@ -56,4 +56,114 @@ class HistoryTest {
         assertEquals(2, History.manifests(File(folder, History.DIR)).size)
         assertEquals(0, File(folder, History.DIR).walk().count { it.name.endsWith(".tmp") }, "temp files left behind")
     }
+
+    private fun firstPage(folder: File) = Folder.children(folder).filter(Folder::isSectionDir).flatMap(Folder::pageFiles).first()
+
+    private fun uidOf(page: File) = Py.string(Folder.readObject(page)!!["uid"])!!
+
+    @Test
+    fun `untouched snapshots are one version, dated when the content first appeared`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        val uid = uidOf(page)
+        History.snapshot(folder, History.OPEN, noon, utc)
+        // Another page changes: a new snapshot, but this page looks the same.
+        val other = Folder.children(folder).filter(Folder::isSectionDir).flatMap(Folder::pageFiles).first { it != page }
+        other.appendText(" ")
+        History.snapshot(folder, History.AUTOSAVE, noon + 900, utc)
+        page.appendText(" ")
+        History.snapshot(folder, History.BEFORE_SYNC, noon + 1800, utc)
+
+        val versions = History.versions(folder, uid)
+        assertEquals(2, versions.size)
+        assertEquals(History.BEFORE_SYNC, versions[0].label)
+        assertEquals(noon, versions[1].createdAt)
+        assertEquals(noon + 900, versions[1].lastSeenAt)
+        assertEquals(History.OPEN, versions[1].label)
+    }
+
+    @Test
+    fun `a restore brings the bytes back, keeps the uid, stamps the edit and saves what was there`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        val uid = uidOf(page)
+        History.snapshot(folder, History.OPEN, noon, utc)
+        val old = History.versions(folder, uid).single()
+        val changed = PyJson.parse(page.readText()) as JsonObject
+        page.writeText(PyJson.compact(JsonObject(changed + ("title" to Py.str("Renamed")))))
+
+        assertEquals(true, History.restore(folder, page, uid, old.hash, noon + 60))
+        val back = PyJson.parse(page.readText()) as JsonObject
+        val stored = PyJson.parse(String(History.read(folder, old.hash)!!)) as JsonObject
+        assertEquals(stored["title"], back["title"])
+        assertEquals(changed.keys.toList(), back.keys.toList())
+        if ("modified_at" in back) assertEquals(noon + 60, Py.toFloat(back["modified_at"]))
+        // The renamed page went to history first.
+        assertEquals(listOf("Renamed", old.title), History.versions(folder, uid).map { it.title })
+        assertEquals(History.PRE_RESTORE, History.versions(folder, uid)[0].label)
+        assertEquals(false, History.restore(folder, page, uid, "0".repeat(64), noon + 120))
+    }
+
+    @Test
+    fun `pruning ages snapshots out but keeps the newest, and sweeps their objects`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        History.snapshot(folder, History.OPEN, noon, utc)
+        page.appendText(" ")
+        History.snapshot(folder, History.AUTOSAVE, noon + 60, utc)
+        val objects = { File(folder, ".history/objects").walkTopDown().count { it.isFile } }
+        val before = objects()
+
+        History.prune(folder, now = noon + 30 * 86_400.0)
+        assertEquals(listOf("20261123T120100.json"), History.manifests(File(folder, ".history")).map { it.name })
+        assertEquals(before - 1, objects())
+
+        History.prune(folder, now = noon + 60 * 86_400.0)
+        assertEquals(1, History.manifests(File(folder, ".history")).size)
+        History.clear(folder)
+        assertEquals(0L, History.usage(folder))
+    }
+
+    @Test
+    fun `another device's page a merge went against is a labelled version of its own`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        val uid = uidOf(page)
+        History.snapshot(folder, History.BEFORE_SYNC, 1_000.0, ZoneOffset.UTC)
+        val theirs = """{"uid":"$uid","title":"From the laptop","strokes":[]}""".toByteArray()
+        History.keepPageVersion(folder, theirs, History.OVERRULED, 1_001.0, ZoneOffset.UTC)
+        page.writeText(page.readText().replaceFirst("\"title\":", "\"title\":\"merged\",\"was\":"))
+        History.snapshot(folder, History.AUTOSAVE, 1_002.0, ZoneOffset.UTC)
+
+        val versions = History.versions(folder, uid)
+        assertEquals(listOf(History.AUTOSAVE, History.OVERRULED, History.BEFORE_SYNC), versions.map { it.label })
+        assertEquals("From the laptop", versions[1].title)
+        assertArrayEquals(theirs, History.read(folder, versions[1].hash))
+        // Other pages see no gap in their history.
+        val other = Folder.children(folder).filter(Folder::isSectionDir).flatMap(Folder::pageFiles).drop(1).firstOrNull()
+        if (other != null) assertEquals(1, History.versions(folder, uidOf(other)).size)
+    }
+
+    @Test
+    fun `our own page a merge went against says so over before-sync`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        History.snapshot(folder, History.BEFORE_SYNC, 1_000.0, ZoneOffset.UTC)
+        History.keepPageVersion(folder, page.readBytes(), History.OVERRULED, 1_001.0, ZoneOffset.UTC)
+        assertEquals(listOf(History.OVERRULED), History.versions(folder, uidOf(page)).map { it.label })
+    }
+
+    @Test
+    fun `a version says which device it was last edited on`(@TempDir tmp: File) {
+        val folder = copy(tmp)
+        val page = firstPage(folder)
+        History.snapshot(folder, History.AUTOSAVE, 1_000.0, ZoneOffset.UTC)
+        // The fixtures were written by "Spec laptop" (spec/make_fixtures.py).
+        page.writeText(page.readText().replace("{\"kind\":\"laptop\",\"name\":\"Spec laptop\"}", "{\"kind\":\"phone\",\"name\":\"Pixel\"}"))
+        History.snapshot(folder, History.AUTOSAVE, 1_001.0, ZoneOffset.UTC)
+        assertEquals(
+            listOf(History.Device("phone", "Pixel"), History.Device("laptop", "Spec laptop")),
+            History.versions(folder, uidOf(page)).map { it.editedOn },
+        )
+    }
 }

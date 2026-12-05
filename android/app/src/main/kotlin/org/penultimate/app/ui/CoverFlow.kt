@@ -20,6 +20,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -28,7 +29,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -55,10 +55,14 @@ fun <T> CoverFlow(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val centre by remember(state) { derivedStateOf { centredIndex(state) } }
+    val latestOnCentre by rememberUpdatedState(onCentre)
+    // The first value goes out too: a caller coming back to a restored row starts from scratch.
     LaunchedEffect(state) {
-        snapshotFlow { centre }.drop(1).collect {
-            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-            onCentre(it)
+        var first = true
+        snapshotFlow { centre }.collect {
+            if (!first) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            first = false
+            latestOnCentre(it)
         }
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {

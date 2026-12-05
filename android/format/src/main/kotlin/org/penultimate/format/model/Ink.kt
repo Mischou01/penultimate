@@ -45,6 +45,9 @@ class Stroke private constructor(val json: JsonObject, val extras: Map<String, J
     /** `[x, y, pressure, t]` per point, always four values. */
     val points: JsonArray get() = json["points"] as JsonArray
 
+    /** The same stroke spelled as [json]; unknown keys stay. */
+    internal fun withJson(json: JsonObject): Stroke = Stroke(json, extras)
+
     fun toJson(withExtras: Boolean = true): JsonObject = if (!withExtras || extras.isEmpty()) json else fields {
         // Before the points, so the bulk of the object stays at its end.
         for ((key, value) in json) {
@@ -138,6 +141,8 @@ class TextBox private constructor(val json: JsonObject, val extras: Map<String, 
 
     /** The media card this sits on; x and y are then in the card's coordinates. */
     val parentUid: String? get() = Py.string(json["parent_uid"])
+
+    internal fun withJson(json: JsonObject): TextBox = TextBox(json, extras)
 
     fun toJson(withExtras: Boolean = true): JsonObject = appendExtras(json, extras, withExtras)
 

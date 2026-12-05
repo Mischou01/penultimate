@@ -583,8 +583,13 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         self.take_arrived_asset()
 
     def set_display_size(self, width: float, height: float) -> None:
-        self.media_item.width = max(1.0, float(width))
-        self.media_item.height = max(1.0, float(height))
+        m = self.media_item
+        size = (max(1.0, float(width)), max(1.0, float(height)))
+        # Stamped here: sync_to_model compares against the size written below
+        # and would see nothing change.
+        if size != (m.width, m.height):
+            m.modified_at = time.time()
+        m.width, m.height = size
         self._refresh_scaled_pixmap()
         self.sync_to_model()
 

@@ -1,6 +1,8 @@
 package org.penultimate.app.data
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +14,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.penultimate.app.widget.Widgets
+import org.penultimate.format.io.History
 import org.penultimate.sync.CloudSync
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -39,23 +42,30 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Keeps the phone's notebook level with the one the laptop syncs to kDrive or Google Drive,
- * both ways ([CloudSync]). When rounds run is a setting ([Settings.syncWhen]):
- * in the background (when the app comes forward, every few minutes while it
- * stays there, shortly after an edit made here, and from [SyncWorker] while
- * it is closed), on opening and closing the app (and after an edit), or only
- * by hand. A pull down on Home or "Sync now" always runs one.
+ * or with a folder on the phone that a sync app fills ([DeviceFolder]), both ways ([CloudSync]). When rounds run is a setting ([Settings.syncWhen]),
+ * the laptop's three choices:
+ * - automatically: [Settings.interval] minutes after the last round, counted
+ *   across leaving and coming back (back after longer than that, at once),
+ *   and from [SyncWorker] while the app is away;
+ * - on opening and closing: coming back after more than [AWAY_MS], and on
+ *   leaving if something made here is still to go out;
+ * - only by hand.
+ * In the first two, an edit made here goes out [EDIT_DELAY_MS] after the last
+ * one unless a round took it first, and at once when the app is left. A pull
+ * down on Home or "Sync now" always runs one.
  */
 class Sync private constructor(private val context: Context, private val store: NotebookStore) {
     private val dir = File(context.filesDir, "sync")
     private val stateFile = File(dir, "state.json")
     private val token = TokenBox(File(dir, "token"))
+    private val links = Links(context.filesDir)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "sync").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
     private val settings = Settings.get(context)
 
     /** Where the notebook comes from ("Penultimate/Q13"), or null when not set up. */
     var source by mutableStateOf<String?>(null); private set
-    /** "kDrive" or "Google Drive": what [source] is on. */
+    /** "kDrive", "Google Drive" or "this phone": what [source] is on. */
     var providerLabel by mutableStateOf("kDrive"); private set
     var running by mutableStateOf(false); private set
     private var again = false
@@ -67,61 +77,91 @@ class Sync private constructor(private val context: Context, private val store: 
     /** Bumped after a round that changed files, so the notebook is read again. */
     var generation by mutableIntStateOf(0); private set
 
+    /** A notebook kept on the phone besides the open one: [label] as [source] reads, on [provider] (null: not syncing). */
+    class Kept(val slot: String, val label: String, val provider: String?)
+    var kept by mutableStateOf<List<Kept>>(emptyList()); private set
+
     init {
+        loaded()
+    }
+
+    /** What the screens show, read again from the open link and the kept ones. */
+    private fun loaded() {
         val state = SyncState.load(stateFile)
-        source = state.config["folder_label"]?.takeIf { state.config["folder_id"] != null && token.exists() }
+        source = state.config["folder_label"]?.takeIf { state.config["folder_id"] != null && (state.config["provider"] == FOLDER || token.exists()) }
         providerLabel = LABELS[state.config["provider"]] ?: "kDrive"
         lastSync = state.lastSync
         error = state.lastError
+        kept = links.list().map { k ->
+            val provider = LABELS[k.config["provider"]]
+            Kept(k.slot, k.config["folder_label"]?.takeIf { provider != null } ?: "A notebook not syncing", provider)
+        }.sortedBy { it.label.lowercase() }
     }
 
     private var visible = false
-    private val tick = object : Runnable {
-        override fun run() {
-            now(manual = false)
-            main.postDelayed(this, INTERVAL_MS)
-        }
+    /** When the last round ended (wall clock, ms); the saved one at first. */
+    private var lastRoundMs = (lastSync * 1000).toLong()
+    /** When the app last left the screen; 0 before it ever has. */
+    private var leftMs = 0L
+    /** Something made here waits to go out. */
+    private var editPending = false
+    private val tick = Runnable { now(manual = false) }
+
+    private fun intervalMs() = settings.interval * 60_000L
+
+    /** In the automatic mode, the next round [Settings.interval] after the last one, or now when that has passed. */
+    private fun schedule() {
+        main.removeCallbacks(tick)
+        if (!visible || settings.syncWhen != Settings.AUTO) return
+        main.postDelayed(tick, (lastRoundMs + intervalMs() - System.currentTimeMillis()).coerceAtLeast(0L))
     }
 
-    /** The app is on screen: sync now and, in the background mode, every few minutes until [stop]. */
+    /** The app is on screen. */
     fun start() {
         if (visible) return
         visible = true
         when (settings.syncWhen) {
-            Settings.BACKGROUND -> main.post(tick)
-            Settings.OPEN -> main.post { now(manual = false) }
+            Settings.AUTO -> schedule()
+            Settings.OPEN -> if (leftMs == 0L || System.currentTimeMillis() - leftMs > AWAY_MS) main.post { now(manual = false) }
         }
     }
 
+    /** The app left the screen, and may be ended without another word: what was made here goes now. */
     fun stop() {
         if (!visible) return
         visible = false
+        leftMs = System.currentTimeMillis()
         main.removeCallbacks(tick)
-        if (settings.syncWhen == Settings.OPEN) now(manual = false)
+        if (editPending) {
+            main.removeCallbacks(afterEdit)
+            now(manual = false)
+        }
     }
 
-    /** The sync settings changed: tick or not while on screen, and (un)schedule [SyncWorker]. */
+    /** The sync settings changed: take up the new timing, and (un)schedule [SyncWorker]. */
     fun settingsChanged() {
-        main.removeCallbacks(tick)
-        if (visible && settings.syncWhen == Settings.BACKGROUND) main.postDelayed(tick, INTERVAL_MS)
-        SyncWorker.schedule(context, settings, source != null)
+        schedule()
+        SyncWorker.schedule(context, settings, source != null, network = !onPhone)
     }
 
-    /** Not now: by hand only, or Wi-Fi only on a metered network. */
+    /** Not now: by hand only, or Wi-Fi only on a metered network (a folder on the phone needs none). */
     private fun held(manual: Boolean): Boolean {
         if (manual) return false
         if (settings.syncWhen == Settings.HAND) return true
-        return settings.wifiOnly && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        return settings.wifiOnly && !onPhone && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     }
 
     /**
      * Runs [work] (a write into the notebook) on the sync thread, between
-     * rounds and never during one, then syncs a few seconds later: soon enough
-     * for the laptop, late enough that a run of ticks goes out together.
+     * rounds and never during one, then syncs [EDIT_DELAY_MS] after the last
+     * such edit, unless a round has taken it by then: a run of strokes or
+     * ticks goes out together.
      */
     fun edit(fromOutside: Boolean = false, work: () -> Unit) {
+        editPending = true
         worker.execute {
             runCatching(work)
+            snapshotIfDue()
             Widgets.refresh(context)
             // Made on the home screen: the app, if open, reads the agenda again.
             if (fromOutside) main.post { agendaVersion++ }
@@ -130,7 +170,52 @@ class Sync private constructor(private val context: Context, private val store: 
         main.postDelayed(afterEdit, EDIT_DELAY_MS)
     }
 
-    private val afterEdit = Runnable { now(manual = false) }
+    private val afterEdit = Runnable { if (editPending) now(manual = false) }
+
+    // ── History (design §5.3): snapshots of the notebook on this phone ──
+
+    /** When the last snapshot was taken (monotonic ms), on the sync thread only. */
+    private var lastSnapshotMs = 0L
+    private var opened = false
+
+    private fun snapshot(label: String) {
+        if (!settings.keepHistory || !store.exists()) return
+        runCatching { History.snapshot(store.folder, label, System.currentTimeMillis() / 1000.0) }
+        lastSnapshotMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * A page a merge settled a clash against. Kept even with history off: it may
+     * be the only copy of that edit left anywhere.
+     */
+    private fun keepOverruled(raw: ByteArray) {
+        if (!store.exists()) return
+        runCatching { History.keepPageVersion(store.folder, raw, History.OVERRULED, System.currentTimeMillis() / 1000.0) }
+    }
+
+    /** After a write: at most every [SNAPSHOT_EVERY_MS], as the desktop's autosave does. */
+    private fun snapshotIfDue() {
+        if (lastSnapshotMs == 0L || android.os.SystemClock.elapsedRealtime() - lastSnapshotMs >= SNAPSHOT_EVERY_MS) snapshot(History.AUTOSAVE)
+    }
+
+    /** The app opened: a snapshot, then the store aged down to its limits. Once per process. */
+    fun opened() {
+        if (opened) return
+        opened = true
+        worker.execute {
+            snapshot(History.OPEN)
+            runCatching { History.prune(store.folder, System.currentTimeMillis() / 1000.0) }
+        }
+    }
+
+    /** Bytes the phone's history takes. Blocks: call it off the main thread. */
+    fun historyBytes(): Long = History.usage(store.folder)
+
+    /** Forgets every snapshot on this phone (between rounds); [done] on the main thread. */
+    fun clearHistory(done: () -> Unit) = worker.execute {
+        runCatching { History.clear(store.folder) }
+        main.post(done)
+    }
 
     /** A round now, unless [held]; [manual] is a pull down or "Sync now", which always runs. */
     fun now(manual: Boolean = true) {
@@ -141,13 +226,16 @@ class Sync private constructor(private val context: Context, private val store: 
         }
         running = true
         again = false
+        // Edits written before this point go out with this round (the worker runs them first).
+        editPending = false
         worker.execute {
             val result = round()
             main.post {
                 running = false
                 progress = null
+                lastRoundMs = System.currentTimeMillis()
                 show(result)
-                if (again || result.deferred) now(manual = false)
+                if (again || result.deferred) now(manual = false) else schedule()
             }
         }
     }
@@ -156,7 +244,11 @@ class Sync private constructor(private val context: Context, private val store: 
     fun inBackground(): Boolean {
         if (source == null || held(manual = false)) return true
         val result = worker.submit<Round> { round() }.get()
-        main.post { show(result) }
+        main.post {
+            lastRoundMs = System.currentTimeMillis()
+            show(result)
+            schedule()
+        }
         return result.failure.isEmpty()
     }
 
@@ -174,8 +266,8 @@ class Sync private constructor(private val context: Context, private val store: 
             // A phone that just joined becomes a copy of the cloud first, so
             // whatever sat here before (a pushed test copy) never mixes in.
             val report = if (state.files.isEmpty()) Mirror.pull(store.folder, folder, state, onProgress)
-                else CloudSync.syncOnce(store.folder, folder, state, onProgress)
-            changed = report.downloaded + report.deletedHere + report.conflicts > 0
+                else CloudSync.syncOnce(store.folder, folder, state, onProgress, beforeOverwrite = { snapshot(History.BEFORE_SYNC) }, keepVersion = ::keepOverruled)
+            changed = report.downloaded + report.deletedHere + report.conflicts + report.merged > 0
             deferred = report.deferred.isNotEmpty()
         } catch (e: SyncError) {
             failure = e.message.orEmpty()
@@ -201,6 +293,7 @@ class Sync private constructor(private val context: Context, private val store: 
 
     /** The drive [config] names, signed in with what [token] keeps for it. */
     private fun openDrive(config: Map<String, String>): Drive {
+        if (config["provider"] == FOLDER) return DeviceFolder(context, Uri.parse(config.getValue("tree")))
         val secret = token.read() ?: throw SyncError("No sign-in saved. Connect again.")
         if (config["provider"] != GDRIVE) return KDrive(secret, config.getValue("drive_id").toLong())
         val saved = Json.parseToJsonElement(secret).jsonObject
@@ -231,6 +324,27 @@ class Sync private constructor(private val context: Context, private val store: 
         client, backLink = "intent:#Intent;package=${context.packageName};action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;end",
     )
 
+    /**
+     * The notebooks in a folder picked on the phone: the folder itself when it
+     * holds one, else the folders in it that do. Blocks: call it off the main thread.
+     */
+    fun notebooks(tree: Uri): List<Item> {
+        val folder = DeviceFolder(context, tree)
+        val top = folder.children(folder.rootId)
+        if (top.any { !it.dir && it.name == WORKSPACE }) return listOf(folder.item(folder.rootId, null))
+        return top.filter { dir -> dir.dir && folder.children(dir.id).any { !it.dir && it.name == WORKSPACE } }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    /**
+     * From now on, this phone's notebook is a copy of [folder] in the picked [tree], both ways.
+     * The notebook open until now is kept, link and all, for [switchTo].
+     */
+    fun link(tree: Uri, folder: Item) {
+        context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        link(null, folder, FOLDER, "tree" to tree.toString(), label = folder.name)
+    }
+
     /** From now on, this phone's notebook is a copy of [folder] on kDrive. */
     fun link(tokenText: String, driveId: Long, folder: Item) =
         link(tokenText, folder, "kdrive", "drive_id" to driveId.toString())
@@ -242,34 +356,77 @@ class Sync private constructor(private val context: Context, private val store: 
         folder, GDRIVE,
     )
 
-    private fun link(secret: String, folder: Item, provider: String, vararg more: Pair<String, String>) {
-        token.write(secret)
-        val state = SyncState(stateFile)
-        state.config = mapOf("provider" to provider, "folder_id" to folder.id, "folder_label" to "Penultimate/${folder.name}") + more
-        state.save()
-        source = state.config["folder_label"]
-        providerLabel = LABELS.getValue(provider)
-        error = ""
-        lastSync = 0.0
-        now()
-        SyncWorker.schedule(context, settings, linked = true)
+    private fun link(secret: String?, folder: Item, provider: String, vararg more: Pair<String, String>, label: String = "Penultimate/${folder.name}") {
+        val config = mapOf("provider" to provider, "folder_id" to folder.id, "folder_label" to label) + more
+        switch {
+            // Picked again: carry on from the copy kept here, with this sign-in.
+            links.restore(Links.slotOf(config))
+            if (secret != null) token.write(secret) else token.forget()
+            val state = SyncState.load(stateFile)
+            state.config = config
+            state.save()
+        }
+    }
+
+    /** Opens a notebook kept on the phone again, its link as it was left; the open one is kept in its place. */
+    fun switchTo(slot: String) = switch { links.restore(slot) }
+
+    /** Sets the open notebook aside with its link, then [open]s another: between rounds and edits, on the sync thread. */
+    private fun switch(open: () -> Unit) = worker.execute {
+        val failure = runCatching {
+            links.park()
+            open()
+        }.exceptionOrNull()
+        Widgets.refresh(context)
+        main.post {
+            loaded()
+            if (failure != null) error = "Couldn't switch notebooks: ${failure.message ?: failure.javaClass.simpleName}"
+            generation++
+            SyncWorker.schedule(context, settings, linked = source != null, network = !onPhone)
+            now()
+        }
+    }
+
+    /** Removes a kept notebook from the phone, and its sign-in with it. */
+    fun forget(slot: String) = worker.execute {
+        links.list().firstOrNull { it.slot == slot }?.let { releaseFolder(it.config) }
+        links.forget(slot)
+        if (!token.exists() && !links.keptSignIn()) token.dropKey()
+        main.post { loaded() }
     }
 
     /** Stop syncing and forget the token. The notebook stays on the phone. */
     fun unlink() {
+        releaseFolder(SyncState.load(stateFile).config)
         token.forget()
+        if (!links.keptSignIn()) token.dropKey()
         stateFile.delete()
+        SyncState(stateFile).pageBases.deleteRecursively()
         source = null
         error = ""
         lastSync = 0.0
         SyncWorker.schedule(context, settings, linked = false)
     }
 
+    /** Gives back the hold on a picked folder, if the link was one. Not on a switch: the kept link still needs it. */
+    private fun releaseFolder(config: Map<String, String>) {
+        if (config["provider"] != FOLDER) return
+        val tree = Uri.parse(config["tree"] ?: return)
+        runCatching { context.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+    }
+
+    /** The link is to a folder on the phone, not a cloud drive. */
+    val onPhone get() = providerLabel == LABELS[FOLDER]
+
     companion object {
         private const val GDRIVE = "gdrive"
-        private val LABELS = mapOf("kdrive" to "kDrive", GDRIVE to "Google Drive")
-        private const val INTERVAL_MS = 3 * 60_000L
-        private const val EDIT_DELAY_MS = 4_000L
+        private const val FOLDER = "folder"
+        private const val WORKSPACE = "workspace.json"
+        private val LABELS = mapOf("kdrive" to "kDrive", GDRIVE to "Google Drive", FOLDER to "this phone")
+        private const val EDIT_DELAY_MS = 30_000L
+        private const val SNAPSHOT_EVERY_MS = 15 * 60_000L
+        /** Opening and closing: away for longer than this, coming back is opening. */
+        private const val AWAY_MS = 2 * 60_000L
         @Volatile private var instance: Sync? = null
 
         fun get(context: Context, store: NotebookStore): Sync =
@@ -304,6 +461,10 @@ private class TokenBox(private val file: File) {
 
     fun forget() {
         file.delete()
+    }
+
+    /** Once no sign-in sealed with it is left anywhere, so a stray copy of one can't be opened. */
+    fun dropKey() {
         KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(ALIAS)
     }
 

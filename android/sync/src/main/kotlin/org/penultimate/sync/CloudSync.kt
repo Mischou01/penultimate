@@ -75,13 +75,16 @@ internal object Folder {
  * both sides agreed. With no memory (a first sync, a lost state file) nothing
  * is ever deleted: both sides' files are kept, and where they disagree the
  * cloud's page is set aside as a conflict copy. workspace.json, section.json
- * and agenda.json changed on both sides are merged instead ([Merge]).
+ * and agenda.json changed on both sides are merged instead ([Merge]), and so
+ * is a page, item by item over the copy both last agreed on
+ * ([SyncState.pageBases]), unless the same item changed on both.
  */
 class CloudSync private constructor(
     private val root: File,
     private val remote: Remote,
     private val state: SyncState,
     private var beforeOverwrite: (() -> Unit)?,
+    private val keepVersion: ((ByteArray) -> Unit)? = null,
 ) {
     private val report = Report()
     private val local: MutableMap<String, Pair<Long, Long>> = scan(root)
@@ -104,6 +107,10 @@ class CloudSync private constructor(
         val hook = beforeOverwrite ?: return
         beforeOverwrite = null
         if (file(rel).exists()) runCatching { hook() } // a failed backup must not stop the sync
+    }
+
+    private fun keep(raw: ByteArray) {
+        runCatching { keepVersion?.invoke(raw) } // a failed backup must not stop the sync
     }
 
     /** The local file is still as this round found it (or still absent). */
@@ -129,6 +136,9 @@ class CloudSync private constructor(
             } catch (e: IOException) {
                 state.bases.remove(rel)
             }
+        } else if (Folder.isPage(rel)) {
+            // Without it the next clash is a conflict copy, as before.
+            try { state.keepPageBase(rel, path) } catch (e: IOException) {}
         }
     }
 
@@ -230,19 +240,31 @@ class CloudSync private constructor(
             }
             val merged = if (rel == Folder.AGENDA) Merge.agenda(base, ours, theirs) else Merge.metadata(base, ours, theirs)
             temp.writeText(PyJson.indented(merged, 2, ascii = false))
-            if (!unmoved(rel)) {
-                temp.delete()
-                report.deferred += rel
-                return
-            }
-            replacing(rel)
-            move(temp, file(rel))
-            Folder.stamp(file(rel))?.let { local[rel] = it }
-            digests.remove(rel)
-            upload(rel)
+            putMerged(rel, temp)
             return
         }
         if (Folder.isPage(rel)) {
+            val base = readJson(state.pageBase(rel))
+            val oursRaw = file(rel).readBytesOrNull()
+            val theirsRaw = temp.readBytesOrNull()
+            val ours = readJson(oursRaw?.toString(Charsets.UTF_8))
+            val theirs = readJson(theirsRaw?.toString(Charsets.UTF_8))
+            val merged = if (base != null && ours != null && theirs != null) Merge.page(base, ours, theirs) else null
+            if (merged != null) {
+                // Written as the apps write a page.
+                temp.writeText(PyJson.compact(merged.page))
+                if (putMerged(rel, temp)) {
+                    report.merged++
+                    // A clash settled against a side: that side's page stays in history.
+                    for ((side, raw) in listOf("ours" to oursRaw, "theirs" to theirsRaw)) {
+                        if (side in merged.overruled && raw != null) {
+                            keep(raw)
+                            report.overruled += rel
+                        }
+                    }
+                }
+                return
+            }
             // Ours keeps the name; theirs becomes a conflict copy, decided in
             // the page's history like any other.
             val copy = conflictName(rel)
@@ -257,6 +279,21 @@ class CloudSync private constructor(
         // rest (search index, trash records, templates) are ours to win.
         temp.delete()
         if (rel.startsWith("assets/")) record(rel, entry) else upload(rel)
+    }
+
+    /** Put a merge of both sides in place and send it, unless the app wrote the file meanwhile. */
+    private fun putMerged(rel: String, temp: File): Boolean {
+        if (!unmoved(rel)) {
+            temp.delete()
+            report.deferred += rel
+            return false
+        }
+        replacing(rel)
+        move(temp, file(rel))
+        Folder.stamp(file(rel))?.let { local[rel] = it }
+        digests.remove(rel)
+        upload(rel)
+        return true
     }
 
     // ── Guards ───────────────────────────────────────────────────────
@@ -321,6 +358,9 @@ class CloudSync private constructor(
                 localChanged -> upload(rel)
                 remoteChanged -> download(rel, there)
                 base != null && (base.m to base.s) != local[rel] -> record(rel, there) // touched, not changed
+                // Agreed on before page bases were kept: the next clash can merge.
+                base != null && Folder.isPage(rel) && !state.hasPageBase(rel) ->
+                    try { state.keepPageBase(rel, file(rel)) } catch (e: IOException) {}
             }
             here -> if (base == null || localChanged) upload(rel) else deleteHere(rel)
             base == null || remoteChanged -> download(rel, there!!) // new there, or edited there after being deleted here
@@ -340,8 +380,9 @@ class CloudSync private constructor(
             state: SyncState,
             progress: (done: Int, total: Int) -> Unit = { _, _ -> },
             beforeOverwrite: (() -> Unit)? = null,
+            keepVersion: ((ByteArray) -> Unit)? = null,
         ): Report {
-            val round = CloudSync(root, remote, state, beforeOverwrite)
+            val round = CloudSync(root, remote, state, beforeOverwrite, keepVersion)
             val remoteFiles = remote.listing()
             round.checkIdentity(remoteFiles)
             // workspace.json and the section.json files first: a page should
@@ -359,6 +400,7 @@ class CloudSync private constructor(
             } finally {
                 state.save()
             }
+            state.prunePageBases()
             state.lastSync = System.currentTimeMillis() / 1000.0
             state.lastError = ""
             state.save()
@@ -385,6 +427,8 @@ class CloudSync private constructor(
         }
 
         private fun File.readTextOrNull(): String? = try { readText() } catch (e: IOException) { null }
+
+        private fun File.readBytesOrNull(): ByteArray? = try { readBytes() } catch (e: IOException) { null }
 
         private fun readJson(text: String?): JsonObject? =
             text?.let { runCatching { PyJson.parse(it) as? JsonObject }.getOrNull() }

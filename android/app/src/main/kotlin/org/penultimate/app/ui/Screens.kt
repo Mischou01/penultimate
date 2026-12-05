@@ -10,6 +10,9 @@ import kotlinx.coroutines.delay
 import org.penultimate.app.page.PageEditor
 import org.penultimate.format.io.PageFile
 import org.penultimate.format.model.Page
+import org.penultimate.format.model.Arrange
+import org.penultimate.format.model.Selection
+import androidx.compose.ui.graphics.toArgb
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
@@ -60,6 +63,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -110,6 +114,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.Launch
 import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.Settings
+import org.penultimate.format.io.History
 import org.penultimate.app.data.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -328,9 +334,9 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
     Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Penultimate", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
         if (sync.source == null) {
-            Text("No notebook on this phone yet. Connect the kDrive your laptop syncs to, and it arrives here.",
+            Text("No notebook on this phone yet. Connect the drive your laptop syncs to, or a folder a sync app like Syncthing keeps here, and it arrives.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = onConnect) { Text("Connect kDrive") }
+            Button(onClick = onConnect) { Text("Connect") }
         } else {
             Text("Bringing ${sync.source} over. The notebook opens once all of it is here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             SyncStatus(sync, onConnect)
@@ -384,7 +390,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
                      now: LazyListScope.() -> Unit, onSection: (String) -> Unit) {
     if (LocalWide.current) {
         // What is on today and what was open last | the library.
-        Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HomeColumn(lists[0], Modifier.weight(1f), now)
             BoxWithConstraints(Modifier.weight(1.3f)) {
                 val columns = columnsFor(maxWidth, 220.dp)
@@ -395,7 +401,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
                 }
             }
         }
-    } else BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+    } else BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE))) {
         val columns = columnsFor(maxWidth, 200.dp)
         HomeColumn(lists[0], Modifier) {
             now()
@@ -409,12 +415,22 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
 private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier.fillMaxSize(),
         content = content,
     )
 }
+
+/**
+ * Lists run on under the gesture bar rather than stopping short of it (a
+ * plain band there, with the last card cut flat): the containers keep clear
+ * of the top and sides only, and a list ends this far further down instead.
+ */
+private val ABOVE_AND_BESIDE = WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+
+@Composable
+private fun belowContent(): Dp = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
 /** As many columns of at least [min] as fit [width], two at the fewest. */
 private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt().coerceIn(2, 6)
@@ -425,13 +441,13 @@ private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt(
 private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
                           onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
-    BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+    BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE))) {
         val tiles = columnsFor(maxWidth, 200.dp)
         // Pages are mostly A4, so they read best as portrait cards, two abreast on a phone.
         val cards = columnsFor(maxWidth, 160.dp)
         LazyColumn(
             state = list,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -506,15 +522,26 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
     var scene by remember(ref.uid) { mutableStateOf<PageScene?>(null) }
     var view by remember { mutableStateOf<PageView?>(null) }
     var chrome by remember(ref.uid) { mutableStateOf(true) }
+    var resting by remember(ref.uid) { mutableStateOf(true) }
     var tool by remember(ref.uid) { mutableStateOf<PageView.Tool?>(null) }
+    var selection by remember(ref.uid) { mutableStateOf(Selection()) }
+    val accent = MaterialTheme.colorScheme.primary.toArgb()
     var colour by remember { mutableStateOf("#000000") }
+    var marker by remember { mutableStateOf("#ffdd00") }
+    var options by remember { mutableStateOf(false) }
+    var history by remember(ref.uid) { mutableStateOf(false) }
+    val settings = Settings.get(context)
     val loader = remember(ref.uid) { MediaLoader() }
     val fonts = remember { Fonts(context.assets) }
     fun build(page: Page) = PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }
     fun save(done: () -> Unit = {}) = editor?.save({ work -> sync.edit(work = work) }, done)
     fun changed() {
-        editor?.let { scene?.setStrokes(it.page.strokes) }
+        editor?.let { e -> scene?.update(e.page) }
         view?.invalidate()
+    }
+    fun edit(next: (Page) -> Page) {
+        editor?.edit(next)
+        changed()
     }
 
     LaunchedEffect(ref.uid) {
@@ -533,7 +560,10 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
     LaunchedEffect(ref.digest) {
         val e = editor ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { e.reread() } ?: return@LaunchedEffect
-        if (e.adopt(loaded)) scene = withContext(Dispatchers.Default) { build(e.page) }
+        if (e.adopt(loaded)) {
+            selection = Selection()
+            scene = withContext(Dispatchers.Default) { build(e.page) }
+        }
     }
     // Written a moment after the last change, when the app goes away, and on the way out.
     LaunchedEffect(editor, editor?.version) {
@@ -551,7 +581,8 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
             loader.close()
         }
     }
-    BackHandler(enabled = tool != null) { tool = null }
+    LaunchedEffect(tool) { if (tool != PageView.Tool.LASSO) selection = Selection() }
+    BackHandler(enabled = tool != null) { if (!selection.isEmpty) selection = Selection() else tool = null }
 
     Box(Modifier.fillMaxSize()) {
         val links = LocalUriHandler.current
@@ -559,21 +590,35 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
             PageView(it).also { v ->
                 view = v
                 v.onChrome = { show -> chrome = show }
+                v.onRest = { still -> resting = still }
                 v.onLink = { uri -> runCatching { links.openUri(uri) } }
                 v.onStroke = { stroke -> editor?.add(stroke); changed() }
                 v.onErase = { stroke, first -> editor?.erase(stroke, merge = !first); changed() }
+                v.onHighlight = { uid, marks -> editor?.highlight(uid, marks); changed() }
+                v.onUnmark = { uid, mark, first -> editor?.unmark(uid, mark, merge = !first); changed() }
                 v.onStylus = { if (tool == null) tool = PageView.Tool.PEN }
+                v.onSelect = { selection = it }
+                v.onArrange = { sel, sx, sy, tx, ty ->
+                    val now = System.currentTimeMillis() / 1000.0
+                    edit { p -> Arrange.move(Arrange.scale(p, sel, 0.0, 0.0, sx, sy, now), sel, tx, ty, now) }
+                }
             }
         }, modifier = Modifier.fillMaxSize()) { v ->
             v.palette = palette
             v.tool = tool
             v.penColor = colour
+            v.markerColor = marker
+            v.penWidth = settings.penWidth
+            v.fingerDraws = settings.fingerDraws
+            v.markerWidth = settings.markerWidth
+            v.selection = selection
+            v.accent = accent
             scene?.let { s -> if (v.tag !== s) { v.tag = s; v.show(s, topInset) } }
         }
         PageCover(ref, thumbs, scene != null, topInset)
         val marking = tool != null
         AnimatedVisibility(
-            visible = chrome || marking,
+            visible = marking || chrome && resting,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
                 slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { -it },
             exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
@@ -587,12 +632,18 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 Spacer(Modifier.width(8.dp))
                 editor?.takeIf { marking }?.let { e ->
                     e.version // read, so the pill follows each change
-                    UndoPill(e.canUndo, e.canRedo, onUndo = { e.undo(); changed() }, onRedo = { e.redo(); changed() })
+                    // What the lasso held may be gone or back after a step: it is let go.
+                    UndoPill(e.canUndo, e.canRedo, onUndo = { selection = Selection(); e.undo(); changed() }, onRedo = { selection = Selection(); e.redo(); changed() })
                     Spacer(Modifier.width(8.dp))
                 }
-                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp) {
+                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
+                    modifier = Modifier.weight(1f, fill = false)) {
                     Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
+                }
+                if (!marking && editor != null) {
+                    Spacer(Modifier.width(8.dp))
+                    HistoryButton { history = true }
                 }
             }
         }
@@ -603,20 +654,93 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.85f))
                     .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
             },
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp - SHADOW_ROOM),
             label = "tools",
         ) { markingNow ->
             if (markingNow) {
                 val colours = remember(e) { recentColours(e.page) }
-                ToolIsland(tool ?: PageView.Tool.PEN, { tool = it }, colours, colour, { colour = it; tool = PageView.Tool.PEN }, palette,
-                    onDone = { tool = null; save() })
-            } else AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut()) {
-                MarkUpButton({ tool = PageView.Tool.PEN })
+                val markers = remember(e) { recentMarkers(e.page) }
+                val now = tool ?: PageView.Tool.PEN
+                val highlighting = now == PageView.Tool.HIGHLIGHTER
+                val recolourable = selection.strokes.isNotEmpty() || selection.marks.isNotEmpty()
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AnimatedVisibility(now == PageView.Tool.LASSO && !selection.isEmpty, enter = fadeIn() + scaleIn(initialScale = 0.85f), exit = fadeOut()) {
+                        SelectionActions(
+                            canDuplicate = selection.holdsItems,
+                            onDuplicate = {
+                                var copy = Selection()
+                                edit { p -> Arrange.duplicate(p, selection).also { copy = it.second }.first }
+                                selection = copy
+                            },
+                            onDelete = {
+                                edit { p -> Arrange.delete(p, selection) }
+                                selection = Selection()
+                            },
+                            modifier = Modifier.padding(SHADOW_ROOM),
+                        )
+                    }
+                    ToolIsland(now, { t -> if (t == now && t in OPTIONED) options = true else tool = t },
+                        if (highlighting) dots(markers, marker, themeInkFirst = false) else dots(colours, colour, themeInkFirst = true),
+                        if (highlighting) marker else colour,
+                        { c ->
+                            when {
+                                highlighting -> marker = c
+                                now == PageView.Tool.LASSO && !selection.isEmpty -> edit { p -> Arrange.recolour(p, selection, c) }
+                                else -> { colour = c; tool = PageView.Tool.PEN }
+                            }
+                        }, showColours = now in OPTIONED || now == PageView.Tool.LASSO && recolourable, palette = palette,
+                        onDone = { tool = null; save() }, modifier = Modifier.padding(SHADOW_ROOM))
+                    if (options) ToolOptions(
+                        highlighting, if (highlighting) settings.markerWidth else settings.penWidth, { settings.updateWidth(highlighting, it) },
+                        if (highlighting) markers else colours, if (highlighting) marker else colour,
+                        { c -> if (highlighting) marker = c else colour = c },
+                        palette, view?.zoom ?: 1f, onDismiss = { options = false },
+                    )
+                }
+            } else AnimatedVisibility(chrome && resting, enter = fadeIn(), exit = fadeOut()) {
+                MarkUpButton({ tool = PageView.Tool.PEN }, Modifier.padding(SHADOW_ROOM))
             }
         }
         if (scene == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
     }
+    if (history) PageHistorySheet(ref, store.folder, settings.keepHistory, onDismiss = { history = false }, onRestore = { v ->
+        history = false
+        // What is still to be written goes first, so it is what the restore saves to history.
+        save()
+        sync.edit {
+            val ok = History.restore(store.folder, ref.file, ref.uid, v.hash, System.currentTimeMillis() / 1000.0)
+            // The notebook is read again, and the open page follows its new digest.
+            if (ok) Handler(Looper.getMainLooper()).post(onWritten)
+        }
+    })
 }
+
+/** A page's history: a clock face, drawn. */
+@Composable
+private fun HistoryButton(onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
+        modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Page history" }) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(20.dp)) {
+                val w = 1.8.dp.toPx()
+                drawCircle(ink, size.minDimension / 2 - w / 2, center, style = Stroke(w))
+                drawLine(ink, center, Offset(center.x, size.height * 0.24f), w, StrokeCap.Round)
+                drawLine(ink, center, Offset(size.width * 0.7f, center.y + size.height * 0.1f), w, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+/**
+ * Room round a floating island inside something that fades: a fade draws its
+ * content into a layer cut to the content's bounds, which squared off the
+ * island's shadow until the fade was over.
+ */
+private val SHADOW_ROOM = 8.dp
+
+/** The tools with an options sheet (tap them again), and colour dots. */
+private val OPTIONED = setOf(PageView.Tool.PEN, PageView.Tool.HIGHLIGHTER)
 
 /** Long enough after the last stroke that a run of them is one write, short enough to lose little. */
 private const val AUTOSAVE_MS = 1500L
@@ -700,7 +824,7 @@ private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modi
 /** Pages changed lately, as a cover flow, with the middle one's title under it. */
 @Composable
 private fun RecentFlow(pages: List<Pair<PageRef, Section>>, thumbs: Thumbnails, onPage: (PageRef) -> Unit) {
-    var centre by remember(pages) { mutableStateOf(0) }
+    var centre by remember { mutableStateOf(0) }
     Column(Modifier.bleed(20.dp)) {
         CoverFlow(pages, key = { it.first.uid }, itemWidth = 150.dp, onOpen = { onPage(it.first) }, onCentre = { centre = it }) { (ref, _) ->
             PageThumb(ref, thumbs, Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(14.dp)), shared = true)

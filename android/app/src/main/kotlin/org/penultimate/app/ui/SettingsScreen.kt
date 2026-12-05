@@ -24,6 +24,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.AlertDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,35 +68,73 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
             Heading("Notebook")
             Text(notebook, fontWeight = FontWeight.Medium)
             SyncStatus(sync, onSyncSheet)
-            TextButton(onClick = onSyncSheet, modifier = Modifier.padding(top = 4.dp)) {
-                Text(if (sync.source == null) "Connect a drive" else "Sync account")
+            Row(Modifier.padding(top = 4.dp)) {
+                TextButton(onClick = onSyncSheet) { Text(if (sync.source == null) "Connect a drive or folder" else "Where it syncs") }
+                if (sync.source != null) TextButton(onClick = { sync.unlink() }) { Text("Stop syncing") }
             }
+            if (sync.source != null) Hint(STOP_HINT)
         }
 
         Card {
             Heading("Sync")
             Choices(
-                listOf("In the background" to Settings.BACKGROUND, "On opening and closing" to Settings.OPEN, "Only by hand" to Settings.HAND),
+                listOf("Automatically" to Settings.AUTO, "Opening and closing" to Settings.OPEN, "Only by hand" to Settings.HAND),
                 settings.syncWhen,
             ) { settings.updateSync(`when` = it); sync.settingsChanged() }
             Hint(when (settings.syncWhen) {
-                Settings.BACKGROUND -> "Every few minutes while the app is open, soon after a change made here, and now and then while it's closed."
-                Settings.OPEN -> "When the app opens and closes, and soon after a change made here."
+                Settings.AUTO -> "At the interval below, counted from the last sync even while you're in other apps; half a minute after a change made here; and while the app is closed, every ${minutes(Settings.closedInterval(settings.interval))}."
+                Settings.OPEN -> "When you come back to the app after a couple of minutes away, half a minute after a change made here, and on leaving if a change hasn't gone out yet."
                 else -> "Only when you pull down on Home or tap Sync now."
             })
-            if (settings.syncWhen == Settings.BACKGROUND) {
-                Label("While closed, every")
+            if (settings.syncWhen == Settings.AUTO) {
+                Label("Every")
                 Choices(Settings.INTERVALS.map { minutes(it) to it }, settings.interval) {
                     settings.updateSync(minutes = it); sync.settingsChanged()
                 }
             }
-            if (settings.syncWhen != Settings.HAND) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            if (settings.syncWhen != Settings.HAND && !sync.onPhone) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Wi-Fi only")
                     Hint("On mobile data, wait for Wi-Fi. Syncing by hand still works.")
                 }
                 Switch(settings.wifiOnly, { settings.updateSync(wifi = it); sync.settingsChanged() })
             }
+        }
+
+        Card {
+            Heading("Writing")
+            Label("Finger drawing")
+            Choices(listOf("In Mark up" to true, "Never" to false), settings.fingerDraws, settings::updateFingerDraws)
+            Hint(if (settings.fingerDraws) "One finger draws while marking up, two move the page. Once a stylus touches the page, fingers only move it."
+                else "Only a stylus draws. Fingers always move the page.")
+        }
+
+        Card {
+            Heading("Page history")
+            var used by remember { mutableStateOf<Long?>(null) }
+            var asking by remember { mutableStateOf(false) }
+            LaunchedEffect(settings.keepHistory) { used = withContext(Dispatchers.IO) { sync.historyBytes() } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep earlier versions")
+                    Hint("Saved on this phone when the app opens, every 15 minutes while you write and before a sync changes a page; kept for a week. Each page's clock button lists them.")
+                }
+                Switch(settings.keepHistory, settings::updateKeepHistory)
+            }
+            used?.takeIf { it > 0 }?.let { bytes ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    Hint("Takes ${"%.1f".format(bytes / 1048576.0)} MB on this phone.")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { asking = true }) { Text("Clear") }
+                }
+            }
+            if (asking) AlertDialog(
+                onDismissRequest = { asking = false },
+                title = { Text("Clear page history?") },
+                text = { Text("Every earlier version saved on this phone goes. The pages themselves and the laptop's history stay as they are.") },
+                confirmButton = { TextButton(onClick = { asking = false; sync.clearHistory { used = 0 } }) { Text("Clear") } },
+                dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+            )
         }
 
         Card {
@@ -146,4 +193,4 @@ private fun Swatch(name: String, colour: Color, chosen: Boolean, onClick: () -> 
     }
 }
 
-private fun minutes(m: Int) = if (m < 60) "$m min" else if (m == 60) "1 hour" else "${m / 60} hours"
+private fun minutes(m: Int) = if (m < 60 || m % 60 != 0) "$m min" else if (m == 60) "1 hour" else "${m / 60} hours"

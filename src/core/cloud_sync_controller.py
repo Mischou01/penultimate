@@ -7,14 +7,19 @@ that arrives mid-round is folded into one more round after it. What the round
 writes into the folder, the WorkspaceWatcher picks up like any other device's
 edits.
 
-A round runs on opening the notebook, every ``cloud_sync_interval_s`` while it
-is open, on Sync now, and once more on the way out; the windows add their own
-moments (a phone leaving the screen, and coming back).
+When rounds run is the ``cloud_sync_mode`` preference, the same three choices
+the phone offers: "auto" (on opening, every ``cloud_sync_interval_s`` while the
+notebook is open, and once more on the way out), "open" (on opening and on the
+way out) or "hand". Sync now always runs one. With ``cloud_sync_wifi_only`` the
+automatic rounds wait while the connection is metered. Nothing syncs while the
+app is closed: the laptop only makes changes while it is open, and the round on
+opening brings in the other devices' in seconds.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -22,6 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtNetwork import QNetworkInformation
 
 from ..io import gdrive, kdrive
 from ..io.cloud_sync import Report, SyncError, SyncState, scan, sync_once
@@ -32,6 +38,35 @@ from . import platform_paths
 from .preferences import get_pref
 
 LABELS = {"kdrive": "kDrive", "gdrive": "Google Drive"}
+MODES = ("auto", "open", "hand")
+# The shortest gap between automatic rounds. kDrive allows 60 requests a
+# minute per token, shared by every device on it.
+MIN_INTERVAL_S = 120
+
+
+def _network() -> QNetworkInformation | None:
+    if QNetworkInformation.instance() is None:
+        QNetworkInformation.loadBackendByFeatures(QNetworkInformation.Feature.Metered)
+    info = QNetworkInformation.instance()
+    return info if info is not None and info.supports(QNetworkInformation.Feature.Metered) else None
+
+
+def can_tell_metered() -> bool:
+    """Whether this computer says when its connection is metered (Wi-Fi only needs it)."""
+    return _network() is not None
+
+
+def metered() -> bool:
+    """On a metered connection, such as a phone's hotspot, as far as the system knows."""
+    info = _network()
+    return info is not None and (
+        info.isMetered() or info.transportMedium() == QNetworkInformation.TransportMedium.Cellular
+    )
+
+
+def sync_mode() -> str:
+    mode = str(get_pref("cloud_sync_mode"))
+    return mode if mode in MODES else "auto"
 
 
 # ── The tokens ───────────────────────────────────────────────────────
@@ -132,6 +167,8 @@ class CloudSync(QObject):
         self._after: dict[Path, object] = {}
         # Runs on the sync thread, before a round first overwrites a local file.
         self.before_overwrite: Callable[[], None] | None = None
+        # Runs on the sync thread with a page's bytes a merge settled a clash against.
+        self.keep_version: Callable[[bytes], None] | None = None
         self._cloning: dict[Path, tuple[int, int]] = {}
         self._finished.connect(self._on_finished)
         self._progress.connect(self._on_progress)
@@ -150,7 +187,7 @@ class CloudSync(QObject):
                 self._state = state
         if self.configured:
             self.reschedule()
-            self.sync_now()
+            self.sync_now(manual=False)
         else:
             self._timer.stop()
         self.changed.emit()
@@ -206,6 +243,7 @@ class CloudSync(QObject):
         """Stop mirroring the open notebook. Neither side's files are touched."""
         if self._state is not None:
             self._state.path.unlink(missing_ok=True)
+            shutil.rmtree(self._state.page_bases, ignore_errors=True)
         self._state = None
         self._timer.stop()
         self.changed.emit()
@@ -247,8 +285,14 @@ class CloudSync(QObject):
         threading.Thread(target=work, name="cloud-ask", daemon=True).start()
 
     # ── When ─────────────────────────────────────────────────────────
-    def sync_now(self) -> None:
-        if not self.configured or self._root is None:
+    def held(self) -> bool:
+        """Whether a round that wasn't asked for waits: by hand only, or Wi-Fi only on a metered line."""
+        if sync_mode() == "hand":
+            return True
+        return bool(get_pref("cloud_sync_wifi_only")) and metered()
+
+    def sync_now(self, manual: bool = True) -> None:
+        if not self.configured or self._root is None or (not manual and self.held()):
             return
         if self.running:
             self._again = True
@@ -256,13 +300,15 @@ class CloudSync(QObject):
         self._start(self._root, self._state)
 
     def reschedule(self) -> None:
-        """Take up the "Sync every" preference, counting from now."""
-        if self.configured:
-            self._timer.start(max(30, int(get_pref("cloud_sync_interval_s"))) * 1000)
+        """Take up the sync preferences, counting the interval from now."""
+        if self.configured and sync_mode() == "auto":
+            self._timer.start(max(MIN_INTERVAL_S, int(get_pref("cloud_sync_interval_s"))) * 1000)
+        else:
+            self._timer.stop()
 
     def _tick(self) -> None:
         if not self.running:
-            self.sync_now()
+            self.sync_now(manual=False)
 
     def _local_moved(self) -> bool:
         known = self._state.files
@@ -280,7 +326,7 @@ class CloudSync(QObject):
             return
         if self.running:
             self._again = True
-        elif self._local_moved():
+        elif not self.held() and self._local_moved():
             self._start(self._root, self._state)
 
     # ── The round itself ─────────────────────────────────────────────
@@ -305,6 +351,7 @@ class CloudSync(QObject):
                     state,
                     None if tracked else (lambda done, total: self._tell_progress(root, done, total)),
                     self.before_overwrite,
+                    self.keep_version,
                 )
             except (SyncError, DriveError) as exc:
                 error = str(exc)

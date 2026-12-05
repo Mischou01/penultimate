@@ -1117,13 +1117,12 @@ class Sidebar(QWidget):
         self._trash_btn.hide()
         tree_view_layout.addWidget(self._trash_btn)
 
-        # Same bargain, and rarer still: only there when a page came back from
-        # another device in a shape that could not be merged. Shorter than the
-        # "From another device" group it leads to, because the sidebar is 232px
-        # wide and a two-digit count has to fit too — that a copy is the other
-        # device's page rather than an old one of yours is spelled out in the
-        # history panel, where the choice is actually made.
-        self._conflicts_btn = QPushButton("Copies From Elsewhere")
+        # Same bargain, and rarer still: sync merges pages, so this is only
+        # there when one came back that could not be merged (a first sync onto
+        # a different copy, or another sync tool's conflict file). That a copy
+        # is the other device's page rather than an old one of yours is spelled
+        # out in the history panel, where the choice is actually made.
+        self._conflicts_btn = QPushButton("Unmerged Copies")
         self._conflicts_btn.setObjectName("sidebarTrashBtn")
         self._conflicts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._conflicts_btn.clicked.connect(self.open_conflicts_requested.emit)
@@ -1146,7 +1145,7 @@ class Sidebar(QWidget):
     def set_conflict_count(self, count: int) -> None:
         """Show the unresolved-copies entry point, or hide it at 0."""
         self._conflicts_btn.setVisible(count > 0)
-        self._conflicts_btn.setText(f"Copies From Elsewhere  ({count})")
+        self._conflicts_btn.setText(f"Unmerged Copies  ({count})")
 
     # ── Floating island ──────────────────────────────────────────────
     def set_island_theme(self, tint: QColor, dark: bool) -> None:

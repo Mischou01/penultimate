@@ -20,9 +20,9 @@ import java.io.File
  * app's cache folder under the page file's digest, so an edit (or a sync)
  * draws it afresh and Android may clear them whenever it likes.
  */
-class Thumbnails(context: Context, private val notebook: File) {
+class Thumbnails(context: Context, private val notebook: File, folder: String = "thumbnails") {
     private val fonts = Fonts(context.assets)
-    private val dir = File(context.cacheDir, "thumbnails")
+    private val dir = File(context.cacheDir, folder)
     private val memory = object : LruCache<String, Bitmap>(MEMORY_BYTES) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }

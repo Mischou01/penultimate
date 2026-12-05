@@ -12,8 +12,12 @@ import java.io.File
  * `HistoryController.apply_version`, `discard_conflict`).
  */
 object Conflicts {
-    /** One waiting copy of the page in [page]. [arrived] is the copy's mtime in seconds. */
-    data class Copy(val file: File, val page: File, val uid: String, val title: String, val arrived: Double)
+    /**
+     * One waiting copy of the page in [page]. [arrived] is the copy's mtime in
+     * seconds; [copyDevice] and [pageDevice] last edited each, when they say.
+     */
+    data class Copy(val file: File, val page: File, val uid: String, val title: String, val arrived: Double,
+                    val copyDevice: History.Device? = null, val pageDevice: History.Device? = null)
 
     /** Restoring changes everything but who the page is (`_NOT_A_RESTORES_TO_GIVE`). */
     private val KEPT = listOf("uid", "created_at")
@@ -23,7 +27,7 @@ object Conflicts {
      * deleted here has nothing to be compared with, and is left alone.
      */
     fun list(folder: File): List<Copy> {
-        val pages = HashMap<String, File>()
+        val pages = HashMap<String, Pair<File, JsonObject>>()
         val copies = ArrayList<Pair<File, JsonObject>>()
         for (dir in Folder.children(folder)) {
             if (!Folder.isSectionDir(dir)) continue
@@ -31,13 +35,14 @@ object Conflicts {
                 if (!f.isFile || !f.name.endsWith(Folder.PAGE_SUFFIX)) continue
                 val header = header(f) ?: continue
                 if (Folder.isConflictName(f.name)) copies += f to header
-                else Py.string(header["uid"])?.let { pages.putIfAbsent(it, f) }
+                else Py.string(header["uid"])?.let { pages.putIfAbsent(it, f to header) }
             }
         }
         return copies.mapNotNull { (f, header) ->
             val uid = Py.string(header["uid"]) ?: return@mapNotNull null
-            val page = pages[uid] ?: return@mapNotNull null
-            Copy(f, page, uid, Py.string(header["title"]) ?: "Untitled", f.lastModified() / 1000.0)
+            val (page, pageHeader) = pages[uid] ?: return@mapNotNull null
+            Copy(f, page, uid, Py.string(header["title"]) ?: "Untitled", f.lastModified() / 1000.0,
+                History.Device.of(header["edited_on"]), History.Device.of(pageHeader["edited_on"]))
         }.sortedByDescending { it.arrived }
     }
 
