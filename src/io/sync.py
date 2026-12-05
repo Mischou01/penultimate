@@ -328,6 +328,7 @@ def list_conflicts(workspace_path: Path | str) -> list[dict]:
                     "title": page.get("title", "Untitled"),
                     "section_dir": child.name,
                     "origin": _origin(path.name),
+                    "edited_on": page.get("edited_on") if isinstance(page.get("edited_on"), dict) else None,
                     "modified_at": stamp[0] / 1e9,
                     "size": stamp[1],
                 }

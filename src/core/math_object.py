@@ -51,7 +51,8 @@ from PySide6.QtGui import (
 )
 
 from . import text_dpi
-from .math_layout import LBox, paint_box
+from .math_layout import HIGHLIGHT_ALPHA, LBox, ShowMark, paint_box
+from .readable_ink import luminance, readable_text
 
 EQN_SCHEME = "eqn:"
 # Horizontal breathing room so a formula never touches the text beside it.
@@ -243,6 +244,23 @@ def _char_style(doc: QTextDocument, fmt: QTextCharFormat) -> str:
     return m.group(1).strip() if m else ""
 
 
+def mark_shower(ink: QColor) -> ShowMark:
+    """How picked colours in a formula are drawn beside *ink*: as the words'
+    colours are (:mod:`readable_ink`), so a dark red still reads on the dark
+    page."""
+    dark = luminance(ink) > 0.4
+
+    def show(color: str | None, mark: str | None) -> tuple[QColor | None, QColor | None]:
+        pen = readable_text(QColor(color), dark, ink) if color else None
+        band = None
+        if mark:
+            band = QColor(mark)
+            band.setAlpha(HIGHLIGHT_ALPHA)
+        return pen, band
+
+    return show
+
+
 class MathHost(Protocol):
     """What the equation renderer needs from the hosting text box."""
 
@@ -373,6 +391,7 @@ class MathPainter:
         blocks across *within*, when given."""
         editor = self._host.active_math_editor()
         ink = self._host.math_ink_color()
+        show = mark_shower(ink)
         for eqid, pos, fmt in iter_equations(doc, within):
             box = self._host.equation_box(eqid, equation_font(fmt))
             if box is None:
@@ -394,5 +413,5 @@ class MathPainter:
             painter.setPen(pen)
             if editor is not None and editor.equation_id == eqid:
                 editor.draw_decorations(painter, ox, baseline_y, box)
-            paint_box(box, painter, ox, baseline_y)
+            paint_box(box, painter, ox, baseline_y, show)
             painter.restore()

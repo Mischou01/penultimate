@@ -12,6 +12,7 @@ from ...core import motion
 from ...core import week_stats
 from ...core.page_dates import edited_at
 from ...core.page_export import build_export_scene, page_thumbnail
+from ...core.recap import season_year
 from ...ui.start_page import THUMB, StartAction, StartEntry, StartPage
 
 _RECENT = 14  # the sheets in the Start page's stack
@@ -76,6 +77,7 @@ class StartPageMixin:
         )
         self._refresh_start_sync()
         self._refresh_week_stats()
+        start.set_season(season_year(date.today()))
         # Under the glass panels, which are its siblings on the viewport.
         start.lower()
         start.show()
@@ -219,6 +221,8 @@ class StartPageMixin:
             self._new_page_from_start()
         elif action_id == "sync_now":
             self._cloud.sync_now()
+        elif action_id == "year_in_ink":
+            self._open_year_in_ink(season_year(date.today()) or 0)
         else:
             self._shortcuts.trigger(action_id)
 

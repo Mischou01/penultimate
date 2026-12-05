@@ -46,12 +46,13 @@ from ..core.glass_popup import (
     set_glass_density,
     set_ui_style,
 )
-from ..core import crash_guard, motion
+from ..core import crash_guard, glass_lens, motion
 from ..core.media_item_graphics import set_dark_pdfs
 from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, set_pref
 from ..core.morph_overlay import finish_running, snapshot
 from ..core.qt_compat import is_deleted
+from ..core.window_edge import keep_last_pixel
 from ..core.publish_task import Publisher
 from ..core.update_check import UpdateChecker
 from ..core.shortcuts import ShortcutManager
@@ -137,40 +138,78 @@ _SESSION_TICK_MS = 60_000
 
 
 
-from PySide6.QtGui import QPainterPath, QPen
 from PySide6.QtCore import Signal, Qt
 
+from ..core.island import MARGIN
 
-class SidebarHoverStrip(QWidget):
+
+class SidebarEdge(QWidget):
+    """The window's edge on the sidebar's side: click it to bring the sidebar
+    in or send it away.
+
+    It floats over the canvas instead of taking a column of the layout, so the
+    page runs to the window's edge. At rest it is a sliver; the pointer finding
+    it widens the catch and shows a grabber that follows the pointer up and
+    down. The grabber lingers after the pointer leaves, so a fling that
+    overshoots the window can come back and still find it.
+    """
+
     toggled = Signal()
+
+    _REST = 8  # stops a flung pointer on a maximised window
+    _REACH = 22  # room to land in on the way back from an overshoot
+    _LINGER_MS = 700
+    _GRIP = 56.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(16)
-        from PySide6.QtWidgets import QSizePolicy
-
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._is_sidebar_visible = True
+        self.setMouseTracking(True)
+        self.setToolTip("Show or hide the notebook sidebar")
+        self._sidebar_visible = True
         self._on_right = False
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        # 0 at rest, 1 under the pointer: the band and the handle follow it
-        # rather than switching, so the edge reads as something you pull.
+        self._area = QRect()
+        self._found = False
+        self._y = 0.0
         self._glow = 0.0
         self._glow_anim = QVariantAnimation(self)
         motion.timed(self._glow_anim, 220)
         self._glow_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._glow_anim.valueChanged.connect(self._on_glow)
+        self._glow_anim.finished.connect(self._settle)
+        self._linger = QTimer(self)
+        self._linger.setSingleShot(True)
+        self._linger.setInterval(self._LINGER_MS)
+        self._linger.timeout.connect(lambda: self._glow_to(0.0))
 
     def set_sidebar_visible(self, visible: bool) -> None:
-        self._is_sidebar_visible = visible
+        self._sidebar_visible = visible
+        self._fit()
         self.update()
 
     def set_on_right(self, on_right: bool) -> None:
         self._on_right = on_right
+        self._fit()
         self.update()
 
-    def _hover_to(self, target: float) -> None:
+    def place(self, area: QRect) -> None:
+        """Pin to the outer edge of *area*, the canvas's rect in the parent."""
+        self._area = QRect(area)
+        self._fit()
+
+    def _fit(self) -> None:
+        area = self._area
+        if area.isEmpty():
+            return
+        # An open sidebar's card reaches to MARGIN from the edge; the catch
+        # stays out in that gap so it never takes a click meant for the card.
+        width = self._REST
+        if self._found:
+            width = MARGIN if self._sidebar_visible else self._REACH
+        x = area.right() + 1 - width if self._on_right else area.left()
+        self.setGeometry(x, area.top(), width, area.height())
+
+    def _glow_to(self, target: float) -> None:
         self._glow_anim.stop()
         self._glow_anim.setStartValue(self._glow)
         self._glow_anim.setEndValue(target)
@@ -180,51 +219,52 @@ class SidebarHoverStrip(QWidget):
         self._glow = float(value)
         self.update()
 
+    def _settle(self) -> None:
+        if self._glow <= 0.0 and self._found:
+            self._found = False
+            self._fit()
+
     def enterEvent(self, event) -> None:
-        self._hover_to(1.0)
+        self._linger.stop()
+        self._y = event.position().y()
+        if not self._found:
+            self._found = True
+            self._fit()
+        self._glow_to(1.0)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._hover_to(0.0)
+        self._linger.start()
         super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        self._y = event.position().y()
+        self.update()
+        super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.toggled.emit()
         super().mousePressEvent(event)
 
+    def _capsule(self, p: QPainter, cy: float, w: float, h: float, colour: QColor) -> None:
+        cx = self.width() - MARGIN / 2 if self._on_right else MARGIN / 2
+        p.setBrush(colour)
+        p.drawRoundedRect(QRectF(cx - w / 2, cy - h / 2, w, h), w / 2, w / 2)
+
     def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
         g = self._glow
-        cx, cy = self.width() / 2, self.height() / 2
-
+        # A folded sidebar leaves a faint tick mid-edge, so the edge says it
+        # does something without being a bar.
+        if not self._sidebar_visible and g < 1.0:
+            self._capsule(p, self.height() / 2, 3.0, 28.0, QColor(150, 150, 150, round(70 * (1 - g))))
         if g > 0.0:
-            painter.fillRect(self.rect(), QColor(120, 120, 120, round(40 * g)))
-
-        # The resting line stretches and darkens as it gives way to the chevron.
-        if g < 1.0:
-            half = 15 + 6 * g
-            pen = QPen(QColor(150, 150, 150, round(80 + 60 * g)), 2.0)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setOpacity(1.0 - g)
-            painter.setPen(pen)
-            painter.drawLine(QPointF(cx, cy - half), QPointF(cx, cy + half))
-        if g > 0.0:
-            pen = QPen(QColor(120, 120, 120, 200), 2.0)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            painter.setOpacity(g)
-            painter.setPen(pen)
-            # The chevron always points the way the sidebar would travel:
-            # outward to collapse it, back toward the canvas to bring it in.
-            tip = 2 if self._is_sidebar_visible == self._on_right else -2
-            reach = 3 + 2 * g
-            path = QPainterPath()
-            path.moveTo(cx - tip, cy - reach)
-            path.lineTo(cx + tip, cy)
-            path.lineTo(cx - tip, cy + reach)
-            painter.drawPath(path)
+            h = self._GRIP * (0.6 + 0.4 * g)
+            y = min(max(self._y, h / 2 + 6), self.height() - h / 2 - 6)
+            self._capsule(p, y, 3.0 + 2.0 * g, h, QColor(120, 120, 120, round(200 * g)))
 
 
 
@@ -350,6 +390,8 @@ class MainWindow(
         # (digest, dark, dpr) → pixmap. A stored version never changes, so
         # its thumbnail is drawn once per session, not on every panel open.
         self._history_thumbs: dict[tuple, QPixmap] = {}
+        self._history_previews: dict[tuple, QPixmap] = {}
+        self._history_preview_wanted: str | None = None
         self._tour: TourController | None = None
         # Your year in ink — the overlay, its pool-thread scan, the January offer.
         self._recap = None
@@ -381,7 +423,7 @@ class MainWindow(
         self._pre_fullscreen_geometry = None
         self._pre_fullscreen_maximized = False
 
-        self._hover_strip = SidebarHoverStrip()
+        self._hover_strip = SidebarEdge()
         self._hover_strip.toggled.connect(self._on_sidebar_toggled)
 
         # Canvas and embedded tool views (plotter, graph) share this slot so
@@ -407,13 +449,17 @@ class MainWindow(
         body.setSpacing(0)
         self._body = body
         self._sidebar_side = get_pref("sidebar_side")
-        # The sidebar floats over the canvas beside the hover strip rather than
-        # taking a column of the layout, so opening it never shifts the page.
+        # The sidebar and its edge float over the canvas rather than taking a
+        # column of the layout, so opening it never shifts the page.
         self._sidebar.setParent(central)
-        self._hover_strip.installEventFilter(self)
+        self._hover_strip.setParent(central)
+        self._hover_strip.show()
+        self._center_stack.installEventFilter(self)
         self._apply_sidebar_side()
         self._set_sidebar_visible(not get_pref("sidebar_collapsed"), persist=False)
         root_layout.addLayout(body)
+        # Adding the layout reparents the canvas, which stacks it above the edge.
+        self._hover_strip.raise_()
 
         self.setCentralWidget(central)
 
@@ -663,6 +709,7 @@ class MainWindow(
         self._cloud.changed.connect(self._refresh_activity)
         # What another device is about to overwrite stays in this one's history.
         self._cloud.before_overwrite = lambda: self._history.snapshot(SYNC_LABEL)
+        self._cloud.keep_version = self._history.keep_page_version
 
         # ── Session watchdog (catches suspend/resume, not just relaunch) ──
         self._session_seen_at = datetime.now()
@@ -720,6 +767,7 @@ class MainWindow(
         # Deferred: the tour spotlights widgets, and their geometry is only
         # real once the window has been shown and laid out.
         QTimer.singleShot(0, self._maybe_start_tour)
+        QTimer.singleShot(1500, glass_lens.warm_up)
 
         # Registered last, so a failure never finds a half-built window: from
         # here on an unhandled exception saves the page and says so instead of
@@ -830,6 +878,7 @@ class MainWindow(
         scene.set_title_suggestion_provider(self._navigation.title_suggestions)
         scene.set_connection_resolver(self._navigation.connection_title)
         scene.connection_add_requested.connect(self._open_connections_picker)
+        scene.history_requested.connect(self._open_page_history)
         scene.plot_table_requested.connect(self._plot_table)
         # Save-status: any stroke, media or text edit flags unsaved changes —
         # on the pane it happened in, which is the pane autosave will write.
@@ -1191,7 +1240,7 @@ class MainWindow(
         if asked:
             return
         if self._maybe_offer_year_in_ink():
-            return  # one nudge a launch, and in January this is it
+            return  # one nudge a launch, and at the year's turn this is it
         self._maybe_show_tip()
 
     def _maybe_show_tip(self) -> None:
@@ -1543,7 +1592,7 @@ class MainWindow(
         etype = event.type()
         if obj is self._view.viewport() and etype == QtEvent.Type.Resize:
             self._position_overlays()
-        if obj is self._hover_strip and etype in (QtEvent.Type.Resize, QtEvent.Type.Move):
+        if obj is self._center_stack and etype in (QtEvent.Type.Resize, QtEvent.Type.Move):
             self._place_sidebar()
         # Pressing in a pane is what makes it the one everything else means.
         # Here rather than on focus, and before the view sees the press, so the
@@ -1631,6 +1680,7 @@ class MainWindow(
         if visible:
             self._place_sidebar()
             sidebar.raise_()
+            self._hover_strip.raise_()
             if self._is_fullscreen:
                 self._toolbar.raise_()  # the floating dock stays on top
         if animate:
@@ -1643,9 +1693,10 @@ class MainWindow(
             set_pref("sidebar_collapsed", not visible)
 
     def _place_sidebar(self) -> None:
-        strip, sidebar = self._hover_strip.geometry(), self._sidebar
-        x = strip.left() - sidebar.width() if self._sidebar_side == "right" else strip.right() + 1
-        sidebar.setGeometry(x, strip.top(), sidebar.width(), strip.height())
+        area, sidebar = self._center_stack.geometry(), self._sidebar
+        x = area.right() + 1 - sidebar.width() if self._sidebar_side == "right" else area.left()
+        sidebar.setGeometry(x, area.top(), sidebar.width(), area.height())
+        self._hover_strip.place(area)
 
     def _slide_sidebar(self, showing: bool, picture: QPixmap, rect: QRect) -> None:
         """Slide a picture of the island in or out over the canvas."""
@@ -1693,9 +1744,9 @@ class MainWindow(
         if not self._pre_fullscreen_maximized:
             self._pre_fullscreen_geometry = self.geometry()
 
-        # Hide the sidebar for the full canvas, but leave its hover strip on the
+        # Hide the sidebar for the full canvas, but leave its edge on the
         # screen edge: it is the only way back to another page or section once
-        # the chrome is gone, and 16px of edge costs nothing.
+        # the chrome is gone.
         self._sidebar.setVisible(False)
         self._hover_strip.set_sidebar_visible(False)
 
@@ -1705,7 +1756,10 @@ class MainWindow(
         self._root_layout.removeWidget(self._toolbar)
         self._toolbar.setParent(self._central)
 
-        self.showFullScreen()
+        # Added on top of maximized, not swapped for it: dropping maximized
+        # first has the window manager shrink the window to its normal size
+        # and grow it back out, a visible flash on GNOME's X11 windows.
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowFullScreen)
         self._toolbar.show()
         self._toolbar.raise_()
         self._toolbar.set_fullscreen_state(True)
@@ -1735,7 +1789,10 @@ class MainWindow(
         override any late configure event the WM sends after the state change.
         """
         if self._pre_fullscreen_maximized:
-            self.showMaximized()
+            self.setWindowState(
+                (self.windowState() & ~Qt.WindowState.WindowFullScreen)
+                | Qt.WindowState.WindowMaximized
+            )
             return
 
         self.showNormal()
@@ -1930,7 +1987,7 @@ class MainWindow(
 
     def _apply_sidebar_side(self) -> None:
         on_right = self._sidebar_side == "right"
-        order = [self._hover_strip, self._center_stack]
+        order = [self._center_stack]
         # The Studio docks on the side the sidebar does not.
         if self._studio is not None:
             order.append(self._studio)
@@ -2046,6 +2103,11 @@ class MainWindow(
             self._recap.relayout()
         if self._recap_offer is not None:
             self._recap_offer.place(self.rect())
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if (handle := self.windowHandle()) is not None:
+            keep_last_pixel(handle)
 
     def changeEvent(self, a0) -> None:
         event_type = None

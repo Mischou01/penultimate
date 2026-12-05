@@ -53,6 +53,7 @@ from .math_model import (
     Stack,
     Wrap,
     WRAP_KINDS,
+    mark_of,
 )
 
 
@@ -177,6 +178,10 @@ class LBox:
     cursor_xs: list[float] = field(default_factory=list)
     # The (font, text) an atom drew, so an accent over it can measure the ink.
     glyph: tuple[QFont, str] | None = None
+    # (colour, highlight, band): the ink this box and its children draw in,
+    # and — on the first box of a highlighted run — the band behind the run,
+    # relative to this box's origin and baseline.
+    mark: tuple[str | None, str | None, QRectF | None] | None = None
 
     @property
     def height(self) -> float:
@@ -200,11 +205,52 @@ class SlotGeometry:
 # Generic walkers
 # --------------------------------------------------------------------------- #
 
-def paint_box(box: LBox, painter: QPainter, x: float, baseline_y: float) -> None:
+# How a picked colour is shown on the paper the formula lies on: (ink, highlight)
+# -> (pen colour, band colour). Set by whoever paints, like the pen itself.
+ShowMark = Callable[[str | None, str | None], tuple[QColor | None, QColor | None]]
+
+
+def _plain_mark(color: str | None, mark: str | None) -> tuple[QColor | None, QColor | None]:
+    band = None
+    if mark is not None:
+        band = QColor(mark)
+        band.setAlpha(HIGHLIGHT_ALPHA)
+    return (QColor(color) if color else None), band
+
+
+HIGHLIGHT_ALPHA = 90  # restyle.HIGHLIGHT_ALPHA: a marked formula matches marked words
+
+
+def paint_box(
+    box: LBox,
+    painter: QPainter,
+    x: float,
+    baseline_y: float,
+    show: ShowMark | None = None,
+) -> None:
+    mark = box.mark
+    if mark is not None:
+        pen_colour, band_colour = (show or _plain_mark)(mark[0], mark[1])
+        painter.save()
+        band = mark[2]
+        if band is not None and band_colour is not None:
+            r = min(band.height() * 0.18, 3.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(band_colour)
+            painter.drawRoundedRect(band.translated(x, baseline_y), r, r)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.restore()
+            painter.save()
+        if pen_colour is not None:
+            pen = painter.pen()
+            pen.setColor(pen_colour)
+            painter.setPen(pen)
     if box.draw_self is not None:
         box.draw_self(painter, x, baseline_y)
     for child, dx, dy in box.placements:
-        paint_box(child, painter, x + dx, baseline_y + dy)
+        paint_box(child, painter, x + dx, baseline_y + dy, show)
+    if mark is not None:
+        painter.restore()
 
 
 def collect_slots(
@@ -348,7 +394,22 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
             w, asc, desc, draw_empty, node=node, is_slot=True, cursor_xs=[w * 0.5]
         )
 
-    boxes = [_layout_node(child, base, base_em, style) for child in node.children]
+    global _mark_context
+    outer = _mark_context
+    keys = []
+    boxes = []
+    for child in node.children:
+        own = mark_of(child)
+        key = (
+            None if own[0] == outer[0] else own[0],
+            None if own[1] == outer[1] else own[1],
+        )
+        keys.append(key)
+        _mark_context = (key[0] or outer[0], key[1] or outer[1])
+        try:
+            boxes.append(_layout_node(child, base, base_em, style))
+        finally:
+            _mark_context = outer
     _size_fences(node.children, boxes, m, base, base_em, style)
     placements: list[tuple[LBox, float, float]] = []
     cursor_x = 0.0
@@ -391,6 +452,7 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
         descent = max(descent, box.descent)
         prev_binary = is_binary
         prev_child = child
+    _mark_runs(keys, placements, m)
 
     return LBox(
         cursor_x,
@@ -402,6 +464,38 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
         is_slot=True,
         cursor_xs=cursor_xs,
     )
+
+
+# The colours the row being laid out already sits in (see ``mark_of``).
+_mark_context: tuple[str | None, str | None] = (None, None)
+
+
+def _mark_runs(
+    keys: list[tuple[str | None, str | None]],
+    placements: list[tuple[LBox, float, float]],
+    m: _Metrics,
+) -> None:
+    """Hand each coloured child its colour, and the first of each highlighted
+    run the band behind the whole run — one band, not a stripe per glyph."""
+    index = 0
+    while index < len(keys):
+        key = keys[index]
+        end = index + 1
+        while end < len(keys) and keys[end] == key:
+            end += 1
+        if key != (None, None):
+            first_box, x0, _ = placements[index]
+            last_box, x1, _ = placements[end - 1]
+            run = placements[index:end]
+            band = None
+            if key[1] is not None:
+                pad = m.em * 0.08
+                ascent = max(b.ascent for b, _, _ in run) + pad
+                descent = max(b.descent for b, _, _ in run) + pad
+                band = QRectF(-pad, -ascent, x1 + last_box.width - x0 + 2 * pad, ascent + descent)
+            for offset, (box, _, _) in enumerate(run):
+                box.mark = (key[0], key[1], band if offset == 0 else None)
+        index = end
 
 
 def closer(node: MathNode) -> str | None:

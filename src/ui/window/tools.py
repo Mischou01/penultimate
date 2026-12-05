@@ -26,7 +26,7 @@ from ...core.restyle import (
     toggle_highlight,
 )
 from ...core.highlight_marks import MarkItem
-from ...core.stroke_item import StrokeItem, picked_ink, theme_ink
+from ...core.stroke_item import StrokeItem, is_theme_ink, picked_ink, theme_ink
 from ...core.tools import (
     EraserTool,
     HighlighterTool,
@@ -155,7 +155,16 @@ class ToolsMixin:
         self._apply_tool()
 
     def _on_pen_color_auto(self) -> None:
-        """Return the pen to theme-adaptive ink (black on light, white on dark)."""
+        """Return the pen, or the selected ink, to theme-adaptive ink (black
+        on light, white on dark)."""
+        items = self._selection_held()
+        if items:
+            # Stored pure black is theme ink; theme_ink() draws it per theme.
+            restyle_strokes(self._scene, items, color="#000000")
+            self._view.current_tool().refresh_handles()
+            self._toolbar.set_color_is_auto(True)
+            self._toolbar.set_current_color(theme_ink("#000000", self._theme.dark))
+            return
         self._pen_color_auto = True
         self._pen_color = self._default_pen_color(self._theme_is_dark)
         set_pref("pen_color_auto", True)
@@ -486,7 +495,7 @@ class ToolsMixin:
             self._toolbar.set_color_is_auto(False)
             self._toolbar.set_current_color(marks[0].color)
         if strokes:
-            self._toolbar.set_color_is_auto(False)
+            self._toolbar.set_color_is_auto(is_theme_ink(strokes[0].stroke.color))
             # As drawn: default ink is white on a dark page.
             self._toolbar.set_current_color(
                 theme_ink(strokes[0].stroke.color, self._theme.dark)
@@ -542,6 +551,8 @@ class ToolsMixin:
         """
         color = self._highlighter_color
         item = self._scene.active_text_item()
+        if item is not None and item.mark_math(highlight=color):
+            return
         if item is not None and item.is_editing():
             item.close_typing_run()
             cursor = item.textCursor()

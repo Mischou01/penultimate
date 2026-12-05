@@ -40,6 +40,8 @@ from ..core.page_dates import format_when
 from ..core.theme import Theme
 from ..core.week_stats import WeekStats
 from .empty_state import EmptyStateView
+from .start_season import CARD_H as _SEASON_H
+from .start_season import SeasonCard
 from .start_today import TodayPanel, ink_on
 
 
@@ -71,6 +73,7 @@ class _Layout:
     stack: QRectF | None = None
     stats: QRectF | None = None
     sync: QRectF | None = None
+    season: QRectF | None = None
 
 
 # Thumbnails are drawn this size, then scaled to the sheet's width.
@@ -156,6 +159,7 @@ class StartPage(EmptyStateView):
         self._glide.timeout.connect(self._step_glide)
         self._today = TodayPanel(self, split=True)
         self._today.wanted_height_changed.connect(self._on_today_height)
+        self._season: SeasonCard | None = None
 
     # ── Content ──────────────────────────────────────────────────────
 
@@ -165,6 +169,8 @@ class StartPage(EmptyStateView):
         self._theme = theme
         super().set_theme(theme)
         self._today.set_theme(theme)
+        if self._season is not None:
+            self._season.set_theme(theme, self._bg)
         self._queue_thumbs()
 
     def refresh_agenda(self) -> None:
@@ -187,6 +193,25 @@ class StartPage(EmptyStateView):
         self._queue_thumbs()
         self._place_today()
         self.update()
+
+    def set_season(self, year: int | None) -> None:
+        """Offer Year in ink for *year* under the tiles, or take the card away."""
+        if year is None:
+            if self._season is not None:
+                self._season.deleteLater()
+                self._season = None
+                self._place_today()
+                self.update()
+            return
+        if self._season is None:
+            self._season = SeasonCard(self)
+            self._season.clicked.connect(lambda: self.action_requested.emit("year_in_ink"))
+            if self._theme is not None:
+                self._season.set_theme(self._theme, self._bg)
+        if self._season.year != year:
+            self._season.set_year(year)
+            self._place_today()
+            self.update()
 
     def set_stats(self, stats: WeekStats | None) -> None:
         self._stats = stats
@@ -297,6 +322,9 @@ class StartPage(EmptyStateView):
             w = (inner - (n - 1) * 10.0) / n
             lay.actions = [QRectF(left + i * (w + 10.0), y, w, _TILE_H) for i in range(len(self._actions))]
             y += _TILE_H + 16.0
+            if self._season is not None:
+                lay.season = QRectF(left, y, inner, _SEASON_H)
+                y += _SEASON_H + 16.0
             lay.schedule = QRectF(left, y, inner, 560.0)
             y += 560.0 + 16.0
             lay.todo = QRectF(left, y, inner, todo_h)
@@ -320,6 +348,7 @@ class StartPage(EmptyStateView):
 
     def _side_total(self, todo_h: float, stats_h: float) -> float:
         total = (_TILE_H + 16.0 if self._actions else 0.0) + todo_h + 16.0 + stats_h
+        total += _SEASON_H + 16.0 if self._season is not None else 0.0
         return total + (12.0 + _SYNC_H if self._sync is not None else 0.0)
 
     def _lay_side(self, lay: _Layout, x: float, y: float, todo_h: float, stats_h: float) -> float:
@@ -329,6 +358,9 @@ class StartPage(EmptyStateView):
             w = (_SIDE_W - (n - 1) * 10.0) / n
             lay.actions = [QRectF(x + i * (w + 10.0), y, w, _TILE_H) for i in range(n)]
             y += _TILE_H + 16.0
+        if self._season is not None:
+            lay.season = QRectF(x, y, _SIDE_W, _SEASON_H)
+            y += _SEASON_H + 16.0
         lay.todo = QRectF(x, y, _SIDE_W, todo_h)
         y += todo_h + 16.0
         lay.stats = QRectF(x, y, _SIDE_W, stats_h)
@@ -351,6 +383,9 @@ class StartPage(EmptyStateView):
         self._today.schedule.setGeometry(lay.schedule.toRect())
         self._today.show()
         self._today.schedule.show()
+        if self._season is not None and lay.season is not None:
+            self._season.setGeometry(lay.season.toRect())
+            self._season.show()
 
     # ── Painting ─────────────────────────────────────────────────────
 

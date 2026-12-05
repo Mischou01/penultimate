@@ -55,6 +55,7 @@ class YearInInkMixin:
         self._show_canvas()
         self._dismiss_recap_offer()
         self._recap_offer_year = 0
+        self._mark_season_seen()
         if self._tour is not None:
             if self._tour.is_running():
                 self._tour.stop()
@@ -118,8 +119,18 @@ class YearInInkMixin:
         if not pixmap.save(path, "PNG"):
             glass_warn(self, "Save as Image", f"Could not write {path}.")
 
+    def _mark_season_seen(self) -> None:
+        """Whoever opened the recap this season needs no offer of it at the next launch."""
+        from datetime import date
+
+        from ...core.recap import season_year
+
+        year = season_year(date.today())
+        if year is not None and int(get_pref("recap_offered_year")) < year:
+            set_pref("recap_offered_year", year)
+
     def _maybe_offer_year_in_ink(self) -> bool:
-        """In January, read last year in the background and offer it once."""
+        """Around the turn of the year, read the year in the background and offer it once."""
         from datetime import date
 
         from ...core.recap import offer_year_due

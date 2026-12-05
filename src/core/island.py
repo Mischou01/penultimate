@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 
 from .glass_popup import is_plain, paint_glass, radius_for
 
@@ -46,6 +46,14 @@ def _stroke_rings(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
     p.setBrush(Qt.BrushStyle.NoBrush)
     spread, peak_alpha = _spread()
     peak = peak_alpha * (1.6 if dark else 1.0)
+    # The rings hang 1.5 px low, so under the bottom edge the first one starts
+    # a pixel and a half clear of the panel: without this fill that strip of
+    # bare paper read as a second outline.
+    gap = QPainterPath()
+    gap.addRoundedRect(rect.adjusted(-0.5, 1.0, 0.5, 2.0), radius + 0.5, radius + 0.5)
+    panel = QPainterPath()
+    panel.addRoundedRect(rect, radius, radius)
+    p.fillPath(gap.subtracted(panel), QColor(0, 0, 0, round(peak * (spread / (spread + 1.0)) ** 2.0)))
     for i in range(spread, 0, -1):
         alpha = peak * (1.0 - i / (spread + 1.0)) ** 2.0
         p.setPen(QPen(QColor(0, 0, 0, round(alpha)), 1.0))

@@ -137,6 +137,92 @@ def export_rect(scene: CanvasScene, page: Page) -> QRectF:
     return rect
 
 
+# From this many strokes a thumbnail builds only those near the top it shows:
+# building all of a page's items was 200 ms for a 2 MB page.
+_TRIM_STROKES_FROM = 300
+
+
+def _thumbnail_source(scene: CanvasScene, page: Page, size: QSize) -> QRectF | None:
+    """The part of the loaded page a thumbnail of *size* shows, or None if blank."""
+    sheet = export_rect(scene, page)
+    if page.layout == PageLayout.INFINITE:
+        # Wherever the writing is, but never blown up past a readable scale
+        # for a page with one line on it.
+        content = scene.itemsBoundingRect()
+        if content.isEmpty():
+            return None
+        sheet = content.adjusted(-24, -24, 24, 24)
+        sheet.setWidth(max(sheet.width(), 440.0))
+    # Cut to the thumbnail's shape from the top: a page is read from the top,
+    # and Qt's render pins the source's top-left whatever the aspect mode.
+    return QRectF(sheet.left(), sheet.top(), sheet.width(), sheet.width() * size.height() / size.width())
+
+
+def _load_top_of_page(scene: CanvasScene, page: Page, size: QSize) -> QRectF | None:
+    """Load *page* (a throwaway copy) into *scene*; return what the thumbnail shows.
+
+    A busy page loads everything but its ink, plus the strokes that reach
+    furthest out on each side — so the page's extent, and with it the crop,
+    comes out exactly as with all of it — and then gains only the strokes
+    that reach into that crop. Ink on a card (parent_uid) is in the card's
+    coordinates and always comes along.
+    """
+    from .qt_compat import parent_item
+    from .undo import STROKE, TEXT
+
+    strokes = page.strokes
+    loose = [s for s in strokes if s.parent_uid is None and s.points]
+    if len(loose) < _TRIM_STROKES_FROM:
+        scene.load_page(page)
+        return _thumbnail_source(scene, page, size)
+
+    boxes = {id(s): s.bounding_rect() for s in loose}
+    keep: set[int] = {id(s) for s in strokes if s.parent_uid is not None}
+    # A few per side: an item's own bounds pad a little past the model's.
+    for key in (
+        lambda s: boxes[id(s)][0],
+        lambda s: boxes[id(s)][1],
+        lambda s: -(boxes[id(s)][0] + boxes[id(s)][2]),
+        lambda s: -(boxes[id(s)][1] + boxes[id(s)][3]),
+    ):
+        keep.update(id(s) for s in sorted(loose, key=key)[:3])
+    page.strokes = [s for s in strokes if id(s) in keep]
+    scene.load_page(page)
+    source = _thumbnail_source(scene, page, size)
+    if source is None:
+        return None
+
+    reach = source.adjusted(-64, -64, 64, 64)  # wide pens and their caps
+    for s in loose:
+        x, y, w, h = boxes[id(s)]
+        if QRectF(x, y, w, h).intersects(reach):
+            keep.add(id(s))
+    # Ink and text share a z: the order they were added is the order they
+    # stack in, so each late stroke goes under whatever followed it on the page.
+    first_text = next(
+        (item for box in page.text_boxes
+         if (item := scene.item_for(TEXT, box)) is not None and parent_item(item) is None),
+        None,
+    )
+    above = first_text
+    loaded: list = []
+    for s in reversed(strokes):
+        if id(s) not in keep:
+            continue
+        item = scene.item_for(STROKE, s)
+        if item is None:
+            item = scene._build_item(STROKE, s)
+            if above is not None:
+                item.stackBefore(above)
+        if s.parent_uid is None:
+            above = item
+        loaded.append(s)
+    # Left trimmed: the scene's model must match its items (canvas_audit).
+    page.strokes = loaded[::-1]
+    scene.ensure_scene_rect_covers_non_fixed_content()
+    return source
+
+
 def page_thumbnail(
     scene: CanvasScene, file: str, workspace: str, size: QSize, dark: bool, dpr: float
 ) -> QPixmap | None:
@@ -152,23 +238,13 @@ def page_thumbnail(
     page.file_path = file
     page.resolve_assets(workspace)
     scene.set_theme_mode(dark=dark)
+    scene._is_offscreen_render_target = True
     # Not load_into: that renders every PDF card at print resolution, and a
     # thumbnail shows the top of the page a few hundred pixels wide.
-    scene.load_page(page)
-    scene._is_offscreen_render_target = True
-    sheet = export_rect(scene, page)
-    if page.layout == PageLayout.INFINITE:
-        # Wherever the writing is, but never blown up past a readable scale
-        # for a page with one line on it.
-        content = scene.itemsBoundingRect()
-        if content.isEmpty():
-            scene.clear_active_page()
-            return None
-        sheet = content.adjusted(-24, -24, 24, 24)
-        sheet.setWidth(max(sheet.width(), 440.0))
-    # Cut to the thumbnail's shape from the top: a page is read from the top,
-    # and Qt's render pins the source's top-left whatever the aspect mode.
-    source = QRectF(sheet.left(), sheet.top(), sheet.width(), sheet.width() * size.height() / size.width())
+    source = _load_top_of_page(scene, page, size)
+    if source is None:
+        scene.clear_active_page()
+        return None
     px_per_unit = size.width() * dpr / max(source.width(), 1.0)
     for item in scene.items(source):
         item.setCacheMode(QGraphicsItem.CacheMode.NoCache)

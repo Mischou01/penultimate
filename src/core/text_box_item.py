@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import Any, NamedTuple, cast
 
 import uuid
+import weakref
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -41,15 +42,15 @@ from PySide6.QtGui import (
     QTextCharFormat,
     QTextTable,
 )
-from PySide6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence
+from PySide6.QtGui import QTextDocument, QContextMenuEvent, QKeySequence, QRegion
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QWidget, QMenu, QListWidget, QListWidgetItem, QFrame
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, motion, note_font, table_series, text_commands, text_dpi, text_markdown
+from . import calc, motion, note_font, table_series, text_commands, text_decor, text_dpi, text_markdown
 from .canvas_of import canvas_of
 from .preferences import get_pref
-from .math_edit import MathEditController, iter_slots
+from .math_edit import CARET_MARK, MathEditController, iter_slots
 from .math_model import (
     ExtArrow,
     MathNode,
@@ -69,6 +70,7 @@ from .math_model import (
     new_wrap,
     symbol_atom,
 )
+from .hidpi import blank_pixmap
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
 from .math_layout import LBox, layout_formula, slot_map
 from .math_object import (
@@ -85,6 +87,7 @@ from .glass_menu import GlassMenu, add_glass_submenu
 from .qt_compat import hand_clipboard_back, parent_item
 from .render_buffer import repaint_cached
 from .text_damage import EditDamage
+from .math_source import SourceStrip, SourceText
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 from . import paint_stats
 
@@ -415,6 +418,17 @@ class TextBoxItem(QGraphicsTextItem):
         self._math_suggest_popup: QListWidget | None = None
         self._math_suggest_glass: GlassPopup | None = None
         self._math_suggest_enabled = True
+        self._math_source: SourceStrip | None = None
+        self._math_source_enabled = True
+        # The glass above an open formula sits out a pan or zoom: a window
+        # chasing the canvas trails it and frosts a half-drawn backdrop.
+        self._math_glass_settle = QTimer(self)
+        self._math_glass_settle.setSingleShot(True)
+        self._math_glass_settle.setInterval(160)
+        self._math_glass_settle.timeout.connect(self._show_math_glass_again)
+        self._math_glass_was: tuple[bool, bool] = (False, False)
+        # Set while typing goes into the LaTeX strip rather than the formula.
+        self._source: SourceText | None = None
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
@@ -461,6 +475,17 @@ class TextBoxItem(QGraphicsTextItem):
         if self.cacheMode() != QGraphicsItem.CacheMode.NoCache:
             repaint_cached(self)
 
+    def _repaint_checklist_title(self, position: int) -> None:
+        """A tick, or an item added or taken away, changes the progress bar
+        on the checklist's title line — a line the edit itself never touched."""
+        doc = cast(QTextDocument, self.document())
+        block = doc.findBlock(position)
+        for candidate in (block, block.next(), block.previous()):
+            title = text_decor.title_of(candidate)
+            if title is not None:
+                self.update(doc.documentLayout().blockBoundingRect(title))
+                return
+
     def update(self, *args) -> None:  # type: ignore[override]
         # Only Python callers pass through here; Qt's own repaints reach the
         # ledger through the layout, or through the state it compares.
@@ -474,7 +499,7 @@ class TextBoxItem(QGraphicsTextItem):
         """Update highlighter and completer colors for the current theme."""
         self._dark = dark
         if self._spell_highlighter is not None:
-            self._spell_highlighter.set_theme_mode(dark)
+            self._spell_highlighter.set_theme_mode(dark, self.defaultTextColor())
         
         r = css_radius
         if self._completer_popup is not None:
@@ -668,9 +693,18 @@ class TextBoxItem(QGraphicsTextItem):
         finally:
             self._editing_held = False
 
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        # Back from another window with the formula still open.
+        if self._math_editor is not None:
+            self._update_math_source()
+
     def focusOutEvent(self, event) -> None:
         self._hide_completer()
         self._hide_math_suggestions()
+        # A top-level strip would otherwise float over whatever window is next.
+        self._hide_math_source()
+        self._math_glass_settle.stop()
         if self._editing_held or event.reason() in (
             Qt.FocusReason.ActiveWindowFocusReason,
             Qt.FocusReason.PopupFocusReason,
@@ -779,6 +813,21 @@ class TextBoxItem(QGraphicsTextItem):
     def active_math_editor(self) -> MathEditController | None:
         return self._math_editor
 
+    def mark_math(self, *, highlight: str | None = None, color: str | None = None) -> bool:
+        """Highlight (a toggle) or colour the part of the open formula that is
+        selected — all of it, with nothing selected. False with none open."""
+        editor = self._math_editor
+        if editor is None:
+            return False
+        if highlight is not None:
+            tint = QColor(highlight).name()
+            on = not editor.is_marked(tint)
+            editor.set_marks(mark=tint if on else None, clear_mark=not on)
+        if color is not None:
+            auto = color == text_commands.THEME_INK
+            editor.set_marks(color=None if auto else QColor(color).name(), clear_color=auto)
+        return True
+
     def math_ink_color(self) -> QColor:
         return self.defaultTextColor()
 
@@ -830,7 +879,9 @@ class TextBoxItem(QGraphicsTextItem):
         editor = self._math_editor
         if editor is None:
             return
+        self._source = None
         self._hide_math_suggestions()
+        self._hide_math_source()
         eqid = editor.equation_id
         pos = self._math_edit_pos
         editor.detach()
@@ -898,7 +949,11 @@ class TextBoxItem(QGraphicsTextItem):
         ):
             self.close_typing_run()
 
-    def _on_contents_change(self, position: int, _removed: int, added: int) -> None:
+    def _on_contents_change(self, position: int, removed: int, added: int) -> None:
+        self._repaint_checklist_title(position)
+        self._reserve_for_edit(position, added)
+
+    def _reserve_for_edit(self, position: int, added: int) -> None:
         """Re-measure the equations when an edit reached one.
 
         An equation's size follows only from its formula and its own format,
@@ -1201,6 +1256,8 @@ class TextBoxItem(QGraphicsTextItem):
         if editor is None or target is None:
             return False
         box, x, y = target
+        if self._source is not None:
+            self._leave_source(place_caret=False)
         if not editor.move_to_point(box, x, y):
             return False
         self._math_dragging = True
@@ -1217,6 +1274,7 @@ class TextBoxItem(QGraphicsTextItem):
                 "math_suggestions", True, type=bool
             )
         )
+        self._math_source_enabled = bool(get_pref("math_source"))
         self._math_edit_pos = self._find_equation_pos(eqid)
         editor = MathEditController(eqid, model, on_change=self._on_math_changed)
         # Land where the user clicked if we can map it onto a slot; otherwise
@@ -1238,13 +1296,18 @@ class TextBoxItem(QGraphicsTextItem):
         # Open, it shows the empty limits it hides when closed.
         self._reserve_equation_space(at=self._math_edit_pos)
         self.update()
+        self._update_math_source()
 
     def end_math_edit(self) -> None:
         if self._math_editor is not None:
             self._end_math_edit()
 
     def _end_math_edit(self) -> None:
+        if self._source is not None and self._math_editor is not None:
+            self._math_editor.take_source(from_latex(self._source.text))
+        self._source = None
         self._hide_math_suggestions()
+        self._hide_math_source()
         self._math_dragging = False
         editor = self._math_editor
         if editor is not None:
@@ -1299,9 +1362,220 @@ class TextBoxItem(QGraphicsTextItem):
         # The formula is its model, not the html; the html only holds its
         # marker, so this can wait for the pause like any other keystroke.
         self._schedule_sync()
+        self._update_math_source()
+
+    # ── The open formula's latex, under it ───────────────────────────
+    #
+    # The strip and the \\command list are children of the canvas, not windows
+    # of their own: a separate window floated over other apps after Alt+Tab
+    # (XWayland left it on screen though Qt had hidden it), and flashed black
+    # for a frame when it first appeared.
+    def _canvas_view(self):
+        scene_obj = self.scene()
+        if scene_obj is None or not scene_obj.views():
+            return None
+        return scene_obj.views()[0]
+
+    def _equation_anchor(self) -> QPoint | None:
+        """Canvas (viewport) point just under the open formula's line, at its left."""
+        pos = self._math_edit_pos
+        view = self._canvas_view()
+        if pos is None or view is None:
+            return None
+        doc = cast(QTextDocument, self.document())
+        where = placement(doc, pos)
+        block = doc.findBlock(pos)
+        layout = block.layout()
+        if where is None or layout is None:
+            return None
+        line = layout.lineForTextPosition(pos - block.position())
+        if not line.isValid():
+            return None
+        top = doc.documentLayout().blockBoundingRect(block).top()
+        local = QPointF(where[0], top + line.y() + line.height())
+        return view.mapFromScene(self.mapToScene(local))
+
+    @staticmethod
+    def _seat_glass(view, glass: GlassPopup, at: QPoint) -> None:
+        viewport = view.viewport()
+        if glass.parentWidget() is not viewport:
+            glass.setParent(viewport)  # also drops its window flags
+        glass.move(at)
+        glass.raise_()
+
+    def _update_math_source(self) -> None:
+        editor = self._math_editor
+        if editor is None or not self._math_source_enabled:
+            self._hide_math_source()
+            return
+        anchor = self._equation_anchor()
+        view = self._canvas_view()
+        if anchor is None or view is None:
+            self._hide_math_source()
+            return
+        if self._math_source is None:
+            self._math_source = SourceStrip()
+            self._math_source.glass.keep_while(self._glass_guard())
+            self._math_source.line.on_press = self._on_source_press
+            self._math_source.line.on_drag = self._on_source_drag
+        strip = self._math_source
+        self._show_source_line()
+        m = GlassPopup.MARGIN
+        self._seat_glass(view, strip.glass, QPoint(anchor.x() - m - 4, anchor.y() + 2))
+        self._refresh_glass_backdrop(view, strip.glass)
+        if not strip.glass.isVisible():
+            strip.glass.show()
+
+    def _show_source_line(self) -> None:
+        editor, strip = self._math_editor, self._math_source
+        if editor is None or strip is None:
+            return
+        if self._source is not None:
+            strip.show_parts(self._source.parts(), self._dark, editor.caret_visible, editing=True)
+        else:
+            strip.show_parts(editor.source_parts(), self._dark, caret=True)
+
+    # ── Typing into the LaTeX ────────────────────────────────────────
+    def _enter_source(self, index: int | None = None, select: bool = False) -> None:
+        editor = self._math_editor
+        if editor is None:
+            return
+        if editor.command_active and not editor.commit_command():
+            editor.cancel_command()
+        self._hide_math_suggestions()
+        if self._source is None:
+            before, selected, after = editor.source_parts()
+            self._source = SourceText(
+                before + selected + after, len(before) + len(selected), len(before)
+            )
+            editor.passive = True
+        if index is not None:
+            self._source.place(index, select)
+        self._math_source_enabled = True
+        editor.caret_visible = True
+        self._on_math_blink()
+        self._update_math_source()
+
+    def _leave_source(self, place_caret: bool = True) -> None:
+        editor, source = self._math_editor, self._source
+        self._source = None
+        if editor is None or source is None:
+            return
+        editor.passive = False
+        # Back where the caret was in the LaTeX, as near as the formula has it.
+        mark = CARET_MARK if place_caret else ""
+        editor.take_source(from_latex(source.with_mark(mark) if mark else source.text))
+
+    def _source_changed(self) -> None:
+        editor, source = self._math_editor, self._source
+        if editor is None or source is None:
+            return
+        editor.take_source(from_latex(source.settled()))  # relays out, refreshes the strip
+
+    def _source_moved(self) -> None:
+        if self._math_editor is not None:
+            self._math_editor.caret_visible = True
+        self._show_source_line()
+
+    def _on_source_press(self, index: int, shift: bool) -> None:
+        if self._source is None:
+            self._enter_source(index)
+        else:
+            self._source.place(index, select=shift)
+            self._source_moved()
+
+    def _on_source_drag(self, index: int) -> None:
+        if self._source is not None:
+            self._source.place(index, select=True)
+            self._source_moved()
+
+    def _handle_source_key(self, event: QKeyEvent) -> bool:  # noqa: C901
+        source = self._source
+        assert source is not None
+        key = event.key()
+        mods = event.modifiers()
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        command = (ctrl and not alt) or bool(mods & Qt.KeyboardModifier.MetaModifier)
+        if key == Qt.Key.Key_Escape or (command and key == Qt.Key.Key_L):
+            self._leave_source()
+            return True
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            self._leave_source(place_caret=False)
+            self._exit_math_to_doc(after=True)
+            return True
+        if command and key == Qt.Key.Key_A:
+            source.select_all()
+        elif command and key in {Qt.Key.Key_C, Qt.Key.Key_X}:
+            if source.selected():
+                QApplication.clipboard().setText(source.selected())
+                if key == Qt.Key.Key_X:
+                    source.backspace()
+                    self._source_changed()
+                    return True
+        elif command and key == Qt.Key.Key_V:
+            pasted = QApplication.clipboard().text().replace("\n", " ")
+            if pasted:
+                source.insert(pasted)
+                self._source_changed()
+                return True
+        elif key == Qt.Key.Key_Backspace:
+            source.backspace(word=command)
+            self._source_changed()
+            return True
+        elif key == Qt.Key.Key_Delete:
+            source.delete(word=command)
+            self._source_changed()
+            return True
+        elif key in {Qt.Key.Key_Left, Qt.Key.Key_Right}:
+            source.move(key == Qt.Key.Key_Right, word=command, select=shift)
+        elif key == Qt.Key.Key_Home:
+            source.place(0, select=shift)
+        elif key == Qt.Key.Key_End:
+            source.place(len(source.text), select=shift)
+        else:
+            text = event.text()
+            if text and text.isprintable() and not command:
+                source.insert(text)
+                self._source_changed()
+                return True
+        # Anything else (Tab, Up, Down, shortcuts) stays out of the text.
+        self._source_moved()
+        return True
+
+    def _math_glass_ok(self) -> bool:
+        """Whether the glass over the open formula may show at all."""
+        return self._math_editor is not None and self.scene() is not None
+
+    def _glass_guard(self):
+        alive = weakref.WeakMethod(self._math_glass_ok)
+
+        def guard() -> bool:
+            check = alive()
+            return check is not None and check()
+
+        return guard
+
+    def itemChange(self, change, value):  # noqa: N802 (Qt override)
+        if (
+            change == QGraphicsItem.GraphicsItemChange.ItemSceneHasChanged
+            and hasattr(self, "_math_glass_settle")
+        ):
+            # Off its page (a tab switched away): the glass goes with it.
+            self._math_glass_settle.stop()
+            self._hide_math_source()
+            self._hide_math_suggestions()
+        return super().itemChange(change, value)
+
+    def _hide_math_source(self) -> None:
+        if self._math_source is not None:
+            self._math_source.hide()
 
     def _on_math_blink(self) -> None:
         editor = self._math_editor
+        if self._source is not None and self._math_source is not None:
+            self._show_source_line()  # the caret blinks in the LaTeX now
         geom = self._equation_geometry.get(editor.equation_id) if editor else None
         if geom is None:
             self.update()
@@ -1327,6 +1601,11 @@ class TextBoxItem(QGraphicsTextItem):
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
         alt = bool(mods & Qt.KeyboardModifier.AltModifier)
         command = (ctrl and not alt) or bool(mods & Qt.KeyboardModifier.MetaModifier)
+        if self._source is not None:
+            return self._handle_source_key(event)
+        if command and key == Qt.Key.Key_L:
+            self._enter_source()
+            return True
         popup = self._math_suggest_popup
         if popup is not None and popup.isVisible():
             # The suggestion popup grabs navigation/accept keys; everything else
@@ -1401,6 +1680,13 @@ class TextBoxItem(QGraphicsTextItem):
             return True
         if command and key == Qt.Key.Key_V:
             self._paste_into_math()
+            return True
+        if command and key in {Qt.Key.Key_Left, Qt.Key.Key_Right}:
+            right = key == Qt.Key.Key_Right
+            if shift:
+                editor.extend_word(right=right)
+            elif not editor.move_word(right=right):
+                self._exit_math_to_doc(after=right)
             return True
         if shift and key in {Qt.Key.Key_Left, Qt.Key.Key_Right}:
             editor.extend_horizontal(right=key == Qt.Key.Key_Right)
@@ -1485,6 +1771,7 @@ class TextBoxItem(QGraphicsTextItem):
 
         glass = GlassPopup()
         glass.set_content(popup)
+        glass.keep_while(self._glass_guard())
         self._math_suggest_popup = popup
         self._math_suggest_glass = glass
         return popup
@@ -1550,18 +1837,20 @@ class TextBoxItem(QGraphicsTextItem):
         block = cursor.block()
         block_rect = doc.documentLayout().blockBoundingRect(block)
         x, y = block_rect.left(), block_rect.bottom()
+        top = block_rect.top()
         layout = block.layout()
         if layout is not None:
             pos_in_block = pos - block.position()
             line = layout.lineForTextPosition(pos_in_block)
             if line.isValid():
                 x = block_rect.left() + line.cursorToX(pos_in_block)[0]
-                y = block_rect.top() + line.y() + line.height()
+                top = block_rect.top() + line.y()
+                y = top + line.height()
         caret_x = self._math_caret_x(doc, pos)
         if caret_x is not None:
             x = caret_x
         view = scene_obj.views()[0]
-        screen_pos = view.mapToGlobal(view.mapFromScene(self.mapToScene(QPointF(x, y))))
+        at = view.mapFromScene(self.mapToScene(QPointF(x, y)))
 
         self._style_math_suggest_popup(popup)
         glass = self._math_suggest_glass
@@ -1574,7 +1863,18 @@ class TextBoxItem(QGraphicsTextItem):
         m = GlassPopup.MARGIN
         popup.setFixedSize(190, popup.count() * (row_h + 2) + 4)
         glass.setFixedSize(popup.width() + 2 * m, popup.height() + 2 * m)
-        glass.move(screen_pos.x() - m, screen_pos.y() + 4)
+        below = at.y() + 4
+        strip = self._math_source
+        if strip is not None and strip.is_visible():
+            # Under the latex, not over it.
+            below = max(below, strip.glass.y() + strip.glass.height() + 2)
+        if below + glass.height() > view.viewport().height():
+            # No room under it inside the canvas: open above the line, if it
+            # fits there; never over the formula.
+            above = view.mapFromScene(self.mapToScene(QPointF(x, top))).y() - glass.height() - 4
+            if above >= 0:
+                below = above
+        self._seat_glass(view, glass, QPoint(at.x() - m, below))
 
         self._refresh_glass_backdrop(view, glass)
         if not glass.isVisible():
@@ -1604,18 +1904,37 @@ class TextBoxItem(QGraphicsTextItem):
             glass.set_backdrop(None)
             return
         viewport = view.viewport()
-        top_left = viewport.mapFromGlobal(QPoint(glass.x(), glass.y()))
-        snapshot = viewport.grab(QRect(top_left, glass.size()))
+        rect = glass.geometry()
+        # Without children: the glass is one now, and would frost itself.
+        snapshot = blank_pixmap(rect.width(), rect.height())
+        viewport.render(
+            snapshot, QPoint(), QRegion(rect), QWidget.RenderFlag.DrawWindowBackground
+        )
         glass.set_backdrop(blur_pixmap(snapshot, radius=22.0))
 
     def reanchor_math_suggestions(self) -> None:
-        """Re-run the anchoring after the canvas moved under the popup.
-
-        The glass is a top-level window placed in *global* coordinates, so a
-        pan or zoom leaves it parked over empty canvas until it is recomputed.
-        """
+        """The canvas moved under the formula's glass (the latex strip, the
+        \\command list): hide it, and bring it back where the formula is
+        once the canvas is still."""
+        strip = self._math_source is not None and self._math_source.is_visible()
         glass = self._math_suggest_glass
-        if glass is not None and glass.isVisible():
+        suggest = glass is not None and glass.isVisible()
+        if not (strip or suggest or self._math_glass_settle.isActive()):
+            return
+        if strip or suggest:
+            self._math_glass_was = (strip, suggest)
+        self._hide_math_source()
+        self._hide_math_suggestions()
+        self._math_glass_settle.start()
+
+    def _show_math_glass_again(self) -> None:
+        strip, suggest = self._math_glass_was
+        self._math_glass_was = (False, False)
+        if self._math_editor is None:
+            return
+        if strip:
+            self._update_math_source()
+        if suggest:
             self._update_math_suggestions()
 
     def _hide_math_suggestions(self) -> None:
@@ -2641,6 +2960,10 @@ class TextBoxItem(QGraphicsTextItem):
 
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
+        # A width someone set is an edit; an auto-width box re-measuring itself
+        # (on every load) is not. sync_to_model leaves width out of its compare.
+        if width != self.text_box.width and not self.text_box.auto_width:
+            self.text_box.modified_at = time.time()
         self.text_box.width = width
         if self._transform_preview:
             # A resize drag calls this every frame; syncing there costs a
@@ -2764,7 +3087,9 @@ class TextBoxItem(QGraphicsTextItem):
         was_blocked = layout.blockSignals(True)
         try:
             doc.setTextWidth(-1)
-            natural = doc.idealWidth()
+            # A checklist's progress bar goes after its title, which is often
+            # the shortest line: leave it the room.
+            natural = max(doc.idealWidth(), text_decor.progress_reach(doc))
             doc.setTextWidth(current)
         finally:
             layout.blockSignals(was_blocked)
@@ -3253,6 +3578,11 @@ class TextBoxItem(QGraphicsTextItem):
             super().paint(painter, option, widget)
             self._paint_table_cell(painter, under_text=False)
         self._paint_equations(painter, option)
+        exposed = (
+            option.exposedRect if option is not None and not option.exposedRect.isNull() else None
+        )
+        doc = cast(QTextDocument, self.document())
+        text_decor.paint(painter, text_decor.build(doc, self._dark, exposed), self._dark, exposed)
         self._paint_ghosts(painter)
 
         self._paint_search_flash(painter)

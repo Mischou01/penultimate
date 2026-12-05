@@ -4,10 +4,9 @@ Qt stylesheets have no ``backdrop-filter``, so a real blur is faked: the caller
 hands us a snapshot of whatever sits behind the panel, we Gaussian-blur it and
 paint it under a translucent tint inside a rounded, frameless window.
 
-On top of the blur, three cheap tricks sell it as *glass* rather than merely
-translucent plastic: the tint picks up the average colour of the backdrop, the
-rim re-draws the backdrop magnified so light appears to bend through the edge,
-and the border is a specular gradient (lit from above) instead of a flat line.
+On top of the blur, the colour behind comes through, the edge bends what is
+behind it like a lens (see :mod:`glass_lens`), and light catches the rim from
+one direction instead of a flat 1px border tracing it.
 
 :func:`paint_glass` is the shared material — any rounded, backdrop-fed widget
 can call it from ``paintEvent``. It is also the switch: :func:`set_ui_style`
@@ -16,10 +15,13 @@ them knowing, which is why the plain interface costs no call-site changes.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QRectF
+import math
+from typing import Callable
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
-    QLinearGradient,
+    QConicalGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -27,8 +29,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
-RIM = 9.0  # width of the refracting edge band, in px
-RIM_MAGNIFY = 0.05  # how much the rim blows the backdrop up
 TINT_PICKUP = 0.22  # how far the tint drifts toward the backdrop's colour
 
 # Plain mode keeps the corners rounded — square ones read as unfinished, not
@@ -179,39 +179,37 @@ def tinted(base: QColor, mean: QColor | None, k: float = TINT_PICKUP) -> QColor:
     )
 
 
-def _paint_rim(
-    p: QPainter, path: QPainterPath, rect: QRectF, radius: float, backdrop: QPixmap
-) -> None:
-    """Bend the backdrop through the edge, the way a real lens would."""
-    inner_r = max(1.0, radius - RIM)
-    inner = QPainterPath()
-    inner.addRoundedRect(rect.adjusted(RIM, RIM, -RIM, -RIM), inner_r, inner_r)
-    p.save()
-    p.setClipPath(path.subtracted(inner))
-    dx = rect.width() * RIM_MAGNIFY / 2
-    dy = rect.height() * RIM_MAGNIFY / 2
-    p.setOpacity(0.55)
-    p.drawPixmap(rect.adjusted(-dx, -dy, dx, dy).toRect(), backdrop)
-    p.restore()
+def _rim_light(rect: QRectF, dark: bool) -> QConicalGradient:
+    """Light from the upper left: bright where the rim faces it, a fainter
+    echo on the far corner, almost nothing along the sides between.
 
-
-def _edge_pen(rect: QRectF, dark: bool) -> QPen:
-    """Lit from above: brightest along the top arc, a softer glint underneath.
-
-    Both ends of the gradient stay bright — a dark bottom stop traces the
-    lower arc as a hard grey outline, which reads as plastic, not glass.
-    Definition below comes from the drop shadow instead.
+    The angle is taken from the centre, which for a wide panel isn't quite
+    the edge's normal — close enough at the corners, which is where it shows.
     """
-    grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    if dark:
-        grad.setColorAt(0.0, QColor(255, 255, 255, 115))
-        grad.setColorAt(0.5, QColor(255, 255, 255, 30))
-        grad.setColorAt(1.0, QColor(255, 255, 255, 60))
-    else:
-        grad.setColorAt(0.0, QColor(255, 255, 255, 200))
-        grad.setColorAt(0.5, QColor(150, 138, 120, 60))
-        grad.setColorAt(1.0, QColor(255, 255, 255, 165))
-    return QPen(grad, 1.2)
+    grad = QConicalGradient(rect.center(), 135.0)
+    peak, echo, low = (130, 60, 10) if dark else (255, 200, 40)
+    for at, alpha in (
+        (0.0, peak), (0.12, peak * 0.55), (0.25, low), (0.38, echo * 0.55),
+        (0.5, echo), (0.62, echo * 0.55), (0.75, low), (0.88, peak * 0.55), (1.0, peak),
+    ):
+        grad.setColorAt(at, QColor(255, 255, 255, round(alpha)))
+    return grad
+
+
+def _paint_edge(p: QPainter, rect: QRectF, radius: float, dark: bool) -> None:
+    """A quiet outline for definition, and the rim light just inside it."""
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    outline = QPainterPath()
+    outline.addRoundedRect(rect, radius, radius)
+    # Light mode needs a line a shade *darker* than the paper, or a pale
+    # panel on pale paper has no edge at all; dark mode separates on its own.
+    p.setPen(QPen(QColor(0, 0, 0, 70) if dark else QColor(110, 96, 80, 50), 1.0))
+    p.drawPath(outline)
+    inner = rect.adjusted(1.0, 1.0, -1.0, -1.0)
+    rim = QPainterPath()
+    rim.addRoundedRect(inner, max(1.0, radius - 1.0), max(1.0, radius - 1.0))
+    p.setPen(QPen(_rim_light(inner, dark), 1.2))
+    p.drawPath(rim)
 
 
 def plain_edge(surface: QColor, dark: bool) -> QColor:
@@ -268,28 +266,32 @@ def paint_glass(
     if _plain:
         _paint_plain(p, rect, radius, tint, dark)
         return
+    p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    # The rim blows the backdrop up, and callers may hand us one that isn't a
-    # pixel-exact match for *rect*; without this those rescales come out blocky.
-    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
-
-    p.setClipPath(path)
+    p.setClipPath(path, Qt.ClipOperation.IntersectClip)
     if backdrop is not None and not backdrop.isNull():
-        p.drawPixmap(rect.toRect(), backdrop)
+        from .glass_lens import baked
+
+        device = p.device()
+        dpr = device.devicePixelRatioF() if device is not None else 1.0
+        # Already at device size: a plain copy, not a filtered draw, which at
+        # the half-pixel inset cost several times the rest of the material.
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        p.drawPixmap(
+            QPointF(math.floor(rect.x()), math.floor(rect.y())),
+            baked(backdrop, rect.width() + 1, rect.height() + 1, radius, dpr),
+        )
     p.fillRect(rect, tint)  # frosted, but still legible
-    if backdrop is not None and not backdrop.isNull():
-        _paint_rim(p, path, rect, radius, backdrop)
-    sheen = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    sheen.setColorAt(0.0, QColor(255, 255, 255, 40 if dark else 90))
-    sheen.setColorAt(0.45, QColor(255, 255, 255, 0))
-    p.fillRect(rect, sheen)
-    p.setClipping(False)
-
-    p.setPen(_edge_pen(rect, dark))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(path)
+    p.restore()
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _paint_edge(p, rect, radius, dark)
+    p.restore()
+    # Callers have long drawn their pills right after, counting on these.
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
 
 class GlassPopup(QWidget):
@@ -317,9 +319,41 @@ class GlassPopup(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(self.MARGIN, self.MARGIN, self.MARGIN, self.MARGIN)
         lay.setSpacing(0)
+        self._alive: Callable[[], bool] | None = None
+        self._watchdog: QTimer | None = None
+
+    def keep_while(self, alive: Callable[[], bool]) -> None:
+        """Hide on its own as soon as *alive* says no (or raises, its owner
+        gone): a panel its owner forgot to hide would otherwise stay up for
+        good. Checked for as long as it shows."""
+        self._alive = alive
+        if self._watchdog is None:
+            self._watchdog = QTimer(self)
+            self._watchdog.setInterval(300)
+            self._watchdog.timeout.connect(self._check_alive)
+        if self.isVisible():
+            self._watchdog.start()
+
+    def _check_alive(self) -> None:
+        try:
+            ok = self._alive is None or self._alive()
+        except RuntimeError:  # the owner's C++ side is gone
+            ok = False
+        if not ok:
+            self.hide()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if self._watchdog is not None:
+            self._watchdog.stop()
+        super().hideEvent(event)
 
     def set_content(self, widget: QWidget) -> None:
         self.layout().addWidget(widget)
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(event)
+        if self._watchdog is not None:
+            self._watchdog.start()
 
     def set_theme(self, dark: bool) -> None:
         if dark != self._dark:

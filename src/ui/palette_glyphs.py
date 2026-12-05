@@ -638,7 +638,38 @@ def _speck(path: QPainterPath) -> None:
 
 # What a row wears, keyed on the id it already has. A family name answers for
 # anything not named here, so a new shortcut is never blank.
+# ── devices: which one a version of a page came from ────────────────
+def _device_phone(path: QPainterPath) -> None:
+    path.addRoundedRect(QRectF(4.8, 1.6, 6.4, 12.8), 1.6, 1.6)
+    path.moveTo(7.2, 12.1)
+    path.lineTo(8.8, 12.1)
+
+
+def _device_tablet(path: QPainterPath) -> None:
+    path.addRoundedRect(QRectF(2.4, 1.8, 11.2, 12.4), 1.6, 1.6)
+    path.moveTo(7.2, 12.0)
+    path.lineTo(8.8, 12.0)
+
+
+def _device_laptop(path: QPainterPath) -> None:
+    path.addRoundedRect(QRectF(3.2, 3.4, 9.6, 7.0), 1.0, 1.0)
+    path.moveTo(1.4, 12.8)
+    path.lineTo(14.6, 12.8)
+
+
+def _device_desktop(path: QPainterPath) -> None:
+    path.addRoundedRect(QRectF(1.8, 2.2, 12.4, 8.6), 1.2, 1.2)
+    path.moveTo(8.0, 10.8)
+    path.lineTo(8.0, 13.6)
+    path.moveTo(5.4, 13.6)
+    path.lineTo(10.6, 13.6)
+
+
 GLYPHS: dict[str, Glyph] = {
+    "device-phone": _device_phone,
+    "device-tablet": _device_tablet,
+    "device-laptop": _device_laptop,
+    "device-desktop": _device_desktop,
     # editing
     "undo": _undo,
     "redo": _redo,

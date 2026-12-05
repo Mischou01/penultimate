@@ -249,6 +249,7 @@ class CanvasScene(QGraphicsScene):
     text_color_state_changed = Signal(str)  # caret/selection ink for toolbar
     navigation_requested = Signal(str, str)  # "page"|"tag"|"*_uid"|"url", target
     connection_add_requested = Signal(QPointF)  # scene anchor for the picker
+    history_requested = Signal(str)  # page uid
     plot_table_requested = Signal(object)  # a table_series.TableData
     content_changed = Signal()  # text edited/formatted — for save-status
     undo_availability_changed = Signal()  # undo/redo buttons enable state
@@ -612,6 +613,10 @@ class CanvasScene(QGraphicsScene):
 
     def request_connection_picker(self, scene_pos: QPointF) -> None:
         self.connection_add_requested.emit(scene_pos)
+
+    def request_page_history(self) -> None:
+        if self.current_page is not None:
+            self.history_requested.emit(self.current_page.uid)
 
     def add_page_connection(self, kind: str, value: str) -> None:
         page = self.current_page
@@ -1851,6 +1856,8 @@ class CanvasScene(QGraphicsScene):
 
     def apply_text_color(self, color: str) -> None:
         item = self.active_text_item()
+        if item is not None and item.mark_math(color=color):
+            return
         if item is not None:
             if item.is_editing():
                 item.close_typing_run()

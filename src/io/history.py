@@ -42,6 +42,9 @@ ASSISTANT_LABEL = "assistant"
 ASSISTANT_BEFORE_LABEL = "pre-assistant"
 # Taken just before a sync round replaces a local file with another device's.
 SYNC_LABEL = "before-sync"
+# One device's page as it was before a sync merge settled a clash against it:
+# the edit that lost, kept so it can be had back.
+OVERRULED_LABEL = "overruled"
 DEFAULT_RETENTION_DAYS = 7
 DEFAULT_MAX_BYTES = 500 * 1024 * 1024
 if sys.platform == "win32":
@@ -222,9 +225,17 @@ def _scan(workspace_path: Path) -> tuple[dict[str, dict], list[dict]]:
                 "size": len(raw),
                 "title": page.get("title", "Untitled"),
                 "section_uid": section_uid,
+                **_edited_on(page),
                 "raw": raw,
             }
     return pages, sections
+
+
+def _edited_on(page: dict) -> dict:
+    """The device that last edited *page*, as a manifest entry carries it
+    (absent when the page doesn't say)."""
+    device = page.get("edited_on")
+    return {"edited_on": device} if isinstance(device, dict) else {}
 
 
 def _state(manifest: dict) -> tuple:
@@ -280,6 +291,7 @@ def snapshot(
                 "size": meta["size"],
                 "title": meta["title"],
                 "section_uid": meta["section_uid"],
+                **_edited_on(meta),
             }
             for uid, meta in pages.items()
         },
@@ -296,6 +308,51 @@ def snapshot(
     for meta in pages.values():
         _write_object(root, meta["hash"], meta["raw"])
 
+    snapshot_id = _next_snapshot_id(root, now)
+    _atomic_write(root / "snapshots" / f"{snapshot_id}.json", manifest)
+    return snapshot_id
+
+
+def keep_page_version(
+    workspace_path: Path | str, raw: bytes, *, label: str, external: bool = False
+) -> str | None:
+    """Keep one page's bytes as a version of it, in a snapshot of that page alone.
+
+    For a version that never sat in this folder (another device's, settled
+    against in a merge), so a whole-notebook snapshot would not have it.
+    """
+    workspace_path = Path(workspace_path)
+    page = sync.page_header(raw) or _read_bytes_json(raw)
+    uid = page.get("uid") if isinstance(page, dict) else None
+    if not isinstance(uid, str):
+        return None
+    root = history_dir(workspace_path, external=external)
+    section_uid = None
+    existing = _manifest_paths(root)
+    if existing:
+        previous = (_read_json(existing[-1]) or {}).get("pages", {}).get(uid)
+        if isinstance(previous, dict):
+            section_uid = previous.get("section_uid")
+    digest = hashlib.sha256(raw).hexdigest()
+    now = time.time()
+    manifest = {
+        "version": _MANIFEST_VERSION,
+        "created_at": now,
+        "label": label,
+        "workspace": {},
+        "sections": [],
+        "pages": {
+            uid: {
+                "hash": digest,
+                "size": len(raw),
+                "title": page.get("title", "Untitled"),
+                "section_uid": section_uid,
+                **_edited_on(page),
+            }
+        },
+    }
+    _ensure_dirs(root, workspace_path)
+    _write_object(root, digest, raw)
     snapshot_id = _next_snapshot_id(root, now)
     _atomic_write(root / "snapshots" / f"{snapshot_id}.json", manifest)
     return snapshot_id
@@ -353,6 +410,10 @@ def page_versions(
         digest = meta.get("hash")
         if runs and runs[-1]["hash"] == digest:
             runs[-1]["last_seen_at"] = float(manifest.get("created_at", 0.0))
+            # Our own page lost a merge: the before-sync snapshot already held
+            # it, and "overruled" is the more useful thing to say about it.
+            if manifest.get("label") == OVERRULED_LABEL:
+                runs[-1]["label"] = OVERRULED_LABEL
             continue
         runs.append(
             {
@@ -363,6 +424,7 @@ def page_versions(
                 "size": int(meta.get("size", 0)),
                 "title": meta.get("title", "Untitled"),
                 "section_uid": meta.get("section_uid"),
+                "edited_on": meta.get("edited_on") if isinstance(meta.get("edited_on"), dict) else None,
                 # Of the snapshot this content first appeared in — i.e. what
                 # was going on when the page came to look like this.
                 "label": manifest.get("label", ""),

@@ -13,10 +13,14 @@ owning one.
 from __future__ import annotations
 
 from PySide6.QtCore import (
+    QEvent,
+    QRectF,
+    QSize,
     Qt,
+    QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -35,7 +39,33 @@ from ..core.emoji_font import font_stack_css
 from ..core.page_dates import format_when
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.theme import SANS, Theme, build
-from ..io.history import ASSISTANT_LABEL, SYNC_LABEL
+from ..core.hidpi import blank_pixmap
+from ..io.history import ASSISTANT_LABEL, OVERRULED_LABEL, SYNC_LABEL
+from .palette_glyphs import paint_glyph
+
+DEVICE_KINDS = ("phone", "tablet", "laptop", "desktop")
+_DEVICE_ICON = 14
+
+
+def device_of(version: dict) -> tuple[str, str]:
+    """(kind, name) of the device a version was last edited on; kind is ""
+    when the page didn't say (written before pages recorded it)."""
+    device = version.get("edited_on")
+    if not isinstance(device, dict):
+        return "", ""
+    kind = device.get("kind") if device.get("kind") in DEVICE_KINDS else ""
+    name = device.get("name") if isinstance(device.get("name"), str) else ""
+    return kind, name.strip()
+
+
+def device_pixmap(kind: str, color: QColor) -> QPixmap:
+    pixmap = blank_pixmap(_DEVICE_ICON)
+    painter = QPainter(pixmap)
+    scale = _DEVICE_ICON / 16.0
+    painter.scale(scale, scale)
+    paint_glyph(painter, QRectF(0, 0, 16, 16), f"device-{kind}", color)
+    painter.end()
+    return pixmap
 
 THUMB_W = 92
 THUMB_H = 64
@@ -85,27 +115,62 @@ class _ElidedLabel(QLabel):
         )
 
 
+class _Row(QWidget):
+    """One version in the list; a click picks it for the preview."""
+
+    clicked = Signal(str)
+
+    def __init__(self, digest: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.digest = digest
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.digest)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class HistoryPanel(OverlayPanel):
-    """Frosted list of a page's stored versions, newest first."""
+    """A page's stored versions, newest first, beside a large preview of the
+    one picked.
+
+    The list on the left is for finding a version, the preview on the right is
+    for judging it: a 92 px thumbnail can tell two versions apart, but not
+    whether the one you want is the one under the pointer. The actions for the
+    picked version (Restore, or Keep/Discard for a copy) sit under the preview.
+    """
 
     restore_requested = Signal(str)  # version hash, or a conflict-copy key
     discard_requested = Signal(str)  # conflict-copy key
+    # The host renders the picked version at preview_size() and hands it back
+    # through set_preview: drawing a page means a scene, which the panel
+    # has no business owning.
+    preview_requested = Signal(str)
 
-    # Wider than the trash panel's card: a conflict row's line says both when
-    # the copy is from and how it got here, and at 430 that sentence had to be
-    # cut off mid-word. Rows still elide if a system font runs wider than ours.
-    CARD_W = 490
-    ROW_H = 84  # thumbnail row plus the layout's spacing
-    CAPTION_H = 28  # a group caption plus the layout's spacing
-    CHROME_H = 98  # title row, the card's padding, the spacing round the intro
+    MAX_W = 1120
+    MIN_W = 720
+    LIST_W = 330
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("historyPanel")
-        self._row_count = 0
-        self._caption_count = 0
-        self._showing_empty = False
         self._thumb_labels: dict[str, QLabel] = {}
+        self._rows: dict[str, _Row] = {}
+        self._info: dict[str, dict] = {}
+        self._device_icons: list[QLabel] = []
+        self._muted = QColor("#888888")
+        self._selected: str | None = None
+        self._preview_digest: str | None = None
+        self._showing_empty = False
+        # A resize asks for a sharper preview, once it has stopped.
+        self._rerender = QTimer(self)
+        self._rerender.setSingleShot(True)
+        self._rerender.setInterval(120)
+        self._rerender.timeout.connect(self._request_preview)
         self._build_ui()
 
         self.set_theme(build(dark=True))
@@ -135,16 +200,22 @@ class HistoryPanel(OverlayPanel):
         self._intro.setWordWrap(True)
         root.addWidget(self._intro)
 
+        split = QHBoxLayout()
+        split.setSpacing(16)
+        root.addLayout(split, stretch=1)
+
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setFixedWidth(self.LIST_W)
         hide_scrollbars(scroll)
         scroll.viewport().setAutoFillBackground(False)
         attach_smooth_scrolling(scroll, px_per_notch=55.0, smoothing=0.25)
         content = QWidget()
         content.setObjectName("hiContent")
         scroll.setWidget(content)
-        root.addWidget(scroll, stretch=1)
+        split.addWidget(scroll)
+        self._scroll = scroll
 
         self._body = QVBoxLayout(content)
         self._body.setContentsMargins(0, 0, 6, 0)  # room for the scrollbar
@@ -158,6 +229,40 @@ class HistoryPanel(OverlayPanel):
         self._empty_label.setWordWrap(True)
         self._body.addWidget(self._empty_label)
         self._body.addStretch()
+
+        pane = QVBoxLayout()
+        pane.setSpacing(10)
+        split.addLayout(pane, stretch=1)
+        self._preview = QLabel(self)
+        self._preview.setObjectName("hiPreview")
+        self._preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._preview.setMinimumSize(200, 160)
+        self._preview.installEventFilter(self)
+        pane.addWidget(self._preview, stretch=1)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self._preview_device = QLabel(self)
+        self._preview_device.setObjectName("hiPreviewDevice")
+        self._preview_device.setFixedSize(_DEVICE_ICON, _DEVICE_ICON)
+        self._preview_device.hide()
+        footer.addWidget(self._preview_device)
+        self._caption = _ElidedLabel("", self)
+        self._caption.setObjectName("hiPreviewCaption")
+        footer.addWidget(self._caption, 1)
+        self._discard_btn = QPushButton("Discard copy", self)
+        self._discard_btn.setObjectName("hiDiscard")
+        self._discard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._discard_btn.setToolTip("Throw this copy away; the page stays as it is")
+        self._discard_btn.clicked.connect(self._discard_selected)
+        footer.addWidget(self._discard_btn)
+        self._restore_btn = QPushButton("Restore", self)
+        self._restore_btn.setObjectName("hiRestore")
+        self._restore_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._restore_btn.clicked.connect(self._restore_selected)
+        footer.addWidget(self._restore_btn)
+        pane.addLayout(footer)
 
     # ── contents ─────────────────────────────────────────────────────
     def set_versions(
@@ -178,20 +283,20 @@ class HistoryPanel(OverlayPanel):
         *conflicts* are copies of this page that arrived from another device
         and could not be merged. They sit directly under the live page because
         that is the comparison being made, and they are the one kind of row
-        that can also be thrown away: a stored version expires on its own,
-        while a conflict copy sits in the folder until someone decides.
+        that can also be thrown away. A copy is *not* an earlier version of
+        this page, so when one is present the list splits into two named
+        groups, and the copy's row is tinted and dated "Arrived".
 
-        A copy is emphatically *not* an earlier version of this page, and in a
-        list that is otherwise nothing but earlier versions that is the easiest
-        thing in the world to misread. So when one is present the list splits
-        into two named groups, and the copy's row is tinted with the accent and
-        dated "Arrived" rather than with a bare time of day.
+        The picked row survives a rebuild when it is still there; otherwise a
+        waiting copy is picked, else the newest stored version, else the page.
         """
         conflicts = conflicts or []
+        previous = self._selected
         self._title.setText(page_title or "Page History")
-        self._row_count = len(versions) + len(conflicts) + 1
-        self._caption_count = 2 if conflicts else 0
         self._thumb_labels.clear()
+        self._rows.clear()
+        self._info.clear()
+        self._device_icons.clear()
         while self._body.count():
             item = self._body.takeAt(0)
             widget = item.widget()
@@ -199,38 +304,39 @@ class HistoryPanel(OverlayPanel):
                 widget.deleteLater()
 
         self._intro.setText(
-            "Restore an earlier version of this page."
+            "Pick a version to see it large."
             + (
                 f" Versions are kept for {retention_days} days."
                 if retention_days > 0
                 else " Versions are kept until you clear them."
             )
             + (
-                " A copy of this page also arrived from another device — that"
-                " is how the page stands over there, not an earlier version of"
-                " yours. Keep whichever one you want."
+                " A copy of this page also arrived from another device and"
+                " couldn't be merged — that is how the page stands over there,"
+                " not an earlier version of yours. Keep whichever one you want."
                 if conflicts
                 else ""
             )
         )
 
-        self._body.addWidget(self._build_row(None, current_label, ""))
+        self._add_row("", current_label, "", kind="current",
+                      caption=f"{current_label} — what the page holds now")
         if conflicts:
             self._body.addWidget(self._build_caption("From another device"))
         for conflict in conflicts:
-            self._body.addWidget(
-                self._build_row(
-                    conflict["key"],
-                    # "Arrived", never a bare time: the times in every other row
-                    # are this device's own past, and the one thing this row has
-                    # to say for itself is that it is not one of those.
-                    f"Arrived {format_when(conflict.get('modified_at', 0.0))}",
-                    # No file size here, unlike a stored version: how big the
-                    # copy is decides nothing, and the row only has one line to
-                    # spend — better spent on where it came from.
-                    conflict.get("origin", ""),
-                    kind="conflict",
-                )
+            device, device_name = device_of(conflict)
+            when = f"Arrived {format_when(conflict.get('modified_at', 0.0))}"
+            origin = conflict.get("origin", "")
+            self._add_row(
+                conflict["key"],
+                # "Arrived", never a bare time: the times in every other row
+                # are this device's own past, and this one is not.
+                when,
+                origin,
+                kind="conflict",
+                device=device,
+                device_name=device_name,
+                caption=" · ".join(p for p in (when, device_name, origin) if p),
             )
         if conflicts:
             self._body.addWidget(self._build_caption("Earlier versions on this device"))
@@ -239,48 +345,70 @@ class HistoryPanel(OverlayPanel):
             self._empty_label.setVisible(False)
             for version in versions:
                 # A version an assistant wrote through the MCP server sits in
-                # the timeline where it happened — it *is* part of this page's
-                # past, unlike a conflict copy — but it says so, and wears the
-                # same tint, because nobody at this machine typed it.
+                # the timeline where it happened, but says so.
                 by_assistant = version.get("label") == ASSISTANT_LABEL
                 size = _size_label(int(version.get("size", 0)))
-                self._body.addWidget(
-                    self._build_row(
-                        version["hash"],
-                        format_when(version.get("created_at", 0.0)),
-                        f"❖ MCP · {size}"
-                        if by_assistant
-                        else f"⇄ Before sync · {size}"
-                        if version.get("label") == SYNC_LABEL
-                        else size,
-                        kind="assistant" if by_assistant else "version",
-                    )
+                device, device_name = device_of(version)
+                label = (
+                    "❖ MCP"
+                    if by_assistant
+                    else "⇄ Before sync"
+                    if version.get("label") == SYNC_LABEL
+                    else "⇄ Replaced by sync"
+                    if version.get("label") == OVERRULED_LABEL
+                    else ""
+                )
+                when = format_when(version.get("created_at", 0.0))
+                # One short line in the list: the icon says which device, and
+                # what happened says more than the size, so it takes its place.
+                self._add_row(
+                    version["hash"],
+                    when,
+                    label or size,
+                    kind="assistant" if by_assistant else "version",
+                    device=device,
+                    device_name=device_name,
+                    caption=" · ".join(p for p in (when, device_name, label, size) if p),
                 )
         else:
             self._empty_label.setVisible(True)
             self._body.addWidget(self._empty_label)
         self._body.addStretch()
 
+        order = list(self._rows)
+        if previous in self._rows:
+            pick = previous
+        elif conflicts:
+            pick = conflicts[0]["key"]
+        else:
+            pick = order[1] if len(order) > 1 else ""
+        self._selected = None
+        self._preview_digest = None
+        self.select(pick)
+
     def _build_caption(self, text: str) -> QWidget:
         caption = QLabel(text, self)
         caption.setObjectName("hiCaption")
         return caption
 
-    def _build_row(
+    def _add_row(
         self,
-        digest: str | None,
+        digest: str,
         when: str,
         detail: str,
         *,
-        # "version" (this device's own past), "assistant" (a version written
-        # through the MCP server) or "conflict" (a copy from another device).
-        # The last two are tinted, because neither is something the person at
-        # this machine typed — but only a conflict copy is a *file* sitting in
-        # the folder waiting to be kept or thrown away.
+        # "current" (the live page), "version" (this device's own past),
+        # "assistant" (written through the MCP server) or "conflict" (a copy
+        # from another device). The last two are tinted: nobody at this
+        # machine typed them.
         kind: str = "version",
-    ) -> QWidget:
-        row = QWidget(self)
-        row.setObjectName("hiRow" if kind == "version" else "hiRowSynced")
+        device: str = "",
+        device_name: str = "",
+        caption: str = "",
+    ) -> None:
+        row = _Row(digest, self)
+        row.setObjectName("hiRowSynced" if kind in ("conflict", "assistant") else "hiRow")
+        row.clicked.connect(self.select)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(10)
@@ -290,7 +418,7 @@ class HistoryPanel(OverlayPanel):
         thumb.setFixedSize(THUMB_W, THUMB_H)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(thumb)
-        self._thumb_labels[digest or ""] = thumb
+        self._thumb_labels[digest] = thumb
 
         labels = QVBoxLayout()
         labels.setContentsMargins(0, 0, 0, 0)
@@ -301,66 +429,147 @@ class HistoryPanel(OverlayPanel):
         subtitle = _ElidedLabel(detail, row)
         subtitle.setObjectName("hiRowSub")
         subtitle.setVisible(bool(detail))
-        labels.addWidget(subtitle)
+        if device:
+            line = QHBoxLayout()
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(4)
+            icon = QLabel(row)
+            icon.setObjectName("hiDevice")
+            icon.setFixedSize(_DEVICE_ICON, _DEVICE_ICON)
+            icon.setToolTip(f"Last edited on {device_name or 'a ' + device}")
+            icon.setProperty("device", device)
+            icon.setPixmap(device_pixmap(device, self._muted))
+            self._device_icons.append(icon)
+            line.addWidget(icon)
+            line.addWidget(subtitle, 1)
+            labels.addLayout(line)
+        else:
+            labels.addWidget(subtitle)
         layout.addLayout(labels, 1)
 
-        if digest is not None:
-            restore = QPushButton("Keep this" if kind == "conflict" else "Restore")
-            restore.setCursor(Qt.CursorShape.PointingHandCursor)
-            restore.clicked.connect(
-                lambda _checked, h=digest: self.restore_requested.emit(h)
-            )
-            layout.addWidget(restore)
-            if kind == "conflict":
-                discard = QToolButton(row)
-                discard.setObjectName("hiDiscard")
-                discard.setText("✕")
-                discard.setFixedSize(24, 24)
-                discard.setToolTip("Throw this copy away")
-                discard.setCursor(Qt.CursorShape.PointingHandCursor)
-                discard.clicked.connect(
-                    lambda _checked, h=digest: self.discard_requested.emit(h)
-                )
-                layout.addWidget(discard)
-        return row
+        self._rows[digest] = row
+        self._info[digest] = {"kind": kind, "device": device, "caption": caption}
+        self._body.addWidget(row)
 
+    # ── picking ──────────────────────────────────────────────────────
+    def selected(self) -> str | None:
+        return self._selected
+
+    def select(self, digest: str) -> None:
+        """Pick *digest*'s row: light it, fill the preview, offer its actions."""
+        if digest not in self._rows or digest == self._selected:
+            return
+        old = self._rows.get(self._selected) if self._selected is not None else None
+        self._selected = digest
+        for row, on in ((old, False), (self._rows[digest], True)):
+            if row is not None:
+                row.setProperty("picked", on)
+                row.style().unpolish(row)
+                row.style().polish(row)
+        self._scroll.ensureWidgetVisible(self._rows[digest], 0, 12)
+
+        info = self._info[digest]
+        self._caption.setText(info["caption"])
+        device = info["device"]
+        self._preview_device.setVisible(bool(device))
+        self._preview_device.setProperty("device", device)
+        if device:
+            self._preview_device.setPixmap(device_pixmap(device, self._muted))
+        kind = info["kind"]
+        self._restore_btn.setVisible(kind != "current")
+        self._restore_btn.setText("Keep this" if kind == "conflict" else "Restore")
+        self._discard_btn.setVisible(kind == "conflict")
+
+        # The small picture, stretched, until the sharp one arrives.
+        thumb = self._thumb_labels[digest].pixmap()
+        self._preview_digest = None
+        if thumb is not None and not thumb.isNull():
+            self._show_preview(thumb)
+        else:
+            self._preview.clear()
+        self._request_preview()
+
+    def _request_preview(self) -> None:
+        if self._selected is not None and self._preview.width() > 0:
+            self.preview_requested.emit(self._selected)
+
+    def _restore_selected(self) -> None:
+        if self._selected:
+            self.restore_requested.emit(self._selected)
+
+    def _discard_selected(self) -> None:
+        if self._selected and self._info[self._selected]["kind"] == "conflict":
+            self.discard_requested.emit(self._selected)
+
+    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        if a0 is not None and a0.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self._rows:
+            order = list(self._rows)
+            index = order.index(self._selected) if self._selected in order else 0
+            step = -1 if a0.key() == Qt.Key.Key_Up else 1
+            self.select(order[max(0, min(len(order) - 1, index + step))])
+            return
+        super().keyPressEvent(a0)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt override)
+        if watched is self._preview and event.type() == QEvent.Type.Resize:
+            pixmap = self._preview.pixmap()
+            if pixmap is not None and not pixmap.isNull():
+                self._show_preview(self._preview_source or pixmap)
+            self._rerender.start()
+        return super().eventFilter(watched, event)
+
+    # ── pictures from the host ───────────────────────────────────────
     def set_thumbnail(self, digest: str, pixmap: QPixmap) -> None:
-        """Fill in one row's preview. Unknown digests are ignored on purpose:
+        """Fill in one row's picture. Unknown digests are ignored on purpose:
         thumbnails arrive asynchronously and the list may have moved on."""
         label = self._thumb_labels.get(digest)
-        if label is not None:
-            label.setPixmap(pixmap)
+        if label is None:
+            return
+        label.setPixmap(pixmap)
+        if digest == self._selected and self._preview_digest is None:
+            self._show_preview(pixmap)
+
+    def preview_size(self) -> QSize:
+        return self._preview.size()
+
+    def set_preview(self, digest: str, pixmap: QPixmap) -> None:
+        """The picked version, drawn at :meth:`preview_size`; ignored when the
+        pick has moved on since it was asked for."""
+        if digest != self._selected:
+            return
+        self._preview_digest = digest
+        self._show_preview(pixmap)
+
+    _preview_source: QPixmap | None = None
+
+    def _show_preview(self, pixmap: QPixmap) -> None:
+        self._preview_source = pixmap
+        dpr = pixmap.devicePixelRatio() or 1.0
+        logical = pixmap.size() / dpr
+        box = self._preview.size()
+        if logical.width() > box.width() or logical.height() > box.height() or (
+            logical.width() < box.width() * 0.9 and logical.height() < box.height() * 0.9
+        ):
+            pixmap = pixmap.scaled(
+                box * dpr,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            pixmap.setDevicePixelRatio(dpr)
+        self._preview.setPixmap(pixmap)
 
     def version_hashes(self) -> list[str]:
         """Row order, live page first (as ``""``) — the host's render queue."""
         return list(self._thumb_labels)
 
-    def preferred_card_height(self) -> int:
-        """Height that shows the whole list. The host clamps it to the window.
-
-        The two paragraphs are measured rather than assumed. Both of them wrap,
-        and both change length with what the list holds — the intro gains a
-        sentence when a copy is waiting, and the "nothing stored yet" line only
-        exists when there are no versions. A constant that was right for the
-        common case quietly clipped the bottom row in the others.
-
-        Rows are still estimated: they are one line each by construction, and
-        ``ROW_H`` has the slack to prove it.
-        """
-        text_w = self.CARD_W - 2 * (self.PAD + 14)
-        height = self.CHROME_H + self._intro.heightForWidth(text_w)
-        height += self.ROW_H * max(1, self._row_count)
-        height += self.CAPTION_H * self._caption_count
-        if self._showing_empty:
-            # The body keeps a margin clear for the scrollbar.
-            height += self._empty_label.heightForWidth(text_w - 6)
-            height += self._body.spacing()
-        return height
-
     # ── theming / painting ───────────────────────────────────────────
     def set_theme(self, theme: Theme) -> None:
         super().set_theme(theme)
         t = theme
+        self._muted = QColor(t.muted)
+        for icon in [*self._device_icons, self._preview_device]:
+            if icon.property("device"):
+                icon.setPixmap(device_pixmap(icon.property("device"), self._muted))
         # The one row in the list that is not this device's own past wears the
         # accent, so it is told apart before a word of it has been read.
         synced_fill = QColor(t.accent)
@@ -368,6 +577,9 @@ class HistoryPanel(OverlayPanel):
         synced_edge = QColor(t.accent)
         synced_edge.setAlpha(150 if t.dark else 130)
         thumb_fill = "rgba(255, 255, 255, 22)" if t.dark else "rgba(255, 255, 255, 190)"
+        picked_edge = QColor(t.accent)
+        picked_edge.setAlpha(120)
+        accent_text = "#ffffff" if QColor(t.accent).lightnessF() < 0.6 else "#1f1e1d"
         r = css_radius
         self.setStyleSheet(f"""
             QWidget#historyPanel, QWidget#hiContent {{ background: transparent; }}
@@ -388,6 +600,25 @@ class HistoryPanel(OverlayPanel):
                 background: {css_color(synced_fill)};
                 border: 1px solid {css_color(synced_edge)};
                 border-radius: {r(10)}px;
+            }}
+            QWidget#hiRow:hover, QWidget#hiRowSynced:hover {{
+                border-color: {css_color(picked_edge)};
+            }}
+            QWidget#hiRow[picked="true"], QWidget#hiRowSynced[picked="true"] {{
+                border: 2px solid {t.accent};
+            }}
+            QLabel#hiPreview {{
+                background: {thumb_fill};
+                border: 1px solid {css_color(t.chip_edge)};
+                border-radius: {r(12)}px;
+            }}
+            QLabel#hiPreviewCaption {{ color: {t.muted}; font-size: 12px; }}
+            QPushButton#hiRestore {{
+                background: {t.accent};
+                border-color: {t.accent};
+                color: {accent_text};
+                font-weight: 600;
+                padding: 6px 16px;
             }}
             QLabel#hiCaption {{
                 color: {t.muted};
@@ -414,11 +645,11 @@ class HistoryPanel(OverlayPanel):
                 background: {css_color(t.hover_fill)};
                 border-color: {t.accent};
             }}
-            QToolButton#hiClose, QToolButton#hiDiscard {{
+            QToolButton#hiClose {{
                 background: transparent; border: none; color: {t.muted};
                 font-size: 13px; border-radius: {r(12)}px;
             }}
-            QToolButton#hiClose:hover, QToolButton#hiDiscard:hover {{
+            QToolButton#hiClose:hover {{
                 color: {t.text}; background: {css_color(t.hover_fill)};
             }}
             QScrollArea {{ border: none; background: transparent; }}

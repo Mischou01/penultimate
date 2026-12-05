@@ -198,6 +198,7 @@ class _PillTreeWidget(QTreeWidget):
         self._menu_row: QRectF | None = None  # the row a context menu is acting on
         self._press_item: QTreeWidgetItem | None = None
         self._press_pos = QPoint()
+        self._fold_on_release: QTreeWidgetItem | None = None
         self._drag_item: QTreeWidgetItem | None = None
         self._drop_hint: tuple[str, QTreeWidgetItem | None] | None = None
         self._pending_drop: tuple | None = None
@@ -335,9 +336,8 @@ class _PillTreeWidget(QTreeWidget):
     # the plan rather than Qt's guess.
 
     def startDrag(self, supportedActions) -> None:  # noqa: N802 (Qt override)
-        # Qt drags the *selection*, and pressing a section selects its first
-        # page (that is what opens it) — so grabbing a section's row carried
-        # off one of its pages instead. Drag the row that was pressed.
+        # Qt drags the *selection*, which is the open page, not the row
+        # grabbed. Drag the row that was pressed.
         item = self._press_item
         if item is None or not item.flags() & Qt.ItemFlag.ItemIsDragEnabled:
             return
@@ -698,6 +698,24 @@ class _PillTreeWidget(QTreeWidget):
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.position().toPoint()
             self._press_item = self.itemAt(self._press_pos)
+            self._fold_on_release = None
+            item = self._press_item
+            # A section's row folds it, as its arrow does. Selecting it would
+            # open its first page, and a press meant for the arrow that lands
+            # a few pixels over on the name swapped the page out from under you.
+            if item is not None and item.data(0, _ROLE_KIND) == _KIND_SECTION:
+                was_expanded = item.isExpanded()
+                current = self.currentItem()
+                blocker = QSignalBlocker(self)
+                super().mousePressEvent(e)  # still arms a drag of the row
+                self.setAutoScroll(False)
+                self.setCurrentItem(current)
+                self.setAutoScroll(True)
+                del blocker
+                self.sync_pill(animate=False)
+                if item.isExpanded() == was_expanded:  # Qt already did it for the arrow
+                    self._fold_on_release = item
+                return
         if e.button() == Qt.MouseButton.RightButton:
             current = self.currentItem()
             blocker = QSignalBlocker(self)
@@ -718,6 +736,23 @@ class _PillTreeWidget(QTreeWidget):
                 e.accept()
                 return
         super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        item, self._fold_on_release = self._fold_on_release, None
+        super().mouseReleaseEvent(e)
+        if (
+            item is not None
+            and e.button() == Qt.MouseButton.LeftButton
+            and self.itemAt(e.position().toPoint()) is item
+            and self.state() != QAbstractItemView.State.EditingState
+        ):
+            item.setExpanded(not item.isExpanded())
+
+    def mouseDoubleClickEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        # The first click already folded the section; the second renames it
+        # and must not fold it back on its release.
+        self._fold_on_release = None
+        super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802 (Qt override)
         super().mouseMoveEvent(e)
@@ -1070,6 +1105,7 @@ class Sidebar(QWidget):
         self._tree.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._tree.setDropIndicatorShown(False)  # the tree paints its own
         self._tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        self._tree.setExpandsOnDoubleClick(False)  # a single click folds a section
         self._tree.setEditTriggers(
             QTreeWidget.EditTrigger.DoubleClicked
             | QTreeWidget.EditTrigger.EditKeyPressed
@@ -1117,13 +1153,12 @@ class Sidebar(QWidget):
         self._trash_btn.hide()
         tree_view_layout.addWidget(self._trash_btn)
 
-        # Same bargain, and rarer still: only there when a page came back from
-        # another device in a shape that could not be merged. Shorter than the
-        # "From another device" group it leads to, because the sidebar is 232px
-        # wide and a two-digit count has to fit too — that a copy is the other
-        # device's page rather than an old one of yours is spelled out in the
-        # history panel, where the choice is actually made.
-        self._conflicts_btn = QPushButton("Copies From Elsewhere")
+        # Same bargain, and rarer still: sync merges pages, so this is only
+        # there when one came back that could not be merged (a first sync onto
+        # a different copy, or another sync tool's conflict file). That a copy
+        # is the other device's page rather than an old one of yours is spelled
+        # out in the history panel, where the choice is actually made.
+        self._conflicts_btn = QPushButton("Unmerged Copies")
         self._conflicts_btn.setObjectName("sidebarTrashBtn")
         self._conflicts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._conflicts_btn.clicked.connect(self.open_conflicts_requested.emit)
@@ -1146,7 +1181,7 @@ class Sidebar(QWidget):
     def set_conflict_count(self, count: int) -> None:
         """Show the unresolved-copies entry point, or hide it at 0."""
         self._conflicts_btn.setVisible(count > 0)
-        self._conflicts_btn.setText(f"Copies From Elsewhere  ({count})")
+        self._conflicts_btn.setText(f"Unmerged Copies  ({count})")
 
     # ── Floating island ──────────────────────────────────────────────
     def set_island_theme(self, tint: QColor, dark: bool) -> None:

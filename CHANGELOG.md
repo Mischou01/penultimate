@@ -9,6 +9,137 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-05
+
+Tested on Fedora 44 only.
+
+### Added
+- The Android app can sync with a folder on the phone that Syncthing or
+  another sync app keeps up to date, as well as with kDrive or Google Drive.
+  Pick the folder under Settings ▸ Connect a drive or folder. Settings also
+  has a "Stop syncing" button now; the notebook stays on the phone.
+- The Android app can switch between drives and folders without signing in
+  again. "Use another" under Settings ▸ Where it syncs connects a different
+  drive or folder and keeps the notebook open until then on the phone, still
+  signed in. "Also on this phone" switches back to it, and it picks up where
+  it left off instead of downloading everything again.
+- Android app: tap the pen or highlighter again for its width and every
+  colour, page history (the clock button by a page's title lists the
+  versions saved on the phone, and any of them can be restored), and two
+  new settings, finger drawing on or off and page history on or off. The
+  colour dots now only show where they do something: not for the eraser,
+  and for the lasso only while it holds ink or highlights.
+- Pages remember which device last edited them. Page history shows a small
+  phone, tablet, laptop or desktop icon by each version (hover it for the
+  device's name on the computer; the phone writes the name out), and so do
+  copies that couldn't be merged.
+- While you edit an equation, its LaTeX shows on a strip just under it, with
+  the caret at the same place. Click the strip or press Ctrl+L to type the
+  LaTeX directly, and the equation redraws as you type; Esc or a click on
+  the equation goes back. The side you are typing in is the one with the
+  coloured caret. You can hide the strip under Settings ▸ Equations ▸ LaTeX
+  source.
+- Part of an equation can be highlighted or coloured. Select it inside the
+  equation (drag, or Shift+arrows), then press Ctrl+H or pick a text colour.
+  With nothing selected, it applies to the whole equation. Copying it out
+  gives standard xcolor LaTeX (`\textcolor`, `\colorbox`), and pasting LaTeX
+  that uses these keeps the colours. The phone shows these equations without
+  the colours.
+- Inside an equation, Ctrl+Left/Right jumps over a whole run of letters, of
+  symbols, or a whole fraction or root at a time, and Ctrl+Shift+Left/Right
+  selects that way.
+- A checklist with a title line right above it shows a small progress bar
+  and a count (2/5) at the end of that line.
+
+### Changed
+- Glass panels, menus and dialogs have a new edge. The page behind them no
+  longer shows a second, shifted copy in a band around the edge, which on
+  large panels looked like a square inside a frosted frame. Instead the page
+  bends smoothly into the edge, colours behind a panel come through more,
+  and light catches the rim from the upper left instead of a shine across
+  the top half. The toolbar and sidebar get the same rim. The shadow now
+  starts right at a panel's bottom edge; a pale gap there read as a second
+  outline.
+- Checklists look new. Each item has a rounded box that fills with the
+  accent colour and a tick when done, and a done item fades and is struck
+  through. Ticking an item no longer nudges its words sideways. The saved
+  note is unchanged: it still stores ☐ and ☑.
+- Nested lists show faint guide lines under each parent bullet, and quotes
+  have a thin rule down their left side.
+- Sync no longer asks you to pick between two copies when a page was edited
+  on both devices. It merges them: what was drawn or typed on either side
+  stays, a stroke or box that was changed on one device and erased on the
+  other stays (the edit wins over the erase), and when the same thing was
+  changed differently on both, the newer change wins. The version that lost
+  is kept in the page's history as "Replaced by sync", so nothing is gone for
+  good. A copy to choose from only appears now when two pages really can't be
+  merged, such as the first sync of two different copies; the sidebar calls
+  these "Unmerged Copies" now.
+- Page history is easier to reach and to read. A clock button next to the
+  ＋ under each page's title opens it, and it now fills most of the window:
+  pick a version in the list to see it large beside it (the arrow keys step
+  through them), with Restore underneath.
+- The grey bar along the sidebar's side of the window is gone, and the page
+  now reaches the window's edge. Moving the pointer to that edge shows a small
+  handle, and a click anywhere along the edge opens or closes the sidebar. If
+  the pointer overshoots past the window, the handle waits a moment for it to
+  come back.
+- Clicking a section's name in the sidebar now folds or unfolds it, like its
+  arrow, instead of opening its first page. Double-click still renames it.
+- Your year in ink is offered from December 20 instead of waiting for
+  January: around Christmas it offers the year that is ending, and through
+  January the one that just ended. It still asks only once per year, and
+  until the end of January the Start page keeps a card for it, so "Not now"
+  doesn't mean it's gone. In that season a little snow falls on the card and
+  behind the recap (it holds still with Motion off).
+
+### Fixed
+- Highlighted typed text showed with a black background on the Android app.
+- Typed text stays readable in either theme. Black text (what picking a
+  colour and then Black left behind before Automatic existed) follows the
+  theme like the pen's black does, colours too faint for the paper (dark red
+  or purple on the dark page, yellow or orange on the light one) are drawn
+  lighter or darker in the same hue, and a pasted light background under
+  light text becomes a tint. Only the look changes; the notes keep their
+  colours. On the computer and the Android app alike.
+- Searching Settings finds more: a setting by the heading it sits under
+  ("sync" finds kDrive and Google Drive) and by its buttons ("sync now"), a
+  whole page by its name ("saving and sharing" and "saving & sharing" both
+  find Saving & Sharing), and a few other words for things ("backup",
+  "wifi", "dark mode").
+- After a page was edited on two devices, sync could bring back a stroke one
+  of them had erased, and show the other device a copy of its own older page
+  as if it were new. Both came from setting one side aside as a copy; pages
+  are merged now instead (see Changed).
+- Android app: opening a page's history could crash the app when two saved
+  versions of the page were identical.
+- On a maximized window at 2x display scaling, pushing the pointer right
+  against the screen edge didn't wake the sidebar toggle there; the screen's
+  last pixel column wasn't counted as part of it.
+- Going fullscreen from a maximized window no longer makes the window vanish
+  and fly back in from the corner on GNOME. It goes straight to fullscreen
+  and straight back.
+- With strokes selected, the colour menu now offers "Automatic" too, which
+  puts them back on the ink that turns white in dark mode and black in light
+  mode.
+- The to-do card on the Start page could come out shorter than its list, so
+  the last to-dos and the "Add a to-do" field spilled over the This week card.
+  It happened when the to-dos arrived after the Start page was already up, as
+  they do with a sync on opening. A list that got shorter also left the card at
+  its old height. The card now always fits its list and scrolls past eight rows.
+- Dots made by a quick pen tap — full stops, the dots on i's, decimal
+  points — show up again. A tap that recorded several samples on the same
+  spot drew nothing at all; the ink was saved, just never painted, so every
+  such dot already in your notes reappears. A dot is also no thinner than
+  the thinnest line the same pen draws.
+- Resizing an image, a PDF page or a fixed-width text box now counts as an
+  edit of it. Before, only moving or typing did, so a resize left the item's
+  edited time where it was.
+- Page previews of busy pages (the Start page's Recent stack, Year in ink,
+  the link graph) draw faster: only the ink in the part of the page they show
+  is built. Year in ink keeps its previews while the app is open, and reading
+  your notebooks for it no longer makes its animations stutter.
+
 ## [0.27.0] — 2026-11-28
 
 ### Added

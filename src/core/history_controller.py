@@ -35,7 +35,9 @@ from .preferences import get_pref, set_pref
 from ..io import sync
 from ..io.file_io import save_page, save_workspace_metadata_checkpoint
 from ..io.history import (
+    OVERRULED_LABEL,
     history_dir,
+    keep_page_version,
     list_snapshots,
     page_versions,
     prune,
@@ -150,6 +152,20 @@ class HistoryController:
             return snapshot(self._path, label=label, external=self.external)
         except Exception as exc:
             print(f"Snapshot failed: {exc}")
+            return None
+
+    def keep_page_version(self, raw: bytes) -> str | None:
+        """Keep a page a sync merge settled a clash against. Never fatal.
+
+        Kept even with history switched off: it may be the only copy left
+        of that edit anywhere.
+        """
+        if not self._path:
+            return None
+        try:
+            return keep_page_version(self._path, raw, label=OVERRULED_LABEL, external=self.external)
+        except Exception as exc:
+            print(f"Keeping an overruled version failed: {exc}")
             return None
 
     def snapshot_if_due(self) -> str | None:

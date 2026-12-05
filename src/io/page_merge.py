@@ -1,19 +1,23 @@
 """Folding two devices' edits of one page together, item by item.
 
-A page changed on both sides between two sync rounds used to become a conflict
-copy straight away. Most of the time the two edits never touched the same
-thing: a stroke drawn on the phone, a text box typed on the laptop. Each item
-on a page has a uid, so the two copies can be compared with the last version
-both agreed on, the way workspace.json is (src/io/sync.merge_metadata):
+Each item on a page has a uid, so two copies can be compared with the last
+version both agreed on, the way workspace.json is (src/io/sync.merge_metadata):
 
 - an item only one side changed, added or deleted takes that side's change;
 - the same change on both sides is no disagreement;
-- an item changed on both sides differently, or changed on one and deleted on
-  the other, is a real clash, and :func:`merge_page` returns None so the round
-  falls back to the conflict copy.
+- an item both sides changed differently goes to the newer edit: the item's
+  own ``modified_at`` where both have one (text boxes, media), otherwise the
+  page edited last; a tie goes to ours;
+- an item changed on one side and deleted on the other is kept: an edit beats
+  an erase, and once kept it is in the base, so erasing it again sticks;
+- a page field (title, paper, ...) both sides changed goes to the page edited
+  last, the same way.
 
-Ink can't clash: a new stroke is always a new item, and the partial eraser
-deletes the stroke it cuts and adds its pieces as new ones.
+A side that lost anything that way is named in :attr:`Merged.overruled`, and
+the round keeps that side's whole page in history, so nothing is ever only
+in the other device's past. Only pages whose items can't be lined up (missing
+or repeated uids) are not merged: :func:`merge_page` returns None and the
+round falls back to a conflict copy.
 
 The phone's port is org.penultimate.sync.Merge.page, held to this by
 spec/sync_scenarios.
@@ -22,6 +26,7 @@ spec/sync_scenarios.
 from __future__ import annotations
 
 import json
+from typing import NamedTuple
 
 from .sync import _merge_order
 
@@ -37,13 +42,48 @@ class _Clash(Exception):
     pass
 
 
-def _pick(base, ours, theirs):
-    """One value changed on at most one side, or the same way on both."""
-    if ours == theirs or theirs == base:
-        return ours
-    if ours == base:
-        return theirs
-    raise _Clash
+class Merged(NamedTuple):
+    page: dict
+    overruled: frozenset[str]  # "ours" and/or "theirs": whose edits lost a clash
+
+
+class _Picker:
+    """Decides each value, settling a clash the way the module says."""
+
+    def __init__(self, ours_page: dict, theirs_page: dict) -> None:
+        o, t = _stamp(ours_page), _stamp(theirs_page)
+        self.newer = "theirs" if t > o else "ours"
+        self.overruled: set[str] = set()
+
+    def __call__(self, base, ours, theirs):
+        if ours == theirs or theirs == base:
+            return ours
+        if ours == base:
+            return theirs
+        if ours is _MISSING or theirs is _MISSING:  # an edit beats an erase
+            winner = "theirs" if ours is _MISSING else "ours"
+        else:
+            winner = self._newer_item(ours, theirs) or self.newer
+        self.overruled.add("ours" if winner == "theirs" else "theirs")
+        return theirs if winner == "theirs" else ours
+
+    @staticmethod
+    def _newer_item(ours, theirs) -> str | None:
+        if not (isinstance(ours, dict) and isinstance(theirs, dict)):
+            return None
+        o, t = ours.get("modified_at"), theirs.get("modified_at")
+        if _is_number(o) and _is_number(t) and o != t:
+            return "theirs" if t > o else "ours"
+        return None
+
+
+def _is_number(value) -> bool:
+    return type(value) in (int, float)
+
+
+def _stamp(page: dict) -> float:
+    value = page.get("modified_at")
+    return float(value) if _is_number(value) else 0.0
 
 
 def _key(value) -> str:
@@ -74,12 +114,12 @@ def _by_uid(items: list) -> dict[str, dict]:
     return found
 
 
-def _merge_items(base: list, ours: list, theirs: list) -> list:
+def _merge_items(base: list, ours: list, theirs: list, pick: _Picker) -> list:
     was, mine, other = _by_uid(base), _by_uid(ours), _by_uid(theirs)
     kept: dict[str, dict] = {}
     for uid in {**was, **mine, **other}:
         b, o, t = was.get(uid, _MISSING), mine.get(uid, _MISSING), other.get(uid, _MISSING)
-        value = _pick(b, o, t)
+        value = pick(b, o, t)
         if value is not _MISSING:
             kept[uid] = value
 
@@ -98,23 +138,27 @@ def _merge_items(base: list, ours: list, theirs: list) -> list:
     return [kept[uid] for uid in _merge_order(winner, loser, weave)]
 
 
-def merge_page(base: dict, ours: dict, theirs: dict) -> dict | None:
-    """*ours* and *theirs* folded together over *base*, or None on a real clash."""
+def merge_page(base: dict, ours: dict, theirs: dict) -> Merged | None:
+    """*ours* and *theirs* folded together over *base*; None if they can't be lined up."""
     if not all(isinstance(d, dict) for d in (base, ours, theirs)):
         return None
+    pick = _Picker(ours, theirs)
     try:
         merged: dict = {}
         keys = list(ours) + [k for k in theirs if k not in ours]
         for key in keys:
             b, o, t = base.get(key, _MISSING), ours.get(key, _MISSING), theirs.get(key, _MISSING)
-            if key == "modified_at" and all(type(v) in (int, float) for v in (o, t)):
+            if key == "modified_at" and all(_is_number(v) for v in (o, t)):
                 value = max(o, t)
+            elif key == "edited_on" and o is not _MISSING and t is not _MISSING:
+                # Who edited it last: the page edited last says.
+                value = t if pick.newer == "theirs" else o
             elif key in ITEM_LISTS and all(isinstance(v, list) for v in (o, t)):
-                value = _merge_items(b if isinstance(b, list) else [], o, t)
+                value = _merge_items(b if isinstance(b, list) else [], o, t, pick)
             elif key in SET_LISTS and all(isinstance(v, list) for v in (o, t)):
                 value = _merge_set(b if isinstance(b, list) else [], o, t)
             else:
-                value = _pick(b, o, t)
+                value = pick(b, o, t)
             if value is not _MISSING:
                 merged[key] = value
     except _Clash:
@@ -122,4 +166,4 @@ def merge_page(base: dict, ours: dict, theirs: dict) -> dict | None:
     # The page format puts the content last, so a header-only read still works.
     content = ("strokes", "text_boxes", "media_items", "frames", "presentation_minutes")
     tail = {k: merged.pop(k) for k in content if k in merged}
-    return {**merged, **tail}
+    return Merged({**merged, **tail}, frozenset(pick.overruled))

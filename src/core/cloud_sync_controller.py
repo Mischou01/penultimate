@@ -180,6 +180,8 @@ class CloudSync(QObject):
         self._after: dict[Path, object] = {}
         # Runs on the sync thread, before a round first overwrites a local file.
         self.before_overwrite: Callable[[], None] | None = None
+        # Runs on the sync thread with a page's bytes a merge settled a clash against.
+        self.keep_version: Callable[[bytes], None] | None = None
         self._cloning: dict[Path, tuple[int, int]] = {}
         self._finished.connect(self._on_finished)
         self._progress.connect(self._on_progress)
@@ -410,6 +412,7 @@ class CloudSync(QObject):
                     state,
                     None if tracked else (lambda done, total: self._tell_progress(root, done, total)),
                     self.before_overwrite,
+                    self.keep_version,
                 )
             except (SyncError, DriveError) as exc:
                 error = str(exc)

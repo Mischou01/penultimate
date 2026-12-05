@@ -36,14 +36,14 @@ _FONT_PT = 10.5
 
 @dataclass
 class _Chip:
-    kind: str  # "tag" | "page" | "section" | "add"
+    kind: str  # "tag" | "page" | "section" | "add" | "history"
     key: str  # tag name, target uid, or "" for the add chip
     label: str
     rect: QRectF = field(default_factory=QRectF)
 
     @property
     def removable(self) -> bool:
-        return self.kind != "add"
+        return self.kind not in ("add", "history")
 
 
 class PageMetadataItem(QGraphicsObject):
@@ -75,7 +75,8 @@ class PageMetadataItem(QGraphicsObject):
         self.setToolTip(
             "Connections\n"
             "Click ＋ to link a page or section, or add a tag.\n"
-            "Click a chip to follow it; click its × to remove it."
+            "Click a chip to follow it; click its × to remove it.\n"
+            "The clock opens this page's history."
         )
         self.set_connections(tags or [], links or [])
 
@@ -87,6 +88,7 @@ class PageMetadataItem(QGraphicsObject):
             if title:  # a link to a deleted page has nothing to show or follow
                 chips.append(_Chip(link.kind, link.uid, title))
         chips.append(_Chip("add", "", ""))
+        chips.append(_Chip("history", "", ""))
         self.prepareGeometryChange()
         self._chips = chips
         self._layout_chips()
@@ -101,7 +103,7 @@ class PageMetadataItem(QGraphicsObject):
         metrics = QFontMetricsF(self._font)
         x = 0.0
         for chip in self._chips:
-            if chip.kind == "add":
+            if chip.kind in ("add", "history"):
                 width = _PAD_X * 2 + _GLYPH_W
             else:
                 label = metrics.elidedText(
@@ -162,7 +164,7 @@ class PageMetadataItem(QGraphicsObject):
         exporting = canvas is not None and canvas._suppress_ui_affordances
         for index, chip in enumerate(self._chips):
             hovered = index == self._hover_index
-            if chip.kind == "add":
+            if chip.kind in ("add", "history"):
                 if not exporting:
                     self._paint_add(painter, chip, colors, hovered)
             else:
@@ -180,7 +182,15 @@ class PageMetadataItem(QGraphicsObject):
         painter.drawRoundedRect(rect, _RADIUS, _RADIUS)
 
         centre = rect.center()
-        painter.setPen(QPen(colors["accent"] if hovered else colors["muted"], 1.4))
+        pen = QPen(colors["accent"] if hovered else colors["muted"], 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if chip.kind == "history":  # a clock
+            painter.drawEllipse(centre, 4.6, 4.6)
+            painter.drawLine(centre, QPointF(centre.x(), centre.y() - 2.8))
+            painter.drawLine(centre, QPointF(centre.x() + 2.2, centre.y() + 1.2))
+            return
         painter.drawLine(
             QPointF(centre.x() - 3.5, centre.y()), QPointF(centre.x() + 3.5, centre.y())
         )
@@ -383,6 +393,8 @@ class PageMetadataItem(QGraphicsObject):
         if chip.kind == "add":
             anchor = self.mapToScene(QPointF(chip.rect.left(), chip.rect.bottom()))
             canvas.request_connection_picker(anchor)
+        elif chip.kind == "history":
+            canvas.request_page_history()
         elif self._hover_close:
             canvas.remove_page_connection(chip.kind, chip.key)
         else:

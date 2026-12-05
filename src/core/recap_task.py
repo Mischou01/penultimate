@@ -40,6 +40,10 @@ class _ScanTask(QRunnable):
                 self._sources,
                 progress=lambda done, total: self._emit("progress", done, total),
                 previous=self._previous,
+                # Measured on a 585-page year: the snow behind the loading card
+                # got a frame every 56 ms without it, every 32 ms with it, for
+                # half a second more of scanning.
+                pause=0.001,
             )
         except Exception as exc:  # noqa: BLE001 - see above
             result = exc

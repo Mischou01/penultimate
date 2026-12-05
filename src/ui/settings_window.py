@@ -550,6 +550,46 @@ class _LookPreview(QWidget):
         p.end()
 
 
+# Words people search for that the settings put another way.
+SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "backup": ("snapshot", "history"),
+    "backups": ("snapshot", "history"),
+    "cloud": ("sync", "drive"),
+    "color": ("colour",),
+    "colors": ("colour",),
+    "dark": ("theme",),
+    "light": ("theme",),
+    "mode": ("theme",),
+    "delete": ("deleted", "trash"),
+    "trash": ("deleted",),
+    "hotkey": ("shortcut",),
+    "keyboard": ("shortcut",),
+    "stylus": ("pen",),
+    "animation": ("motion",),
+}
+
+
+def _fold(text: str) -> str:
+    """Lower case with "&" read as "and", so either spelling finds the other,
+    and hyphenated words also written whole: "wifi" finds "Wi-Fi"."""
+    text = text.casefold().replace("&", " and ")
+    joined = re.sub(r"(?<=\w)-(?=\w)", "", text)
+    return text if joined == text else f"{text} {joined}"
+
+
+def _search_patterns(text: str) -> list[re.Pattern]:
+    """One pattern per word of *text*, each matching the start of a word only:
+    "pen" is the pen, not "open" or "happen". Punctuation is not a word, and
+    neither is "and": "Saving and Sharing" finds "Saving & Sharing"."""
+    patterns = []
+    for word in re.findall(r"\w+(?:-\w+)*", text.casefold()):
+        if word == "and":
+            continue
+        options = (word, word.replace("-", ""), *SEARCH_SYNONYMS.get(word, ()))
+        patterns.append(re.compile(r"\b(?:" + "|".join(map(re.escape, options)) + ")"))
+    return patterns
+
+
 class _Hit(QFrame):
     """One search result: the setting, and where it lives."""
 
@@ -722,6 +762,7 @@ class SettingsWindow(OverlayPanel):
     shortcuts_requested = Signal()
     tour_requested = Signal(str)  # chapter uid
     math_suggestions_toggled = Signal(bool)
+    math_source_toggled = Signal(bool)
     table_cell_glow_toggled = Signal(bool)
     voice_assistant_toggled = Signal(bool)
     plots_3d_toggled = Signal(bool)
@@ -781,6 +822,8 @@ class SettingsWindow(OverlayPanel):
         self._index: list[tuple[str, str, str, _Row]] = []
         #: (category, group title) -> the group's heading and its box, for the tour.
         self._groups: dict[tuple[str, str], tuple[QLabel, QFrame]] = {}
+        self._group_text = ""
+        self._row_group: dict[_Row, str] = {}
         self._building = ""
         self._rail_labels: dict[int, str] = {}
         self._compact = False
@@ -1114,25 +1157,32 @@ class SettingsWindow(OverlayPanel):
 
     # ── search ───────────────────────────────────────────────────────
     def _on_search(self, text: str) -> None:
-        words = text.casefold().split()
-        if not words:
+        patterns = _search_patterns(text)
+        if not patterns:
             self._stack.setCurrentIndex(self._page_index)
             self._mark_rail(self._page_index)
             if self._compact:
                 self._show_compact_page(False)
             return
         labels = dict(CATEGORIES)
-        # Word starts only: "pen" is the pen, not "open" or "happen".
-        patterns = [re.compile(r"\b" + re.escape(word)) for word in words]
-        hits = [
-            (uid, title, note, row)
-            for uid, title, note, row in self._index
-            if not row.isHidden()
-            and all(
-                pattern.search(f"{title} {note} {labels.get(uid, '')}".casefold())
-                for pattern in patterns
-            )
-        ]
+
+        def matches(haystack: str) -> bool:
+            folded = _fold(haystack)
+            return all(pattern.search(folded) for pattern in patterns)
+
+        pages = [uid for uid, label in CATEGORIES if matches(label)]
+        ranked = []
+        for uid, title, note, row in self._index:
+            if row.isHidden():
+                continue
+            group = self._row_group.get(row, "")
+            buttons = " ".join(b.text() for b in row.findChildren(QAbstractButton))
+            if not matches(f"{title} {note} {group} {labels.get(uid, '')} {buttons}"):
+                continue
+            # A name that says it all comes before one that only mentions it.
+            rank = 0 if matches(title) else 1 if matches(f"{title} {group}") else 2
+            ranked.append((rank, (uid, title, note, row)))
+        hits = [hit for _rank, hit in sorted(ranked, key=lambda item: item[0])]
         layout = self._results_layout
         while layout.count():
             item = layout.takeAt(0)
@@ -1140,7 +1190,7 @@ class SettingsWindow(OverlayPanel):
             if widget is not None:
                 widget.deleteLater()
         heading = QLabel(
-            "Results" if hits else "Nothing matches", self._results
+            "Results" if hits or pages else "Nothing matches", self._results
         )
         heading.setProperty("pageTitle", True)
         layout.addWidget(heading)
@@ -1150,13 +1200,18 @@ class SettingsWindow(OverlayPanel):
                     self._results,
                     f"{len(hits)} setting{'s' if len(hits) != 1 else ''} "
                     f"for “{html.escape(text.strip())}”. Enter opens the first."
-                    if hits
+                    if hits or pages
                     else "Try a shorter word, or the name of a category.",
                 )
             )
         )
         layout.addSpacing(10)
         self._hits = []
+        for uid in pages:
+            hit = _Hit(labels[uid], "Page", self._results)
+            hit.clicked.connect(lambda u=uid: self._open_hit(u, None))
+            layout.addWidget(hit)
+            self._hits.append((uid, None))
         for uid, title, note, row in hits[:40]:
             where = labels.get(uid, "") + (f"  ·  {note}" if note else "")
             hit = _Hit(title, where, self._results)
@@ -1183,8 +1238,10 @@ class SettingsWindow(OverlayPanel):
         group.setExclusive(True)
         self._rail_pill.sync(animate=False)
 
-    def _open_hit(self, uid: str, row: _Row) -> None:
+    def _open_hit(self, uid: str, row: _Row | None) -> None:
         self.show_category(uid)
+        if row is None:
+            return
         scroll = self._stack.currentWidget()
 
         def reveal() -> None:
@@ -1312,6 +1369,7 @@ class SettingsWindow(OverlayPanel):
         layout.addWidget(box)
         if self._building:
             self._groups[(self._building, title)] = (label, box)
+            self._group_text = f"{title} {note}"
         return rows
 
     def _row(
@@ -1345,6 +1403,7 @@ class SettingsWindow(OverlayPanel):
         self._rows.append(row)
         if self._building:
             self._index.append((self._building, title, description, row))
+            self._row_group[row] = self._group_text
         return row
 
     def _switch(self, signal) -> _Switch:
@@ -1680,6 +1739,14 @@ class SettingsWindow(OverlayPanel):
             "While you type \\… in an equation, list the commands that match "
             "(\\inf → \\infty). Tab or Enter takes one.",
             self._math_suggest_btn,
+        )
+        self._math_source_btn = self._switch(self.math_source_toggled)
+        self._row(
+            typing,
+            "LaTeX source",
+            "Show the LaTeX of the equation you are editing on a strip under it, "
+            "with the caret at the same place.",
+            self._math_source_btn,
         )
 
     def _build_canvas(self, page: QWidget, layout: QVBoxLayout) -> None:
@@ -2689,6 +2756,11 @@ class SettingsWindow(OverlayPanel):
     def set_table_cell_glow(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._cell_glow_btn)
         self._cell_glow_btn.setChecked(enabled)
+        del blocker
+
+    def set_math_source_enabled(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._math_source_btn)
+        self._math_source_btn.setChecked(enabled)
         del blocker
 
     def set_math_suggestions_enabled(self, enabled: bool) -> None:

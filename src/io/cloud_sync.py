@@ -67,6 +67,8 @@ class Report:
     merged: int = 0
     # Files left for the next round: changed under us mid-sync, or refused.
     deferred: list[str] = field(default_factory=list)
+    # Merged pages where a clash went against a side, whose page was kept in history.
+    overruled: list[str] = field(default_factory=list)
 
     @property
     def moved(self) -> int:
@@ -228,12 +230,25 @@ def _is_page(rel: str) -> bool:
     return name.endswith(".page") and not sync.is_conflict_name(name)
 
 
-def _read_json(path: Path) -> dict | None:
+def _read_bytes(path: Path) -> bytes | None:
     try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _parse_json(raw: bytes | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _read_json(path: Path) -> dict | None:
+    return _parse_json(_read_bytes(path))
 
 
 def _conflict_name(rel: str) -> str:
@@ -249,9 +264,11 @@ class _Round:
         remote: Remote,
         state: SyncState,
         before_overwrite: Callable[[], None] | None = None,
+        keep_version: Callable[[bytes], None] | None = None,
     ):
         self.root = root
         self._before_overwrite = before_overwrite
+        self._keep_version = keep_version
         self.remote = remote
         self.state = state
         self.report = Report()
@@ -279,6 +296,14 @@ class _Round:
                 hook()
             except Exception:  # noqa: BLE001 - a failed backup must not stop the sync
                 pass
+
+    def _keep(self, raw: bytes) -> None:
+        if self._keep_version is None:
+            return
+        try:
+            self._keep_version(raw)
+        except Exception:  # noqa: BLE001 - a failed backup must not stop the sync
+            pass
 
     def _unmoved(self, rel: str) -> bool:
         """The local file is still as this round found it (or still absent)."""
@@ -428,13 +453,19 @@ class _Round:
             return
         if _is_page(rel):
             base = self.state.page_base(rel)
-            ours, theirs = _read_json(self.root / rel), _read_json(temp)
+            ours_raw, theirs_raw = _read_bytes(self.root / rel), _read_bytes(temp)
+            ours, theirs = _parse_json(ours_raw), _parse_json(theirs_raw)
             merged = merge_page(base, ours, theirs) if base and ours and theirs else None
             if merged is not None:
                 # Written as the app writes a page (file_io.save_page).
-                temp.write_bytes(json.dumps(merged, separators=(",", ":")).encode("utf-8"))
+                temp.write_bytes(json.dumps(merged.page, separators=(",", ":")).encode("utf-8"))
                 if self._put_merged(rel, temp):
                     self.report.merged += 1
+                    # A clash settled against a side: that side's page stays in history.
+                    for side, raw in (("ours", ours_raw), ("theirs", theirs_raw)):
+                        if side in merged.overruled and raw is not None:
+                            self._keep(raw)
+                            self.report.overruled.append(rel)
                 return
             # Ours keeps the name; theirs becomes a conflict copy, decided in
             # the page's History panel like any other.
@@ -501,6 +532,7 @@ def sync_once(
     state: SyncState,
     progress: Callable[[int, int], None] | None = None,
     before_overwrite: Callable[[], None] | None = None,
+    keep_version: Callable[[bytes], None] | None = None,
 ) -> Report:
     """Bring *root* and *remote* level. Saves *state* as it goes.
 
@@ -508,7 +540,7 @@ def sync_once(
     called once, just before the first local file is replaced or removed.
     """
     root = Path(root)
-    round_ = _Round(root, remote, state, before_overwrite)
+    round_ = _Round(root, remote, state, before_overwrite, keep_version)
     remote_files = remote.listing()
     _check_identity(round_, remote_files)
 

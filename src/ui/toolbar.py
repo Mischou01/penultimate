@@ -1656,11 +1656,12 @@ class ToolBar(QWidget):
         self._update_auto_color_visibility()
 
     def _update_auto_color_visibility(self) -> None:
-        """Adaptive ink is a pen idea — a black-or-white highlighter is not."""
+        """Adaptive ink is a pen idea — a black-or-white highlighter is not.
+        Under select it puts the selected ink back on theme ink."""
         auto = getattr(self, "_color_auto_action", None)
         if auto is None:  # may fire mid-build
             return
-        visible = self._active_tool not in {ToolType.HIGHLIGHTER, ToolType.SELECT}
+        visible = self._active_tool != ToolType.HIGHLIGHTER
         auto.setVisible(visible)
         self._color_auto_separator.setVisible(visible)
 

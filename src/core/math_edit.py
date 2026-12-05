@@ -15,6 +15,7 @@ timer and :meth:`draw_decorations` touch Qt.
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 
 from PySide6.QtCore import QPointF, QRectF
@@ -48,6 +49,7 @@ from .math_model import (
     SYMBOL_GLYPHS,
     WRAP_COMMANDS,
     Wrap,
+    iter_atoms,
     new_accent,
     new_bigop,
     new_brace,
@@ -370,6 +372,12 @@ def owner_of_slot(root: Row, slot: Row) -> tuple[Row, int, MathNode] | None:
     return result
 
 
+# Stand-ins for the caret while the formula is written out as latex.
+_CARET_A, _CARET_B = "\ue000", "\ue001"
+# Where the caret goes, in LaTeX typed into the strip (see take_source).
+CARET_MARK = _CARET_A
+
+
 class MathEditController:
     def __init__(
         self, equation_id: str, root: Row, on_change: Callable[[], None] | None = None
@@ -379,6 +387,9 @@ class MathEditController:
         self.cursor_row: Row = root
         self.cursor_index: int = len(root.children)
         self.caret_visible = True
+        # Typing has moved into the LaTeX strip: the formula shows no caret
+        # or slot, so only one place looks like the place you type.
+        self.passive = False
         # Selection: a run of siblings in `_sel_row`, from `_sel_anchor` to the
         # cursor. Holding the row (not just the index) means any move to another
         # slot drops the selection on its own, however the caret got there.
@@ -521,6 +532,51 @@ class MathEditController:
         self._move_caret()
         return True
 
+    def _word_edge(self, right: bool) -> int:
+        """Where Ctrl+arrow lands in the caret's row: past a run of letters
+        and digits, a run of other symbols, or one whole construct."""
+        kids = self.cursor_row.children
+        i = self.cursor_index
+
+        def kind(j: int) -> str | None:
+            node = kids[j] if right else kids[j - 1]
+            if not isinstance(node, Atom):
+                return None
+            return "word" if node.text.lstrip("\\").isalnum() else "symbol"
+
+        def inside(j: int) -> bool:
+            return j < len(kids) if right else j > 0
+
+        if not inside(i):
+            return i
+        step = 1 if right else -1
+        first = kind(i)
+        i += step
+        while first is not None and inside(i) and kind(i) == first:
+            i += step
+        return i
+
+    def move_word(self, right: bool) -> bool:
+        """Ctrl+arrow. At a row's end it moves on as a plain arrow does;
+        False at the end of the whole formula."""
+        self.clear_selection()
+        target = self._word_edge(right)
+        if target == self.cursor_index:
+            return self.move_horizontal(right)
+        self.cursor_index = target
+        self._move_caret()
+        return True
+
+    def extend_word(self, right: bool) -> bool:
+        """Ctrl+Shift+arrow: grow or shrink the selection a word at a time."""
+        self._begin_selection()
+        target = self._word_edge(right)
+        if target == self.cursor_index:
+            return False
+        self.cursor_index = target
+        self._move_caret()
+        return True
+
     def extend_to_point(self, box: LBox, px: float, py: float) -> bool:
         """Drag-select: the moving end follows the pointer.
 
@@ -586,6 +642,76 @@ class MathEditController:
         self.cursor_index += len(nodes)
         self._changed()
 
+    # -- source ---------------------------------------------------------- #
+    def take_source(self, row: Row) -> None:
+        """Become *row*, parsed from LaTeX typed in the strip. A
+        glyph (CARET_MARK) in it marks where the caret goes; without one, the end."""
+        self.root.children[:] = row.children
+        self.clear_selection()
+        self.cursor_row, self.cursor_index = self.root, len(self.root.children)
+        for slot in iter_slots(self.root):
+            for i, child in enumerate(slot.children):
+                if isinstance(child, Atom) and child.text == CARET_MARK:
+                    del slot.children[i]
+                    self.cursor_row, self.cursor_index = slot, i
+                    self._changed()
+                    return
+        self._changed()
+
+    def source_parts(self) -> tuple[str, str, str]:
+        """The formula's latex split at the caret: (before, selected, after).
+
+        Found by writing the formula with stand-in glyphs at the caret (or
+        either end of the selection), so the split lands where the caret is
+        in the latex too, braces and all.
+        """
+        row = self.cursor_row
+        sel = self.selection_range()
+        lo, hi = sel if sel is not None else (self.cursor_index, self.cursor_index)
+        lo = min(lo, len(row.children))
+        hi = min(hi, len(row.children))
+        start, end = Atom(_CARET_A, latex=_CARET_A, pending="caret"), Atom(
+            _CARET_B, latex=_CARET_B, pending="caret"
+        )
+        row.children.insert(hi, end)
+        row.children.insert(lo, start)
+        try:
+            latex = self.root.to_latex()
+        finally:
+            row.children.remove(start)
+            row.children.remove(end)
+        before, rest = latex.split(_CARET_A, 1) if _CARET_A in latex else (latex, "")
+        selected, after = rest.split(_CARET_B, 1) if _CARET_B in rest else ("", rest)
+        # ``\\sin`` then ``x``: the stand-in took the space that keeps them apart.
+        if not selected and after[:1].isalpha() and re.search(r"\\[A-Za-z]+$", before):
+            before += " "
+        return before, selected, after
+
+    # -- colour ---------------------------------------------------------- #
+    def marked_atoms(self) -> list[Atom]:
+        """The glyphs a colour picked now applies to: the selection, else the
+        whole formula."""
+        nodes = self.selected_nodes() or [self.root]
+        return [a for node in nodes for a in iter_atoms(node) if a.pending is None]
+
+    def is_marked(self, mark: str) -> bool:
+        atoms = self.marked_atoms()
+        return bool(atoms) and all(a.mark == mark for a in atoms)
+
+    def set_marks(self, *, color: str | None = None, mark: str | None = None,
+                  clear_color: bool = False, clear_mark: bool = False) -> bool:
+        """Colour or highlight the selection (or, with none, the formula)."""
+        atoms = self.marked_atoms()
+        if not atoms:
+            return False
+        for atom in atoms:
+            if color is not None or clear_color:
+                atom.color = color
+            if mark is not None or clear_mark:
+                atom.mark = mark
+        self._changed()
+        return True
+
     # -- insertion ------------------------------------------------------- #
     def insert_node(self, node: MathNode) -> None:
         self._take_selection()
@@ -598,7 +724,13 @@ class MathEditController:
         self._changed()
 
     def insert_atom(self, text: str, latex: str | None = None) -> None:
-        self.insert_node(Atom(text, latex))
+        atom = Atom(text, latex)
+        # Typed on from a coloured glyph, it wears the same colour — as words do.
+        if self.selection_range() is None and self.cursor_index > 0:
+            before = self.cursor_row.children[self.cursor_index - 1]
+            if isinstance(before, Atom) and before.pending is None:
+                atom.color, atom.mark = before.color, before.mark
+        self.insert_node(atom)
 
     def type_char(self, ch: str) -> None:
         if self._cmd_active:
@@ -1146,7 +1278,7 @@ class MathEditController:
         self, painter: QPainter, ox: float, baseline_y: float, box: LBox
     ) -> None:
         geo: SlotGeometry | None = slot_map(box).get(id(self.cursor_row))
-        if geo is None:
+        if geo is None or self.passive:
             return
         top = baseline_y + geo.baseline_y - geo.ascent
         height = geo.ascent + geo.descent

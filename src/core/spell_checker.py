@@ -7,8 +7,11 @@ import re
 import weakref
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from spellchecker import SpellChecker
+
+from .readable_ink import readable_run
+from .text_decor import CHECK_GLYPHS, CHECK_ROOM_EM, DONE, DONE_INK, font_at as _font_at
 
 
 # Every dictionary pyspellchecker ships is installed with it — nothing is
@@ -215,12 +218,15 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         self.url_format = QTextCharFormat()
         self.url_format.setFontUnderline(True)
         self._dark = True
+        self._ink = QColor("#ece9e1")
         self._apply_theme_colors()
         self._enabled = enabled
 
-    def set_theme_mode(self, dark: bool) -> None:
-        """Update colors for the current theme."""
+    def set_theme_mode(self, dark: bool, ink: QColor | None = None) -> None:
+        """Update colors for the current theme; *ink* is text with no colour."""
         self._dark = dark
+        if ink is not None:
+            self._ink = QColor(ink)
         self._apply_theme_colors()
 
     def _apply_theme_colors(self) -> None:
@@ -288,16 +294,90 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
                 inst.rehighlight()
         return key
 
-    def highlightBlock(self, text: str) -> None:  # noqa: C901
-        """Highlight misspelled words in the given text block.
+    def highlightBlock(self, text: str) -> None:
+        """Called by Qt for every block whose text changed (or on rehighlight)."""
+        if text:
+            self._mark_words(text)
+            self._keep_colours_readable()
+            self._dress_checklist(text)
 
-        Called automatically by Qt when the document content changes.
-
-        Args:
-            text: The text block to check for spelling errors.
-        """
-        if not text:
+    def _dress_checklist(self, text: str) -> None:
+        """A checklist line's ``☐``/``☑`` is drawn by the box itself (see
+        :mod:`text_decor`), so the glyph goes clear; a done item's words fade
+        and are struck through. Drawing only: the file keeps both as typed."""
+        state = text[:1]
+        if state not in CHECK_GLYPHS:
             return
+        glyph = self.format(0)
+        glyph.setForeground(QColor(0, 0, 0, 0))
+        # Room for the box and a gap, the same for ☐ and ☑ so ticking an item
+        # doesn't nudge its words: the glyphs differ in width.
+        doc = self.document()
+        block = self.currentBlock()
+        if doc is not None:
+            words = _font_at(doc, block.position() + min(2, len(text)))
+            glyph_font = _font_at(doc, block.position() + 1)
+            device = doc.documentLayout().paintDevice()
+            fm = QFontMetricsF(glyph_font, device) if device else QFontMetricsF(glyph_font)
+            target = CHECK_ROOM_EM * QFontMetricsF(words, device).height() / 1.2 if device else 0
+            extra = target - fm.horizontalAdvance(state + " ")
+            if extra > 0:
+                glyph.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
+                glyph.setFontLetterSpacing(extra)
+        self.setFormat(0, 1, glyph)
+        if state != DONE:
+            return
+        for index in range(2 if text[1:2] == " " else 1, len(text)):
+            fmt = self.format(index)
+            fmt.setForeground(DONE_INK[self._dark])
+            fmt.setFontStrikeOut(True)
+            self.setFormat(index, 1, fmt)
+
+    def _keep_colours_readable(self) -> None:
+        """Draw typed colours the paper would swallow readably (see
+        :mod:`readable_ink`), on top of whatever was marked above. Only the
+        drawing changes: the document, and so the file, keeps its colours."""
+        block = self.currentBlock()
+        base = block.position()
+        fragments = block.begin()
+        while not fragments.atEnd():
+            fragment = fragments.fragment()
+            fragments += 1
+            fmt = fragment.charFormat()
+            # A highlight taken off leaves an empty brush behind, whose colour
+            # reads as opaque black: that is no background at all.
+            has_fg = fmt.foreground().style() != Qt.BrushStyle.NoBrush
+            has_bg = fmt.background().style() != Qt.BrushStyle.NoBrush
+            if not has_fg and not has_bg:
+                continue
+            text_colour, background = readable_run(
+                fmt.foreground().color() if has_fg else None,
+                fmt.background().color() if has_bg else None,
+                self._dark,
+                self._ink,
+            )
+            if text_colour is None and background is None:
+                continue
+            start = fragment.position() - base
+            end = start + fragment.length()
+            run_start = start
+            while run_start < end:
+                current = self.format(run_start)
+                run_end = run_start + 1
+                while run_end < end and self.format(run_end) == current:
+                    run_end += 1
+                # A word marked above (a link, a tag) keeps its own colour.
+                if text_colour is not None and not current.hasProperty(
+                    QTextCharFormat.Property.ForegroundBrush
+                ):
+                    current.setForeground(text_colour)
+                if background is not None:
+                    current.setBackground(background)
+                self.setFormat(run_start, run_end - run_start, current)
+                run_start = run_end
+
+    def _mark_words(self, text: str) -> None:  # noqa: C901
+        """Links, tags, LaTeX commands, and misspelled words."""
 
         latex_ranges: list[tuple[int, int]] = []
         for match in self._LATEX_COMMAND_PATTERN.finditer(text):

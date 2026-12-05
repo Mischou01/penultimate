@@ -12,6 +12,7 @@ the day, the real pen colours. Each figure grows in as its card arrives.
 from __future__ import annotations
 
 import html
+from pathlib import Path
 from dataclasses import dataclass
 from datetime import date
 
@@ -28,7 +29,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -57,6 +58,7 @@ from ..core.recap import (
     format_distance,
     format_duration,
     month_name,
+    season_year,
     short_date,
 )
 from ..core.theme import Theme, build
@@ -1348,10 +1350,42 @@ class _Scrim(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dark = False
+        self.snow = None  # a Snowfall at the turn of the year
+        self.hole = QRect()  # the card's body: opaque, so snow there is never seen
+
+    def let_it_snow(self, on: bool) -> None:
+        if on and self.snow is None:
+            from .snow import Snowfall
+
+            self.snow = Snowfall(self, per_10k=0.9)
+            self.snow.resize(self.width(), self.height())
+            self.snow.frame.connect(self._on_snow_frame)
+        elif not on and self.snow is not None:
+            self.snow.deleteLater()
+            self.snow = None
+        self.update()
+
+    def _snow_region(self) -> QRegion:
+        region = QRegion(self.rect())
+        return region - QRegion(self.hole) if not self.hole.isEmpty() else region
+
+    def _on_snow_frame(self) -> None:
+        self.update(self._snow_region())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        if self.snow is not None:
+            self.snow.resize(self.width(), self.height())
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
         shade = QColor(0, 0, 0, 165) if self.dark else QColor(24, 22, 18, 140)
-        QPainter(self).fillRect(self.rect(), shade)
+        p = QPainter(self)
+        p.fillRect(self.rect(), shade)
+        if self.snow is not None:
+            # Never into the card's rect: it is not repainted per frame, so a
+            # flake in its round corners would stay there.
+            p.setClipRegion(self._snow_region())
+            self.snow.paint(p, QColor(255, 255, 255), 0.85 if self.dark else 1.0)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
         event.accept()
@@ -1385,6 +1419,8 @@ class RecapOverlay(QObject):
         self._year: int | None = None
         self._queue: list[tuple[int, PageRef]] = []
         self._thumb_scene = None
+        # Kept for the sitting: a reopened recap shows them without drawing again.
+        self._thumbs: dict[tuple, QPixmap | None] = {}
 
         self._scrim = _Scrim(host)
         self._scrim.hide()
@@ -1421,6 +1457,7 @@ class RecapOverlay(QObject):
 
     def open(self) -> None:
         if not self.is_open():
+            self._scrim.let_it_snow(season_year(date.today()) is not None)
             self._scrim.setGeometry(self._host.rect())
             self._scrim.show()
             self._scrim.raise_()
@@ -1490,6 +1527,7 @@ class RecapOverlay(QObject):
         x = max(self.MARGIN, (host.width() - size.width()) // 2)
         y = max(self.MARGIN, (host.height() - size.height()) // 2)
         self._card.move_card(x, y)
+        self._scrim.hole = self._card.card_geometry()
 
     # ── thumbnails, one per event-loop turn ──────────────────────────
     def _on_step(self, uid: str) -> None:
@@ -1508,18 +1546,27 @@ class RecapOverlay(QObject):
         if not self._queue or thumbnails is None or not self.is_open():
             return
         month, ref = self._queue.pop(0)
+        try:
+            stamp = Path(ref.file).stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        dpr = self._host.devicePixelRatioF()
+        key = (ref.file, stamp, self._dark, thumbnails.thumb_size().width(), thumbnails.thumb_size().height(), dpr)
+        if key in self._thumbs:
+            thumbnails.set_pixmap(month, self._thumbs[key])
+            self._render_next()  # nothing drawn, so nothing to wait a turn for
+            return
         if self._thumb_scene is None:
             from ..core.page_export import build_export_scene
 
             self._thumb_scene = build_export_scene(dark=self._dark, include_header=False)
         try:
-            pixmap = render_thumbnail(
-                self._thumb_scene, ref, thumbnails.thumb_size(), self._dark,
-                self._host.devicePixelRatioF(),
-            )
+            pixmap = render_thumbnail(self._thumb_scene, ref, thumbnails.thumb_size(), self._dark, dpr)
         except Exception as exc:  # noqa: BLE001 - a thumbnail is never worth a crash
             print(f"Year in ink thumbnail failed: {exc}")
             pixmap = None
+        if stamp is not None:
+            self._thumbs[key] = pixmap
         thumbnails.set_pixmap(month, pixmap)
         if self._queue:
             QTimer.singleShot(0, self._render_next)
@@ -1537,7 +1584,8 @@ class RecapOffer(TourTip):
             f"Your {year} in ink",
             "A look back at a year of your writing — how far your pen travelled, "
             "the days you wrote, your colours. Worked out on this computer; "
-            "nothing is sent anywhere.",
+            "nothing is sent anywhere. It stays on your Start page until the "
+            "end of January.",
         )
 
     @property

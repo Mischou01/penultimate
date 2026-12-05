@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -156,12 +157,22 @@ class Recap:
         return [n for n in self.notebooks if not n.reachable]
 
 
+SEASON_FROM_DECEMBER = 20
+
+
+def season_year(today: date) -> int | None:
+    """The year being looked back on from Dec 20 to the end of January, else None."""
+    if today.month == 12 and today.day >= SEASON_FROM_DECEMBER:
+        return today.year
+    if today.month == 1:
+        return today.year - 1
+    return None
+
+
 def offer_year_due(today: date, offered_year: int) -> int | None:
-    """The finished year to offer a recap of, or None. January only, once."""
-    if today.month != 1:
-        return None
-    year = today.year - 1
-    return year if offered_year < year else None
+    """The season's year to offer a recap of, once, or None."""
+    year = season_year(today)
+    return year if year is not None and offered_year < year else None
 
 
 # ── reading ──────────────────────────────────────────────────────────
@@ -466,12 +477,14 @@ def scan(
     *,
     progress: Callable[[int, int], None] | None = None,
     previous: Recap | None = None,
+    pause: float = 0.0,
 ) -> Recap:
     """Read every page of every notebook in *sources* into per-year totals.
 
     *previous* is handed back untouched when not one file has changed since it
     was made — opening the recap twice in a sitting should not read the year
-    twice.
+    twice. *pause* seconds after each page hand the GIL back, for a scan on a
+    thread beside a window that is animating.
     """
     coverage, work, signature = _listing(sources)
     if previous is not None and previous.signature == signature:
@@ -497,6 +510,8 @@ def scan(
                 state.page(data, ref)
             if progress is not None and (done % step == 0 or done == total):
                 progress(done, total)
+            if pause:
+                time.sleep(pause)
 
     return Recap(years=state.finish(), notebooks=coverage, signature=signature)
 

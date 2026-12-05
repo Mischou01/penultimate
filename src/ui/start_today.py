@@ -704,7 +704,9 @@ class TodayPanel(QWidget):
         else:
             cap = wanted
             if self._split:
-                cap = max(3 * self.row_h, self.height() - self._chrome_height())
+                # wanted_height's own rule, not the card's current height: a list
+                # filled while the card was still empty's size never got capped.
+                cap = 8 * self.row_h
             elif not self.touch:
                 # Whatever the card has left once the schedule keeps four hours.
                 cap = max(3 * self.row_h, self.height() - self._chrome_height() - self._timeline.wanted_height())
@@ -718,6 +720,11 @@ class TodayPanel(QWidget):
 
     def _chrome_height(self) -> int:
         """Stacked: everything but the list and the schedule."""
+        # The list's fixed height has often just changed, and the nested
+        # layouts' minimums still count the old one until the next pass of the
+        # event loop; invalidate() alone dirties only the top one.
+        self.layout().invalidate()
+        self.layout().activate()
         if self._split:
             return self.layout().minimumSize().height() - self._scroll.height()
         return self.layout().minimumSize().height() - self._scroll.height() - self._timeline.minimumHeight()

@@ -236,6 +236,7 @@ class HistoryMixin:
             self._history_panel.closed.connect(self._on_history_closed)
             self._history_panel.restore_requested.connect(self._restore_page_version)
             self._history_panel.discard_requested.connect(self._discard_page_conflict)
+            self._history_panel.preview_requested.connect(self._queue_history_preview)
         self._history_panel.set_theme(self._theme)
         # Refreshing the list is what positions it.
         self._present_overlay(self._history_panel, self._refresh_history_panel)
@@ -279,7 +280,41 @@ class HistoryMixin:
         return (digest, self._theme_is_dark, self.devicePixelRatioF())
 
     def _position_history_panel(self) -> None:
-        self._center_card(self._history_panel, 260)
+        """Nearly the whole canvas: the preview is the point of the card."""
+        panel = self._history_panel
+        if panel is None or not panel.isVisible():
+            return
+        viewport = panel.parentWidget()
+        width = min(panel.MAX_W, max(viewport.width() - 56, min(panel.MIN_W, viewport.width() - 24)))
+        self._center_card(panel, 260, height=viewport.height() - 56, width=width)
+
+    def _queue_history_preview(self, digest: str) -> None:
+        """Draw the picked version at the preview's size, a tick later so a
+        run of arrow-key presses only draws the one it stops on."""
+        self._history_preview_wanted = digest
+        QTimer.singleShot(0, self._render_history_preview)
+
+    def _render_history_preview(self) -> None:
+        panel = self._history_panel
+        digest = getattr(self, "_history_preview_wanted", None)
+        self._history_preview_wanted = None
+        if panel is None or digest is None or not panel.isVisible() or panel.selected() != digest:
+            return
+        size = panel.preview_size()
+        if size.width() < 40 or size.height() < 40:
+            return
+        key = (self._history_thumb_key(digest), size.width(), size.height())
+        pixmap = self._history_previews.get(key) if digest else None
+        if pixmap is None:
+            pixmap = self._render_history_thumb(digest, size.width() - 2, size.height() - 2)
+            if pixmap is None:
+                return
+            if digest:  # the live page changes; a stored version doesn't
+                if len(self._history_previews) >= 12:
+                    del self._history_previews[next(iter(self._history_previews))]
+                self._history_previews[key] = pixmap
+        panel.set_preview(digest, pixmap)
+        self._release_thumbnail_scene()
 
     def _on_history_closed(self) -> None:
         self._history_thumb_queue = []
@@ -307,8 +342,11 @@ class HistoryMixin:
                 self._history_thumbs[self._history_thumb_key(digest)] = pixmap
         QTimer.singleShot(0, self._render_next_history_thumb)
 
-    def _render_history_thumb(self, digest: str) -> QPixmap | None:
-        """Draw one version — or, for the empty digest, the live page."""
+    def _render_history_thumb(
+        self, digest: str, width: int | None = None, height: int | None = None
+    ) -> QPixmap | None:
+        """Draw one version — or, for the empty digest, the live page — at
+        thumbnail size unless told otherwise."""
         if not self.current_workspace_path or self._history_page is None:
             return None
         section_uid, page_uid = self._history_page
@@ -324,15 +362,17 @@ class HistoryMixin:
                 if self._scene.current_page is page:
                     # Already built on the canvas: building it again in a
                     # second scene was the slowest thumbnail of the lot.
-                    return self._paint_thumbnail(self._scene, page)
+                    return self._paint_thumbnail(self._scene, page, width, height)
                 if not page.is_loaded:
                     page.load_content(self.current_workspace_path)
-            return self._render_page_thumbnail(page)
+            return self._render_page_thumbnail(page, width, height)
         except Exception as exc:
             print(f"History thumbnail failed: {exc}")
             return None
 
-    def _render_page_thumbnail(self, page: Page) -> QPixmap:
+    def _render_page_thumbnail(
+        self, page: Page, width: int | None = None, height: int | None = None
+    ) -> QPixmap:
         """Render *page* small, in a scene of its own."""
         scene = self._thumb_scene
         if scene is None:
@@ -347,9 +387,15 @@ class HistoryMixin:
         scene._is_offscreen_render_target = True
         for item in scene.items():
             item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
-        return self._paint_thumbnail(scene, page)
+        return self._paint_thumbnail(scene, page, width, height)
 
-    def _paint_thumbnail(self, scene: CanvasScene, page: Page) -> QPixmap:
+    def _paint_thumbnail(
+        self,
+        scene: CanvasScene,
+        page: Page,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> QPixmap:
         """The paper, then what is written on it, as the page map draws it.
 
         The same way for the live scene and the thumbnail scene, so "now" and
@@ -358,10 +404,11 @@ class HistoryMixin:
         """
         from ...ui.history_panel import THUMB_H, THUMB_W
 
+        w, h = width or THUMB_W, height or THUMB_H
         source = page_export.export_rect(scene, page)
-        scale = min(THUMB_W / max(source.width(), 1.0), THUMB_H / max(source.height(), 1.0))
+        scale = min(w / max(source.width(), 1.0), h / max(source.height(), 1.0))
         target = QRectF(0, 0, source.width() * scale, source.height() * scale)
-        target.moveCenter(QRectF(0, 0, THUMB_W, THUMB_H).center())
+        target.moveCenter(QRectF(0, 0, w, h).center())
         dpr = self.devicePixelRatioF()
         for media in page.media_items:
             wake = getattr(scene.item_for(MEDIA, media), "ensure_preview_render", None)
@@ -369,7 +416,7 @@ class HistoryMixin:
                 wake(media.width * scale * dpr)
 
         surround, sheets, paper = scene.paper_regions(source)
-        pixmap = QPixmap(round(THUMB_W * dpr), round(THUMB_H * dpr))
+        pixmap = QPixmap(round(w * dpr), round(h * dpr))
         pixmap.setDevicePixelRatio(dpr)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -459,7 +506,11 @@ class HistoryMixin:
 
     def _open_current_page_history(self) -> None:
         page = self._scene.current_page
-        location = self._workspace.locate_page(page.uid) if page is not None else None
+        if page is not None:
+            self._open_page_history(page.uid)
+
+    def _open_page_history(self, page_uid: str) -> None:
+        location = self._workspace.locate_page(page_uid)
         if location is not None:
             self._open_history_panel(*location)
 

@@ -126,6 +126,8 @@ _SPEC: dict[str, tuple[object, type]] = {
     "custom_dictionary": ("", str),
     # Notes
     "math_suggestions": (True, bool),
+    # The latex of the formula being edited, on a strip under it.
+    "math_source": (True, bool),
     # Entering a table cell lights it up for a moment.
     "table_cell_glow": (False, bool),
     # Onboarding. The two set-valued keys are comma-joined rather than real

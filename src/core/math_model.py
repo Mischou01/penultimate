@@ -352,6 +352,12 @@ class Atom(MathNode):
 
     text: str
     latex: str | None = None
+    # Ink and highlight picked for this glyph, as ``#rrggbb``: a part of a
+    # formula can be coloured or marked like the words around it. Kept on the
+    # glyphs (not a wrapping node) so a reader that knows nothing of colour —
+    # the phone's — still draws the formula, only plain.
+    color: str | None = None
+    mark: str | None = None
     # Transient editor flag while a `\command` is being typed: "ok" (recognised
     # or still a viable prefix → green) or "bad" (cannot resolve → red), so the
     # layout can tint the literal run. Never serialised; excluded from equality.
@@ -367,11 +373,20 @@ class Atom(MathNode):
         out: dict = {"type": "atom", "text": self.text}
         if self.latex is not None:
             out["latex"] = self.latex
+        if self.color is not None:
+            out["color"] = self.color
+        if self.mark is not None:
+            out["mark"] = self.mark
         return out
 
     @staticmethod
     def from_dict(data: dict) -> "Atom":
-        return Atom(text=data["text"], latex=data.get("latex"))
+        return Atom(
+            text=data["text"],
+            latex=data.get("latex"),
+            color=data.get("color"),
+            mark=data.get("mark"),
+        )
 
 
 @_register("row")
@@ -385,16 +400,37 @@ class Row(MathNode):
         return len(self.children) == 0
 
     def to_latex(self) -> str:
+        global _mark_context
         out = ""
         previous = ""
-        for child in self.children:
-            piece = child.to_latex()
+        outer = _mark_context
+        index = 0
+        children = self.children
+        while index < len(children):
+            key = _relative(mark_of(children[index]), outer)
+            end = index + 1
+            while end < len(children) and key != (None, None) and (
+                _is_stand_in(children[end])
+                or _relative(mark_of(children[end]), outer) == key
+            ):
+                end += 1
+            _mark_context = _merged(outer, key)
+            try:
+                piece = Row._plain_latex(children[index:end]) if key != (None, None) else children[index].to_latex()
+            finally:
+                _mark_context = outer
+            piece = _wrap_marked(piece, key)
             # ``\\sin`` then ``x`` must not fuse into the command ``\\sinx``.
             if piece[:1].isalpha() and _ENDS_IN_COMMAND.search(previous):
                 out += " "
             out += piece
             previous = piece
+            index = end
         return out
+
+    @staticmethod
+    def _plain_latex(children: list[MathNode]) -> str:
+        return Row(children).to_latex()
 
     def to_dict(self) -> dict:
         return {
@@ -408,6 +444,97 @@ class Row(MathNode):
 
 
 _ENDS_IN_COMMAND = re.compile(r"\\[A-Za-z]+$")
+
+# The (colour, mark) the latex being written is already wrapped in, so a group
+# inside a coloured one isn't wrapped again in the same colour.
+_mark_context: tuple[str | None, str | None] = (None, None)
+
+
+def _is_stand_in(node: MathNode) -> bool:
+    """The editor's caret, written out with the formula to find it in the latex."""
+    return isinstance(node, Atom) and node.pending == "caret"
+
+
+def iter_atoms(node: MathNode):
+    """Every glyph in *node*, slots and all."""
+    if isinstance(node, Atom):
+        yield node
+        return
+    for name in getattr(node, "__dataclass_fields__", {}):
+        value = getattr(node, name)
+        if isinstance(value, MathNode):
+            yield from iter_atoms(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, MathNode):
+                    yield from iter_atoms(item)
+                elif isinstance(item, list):
+                    for cell in item:
+                        yield from iter_atoms(cell)
+
+
+def mark_of(node: MathNode) -> tuple[str | None, str | None]:
+    """The (colour, mark) every glyph of *node* shares, else (None, None)."""
+    shared: tuple[str | None, str | None] | None = None
+    for atom in iter_atoms(node):
+        if atom.pending is not None:
+            continue
+        pair = (atom.color, atom.mark)
+        if shared is None:
+            shared = pair
+        elif shared != pair:
+            return (None, None)
+    return shared or (None, None)
+
+
+def _relative(
+    pair: tuple[str | None, str | None], outer: tuple[str | None, str | None]
+) -> tuple[str | None, str | None]:
+    """What *pair* adds to the colours it already sits in."""
+    return (
+        None if pair[0] == outer[0] else pair[0],
+        None if pair[1] == outer[1] else pair[1],
+    )
+
+
+def _merged(
+    outer: tuple[str | None, str | None], key: tuple[str | None, str | None]
+) -> tuple[str | None, str | None]:
+    return (key[0] or outer[0], key[1] or outer[1])
+
+
+def _hex(color: str) -> str:
+    return color.lstrip("#").upper()
+
+
+def _wrap_marked(latex: str, key: tuple[str | None, str | None]) -> str:
+    """xcolor's spelling of a coloured or highlighted run."""
+    color, mark = key
+    if color is not None:
+        latex = "\\textcolor[HTML]{" + _hex(color) + "}{" + latex + "}"
+    if mark is not None:
+        latex = "\\colorbox[HTML]{" + _hex(mark) + "}{$" + latex + "$}"
+    return latex
+
+
+# xcolor's base names, for latex pasted in with a named colour.
+_NAMED_COLOURS = {
+    "red": "#ff0000", "green": "#00ff00", "blue": "#0000ff", "cyan": "#00ffff",
+    "magenta": "#ff00ff", "yellow": "#ffff00", "black": "#000000",
+    "white": "#ffffff", "gray": "#808080", "darkgray": "#404040",
+    "lightgray": "#bfbfbf", "brown": "#bf8040", "lime": "#bfff00",
+    "olive": "#808000", "orange": "#ff8000", "pink": "#ffbfbf",
+    "purple": "#bf0040", "teal": "#008080", "violet": "#800080",
+}
+_HEX = re.compile(r"#?([0-9A-Fa-f]{6})")
+
+
+def _colour_from(model: str | None, spec: str) -> str | None:
+    spec = spec.strip()
+    if model is not None and model.strip().upper() == "HTML" or spec.startswith("#"):
+        found = _HEX.fullmatch(spec)
+        return "#" + found.group(1).lower() if found else None
+    return _NAMED_COLOURS.get(spec.lower())
 
 # Characters that mean something to LaTeX, typed as themselves.
 _ESCAPED = {c: "\\" + c for c in "{}&%#$"}
@@ -1060,6 +1187,8 @@ class _Parser:
             return _Parser(inner).parse_row()
         if ch == "\\":
             node = self._parse_command()
+            if isinstance(node, Row):
+                return node
             return Row([node] if node is not None else [])
         self.i += 1
         return Row([Atom(ch)])
@@ -1122,6 +1251,9 @@ class _Parser:
             if self.i < self.n and self.s[self.i] == "[":
                 below = _Parser(self._read_bracketed()).parse_row()
             return ExtArrow(self._read_arg_row(), below, cmd == r"\xleftarrow")
+
+        if cmd in (r"\textcolor", r"\colorbox", r"\color"):
+            return self._parse_colour(cmd)
 
         if cmd[1:] in WRAP_COMMANDS and cmd != r"\mathbb":
             return Wrap(self._read_arg_row(), cmd[1:])
@@ -1186,6 +1318,29 @@ class _Parser:
         if len(rows) > 1 and not raw_rows[-1].strip():
             rows.pop()
         return Matrix(rows, delim)
+
+    def _parse_colour(self, cmd: str) -> Row:
+        """``\\textcolor``/``\\colorbox``/``\\color``: the glyphs they cover,
+        coloured — returned as a row the caller splices in."""
+        self._skip_ws()
+        model = self._read_bracketed() if self.s[self.i : self.i + 1] == "[" else None
+        colour = _colour_from(model, self._read_braced_arg())
+        if cmd == r"\color":
+            # A switch: it colours the rest of its group.
+            raw = self.s[self.i :]
+            self.i = self.n
+        else:
+            raw = self._read_braced_arg().strip()
+        if cmd == r"\colorbox" and raw.startswith("$") and raw.endswith("$"):
+            raw = raw.strip("$")
+        body = _Parser(raw).parse_row()
+        if colour is not None:
+            for atom in iter_atoms(body):
+                if cmd == r"\colorbox":
+                    atom.mark = atom.mark or colour
+                else:
+                    atom.color = atom.color or colour
+        return body
 
     def _read_braced_arg(self) -> str:
         self._skip_ws()
@@ -1261,7 +1416,9 @@ class _Parser:
                 continue
             if ch == "\\":
                 node = self._parse_command()
-                if node is not None:
+                if isinstance(node, Row):
+                    children.extend(node.children)
+                elif node is not None:
                     children.append(node)
                 continue
             if ch in ("^", "_"):
