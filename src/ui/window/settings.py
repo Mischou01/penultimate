@@ -138,6 +138,7 @@ class SettingsMixin:
         window.publish_private_toggled.connect(self._on_publish_private_toggled)
         window.update_check_requested.connect(self._on_update_check_requested)
         window.update_apply_requested.connect(self._on_update_apply_requested)
+        window.remove_app_requested.connect(self._on_remove_app_requested)
         window.update_check_on_launch_toggled.connect(
             self._on_update_check_on_launch_toggled
         )

@@ -9,6 +9,22 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+- Penultimate can uninstall itself from Settings ▸ Help & About ▸ Danger
+  zone, behind a Show button. "Uninstall, keep my notes" removes the app,
+  its menu entry, settings, saved sign-ins, downloaded models and caches,
+  and leaves your notebooks and their history where they are. "Remove
+  everything" takes every notebook on this computer too: they go to the
+  trash, or with a tick box are erased for good. A notebook whose folder
+  also holds other files is left in place and named. Copies on kDrive or
+  Google Drive are never touched. Before anything happens, the prompt lists
+  every file and folder that goes with its size, asks you to tick what you
+  understand and type a confirmation, and keeps its button shut for 10
+  seconds; Remove everything's button then has to be held for 3 seconds
+  while it fills. A last 10-second countdown can still cancel. Penultimate
+  closes first, and nothing is removed until it has. A copy run from its
+  source code keeps the code, and the prompt says how to remove the rest.
+
 ## [0.28.0] — 2026-12-05
 
 Tested on Fedora 44 only.

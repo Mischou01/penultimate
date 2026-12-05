@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import html
 import re
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from PySide6.QtCore import (
     QCoreApplication,
@@ -34,7 +34,9 @@ from PySide6.QtCore import (
     QSize,
     QTimer,
     QUrl,
+    QVariantAnimation,
     Qt,
+    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -59,6 +61,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -73,6 +76,7 @@ from .glass_popup import (
     is_plain,
     mean_color,
     paint_glass,
+    radius_for,
     tinted,
 )
 from .emoji_font import font_stack_css
@@ -207,6 +211,104 @@ class _PathButton(QPushButton):
         )
 
 
+class _HoldButton(QPushButton):
+    """A confirm that has to be held down while it fills, rather than clicked.
+
+    Letting go early drains it again, so a press that was not meant has to be
+    kept up for the whole duration to do anything. Space holds it too.
+    """
+
+    held = Signal()
+
+    def __init__(self, label: str, parent: QWidget, duration_ms: int) -> None:
+        super().__init__(label, parent)
+        self._duration = duration_ms
+        self._progress = 0.0
+        self._filling = False
+        # Not motion.timed: this is a safety delay, not decoration, so turning
+        # Motion off must not shorten it.
+        self._fill = QVariantAnimation(self)
+        self._fill.valueChanged.connect(self._set_progress)
+        self._fill.finished.connect(self._on_finished)
+
+    @property
+    def progress(self) -> float:
+        return self._progress
+
+    def _set_progress(self, value: object) -> None:
+        self._progress = float(value)  # type: ignore[arg-type]
+        self.update()
+
+    def _run_to(self, end: float, ms: float) -> None:
+        self._fill.stop()
+        self._filling = end > self._progress
+        self._fill.setStartValue(self._progress)
+        self._fill.setEndValue(end)
+        self._fill.setDuration(max(1, int(ms)))
+        self._fill.start()
+
+    def press(self) -> None:
+        if self.isEnabled():
+            self.setDown(True)
+            self._run_to(1.0, self._duration * (1.0 - self._progress))
+
+    def let_go(self) -> None:
+        self.setDown(False)
+        if self._progress < 1.0:
+            self._run_to(0.0, 250 * self._progress)
+
+    def _on_finished(self) -> None:
+        if self._filling and self._progress >= 1.0:
+            self.held.emit()
+
+    def changeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().changeEvent(a0)
+        if a0 is not None and a0.type() == QEvent.Type.EnabledChange and not self.isEnabled():
+            self._fill.stop()
+            self._set_progress(0.0)
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e is not None and e.button() == Qt.MouseButton.LeftButton:
+            self.press()
+            e.accept()
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e is not None and e.button() == Qt.MouseButton.LeftButton:
+            self.let_go()
+            e.accept()
+
+    def keyPressEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e is not None and e.key() == Qt.Key.Key_Space:
+            if not e.isAutoRepeat():
+                self.press()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
+        if e is not None and e.key() == Qt.Key.Key_Space:
+            if not e.isAutoRepeat():
+                self.let_go()
+            return
+        super().keyReleaseEvent(e)
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(a0)
+        if self._progress <= 0.0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        shape = QPainterPath()
+        radius = radius_for(10.0)
+        shape.addRoundedRect(QRectF(self.rect()), radius, radius)
+        p.setClipPath(shape)
+        filled = QRectF(0, 0, self.width() * self._progress, self.height())
+        p.fillRect(filled, QColor(255, 255, 255, 80))
+        # A bright edge where the fill has got to, so the movement reads even
+        # on a small button.
+        p.fillRect(QRectF(filled.right() - 2, 0, 2, self.height()), QColor(255, 255, 255, 170))
+        p.end()
+
+
 class GlassDialog(QWidget):
     """A frosted, modal card centred over the window that owns *host*.
 
@@ -238,6 +340,9 @@ class GlassDialog(QWidget):
         options: Sequence[tuple[str, bool]] = (),
         secret: bool = False,
         body: QWidget | None = None,
+        listing: Sequence[tuple[str, str]] = (),
+        wait_s: int = 0,
+        hold_ms: int = 0,
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -265,6 +370,12 @@ class GlassDialog(QWidget):
         self._verify = verify
         self._verify_field: QLineEdit | None = None
         self._gate_button: QPushButton | None = None
+        self._gate_label = ""
+        # Seconds before the confirm button may be pressed at all, counted
+        # from when the card is shown: time to read what it is about to do.
+        self._wait_left = wait_s
+        self._wait_timer: QTimer | None = None
+        self._hold_ms = hold_ms
         self._action_buttons: list[QPushButton] = []
         self._action_row: QHBoxLayout | None = None
         self._action_column: QVBoxLayout | None = None
@@ -279,7 +390,7 @@ class GlassDialog(QWidget):
 
         self._build(
             title, message, detail, choices, buttons, spin, default_index, path,
-            checks, verify_label, text, placeholder, options,
+            checks, verify_label, text, placeholder, options, listing=listing,
         )
         if secret and self._text is not None:
             self._text.setEchoMode(QLineEdit.EchoMode.Password)
@@ -322,6 +433,8 @@ class GlassDialog(QWidget):
         text: str | None = None,
         placeholder: str = "",
         options: Sequence[tuple[str, bool]] = (),
+        *,
+        listing: Sequence[tuple[str, str]] = (),
     ) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -353,6 +466,7 @@ class GlassDialog(QWidget):
         heading.setObjectName("dlgTitle")
         heading.setWordWrap(True)
         inner.addWidget(heading)
+        self._heading = heading
 
         for words, name in ((message, "dlgMessage"), (detail, "dlgDetail")):
             if not words:
@@ -377,27 +491,26 @@ class GlassDialog(QWidget):
             inner.addWidget(opener)
             self._path_button = opener
 
+        if listing:
+            inner.addWidget(self._listing(card, listing))
+
         # The hurdles. Each one is a separate small act, which is the point:
         # a delete that cannot be reached by pressing Return out of habit.
         for caption in checks:
-            box = QCheckBox(caption, card)
-            box.setObjectName("dlgCheck")
-            box.setCursor(Qt.CursorShape.PointingHandCursor)
+            row, box = self._tick(card, caption)
             box.toggled.connect(self._update_gate)
-            inner.addWidget(box)
+            inner.addWidget(row)
             self._checks.append(box)
 
         # Settings to take along with the answer; unlike the hurdles above,
         # they never hold the buttons shut.
         for index, (caption, checked) in enumerate(options):
-            box = QCheckBox(caption, card)
-            box.setObjectName("dlgCheck")
-            box.setCursor(Qt.CursorShape.PointingHandCursor)
+            row, box = self._tick(card, caption)
             box.setChecked(checked)
             box.toggled.connect(
                 lambda on, i=index: self.option_states.__setitem__(i, on)
             )
-            inner.addWidget(box)
+            inner.addWidget(row)
 
         if self._verify:
             prompt = QLabel(verify_label or f"Type “{self._verify}” to confirm", card)
@@ -487,13 +600,17 @@ class GlassDialog(QWidget):
             bar.addWidget(self._spin)
         bar.addStretch(1)
         for index, (label, value, style) in enumerate(actions):
-            button = QPushButton(label, card)
+            if style == "danger" and self._hold_ms:
+                button = _HoldButton(label, card, self._hold_ms)
+                button.held.connect(lambda v=value: self._pick(v))
+            else:
+                button = QPushButton(label, card)
+                button.clicked.connect(lambda _checked=False, v=value: self._pick(v))
             button.setObjectName(
                 {"primary": "dlgPrimary", "danger": "dlgDanger"}.get(style, "dlgGhost")
             )
             button.setFixedHeight(34)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(lambda _checked=False, v=value: self._pick(v))
             bar.addWidget(button)
             self._action_buttons.append(button)
             if style in {"primary", "danger"}:
@@ -503,9 +620,66 @@ class GlassDialog(QWidget):
             self._default_value = actions[-1][1]
         inner.addLayout(column)
 
-        if self._checks or self._verify:
+        if self._checks or self._verify or self._wait_left:
             self._gate_button = self._default_button
+            if self._gate_button is not None:
+                self._gate_label = self._gate_button.text()
             self._update_gate()
+
+    @staticmethod
+    def _tick(card: QWidget, caption: str) -> tuple[QWidget, QCheckBox]:
+        """A tick box whose words wrap: a QCheckBox's own label never does,
+        and a long one ran off the card. Clicking the words ticks it too."""
+        row = QWidget(card)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(9)
+        box = QCheckBox(row)
+        box.setObjectName("dlgCheck")
+        box.setCursor(Qt.CursorShape.PointingHandCursor)
+        box.setAccessibleName(caption)
+        words = QLabel(caption, row)
+        words.setObjectName("dlgCheckText")
+        words.setWordWrap(True)
+        words.setCursor(Qt.CursorShape.PointingHandCursor)
+        words.mousePressEvent = lambda _e: box.toggle()  # type: ignore[method-assign]
+        line.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
+        line.addWidget(words, 1)
+        return row, box
+
+    def _listing(self, card: QWidget, listing: Sequence[tuple[str, str]]) -> QWidget:
+        """Each thing an action will touch, and where it is, in a box that
+        scrolls rather than pushing the buttons off the window."""
+        box = QWidget()
+        box.setObjectName("dlgListing")
+        lines = QVBoxLayout(box)
+        lines.setContentsMargins(10, 8, 10, 8)
+        lines.setSpacing(6)
+        for what, where in listing:
+            item = QLabel(what, box)
+            item.setObjectName("dlgItem")
+            item.setWordWrap(True)
+            lines.addWidget(item)
+            if where:
+                place = QLabel(where, box)
+                place.setObjectName("dlgWhere")
+                place.setWordWrap(True)
+                place.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                lines.addWidget(place)
+        lines.addStretch(1)
+        scroll = QScrollArea(card)
+        scroll.setObjectName("dlgListingScroll")
+        scroll.setWidget(box)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        box.setAutoFillBackground(False)
+        scroll.setMaximumHeight(min(220, box.sizeHint().height() + 2))
+        return scroll
+
+    def set_title(self, title: str) -> None:
+        self._heading.setText(title)
 
     def _update_gate(self) -> None:
         """Hold the confirm button shut until every hurdle has been cleared."""
@@ -514,7 +688,18 @@ class GlassDialog(QWidget):
         ready = all(box.isChecked() for box in self._checks)
         if self._verify_field is not None:
             ready = ready and self._verify_field.text().strip() == self._verify
+        if self._wait_left > 0:
+            ready = False
+            self._gate_button.setText(f"{self._gate_label} · {self._wait_left}")
+        else:
+            self._gate_button.setText(self._gate_label)
         self._gate_button.setEnabled(ready)
+
+    def _tick_wait(self) -> None:
+        self._wait_left -= 1
+        if self._wait_left <= 0 and self._wait_timer is not None:
+            self._wait_timer.stop()
+        self._update_gate()
 
     # ── fitting ──────────────────────────────────────────────────────
     @staticmethod
@@ -574,6 +759,11 @@ class GlassDialog(QWidget):
 
         self.show()
         self.raise_()
+        if self._wait_left > 0:
+            self._wait_timer = QTimer(self)
+            self._wait_timer.setInterval(1000)
+            self._wait_timer.timeout.connect(self._tick_wait)
+            self._wait_timer.start()
         target = (
             self._verify_field
             or self._text
@@ -674,6 +864,9 @@ class GlassDialog(QWidget):
         # here too — otherwise the hurdles are decoration.
         if self._gate_button is not None and not self._gate_button.isEnabled():
             return
+        # A confirm that must be held cannot be answered by a key press either.
+        if self._hold_ms:
+            return
         if self._text is not None:
             entered = self._text.text().strip()
             self._pick(entered if entered else self._cancel_value)
@@ -766,6 +959,9 @@ class GlassDialog(QWidget):
                 selection-background-color: {accent}; selection-color: #fffaf6;
             }}
             QSpinBox#dlgSpin:focus {{ border-color: {accent}; }}
+            QLabel#dlgCheckText {{
+                color: {text}; font-size: 12px; font-family: {font_stack_css(SANS)};
+            }}
             QCheckBox#dlgCheck {{
                 color: {text}; font-size: 12px; spacing: 9px;
                 font-family: {font_stack_css(SANS)};
@@ -832,6 +1028,26 @@ class GlassDialog(QWidget):
                 text-align: left; padding: 0px 11px;
             }}
             QPushButton#dlgPath:hover {{ color: {accent}; border-color: {accent}; }}
+            QScrollArea#dlgListingScroll {{
+                background: {css_color(hover_fill)};
+                border: 1px solid {css_color(hover_edge)};
+                border-radius: {r(8)}px;
+            }}
+            QWidget#dlgListing {{ background: transparent; }}
+            QScrollArea#dlgListingScroll QScrollBar:vertical {{
+                background: transparent; width: 6px; margin: 4px 2px 4px 0;
+            }}
+            QScrollArea#dlgListingScroll QScrollBar::handle:vertical {{
+                background: {muted}; border-radius: {r(2)}px; min-height: 24px;
+            }}
+            QScrollArea#dlgListingScroll QScrollBar::add-line:vertical,
+            QScrollArea#dlgListingScroll QScrollBar::sub-line:vertical,
+            QScrollArea#dlgListingScroll QScrollBar::add-page:vertical,
+            QScrollArea#dlgListingScroll QScrollBar::sub-page:vertical {{
+                height: 0; background: transparent;
+            }}
+            QLabel#dlgItem {{ color: {text}; font-size: 12px; font-weight: 600; }}
+            QLabel#dlgWhere {{ color: {muted}; font-size: 11px; }}
         """)
 
         if self._path_button is not None:
@@ -1032,6 +1248,93 @@ def glass_gauntlet(
             verify_label=verify_label,
         )
     )
+
+
+def glass_danger(
+    parent: QWidget | None,
+    title: str,
+    message: str = "",
+    *,
+    detail: str = "",
+    listing: Sequence[tuple[str, str]] = (),
+    checks: Sequence[str] = (),
+    verify: str = "",
+    verify_label: str = "",
+    options: Sequence[tuple[str, bool]] = (),
+    wait_s: int = 10,
+    hold_ms: int = 0,
+    confirm: str = "Delete",
+    cancel: str = "Cancel",
+) -> tuple[bool, list[bool]]:
+    """:func:`glass_gauntlet` for removing the app: what goes is listed, the
+    confirm stays shut for *wait_s* seconds, and with *hold_ms* it has to be
+    held down that long. Returns the answer and each option's state.
+
+    With no window to sit in it answers no: the platform's box has none of
+    these hurdles, and nothing this serious should go ahead without them.
+    """
+    host = parent.window() if parent is not None else None
+    if host is None or not host.isVisible():
+        return False, [checked for _label, checked in options]
+    dialog = GlassDialog(
+        host,
+        title=title,
+        message=message,
+        detail=detail,
+        buttons=[(cancel, False, "ghost"), (confirm, True, "danger")],
+        cancel_value=False,
+        tone="warning",
+        checks=checks,
+        verify=verify,
+        verify_label=verify_label,
+        options=options,
+        listing=listing,
+        wait_s=wait_s,
+        hold_ms=hold_ms,
+    )
+    states = dialog.option_states
+    return bool(dialog.exec()), states
+
+
+def glass_countdown(
+    parent: QWidget | None,
+    title: Callable[[int], str],
+    message: str = "",
+    *,
+    seconds: int = 10,
+    cancel: str = "Cancel",
+) -> bool:
+    """A last chance: True once *seconds* have run out, False if cancelled.
+
+    *title* is asked again each second with the seconds left. Return, Esc and
+    a click beside the card all cancel; only waiting goes ahead.
+    """
+    host = parent.window() if parent is not None else None
+    if host is None or not host.isVisible():
+        return False
+    dialog = GlassDialog(
+        host,
+        title=title(seconds),
+        message=message,
+        buttons=[(cancel, False, "ghost")],
+        cancel_value=False,
+        tone="warning",
+    )
+    left = [seconds]
+    timer = QTimer(dialog)
+    timer.setInterval(1000)
+
+    def tick() -> None:
+        left[0] -= 1
+        if left[0] <= 0:
+            timer.stop()
+            dialog._pick(True)
+        else:
+            dialog.set_title(title(left[0]))
+
+    timer.timeout.connect(tick)
+    timer.start()
+    return bool(dialog.exec())
 
 
 def glass_options(

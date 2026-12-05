@@ -791,6 +791,8 @@ class SettingsWindow(OverlayPanel):
     publish_private_toggled = Signal(bool)
     update_check_requested = Signal()
     update_apply_requested = Signal()
+    #: True: notebooks too (Remove everything); False: Uninstall, keep my notes.
+    remove_app_requested = Signal(bool)
     update_check_on_launch_toggled = Signal(bool)
 
     PAD = 0  # no shadow slack: the surface is the window
@@ -2591,6 +2593,54 @@ class SettingsWindow(OverlayPanel):
             self._update_launch_btn,
         )
         self._render_update_state()
+        self._build_danger_zone(page, layout)
+
+    def _build_danger_zone(self, page: QWidget, layout: QVBoxLayout) -> None:
+        """Uninstalling, with or without the notebooks, behind a Show button.
+
+        Hidden so neither is clicked on the way to something else, but the row
+        that hides them says plainly what is behind it, and search finds it.
+        """
+        rows = self._group(page, layout, "Danger zone")
+        reveal = self._chip(None, "Show")
+        self._row(
+            rows,
+            "Uninstall or remove everything",
+            "Takes Penultimate off this computer, keeping your notebooks or "
+            "deleting them too. Hidden so they aren't clicked by accident.",
+            reveal,
+        )
+        uninstall = self._chip(None, "Uninstall…")
+        uninstall.setProperty("danger", True)
+        uninstall.clicked.connect(lambda: self.remove_app_requested.emit(False))
+        keep_row = self._row(
+            rows,
+            "Uninstall, keep my notes",
+            "Removes the app, its settings, saved sign-ins and downloaded "
+            "models. Your notebooks and their history stay where they are.",
+            uninstall,
+        )
+        everything = self._chip(None, "Remove everything…")
+        everything.setProperty("danger", True)
+        everything.clicked.connect(lambda: self.remove_app_requested.emit(True))
+        all_row = self._row(
+            rows,
+            "Remove everything",
+            "The same, and every notebook on this computer with it. Copies on "
+            "kDrive or Google Drive are not touched.",
+            everything,
+        )
+        hidden = [keep_row, all_row]
+        for row in hidden:
+            row.set_shown(False)
+
+        def toggle() -> None:
+            shown = keep_row.isHidden()
+            for row in hidden:
+                row.set_shown(shown)
+            reveal.setText("Hide" if shown else "Show")
+
+        reveal.clicked.connect(toggle)
 
     # ── contents ─────────────────────────────────────────────────────
     def set_theme_mode(self, mode: str) -> None:
@@ -3012,6 +3062,8 @@ class SettingsWindow(OverlayPanel):
         super().set_theme(theme)
         self._theme_now = theme
         t = theme
+        # The glass dialogs' danger red, so the button and its prompt agree.
+        danger = "#c0563c" if t.dark else "#b8452a"
         self._link_colour = t.accent
         self._refresh_publish_url()
 
@@ -3137,6 +3189,14 @@ class SettingsWindow(OverlayPanel):
                 background-color: {t.hover};
             }}
             QPushButton[chip="true"]:disabled {{ color: {t.muted}; }}
+            QPushButton[chip="true"][danger="true"] {{
+                color: {danger};
+                border-color: {danger};
+            }}
+            QPushButton[chip="true"][danger="true"]:hover {{
+                background-color: {danger};
+                color: #fff6f2;
+            }}
             QPushButton[chip="true"]:checked {{
                 background-color: transparent;
                 border-color: transparent;

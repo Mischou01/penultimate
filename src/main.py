@@ -75,9 +75,11 @@ def _run_subcommand(argv: list[str]) -> int | None:
             "Commands:\n"
             "  update      pull the latest version into this checkout\n"
             "  version     print the installed version\n"
-            "  remove-data [--settings] [--models]\n"
+            "  remove-data [--settings] [--models] [--keep-history]\n"
             "              before uninstalling: forget saved API keys, and with\n"
-            "              the flags settings and downloaded models (never notes)\n\n"
+            "              the flags settings and downloaded models. Notes only\n"
+            "              go when named with --notebook (Settings ▸ Help &\n"
+            "              About ▸ Danger zone does this, after asking)\n\n"
             + USAGE
         )
         return 0

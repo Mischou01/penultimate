@@ -86,6 +86,7 @@ from .window.notebooks import NotebookMixin
 from .window.page_map import PageMapMixin
 from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
+from .window.remove_app import RemoveAppMixin
 from .window.session import SessionMixin
 from .window.settings import SettingsMixin
 from .window.split_view import SplitViewMixin
@@ -286,6 +287,7 @@ class MainWindow(
     PageMapMixin,
     ExportMixin,
     SettingsMixin,
+    RemoveAppMixin,
     InkSearchMixin,
     VoiceMixin,
     AssistantAccessMixin,
