@@ -27,6 +27,8 @@ the git history and are summaries rather than complete lists.
   again for the same page is instant.
 - A first notebook is called "My Notebook" rather than after its folder,
   "penultimate_workspace".
+- The phone speaks of "your computer" rather than "the laptop" when it means
+  the desktop app it syncs with.
 
 ### Fixed
 - The Linux AppImage no longer fails to start on systems such as a fresh

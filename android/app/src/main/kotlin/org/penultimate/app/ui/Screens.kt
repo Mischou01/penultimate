@@ -334,7 +334,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
     Column(Modifier.safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Penultimate", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
         if (sync.source == null) {
-            Text("No notebook on this phone yet. Connect the drive your laptop syncs to, or a folder a sync app like Syncthing keeps here, and it arrives.",
+            Text("No notebook on this phone yet. Connect the drive your computer syncs to, or a folder a sync app like Syncthing keeps here, and it arrives.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = onConnect) { Text("Connect") }
         } else {

@@ -312,7 +312,7 @@ class Sync private constructor(private val context: Context, private val store: 
 
     private fun notebooksIn(drive: Drive, top: String): List<Item> {
         val home = drive.children(top).firstOrNull { it.dir && it.name == "Penultimate" }
-            ?: throw DriveError("There's no Penultimate folder on this ${drive.label} yet. Turn on sync on the laptop first.")
+            ?: throw DriveError("There's no Penultimate folder on this ${drive.label} yet. Turn on sync on your computer first.")
         return drive.children(home.id).filter { it.dir }.sortedBy { it.name.lowercase() }
     }
 

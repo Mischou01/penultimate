@@ -131,7 +131,7 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
             if (asking) AlertDialog(
                 onDismissRequest = { asking = false },
                 title = { Text("Clear page history?") },
-                text = { Text("Every earlier version saved on this phone goes. The pages themselves and the laptop's history stay as they are.") },
+                text = { Text("Every earlier version saved on this phone goes. The pages themselves and your computer's history stay as they are.") },
                 confirmButton = { TextButton(onClick = { asking = false; sync.clearHistory { used = 0 } }) { Text("Clear") } },
                 dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
             )
@@ -141,7 +141,7 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
             Heading("Theme")
             Choices(listOf("System" to "system", "Light" to "light", "Dark" to "dark"), settings.theme, settings::updateTheme)
             Label("Accent")
-            Hint("The laptop's colourways, so the phone can match it.")
+            Hint("The same accents as on your computer.")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 8.dp)) {
                 val dark = isSystemInDarkTheme()
@@ -156,7 +156,7 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
         Card {
             Heading("About")
             Text("Penultimate for Android", fontWeight = FontWeight.Medium)
-            Hint("Free software under the GPL, version 3 or later. The phone shares only the notebook's files with the laptop app.")
+            Hint("Free software under the GPL, version 3 or later.")
         }
     }
 }

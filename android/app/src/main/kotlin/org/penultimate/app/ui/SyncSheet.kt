@@ -101,7 +101,7 @@ fun SyncSheet(sync: Sync, onDismiss: () -> Unit) {
                 source != null && !another -> Linked(sync, source, onDismiss) { another = true }
                 via == null -> {
                     Text(if (source == null) "Connect a drive" else "Use another drive or folder", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(if (source == null) "Which one does the laptop sync to?"
+                    Text(if (source == null) "Which one does your computer sync to?"
                         else "The notebook open now stays on the phone, still signed in, so you can switch back to it.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Choice("kDrive") { via = Via.KDRIVE }
@@ -123,8 +123,8 @@ private enum class Via { KDRIVE, GOOGLE, FOLDER }
 @Composable
 private fun Linked(sync: Sync, source: String, onDismiss: () -> Unit, onAnother: () -> Unit) {
     Text("Sync", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-    Text(if (sync.onPhone) "This phone syncs with the folder $source: what reaches it from the laptop shows up here, and what you change here goes back into it."
-        else "This phone syncs with $source on ${sync.providerLabel}: what you write on the laptop shows up here, and what you change here goes back.",
+    Text(if (sync.onPhone) "This phone syncs with the folder $source: what reaches it from your computer shows up here, and what you change here goes back into it."
+        else "This phone syncs with $source on ${sync.providerLabel}: what you write on your computer shows up here, and what you change here goes back.",
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     SyncStatus(sync) {}
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,7 +272,7 @@ private fun Connect(sync: Sync, onDismiss: () -> Unit) {
         }
         Step.DRIVE -> {
             if (drives.isNotEmpty()) {
-                Text("Which kDrive does the laptop sync to?", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Which kDrive does your computer sync to?", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for ((id, name) in drives) Choice(name) { if (!busy) openDrive(id) }
             } else {
                 Numbered(3, "Which kDrive?") {
@@ -360,8 +360,8 @@ private fun ConnectGoogle(sync: Sync, onDismiss: () -> Unit, onBack: () -> Unit)
 
     Text("Connect Google Drive", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
     if (refresh == null) {
-        Numbered(1, "The laptop's OAuth client") {
-            Text("The phone signs in as the same client the laptop uses. In the Google Cloud Console, open that client (a Desktop app) and download its JSON, then choose the file here or paste what is in it.",
+        Numbered(1, "Your computer's OAuth client") {
+            Text("The phone signs in as the same client your computer uses. In the Google Cloud Console, open that client (a Desktop app) and download its JSON, then choose the file here or paste what is in it.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { links.openUri(GoogleAuth.CLIENT_URL) }) { Text("Cloud Console ↗") }
