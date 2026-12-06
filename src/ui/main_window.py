@@ -1237,7 +1237,11 @@ class MainWindow(
         """First launch welcomes, then walks the core chapter; after that it is opt-in."""
         from ..ui.tour import tour_is_seen
 
-        self._maybe_welcome()
+        if not self._maybe_welcome() and not tour_is_seen():
+            # The tour follows the welcome or not at all: settings kept from
+            # an earlier install skip the welcome, and a reinstall then opened
+            # on a tour with no word of hello.
+            set_pref("tour_seen", True)
         asked = self._keep_menu_entry(may_ask=tour_is_seen())
         if not tour_is_seen():
             self.start_tour_chapter("core")

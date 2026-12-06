@@ -345,6 +345,7 @@ class GlassDialog(QWidget):
         listing: Sequence[tuple[str, str]] = (),
         wait_s: int = 0,
         hold_ms: int = 0,
+        sticky: bool = False,
     ) -> None:
         super().__init__(host)
         self.setObjectName("glassDialog")
@@ -378,6 +379,8 @@ class GlassDialog(QWidget):
         self._wait_left = wait_s
         self._wait_timer: QTimer | None = None
         self._hold_ms = hold_ms
+        # Answered by its buttons alone: a click beside it is no answer.
+        self._sticky = sticky
         self._action_buttons: list[QPushButton] = []
         self._action_row: QHBoxLayout | None = None
         self._action_column: QVBoxLayout | None = None
@@ -939,7 +942,8 @@ class GlassDialog(QWidget):
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         if a0 is not None and not self._card.geometry().contains(a0.pos()):
-            self._pick(self._cancel_value)
+            if not self._sticky:
+                self._pick(self._cancel_value)
             return
         if a0 is not None:
             a0.accept()
@@ -1377,6 +1381,7 @@ def glass_options(
     cancel_value: Any = None,
     detail: str = "",
     path: str = "",
+    sticky: bool = False,
 ) -> tuple[Any, list[bool]]:
     """Ask with *buttons*, and a tick box for each ``(label, checked)`` option.
 
@@ -1397,6 +1402,7 @@ def glass_options(
         buttons=buttons,
         cancel_value=cancel_value,
         options=options,
+        sticky=sticky,
     )
     states = dialog.option_states
     return dialog.exec(), states

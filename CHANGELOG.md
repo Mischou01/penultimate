@@ -9,6 +9,11 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Fixed
+
+- After you pick another folder, the welcome comes back to finish the setup. Before, a click on the window could close it and start the tour.
+- A reinstall that kept your settings no longer opens straight into the guided tour without the welcome.
+
 ## [0.29.1] — 2026-12-06
 
 Tested on Fedora 44 only.

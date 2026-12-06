@@ -67,6 +67,9 @@ class WelcomeMixin:
                 ],
                 # Esc means "fine as it is", not "undo the welcome".
                 cancel_value="start",
+                # Coming back from the folder picker, the click that brings
+                # the window forward landed beside the card and ended it.
+                sticky=True,
             )
             if answer != "change":
                 break
