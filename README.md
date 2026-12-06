@@ -8,8 +8,7 @@
 <h1 align="center">Penultimate</h1>
 
 <p align="center">
-  Handwriting, typed text, equations and PDFs on one canvas.<br>
-  A notebook is a folder of files on your own disk.
+  Your cross-platform place to take notes — Open source, offline and without account<br>
 </p>
 
 <p align="center">
