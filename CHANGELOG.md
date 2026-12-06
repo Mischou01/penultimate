@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.29.1] — 2026-12-06
+
+Tested on Fedora 44 only.
+
 ### Changed
 - In the notebook graph a sub-section is smaller than the section it sits
   in, and has no outer ring, so the two are told apart at a glance.
