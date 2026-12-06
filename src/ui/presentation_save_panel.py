@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from .overlay_panel import OverlayPanel
 from ..core.glass_popup import css_radius
 from ..core.theme import Theme, build
+from ..core.tick_box import TickBox
 from ..model.frame import Frame
 
 
@@ -143,7 +144,7 @@ class PresentationSavePanel(OverlayPanel):
                 if title:
                     label += f" · {title}"
                 label += f"   ({_plural(len(self._by_frame[index]), 'mark')})"
-                box = QCheckBox(label, self._list)
+                box = TickBox(label, self._list)
                 box.setChecked(True)
                 box.setCursor(Qt.CursorShape.PointingHandCursor)
                 box.toggled.connect(self._sync_buttons)

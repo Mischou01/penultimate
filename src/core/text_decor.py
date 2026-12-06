@@ -297,7 +297,8 @@ def title_of(block: QTextBlock) -> QTextBlock | None:
     return _heading_above(block)
 
 
-def _tick(rect: QRectF) -> QPainterPath:
+def tick_path(rect: QRectF) -> QPainterPath:
+    """A tick filling *rect*, a square: the checklist's and every tick box's."""
     s = rect.width()
     path = QPainterPath(QPointF(rect.left() + s * 0.24, rect.top() + s * 0.53))
     path.lineTo(rect.left() + s * 0.43, rect.top() + s * 0.71)
@@ -334,7 +335,7 @@ def paint(painter: QPainter, decor: Decor, dark: bool, exposed: QRectF | None) -
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(_tick(rect))
+            painter.drawPath(tick_path(rect))
         else:
             width = max(1.0, rect.width() * 0.095)
             painter.setPen(QPen(_BOX_EDGE[dark], width))

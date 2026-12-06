@@ -43,13 +43,14 @@ _SPEC: dict[str, tuple[object, type]] = {
     "print_split_sheets": (True, bool),
     # Appearance
     "theme_mode": ("auto", str),
-    # "glass" (frosted, floating, near-pill) or "plain" (opaque surfaces, a
-    # hairline edge, tighter corners). Not a fallback to bare Qt — the same
-    # palette and layout, with the vibrancy taken out for people who find it
-    # loud, and for hardware that would rather not blur a backdrop per frame.
+    # How see-through panels are, 0–100. 0 is solid (opaque surfaces, a
+    # hairline edge, tighter corners): the same palette and layout with the
+    # vibrancy taken out, for people who find it loud and for hardware that
+    # would rather not blur a backdrop per frame. Above 0 is frosted glass.
+    "interface_transparency": (50, int),
+    # What the setting above replaced: "glass" | "plain", and for glass
+    # "clear" | "frosted" | "dense". Read only to carry an older choice over.
     "ui_style": ("glass", str),
-    # "clear" | "frosted" | "dense": how much of the page shows through the
-    # glass. Only means something while ui_style is "glass".
     "glass_density": ("frosted", str),
     # A preset id from core.accent.PRESETS, or a raw "#rrggbb" from the picker.
     "accent": ("clay", str),
@@ -291,6 +292,11 @@ def get_pref(key: str):
         return kind(raw)
     except (TypeError, ValueError):
         return default
+
+
+def has_pref(key: str) -> bool:
+    """Whether *key* was ever written, as opposed to falling back to its default."""
+    return _settings().contains(key)
 
 
 def set_pref(key: str, value) -> None:

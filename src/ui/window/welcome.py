@@ -27,6 +27,7 @@ _MESSAGE = (
     "Dictation, handwriting search and the AI Studio are off for now; switch "
     "them on any time under Settings ▸ Features."
 )
+_ADD_TO_APPS = "Add Penultimate to your apps, with its icon, so search finds it"
 
 
 class WelcomeMixin:
@@ -49,7 +50,7 @@ class WelcomeMixin:
         labels = ["Check for updates once a day"]
         ticks = [bool(get_pref("update_check_on_launch"))]
         if offer_menu:
-            labels.insert(0, "Add Penultimate to the applications menu")
+            labels.insert(0, _ADD_TO_APPS)
             ticks.insert(0, True)
 
         while True:
@@ -75,13 +76,13 @@ class WelcomeMixin:
         set_pref("update_check_on_launch", chosen["Check for updates once a day"])
         if offer_menu:
             set_pref("menu_entry_offered", True)
-            if chosen["Add Penultimate to the applications menu"]:
+            if chosen[_ADD_TO_APPS]:
                 from ...core import desktop_entry
 
                 try:
                     desktop_entry.write(APPIMAGE)
                 except OSError as exc:
-                    glass_warn(self, "Could not add the menu entry", str(exc))
+                    glass_warn(self, "Could not add Penultimate to your apps", str(exc))
 
     def _choose_notebook_folder(self) -> None:
         """Move to a folder of the user's choosing, empty or holding notes."""

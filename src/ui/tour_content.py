@@ -428,8 +428,8 @@ CUSTOMIZE = TourChapter(
         TourStep(
             title="Appearance",
             body=(
-                "The theme (light, dark or the system's), glass or plain "
-                "panels and the accent colour. Changes show at once. Black ink "
+                "The theme (light, dark or the system's), how see-through "
+                "panels are and the accent colour. Changes show at once. Black ink "
                 "turns white in the dark theme unless you picked black "
                 "yourself. The search field at the top finds any setting by "
                 "name."

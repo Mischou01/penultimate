@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-06
+
+Tested on Fedora 44 only.
+
 ### Added
 - Penultimate can uninstall itself from Settings ▸ Help & About ▸ Danger
   zone, behind a Show button. "Uninstall, keep my notes" removes the app,
@@ -24,6 +28,30 @@ the git history and are summaries rather than complete lists.
   while it fills. A last 10-second countdown can still cancel. Penultimate
   closes first, and nothing is removed until it has. A copy run from its
   source code keeps the code, and the prompt says how to remove the rest.
+
+### Changed
+- Settings ▸ Appearance has one Transparency slider in place of the Glass/
+  Plain switch and the Clear/Frosted/Dense choice. It runs in steps of 5%
+  from Solid, the flat panels Plain used to give, up to the clearest glass.
+  Your earlier choice carries over: Plain is Solid, Dense 25%, Frosted 50%
+  and Clear 100%.
+- Your Year in Ink no longer repeats on every card that its figures were
+  worked out on this computer; the introduction still says so once.
+- The notebook graph shows where sections nest: a sub-section hangs off its
+  parent section, the way pages hang off their section.
+- The AppImage's welcome now offers to add Penultimate to your apps "with
+  its icon, so search finds it", rather than to "the applications menu",
+  which Ubuntu doesn't have. The later reminder and the Settings ▸ Help &
+  About row say the same.
+
+### Fixed
+- Tick boxes in the welcome, in prompts and in "keep what you drew?" after
+  a presentation show a tick when ticked. Before, ticked and unticked
+  differed only by fill, so it was easy to untick the AppImage's offer to
+  add itself to your apps while meaning to tick it.
+- A ticked checklist item no longer shows a blue emoji box behind its
+  orange one when you zoom in, and its words no longer move right when
+  you tick it.
 
 ## [0.28.0] — 2026-12-05
 

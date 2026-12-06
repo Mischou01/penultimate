@@ -83,6 +83,7 @@ from .emoji_font import font_stack_css
 from .island import paint_shadow
 from .sliding_pill import spring_curve
 from .smooth_scroll import attach_smooth_scrolling, hide_scrollbars
+from .tick_box import TickBox
 from .theme import SANS, Theme, of
 
 __all__ = [
@@ -634,7 +635,7 @@ class GlassDialog(QWidget):
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(9)
-        box = QCheckBox(row)
+        box = TickBox(row)
         box.setObjectName("dlgCheck")
         box.setCursor(Qt.CursorShape.PointingHandCursor)
         box.setAccessibleName(caption)

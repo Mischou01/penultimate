@@ -137,6 +137,8 @@ BUDGET_STOPS = [
     ("1 GB", 1024),
     ("2 GB", 2048),
 ]
+# Interface transparency: solid, then glass in steps of 5.
+TRANSPARENCY_STOPS = [("Solid", 0)] + [(f"{v}%", v) for v in range(5, 101, 5)]
 TRASH_STOPS = [
     ("7 days", 7),
     ("14 days", 14),
@@ -742,8 +744,7 @@ class SettingsWindow(OverlayPanel):
     render_mode_changed = Signal(str)  # "buffered" | "compatibility"
     page_layout_changed = Signal(PageLayout)
     theme_mode_changed = Signal(str)
-    ui_style_changed = Signal(str)  # "glass" | "plain"
-    glass_density_changed = Signal(str)  # "clear" | "frosted" | "dense"
+    transparency_changed = Signal(int)  # 0 solid … 100 clearest glass
     accent_changed = Signal(str)  # preset id or "#rrggbb"
     sidebar_side_changed = Signal(str)
     page_map_mode_changed = Signal(str)
@@ -832,8 +833,6 @@ class SettingsWindow(OverlayPanel):
         self._return_to = "Back to notes"
         self._page_index = 0
         self._page_swap: MorphOverlay | None = None
-        self._ui_style_buttons: dict[str, QPushButton] = {}
-        self._glass_density_buttons: dict[str, QPushButton] = {}
         self._accent_buttons: dict[str, _AccentSwatch] = {}
         self._accent = DEFAULT
         self._sidebar_side_buttons: dict[str, QPushButton] = {}
@@ -1537,27 +1536,16 @@ class SettingsWindow(OverlayPanel):
             "they are.",
             self._dark_pdfs_btn,
         )
+        self._transparency_slider = self._stops_slider(
+            TRANSPARENCY_STOPS, self.transparency_changed
+        )
         self._row(
             look,
-            "Interface",
-            "Plain swaps the frosted panels for solid ones, which are lighter "
-            "to draw.",
-            self._segmented(
-                [("Glass", "glass"), ("Plain", "plain")],
-                self._ui_style_buttons,
-                self.ui_style_changed,
-            ),
-        )
-        self._glass_density_row = self._row(
-            look,
-            "Glass",
-            "How much of the page shows through panels. Dense is the easiest "
-            "to read over busy notes.",
-            self._segmented(
-                [("Clear", "clear"), ("Frosted", "frosted"), ("Dense", "dense")],
-                self._glass_density_buttons,
-                self.glass_density_changed,
-            ),
+            "Transparency",
+            "How much of your notes shows through panels and menus. Lower is "
+            "easier to read over busy pages; Solid swaps the frosted glass for "
+            "plain, flat panels.",
+            self._transparency_slider,
         )
 
         self._row(
@@ -2548,9 +2536,10 @@ class SettingsWindow(OverlayPanel):
             self._menu_entry_btn.clicked.connect(self._toggle_menu_entry)
             self._row(
                 about,
-                "Applications menu",
-                "Opens Penultimate like any other app. Remove it before deleting "
-                "this file, or the menu keeps an entry that opens nothing.",
+                "In your apps",
+                "Gives Penultimate its icon and a place in search and the "
+                "applications menu. Remove it before deleting this file, or "
+                "your apps keep an entry that opens nothing.",
                 self._menu_entry_btn,
             )
 
@@ -2650,22 +2639,8 @@ class SettingsWindow(OverlayPanel):
             button.setChecked(True)
             del blocker
 
-    def set_ui_style(self, style: str) -> None:
-        button = self._ui_style_buttons.get(style)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
-        # Plain has no glass to thin or thicken.
-        self._glass_density_row.set_shown(style != "plain")
-        self._preview.refresh()
-
-    def set_glass_density(self, density: str) -> None:
-        button = self._glass_density_buttons.get(density)
-        if button is not None:
-            blocker = QSignalBlocker(button)
-            button.setChecked(True)
-            del blocker
+    def set_transparency(self, value: int) -> None:
+        self._transparency_slider.set_value(value)
         self._preview.refresh()
 
     def set_accent(self, value: str) -> None:
@@ -2907,7 +2882,7 @@ class SettingsWindow(OverlayPanel):
         from ..updater import APPIMAGE
 
         found = desktop_entry.state(APPIMAGE)
-        self._menu_entry_btn.setText("Add to menu" if found == "absent" else "Remove")
+        self._menu_entry_btn.setText("Add to apps" if found == "absent" else "Remove")
         # A source install's launcher is install.sh's to remove, not ours.
         self._menu_entry_btn.setEnabled(found != "other")
 
@@ -2924,7 +2899,7 @@ class SettingsWindow(OverlayPanel):
                 # Removed on purpose: no offer to add it back at the next launch.
                 set_pref("menu_entry_offered", True)
         except OSError as exc:
-            glass_warn(self, "Could not change the menu entry", str(exc))
+            glass_warn(self, "Could not change Penultimate in your apps", str(exc))
         self._refresh_menu_entry()
 
     def _on_ai_language(self, value: str) -> None:

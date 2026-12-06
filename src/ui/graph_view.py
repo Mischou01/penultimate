@@ -72,6 +72,7 @@ from ..core.hidpi import blank_pixmap
 from ..core.island import paint_island
 from ..core.theme import Theme, build
 from ..model.notebook import Notebook
+from ..model.section import Section
 
 # ── layout physics ───────────────────────────────────────────────────
 TIME_STEP_MS = 16
@@ -1304,20 +1305,45 @@ class GraphWindow(QWidget):
         sections = [s for s in notebook.sections if not s.hidden]
         rng = random.Random(0x9E37)  # deterministic: refresh keeps the same shape
 
+        # A sub-section hangs off its parent, as a page hangs off its section;
+        # only the top level goes round the ring.
+        by_uid = {s.uid: s for s in sections}
+
+        def parent_of(section: Section) -> Optional[Section]:
+            return by_uid.get(section.parent_uid or "")
+
+        def depth(section: Section) -> int:
+            seen: Set[str] = set()
+            while (parent := parent_of(section)) is not None and parent.uid not in seen:
+                seen.add(section.uid)
+                section = parent
+            return len(seen)
+
+        top = sum(1 for s in sections if parent_of(s) is None)
         section_nodes: Dict[str, GraphNode] = {}
-        ring = max(180.0, 34.0 * max(1, len(sections)))
-        for index, section in enumerate(sections):
-            angle = 2 * math.pi * index / max(1, len(sections))
+        ring = max(180.0, 34.0 * max(1, top))
+        slot = 0
+        for section in sorted(sections, key=depth):
             node = GraphNode(section.uid, section.title, "section", self._theme)
             # Sections double as their own navigation target: remember the
             # first page so a double-click can open something.
             node.first_page_uid = section.pages[0].uid if section.pages else None
+            parent = section_nodes.get(section.parent_uid or "")
+            if parent is None:
+                angle = 2 * math.pi * slot / max(1, top)
+                centre, reach = QPointF(0.0, 0.0), ring
+                slot += 1
+            else:
+                angle = rng.uniform(0.0, 2 * math.pi)
+                centre, reach = parent.pos(), 110.0
             node.setPos(
-                math.cos(angle) * ring + rng.uniform(-8, 8),
-                math.sin(angle) * ring + rng.uniform(-8, 8),
+                centre.x() + math.cos(angle) * reach + rng.uniform(-8, 8),
+                centre.y() + math.sin(angle) * reach + rng.uniform(-8, 8),
             )
             self.scene.add_node(node)
             section_nodes[section.uid] = node
+            if parent is not None:
+                self.scene.add_edge(parent, node, "hierarchy")
 
         page_by_title: Dict[str, str] = {}
         page_nodes: Dict[str, GraphNode] = {}

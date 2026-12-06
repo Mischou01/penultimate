@@ -40,16 +40,16 @@ from ..core.canvas_view import CanvasView
 from ..core.glass_menu import set_glass_theme
 from ..core.glass_tooltip import set_theme as set_tooltip_theme
 from ..core.glass_popup import (
-    GLASS_DENSITIES,
+    TRANSPARENCY_DEFAULT,
+    TRANSPARENCY_OF,
     blur_pixmap,
     is_plain,
-    set_glass_density,
-    set_ui_style,
+    set_transparency,
 )
 from ..core import crash_guard, glass_lens, motion
 from ..core.media_item_graphics import set_dark_pdfs
 from ..core.paper_background import set_ruling_strength
-from ..core.preferences import get_pref, set_pref
+from ..core.preferences import get_pref, has_pref, set_pref
 from ..core.morph_overlay import finish_running, snapshot
 from ..core.qt_compat import is_deleted
 from ..core.window_edge import keep_last_pixel
@@ -661,11 +661,14 @@ class MainWindow(
             self._render_mode = "buffered"
         self._theme_mode = get_pref("theme_mode")
         self._accent = get_pref("accent")
-        self._ui_style = get_pref("ui_style")
+        if has_pref("interface_transparency"):
+            self._transparency = get_pref("interface_transparency")
+        else:
+            old = "plain" if get_pref("ui_style") == "plain" else get_pref("glass_density")
+            self._transparency = TRANSPARENCY_OF.get(old, TRANSPARENCY_DEFAULT)
         # Before anything paints: the material is module state, and a panel
         # built during __init__ would otherwise get one frame of the wrong one.
-        set_ui_style(self._ui_style == "plain")
-        set_glass_density(get_pref("glass_density"))
+        set_transparency(self._transparency)
         self._theme = build_theme(dark=False)
         self._applying_style = False
         # Fires once the restyle has actually reached the pixels — see the tail
@@ -1953,29 +1956,18 @@ class MainWindow(
             self._settings_window.set_accent(value)
         self._apply_style()
 
-    def _on_ui_style_changed(self, style: str) -> None:
-        if style not in {"glass", "plain"}:
-            return
-        self._ui_style = style
-        set_pref("ui_style", style)
+    def _on_transparency_changed(self, value: int) -> None:
+        self._transparency = max(0, min(100, int(value)))
+        set_pref("interface_transparency", self._transparency)
         if self._settings_window is not None:
-            self._settings_window.set_ui_style(style)
+            self._settings_window.set_transparency(self._transparency)
+        # Every card takes its tint from the theme, and the open ones re-grab
+        # their blurred backdrop once the restyle settles.
         self._apply_style()
         # Islands paint outside their widget rect, so the shadow they shed at
         # the old spread is on the window, not on them — only the window can
         # clear it. _apply_style's own repaints would leave that halo behind.
         self.update()
-
-    def _on_glass_density_changed(self, density: str) -> None:
-        if density not in GLASS_DENSITIES:
-            return
-        set_pref("glass_density", density)
-        set_glass_density(density)
-        if self._settings_window is not None:
-            self._settings_window.set_glass_density(density)
-        # Every card takes its tint from the theme, and the open ones re-grab
-        # their blurred backdrop once the restyle settles.
-        self._apply_style()
 
     def _on_sidebar_side_changed(self, side: str) -> None:
         if side not in {"left", "right"}:
@@ -2011,7 +2003,7 @@ class MainWindow(
         try:
             # The material is app-wide module state rather than a theme token,
             # because the popups and menus that read it outlive this window.
-            set_ui_style(self._ui_style == "plain")
+            set_transparency(self._transparency)
             dark = self._resolved_theme_is_dark()
             theme_changed = dark != self._theme.dark
             # Publish the accent first: the tool glyphs are drawn in it.

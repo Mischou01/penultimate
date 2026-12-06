@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -835,12 +834,9 @@ class RecapCard(QWidget):
         self._dots = _Dots(self.tokens, self)
         footer.addWidget(self._dots)
         footer.addSpacing(10)
-        self._privacy = QLabel("Worked out on this device — nothing left it.", self)
-        self._privacy.setObjectName("recapPrivacy")
-        self._privacy.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        footer.addWidget(self._privacy, stretch=1)
+        footer.addStretch(1)
         self._save = self._button("Save image", "recapGhost")
-        self._save.setToolTip("Save this card as a picture — the only way any of it leaves")
+        self._save.setToolTip("Save this card as a picture")
         self._save.clicked.connect(self.save_requested.emit)
         footer.addWidget(self._save)
         self._back = self._button("Back", "recapGhost")
@@ -903,7 +899,7 @@ class RecapCard(QWidget):
             QLabel {{ background: transparent; color: {t.text.name()}; font-family: {sans}; }}
             QLabel#recapTitle {{ font-size: 15px; font-weight: 600; }}
             QLabel#recapYear {{ font-family: {mono}; font-size: 12px; font-weight: 600; }}
-            QLabel#recapCounter, QLabel#recapPrivacy, QLabel#recapFaint {{
+            QLabel#recapCounter, QLabel#recapFaint {{
                 font-family: {mono}; font-size: 11px; color: {t.faint.name()};
             }}
             QLabel#recapEyebrow {{
@@ -1215,15 +1211,9 @@ class RecapCard(QWidget):
             ("PDF pages annotated", format_count(stats.pdf_pages_annotated)),
         ], page)
         layout.addWidget(sheet)
-        layout.addSpacing(6)
-        layout.addWidget(self._label(
-            page,
-            "Every figure here was worked out on this device from your own files. "
-            "Nothing was sent anywhere.",
-            "recapNote",
-        ))
         coverage = coverage_text(recap)
         if coverage:
+            layout.addSpacing(6)
             layout.addWidget(self._label(page, html.escape(coverage), "recapFaint"))
         return _Card("written", "The written year", page, [sheet])
 

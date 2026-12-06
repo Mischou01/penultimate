@@ -310,6 +310,10 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             return
         glyph = self.format(0)
         glyph.setForeground(QColor(0, 0, 0, 0))
+        # The emoji font has a colour ☑, which no foreground can clear: drawn,
+        # it showed blue round the box when zoomed in. Unmerged, the text font
+        # draws it, or draws nothing.
+        glyph.setFontStyleStrategy(QFont.StyleStrategy.NoFontMerging)
         # Room for the box and a gap, the same for ☐ and ☑ so ticking an item
         # doesn't nudge its words: the glyphs differ in width.
         doc = self.document()
@@ -317,6 +321,7 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         if doc is not None:
             words = _font_at(doc, block.position() + min(2, len(text)))
             glyph_font = _font_at(doc, block.position() + 1)
+            glyph_font.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)
             device = doc.documentLayout().paintDevice()
             fm = QFontMetricsF(glyph_font, device) if device else QFontMetricsF(glyph_font)
             target = CHECK_ROOM_EM * QFontMetricsF(words, device).height() / 1.2 if device else 0

@@ -16,7 +16,6 @@ from PySide6.QtGui import QDesktopServices
 
 from ...core import motion
 from ...core.glass_dialog import glass_confirm, glass_warn
-from ...core.glass_popup import glass_density
 from ...core.media_item_graphics import set_dark_pdfs
 from ...core.paper_background import set_ruling_strength
 from ...core.preferences import get_pref, set_pref
@@ -81,8 +80,7 @@ class SettingsMixin:
             self._on_ignore_touch_while_pen_active_toggled
         )
         window.theme_mode_changed.connect(self._on_theme_mode_changed)
-        window.ui_style_changed.connect(self._on_ui_style_changed)
-        window.glass_density_changed.connect(self._on_glass_density_changed)
+        window.transparency_changed.connect(self._on_transparency_changed)
         window.accent_changed.connect(self._on_accent_changed)
         window.sidebar_side_changed.connect(self._on_sidebar_side_changed)
         window.page_map_mode_changed.connect(self._on_page_map_mode_changed)
@@ -249,17 +247,18 @@ class SettingsMixin:
         set_pref("menu_entry_offered", True)
         if glass_confirm(
             self,
-            "Add Penultimate to your applications menu?",
-            "Then it opens like any other app. If you move this file, open "
-            "it once from its new place and the entry follows it.",
-            confirm="Add to menu",
+            "Add Penultimate to your apps?",
+            "Then it has its icon and shows up in search, like any other app. "
+            "If you move this file, open it once from its new place and the "
+            "entry follows it.",
+            confirm="Add to apps",
             cancel="Not now",
             destructive=False,
         ):
             try:
                 desktop_entry.write(APPIMAGE)
             except OSError as exc:
-                glass_warn(self, "Could not add the menu entry", str(exc))
+                glass_warn(self, "Could not add Penultimate to your apps", str(exc))
         return True
 
     def _set_autosave_interval(self, interval_ms: int) -> None:
@@ -359,8 +358,7 @@ class SettingsMixin:
             return
 
         window.set_theme_mode(self._theme_mode)
-        window.set_ui_style(self._ui_style)
-        window.set_glass_density(glass_density())
+        window.set_transparency(self._transparency)
         window.set_accent(self._accent)
         window.set_sidebar_side(self._sidebar_side)
         window.set_page_map_mode(self._page_map_mode)

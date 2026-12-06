@@ -9,8 +9,8 @@ behind it like a lens (see :mod:`glass_lens`), and light catches the rim from
 one direction instead of a flat 1px border tracing it.
 
 :func:`paint_glass` is the shared material — any rounded, backdrop-fed widget
-can call it from ``paintEvent``. It is also the switch: :func:`set_ui_style`
-puts every one of those widgets onto a flat surface instead, without any of
+can call it from ``paintEvent``. It is also the switch: :func:`set_transparency`
+at 0 puts every one of those widgets onto a flat surface instead, without any of
 them knowing, which is why the plain interface costs no call-site changes.
 """
 from __future__ import annotations
@@ -36,6 +36,15 @@ TINT_PICKUP = 0.22  # how far the tint drifts toward the backdrop's colour
 PLAIN_RADIUS_SCALE = 0.5
 _PLAIN_RADIUS_MIN = 2.0
 
+#: The interface's one look setting, 0–100. 0 is solid: the flat material, with
+#: tighter corners and no backdrop to grab or blur. Anything above it is glass,
+#: more of the page showing through the higher it goes.
+TRANSPARENCY_DEFAULT = 50
+
+#: Where the old Interface and Glass choices sit on that scale.
+TRANSPARENCY_OF = {"plain": 0, "dense": 25, "frosted": 50, "clear": 100}
+
+_transparency = TRANSPARENCY_DEFAULT
 _plain = False
 
 
@@ -56,39 +65,39 @@ def close_active_popups() -> None:
         popup = following if following is not popup else None
 
 
-def set_ui_style(plain: bool) -> None:
-    """Switch the shared material between frosted glass and flat surfaces."""
-    global _plain
-    _plain = plain
+def set_transparency(value: int) -> None:
+    """Set the material: solid at 0, glass that thins as *value* rises to 100."""
+    global _transparency, _plain
+    _transparency = max(0, min(100, int(value)))
+    _plain = _transparency == 0
+
+
+def transparency() -> int:
+    return _transparency
 
 
 def is_plain() -> bool:
     return _plain
 
 
-#: How much of what is behind a glass surface shows through, as (how far the
-#: tint's alpha moves toward opaque, what the blur radius is multiplied by).
-#: Frosted is the look every surface was tuned at; Dense is for reading.
-GLASS_DENSITIES: dict[str, tuple[float, float]] = {
-    "clear": (-0.3, 0.6),
-    "frosted": (0.0, 1.0),
-    "dense": (0.6, 1.6),
-}
-_density = "frosted"
+#: (transparency, how far a glass tint's alpha moves toward opaque, what the
+#: blur radius is multiplied by), interpolated between. 50 is the look every
+#: surface was tuned at; 25 and 100 are the old Dense and Clear.
+_GLASS_CURVE = ((5, 0.85, 1.9), (25, 0.6, 1.6), (50, 0.0, 1.0), (100, -0.3, 0.6))
 
 
-def set_glass_density(name: str) -> None:
-    global _density
-    _density = name if name in GLASS_DENSITIES else "frosted"
-
-
-def glass_density() -> str:
-    return _density
+def _glass_mix() -> tuple[float, float]:
+    t = max(_transparency, _GLASS_CURVE[0][0])
+    for (t0, lift0, blur0), (t1, lift1, blur1) in zip(_GLASS_CURVE, _GLASS_CURVE[1:]):
+        if t <= t1:
+            k = (t - t0) / (t1 - t0)
+            return lift0 + (lift1 - lift0) * k, blur0 + (blur1 - blur0) * k
+    return _GLASS_CURVE[-1][1:]
 
 
 def glass_alpha(alpha: int) -> int:
-    """A glass tint's *alpha*, tuned at Frosted, at the live density."""
-    lift = GLASS_DENSITIES[_density][0]
+    """A glass tint's *alpha*, tuned at the default, at the live transparency."""
+    lift = _glass_mix()[0]
     if lift >= 0:
         return round(alpha + (255 - alpha) * lift)
     return round(alpha * (1 + lift))
@@ -121,7 +130,7 @@ def blur_pixmap(src: QPixmap, radius: float = 18.0) -> QPixmap:
     """
     if src.isNull():
         return src
-    radius *= GLASS_DENSITIES[_density][1]
+    radius *= _glass_mix()[1]
     dpr = src.devicePixelRatio()
     img = src.toImage()
     img.setDevicePixelRatio(1.0)  # operate on real device pixels

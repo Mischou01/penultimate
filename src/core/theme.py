@@ -2,9 +2,9 @@
 
 A theme follows from two choices, dark or light and the accent: the warm
 neutrals below, the accent's four roles from :mod:`core.accent`, and the few
-tints the glass cards derive from those. (The material, glass or plain, is the
+tints the glass cards derive from those. (The material, solid or glass, is the
 third choice, but it changes shapes and sheen rather than colours; see
-:func:`core.glass_popup.set_ui_style`.)
+:func:`core.glass_popup.set_transparency`.)
 
 The window builds one on every restyle and passes the same object to every
 panel. It used to build a palette dict instead, and every panel kept its own
