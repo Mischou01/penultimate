@@ -23,6 +23,7 @@ import re
 from typing import Any, Callable, Sequence
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
     QCoreApplication,
     QEasingCurve,
     QEvent,
@@ -806,6 +807,28 @@ class GlassDialog(QWidget):
         QCoreApplication.sendPostedEvents(self, QEvent.Type.DeferredDelete)
         return result
 
+    def _follow_host(self) -> None:
+        if self._loop is None or self.geometry() == self._host.rect():
+            return
+        if self._open_anim.state() == QAbstractAnimation.State.Running:
+            # It would slide the card back to where the old size centred it.
+            self._open_anim.stop()
+            self._on_open_done()
+        self.setGeometry(self._host.rect())
+        layout = self.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        # The card moved over other things: re-grab what it bends, without
+        # itself in the picture (a hidden widget isn't rendered).
+        focus = QApplication.focusWidget()
+        self.hide()
+        self._capture_backdrop()
+        self.show()
+        self.raise_()
+        if focus is not None:
+            focus.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _capture_backdrop(self) -> None:
         """Freeze what sits behind the card so the glass has something to bend.
 
@@ -888,6 +911,12 @@ class GlassDialog(QWidget):
     # ── events ───────────────────────────────────────────────────────
     def eventFilter(self, a0, a1) -> bool:  # noqa: N802 (Qt override)
         if a1 is None or not isinstance(a0, QWidget):
+            return False
+        if a0 is self._host and a1.type() == QEvent.Type.Resize:
+            # The first launch's welcome opens before the window manager has
+            # finished sizing the window; left at its first size, the dim
+            # covered part of the window and missed the rest.
+            QTimer.singleShot(0, self, self._follow_host)
             return False
         if a0 is self or self.isAncestorOf(a0):
             if a1.type() == QEvent.Type.KeyPress:

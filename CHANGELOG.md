@@ -9,6 +9,15 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+- In the notebook graph a sub-section is smaller than the section it sits
+  in, and has no outer ring, so the two are told apart at a glance.
+
+### Fixed
+- The first launch's welcome dims the whole window. It opened before the
+  window had reached its full size, so the dimming covered only part of it.
+  Any prompt now follows the window when it is resized.
+
 ## [0.29.0] — 2026-12-06
 
 Tested on Fedora 44 only.

@@ -101,6 +101,7 @@ SPRING: Dict[str, tuple[float, float]] = {
 _BASE_RADIUS = {"section": 11.0, "page": 7.0, "tag": 8.0}
 _DEGREE_GAIN = {"section": 2.1, "page": 2.5, "tag": 2.3}
 _MAX_RADIUS = 27.0
+_SUB_SECTION_SHRINK = 0.72  # per level of nesting, down to two
 _LABEL_HALF = 58.0  # half-width of the label box, in item units
 _LABEL_MAX_UPSCALE = 1.6
 
@@ -194,7 +195,8 @@ class GraphNode(QGraphicsItem):
     """A disc with a label underneath, sized by how connected it is.
 
     Type is read from shape as much as colour: sections wear a second outer
-    ring, tags are hollow with a pip in the middle, pages are plain discs.
+    ring, tags are hollow with a pip in the middle, pages are plain discs. A
+    sub-section is a smaller section disc without the ring.
     """
 
     def __init__(self, uid: str, title: str, node_type: str, theme: GraphTheme):
@@ -204,6 +206,7 @@ class GraphNode(QGraphicsItem):
         self.node_type = node_type
         self.section_uid: Optional[str] = None  # pages: the section they live in
         self.first_page_uid: Optional[str] = None  # sections: what to open
+        self.depth = 0  # sections: how deep they nest
         self.degree = 0
         self.radius = _BASE_RADIUS.get(node_type, 7.0)
         self.sim_index = -1
@@ -225,7 +228,8 @@ class GraphNode(QGraphicsItem):
         self.degree = degree
         gain = _DEGREE_GAIN.get(self.node_type, 2.4)
         base = _BASE_RADIUS.get(self.node_type, 7.0)
-        self.radius = min(_MAX_RADIUS, base + gain * math.sqrt(degree))
+        shrink = _SUB_SECTION_SHRINK ** min(self.depth, 2)
+        self.radius = min(_MAX_RADIUS, base + gain * math.sqrt(degree)) * shrink
 
     def boundingRect(self) -> QRectF:
         r = self.radius
@@ -291,7 +295,7 @@ class GraphNode(QGraphicsItem):
             )
             painter.drawEllipse(body)
 
-        if self.node_type == "section":
+        if self.node_type == "section" and self.depth == 0:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(_alpha(fill, 110 if lit else 70), 1.2))
             painter.drawEllipse(QPointF(0.0, 0.0), r + 3.5, r + 3.5)
@@ -1329,6 +1333,7 @@ class GraphWindow(QWidget):
             # first page so a double-click can open something.
             node.first_page_uid = section.pages[0].uid if section.pages else None
             parent = section_nodes.get(section.parent_uid or "")
+            node.depth = 0 if parent is None else parent.depth + 1
             if parent is None:
                 angle = 2 * math.pi * slot / max(1, top)
                 centre, reach = QPointF(0.0, 0.0), ring
