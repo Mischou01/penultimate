@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/Mischou01/penultimate/releases/latest"><img src="https://img.shields.io/github/v/release/Mischou01/penultimate?color=c96442&label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows-6b6259" alt="Linux and Windows">
+  <img src="https://img.shields.io/badge/platforms-Linux%20%C2%B7%20Windows%20%C2%B7%20Android-6b6259" alt="Linux, Windows and Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-6b6259" alt="GPL-3.0-or-later"></a>
 </p>
 
@@ -28,32 +28,33 @@
 | --- | --- |
 | **Windows** | [`Penultimate-Setup.exe`](https://github.com/Mischou01/penultimate/releases/latest) |
 | **Linux** | [AppImage](https://github.com/Mischou01/penultimate/releases/latest), any distro as new as Ubuntu 22.04. Or [from source](MANUAL.md#installing-from-source). |
-| **Android** | In development on the [`mobile`](https://github.com/Mischou01/penultimate/tree/mobile) branch. Usable, not finished, no download yet. |
+| **Android** | [`Penultimate-android.apk`](https://github.com/Mischou01/penultimate/releases/latest), Android 12 or newer. |
 
-Both downloads update themselves. macOS is untested.
+The Windows and Linux downloads update themselves. macOS is untested.
 
 ## Features
 
 **Writing**
 - Pen, highlighter and eraser with pressure. Hold the pen still at the end of a stroke to snap it to a line, arrow, curve, ellipse, rectangle or triangle.
+- The eraser takes whole strokes or only the part it touches. Closed shapes can be filled.
 - Text boxes with formatting, lists, checklists, tables and spell-check. Markdown shortcuts work as you type.
 - Type `\` in a text box for an equation editor. Type `=` after a calculation for its result.
-- Images and multi-page PDFs on the page, to write over.
+- Images and multi-page PDFs on the page, to write over and highlight.
 
 **Organising**
 - Several notebooks, sections inside sections, `#tags` and links between pages, and a graph of how they connect.
 - Search across the notebook, including handwriting (optional, runs on your machine).
 - `Ctrl+K` finds any command or setting by name.
-- Page templates, and a Start page with your recent pages, to-dos and today's schedule.
+- Page templates, and a Start page with your recent pages, to-dos, a day and week calendar, and what you wrote this week.
 
 **Working with it**
 - Split view: two pages side by side, e.g. a PDF and your notes on it.
-- Graph plotter for functions, polar and parametric curves; it marks roots, extrema and intersections.
+- Graph plotter for functions, polar and parametric curves, and the numbers in a table; it marks roots, extrema and intersections.
 - Presentation mode: save views of a page as slides, rehearse with a timer, and keep your notes on a second screen.
 - AI Studio (optional): summaries, explanations, flashcards and quizzes from your own notes, with any provider or a local model.
 
 **Your files**
-- Pages are small JSON files in a folder you choose. Sync it with Syncthing, Dropbox or Nextcloud, or connect it to kDrive. A page edited on two devices keeps both versions.
+- Pages are small JSON files in a folder you choose. Sync it with Syncthing, Dropbox or Nextcloud, or connect it to kDrive or Google Drive, from the desktop and the phone. Changes made to one page on two devices are merged.
 - Version history for every page, and a Recently Deleted folder.
 - Export to PDF, PNG, SVG or a web page, or publish to GitHub Pages. Import from Xournal++.
 - An [MCP server](MANUAL.md#notes-in-an-assistant-mcp) lets an assistant such as Claude read and write your notes.

@@ -47,6 +47,11 @@ Help & About*; it never installs one without asking, and the check can be turned
 off. From a terminal: `penultimate update` (`--check`, `--yes`). It refuses to
 update a checkout with uncommitted changes.
 
+**Uninstalling.** *Settings ▸ Help & About ▸ Danger zone* removes the app,
+keeping your notebooks or removing them too. It lists every file before anything
+goes. A copy run from source keeps its code folder; `./install.sh --uninstall`
+removes the virtualenv, the menu entry and saved keys.
+
 ## Troubleshooting
 
 - **`penultimate: command not found`**: run `source .venv/bin/activate`.
@@ -80,7 +85,7 @@ penultimate_workspace/
 ├── assets/            images and PDFs, named by content hash
 ├── .history/          version snapshots
 ├── .index/            recognised handwriting, if switched on
-└── .trash/            deleted pages, kept 30 days
+└── .trash/            deleted pages, kept 30 days by default
 ```
 
 A page holds strokes (sampled points with pressure and timing), text boxes (HTML
@@ -90,12 +95,14 @@ notebooks are migrated on load.
 
 Autosave writes the open page atomically and only when something moved, so leaving
 the app open costs no disk writes. Deleted pages and sections go to `.trash/`,
-listed under **Recently Deleted** in the sidebar. Every page also keeps snapshots —
-on open, at most every fifteen minutes while you work, before bulk deletes and on
-quit, never per autosave — reachable by right-click → **Page History…**; restoring
-one snapshots the current state first, so it is itself undoable. Intervals,
-retention, disk budget and whether history lives outside the notebook folder are
-under **Settings → Saving & Sharing → Autosave & version history**.
+listed under **Recently Deleted** in the sidebar. Every page also keeps snapshots:
+on open, at most every fifteen minutes while you work (by default), before bulk
+deletes and on quit, never per autosave. Open them with the clock button under
+the page's title or right-click → **Page History…**; restoring one snapshots the
+current state first, so it is itself undoable. The autosave interval, snapshot
+interval, retention, disk budget, whether history lives outside the notebook
+folder and how long deleted pages are kept are under *Settings ▸ Saving &
+Sharing*.
 
 ---
 
@@ -114,7 +121,8 @@ file-type list. A web page is a folder with `index.html` in it: ink becomes one 
 with the text boxes over it as real HTML, so the words stay selectable and
 searchable. Right-click a page or section to export just that one.
 
-**Settings → Saving & Sharing → Publish…** puts that same site on GitHub Pages via the
+*Settings ▸ Saving & Sharing ▸ Publishing ▸ Publish…*, or right-click a page or
+section → **Publish to Web…**, puts that same site on GitHub Pages via the
 [GitHub CLI](https://cli.github.com) — run `gh auth login` once and the app borrows
 that login, storing no token of its own. **A published site can be read by anyone
 with the address**: *Private repository* keeps the files it is built from out of
@@ -125,10 +133,51 @@ what would go public; **Take it down** stops it serving, notebook untouched.
 
 ## Syncing between devices
 
-No account, no server. Put the workspace **folder** — not a `.note` file, which is
-an export and would conflict on every save — in Syncthing, Dropbox, Nextcloud or
-iCloud Drive. Assets and snapshots are named by content, so those never conflict
-however many devices write them.
+There is no Penultimate account or server. A notebook syncs through a drive the
+app connects to itself, or through a folder that a sync app keeps up to date.
+
+### kDrive or Google Drive
+
+*Settings ▸ Saving & Sharing ▸ Sync ▸ Connect…* copies the notebook to a
+Penultimate folder on the drive and keeps the two the same. On another computer,
+**Open a notebook…** in the same place downloads it and keeps that copy in sync
+too. Nothing else needs installing.
+
+- **Infomaniak kDrive** asks for the drive's web address and an API token. Make
+  the token in the Infomaniak Manager under *Profile → Developer → API tokens*,
+  with the *drive* scope.
+- **Google Drive** needs an OAuth client of your own: in the Google Cloud
+  Console, create one of type *Desktop app*, then paste its client ID and secret
+  when the app asks (once). You sign in to Google in your browser, and the app
+  can only see the files it put there itself. Set the client's consent screen to
+  *In production*, or Google ends the sign-in after 7 days.
+
+*When to sync* offers **Automatically** (every 2 minutes to 1 hour while the
+notebook is open, 5 minutes by default), **Opening and closing**, or **Only by
+hand** with **Sync now**. Unless you sync only by hand, a change also goes up
+half a minute after it's saved. While the app is in the background it syncs at
+three times the interval. **Wi-Fi only** holds automatic syncs on a metered
+connection, such as a phone's hotspot. **Stop syncing** unlinks the notebook and
+leaves both copies where they are.
+
+A page changed on two devices between syncs is merged. What was drawn or typed on
+either side stays; a stroke or box changed on one device and erased on the other
+stays; and when the same thing was changed differently on both, the newer change
+wins. The version that lost is kept in the page's history as **Replaced by
+sync**. Page history also shows which device last edited each version. Only
+pages that really can't be merged, such as the first sync of two different
+copies, are kept side by side, as described below.
+
+The Android app connects to the same drives, or to a folder on the phone that
+Syncthing or another sync app keeps up to date (*Settings ▸ Connect a drive or
+folder*).
+
+### A synced folder
+
+Put the workspace **folder** in Syncthing, Dropbox, Nextcloud or iCloud Drive.
+Not a `.note` file: that's an export, and it would conflict on every save.
+Assets and snapshots are named by content, so those never conflict however many
+devices write them.
 
 Two things to get right when adding a second device:
 
@@ -136,22 +185,19 @@ Two things to get right when adding a second device:
    accepts a folder only if it holds a `workspace.json` or is completely empty. One
    still filling up gives *Invalid Workspace*; an empty one gets a second, empty
    notebook that then collides with your real notes as they land behind it.
-2. **On Syncthing**, turn on *Watch for Changes* — otherwise edits wait for the
-   next scan — and add the ignore pattern `(?d).*.tmp`, or the temporary files a
+2. **On Syncthing**, turn on *Watch for Changes* (otherwise edits wait for the
+   next scan) and add the ignore pattern `(?d).*.tmp`, or the temporary files a
    save is written through get synced as though they were notes.
 
-Nothing is overwritten to make this work. A page you are not drawing on updates
-itself as the other device's version lands, and pages appearing or disappearing
-show up in the sidebar with no restart. If the same page changed in both places,
+A page you are not drawing on updates itself as the other device's version lands,
+and pages appearing or disappearing show up in the sidebar with no restart. A
+synced folder doesn't merge pages. If the same page changed in both places,
 **yours stays where it is** and the other is kept beside it in that page's history
 under **From another device**: **Keep this** swaps them, snapshotting yours first,
 and **✕** throws the copy away. The conflict files Syncthing, Dropbox and Nextcloud
-make on their own are recognised too, and **Copies From Elsewhere** in the sidebar
-takes you to whichever has waited longest.
-
-A page is never merged — you keep one version or the other. Titles and ordering are
-the exception and *are* merged field by field, there being no sensible way to ask
-which copy of a section title you meant.
+make on their own are recognised too, and **Unmerged Copies** in the sidebar takes
+you to whichever has waited longest. Titles and section order are merged field by
+field either way.
 
 ---
 
@@ -161,7 +207,7 @@ The workspace can be handed to any assistant that speaks MCP — Claude Code, Cl
 Desktop, Cursor, Zed, your own. It is a separate little program over stdin/stdout:
 the app need not be running, and nothing leaves the machine.
 
-**Settings → Features → AI assistants** is the switch. Until *Allow access* is on, the server
+*Settings ▸ AI ▸ Assistants over MCP* is the switch. Until *Allow access* is on, the server
 refuses every request with a sentence saying where to turn it on, so nothing
 reaches your notes because a config file somewhere still mentions it. That page also
 carries **Read-only**, names the notebook that would be served, says whether an
@@ -175,6 +221,7 @@ Where there is no app to switch anything on — a server, a container —
 | `list_sections`, `list_pages`, `recent_pages` | what is in the notebook |
 | `read_page`, `search_notes` | a page's text; full-text search with a snippet per hit |
 | `create_page`, `create_section`, `append_to_page`, `rename_page` | somewhere to write, and writing |
+| `list_templates` | the page templates; a new page starts from its section's, or from one named |
 | `edit_text_box` | change words already written, a quoted run at a time |
 | `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
 | `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
@@ -214,5 +261,6 @@ src/
                      pipeline, liquid-glass UI, undo stack, shortcuts
   model/             Notebook / Section / Page / Stroke / Frame data models
   io/                Workspace read and write, importers, trash, version
-                     history, sync merge, handwriting index, web publishing
+                     history, sync merge, kDrive and Google Drive sync,
+                     handwriting index, web publishing
 ```
