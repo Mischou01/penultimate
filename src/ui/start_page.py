@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -100,6 +100,11 @@ _SHEET_LIFT_PX = 9.0
 _GAP_EXTRA = _SHEET_LIFT_PX + 6.0
 # Near the stack's top and bottom edges the sheets tilt away and fade.
 _EDGE_FALLOFF = 80.0
+_INPUT = (QEvent.Type.Wheel, QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress,
+          QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate)
+_THUMB_IDLE_MS = 700  # how long the page must be left alone before more thumbnails
+_THUMB_HOVER_MS = 120
+_SHEET_MARGIN = 12.0  # room round a cached sheet for its shadow
 
 
 def _over(base: QColor, top: QColor) -> QColor:
@@ -133,7 +138,11 @@ class StartPage(EmptyStateView):
         self._hover = ""
         self._press = ""
         self._thumbs: dict[tuple, QPixmap | None] = {}
+        self._sheet_cache: dict[tuple, QPixmap] = {}
         self._thumb_queue: list[StartEntry] = []
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.timeout.connect(self._render_next_thumb)
         self._render_thumb = None
         self._touch_start: QPointF | None = None
         self._touch_stack: tuple[float, float] | None = None  # (finger y, stack scroll) dragging the stack
@@ -156,6 +165,8 @@ class StartPage(EmptyStateView):
         self._rehover.setInterval(160)
         self._rehover.timeout.connect(self._hover_at_cursor)
         self._stack_rect: QRectF | None = None
+        # Where the pointer was when it last scrolled the stack; see wheelEvent.
+        self._scrolled_at: QPointF | None = None
         self._glide.timeout.connect(self._step_glide)
         self._today = TodayPanel(self, split=True)
         self._today.wanted_height_changed.connect(self._on_today_height)
@@ -229,11 +240,27 @@ class StartPage(EmptyStateView):
         return (entry.file, entry.edited, dark)
 
     def _queue_thumbs(self) -> None:
-        # Rendered one per event-loop turn so the page is up at once and the
-        # thumbnails fill in after it.
+        # One page at a time (a big one takes a fifth of a second), so the page
+        # is up at once and the thumbnails fill in after it. Only the top
+        # sheet's shows at rest; the rest wait until the page is left alone,
+        # since input waits behind each one.
         self._thumb_queue = [e for e in self._entries if self._thumb_key(e) not in self._thumbs]
         if self._thumb_queue and self.isVisible():
-            QTimer.singleShot(0, self, self._render_next_thumb)
+            top = self._entries[:1] == self._thumb_queue[:1]
+            self._thumb_timer.start(0 if top else _THUMB_IDLE_MS)
+
+    def _defer_thumbs(self) -> None:
+        if self._thumb_queue:
+            self._thumb_timer.start(_THUMB_IDLE_MS)
+
+    def _thumb_first(self, target: str) -> None:
+        """Render the hovered sheet's thumbnail next: it is sliding out. Once
+        the pointer rests on it, so a sweep down the stack renders none."""
+        entry = next((e for e in self._thumb_queue if self._sheet_target(e) == target), None)
+        if entry is not None:
+            self._thumb_queue.remove(entry)
+            self._thumb_queue.insert(0, entry)
+            self._thumb_timer.start(_THUMB_HOVER_MS)
 
     def _render_next_thumb(self) -> None:
         if not self._thumb_queue or not self.isVisible() or self._render_thumb is None:
@@ -247,7 +274,11 @@ class StartPage(EmptyStateView):
                 print(f"Start page thumbnail failed: {exc}")
                 self._thumbs[key] = None
             self.update()
-        QTimer.singleShot(0, self, self._render_next_thumb)
+        if self._thumb_queue:
+            # Straight on while the page is left alone; after one that was
+            # wanted at once, the page is likely in use.
+            wanted = entry is self._entries[0] or self._sheet_target(entry) == self._hover
+            self._thumb_timer.start(_THUMB_IDLE_MS if wanted else 0)
 
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().showEvent(a0)
@@ -544,7 +575,51 @@ class StartPage(EmptyStateView):
         transform.translate(-centre.x(), -centre.y())
         p.setTransform(transform, True)
         p.setOpacity(1.0 - 0.55 * falloff)
+        if lift == 0.0:
+            # At rest a sheet looks the same at every scroll offset: drawn
+            # once, then only moved. Painting each one afresh per frame made
+            # the scroll miss frames.
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, falloff > 0.0)
+            top, pixmap = self._sheet_pixmap(t, index, entry, rect, target)
+            p.drawPixmap(rect.topLeft() + QPointF(-_SHEET_MARGIN, top - _SHEET_MARGIN), pixmap)
+        else:
+            self._draw_sheet(p, t, index, entry, rect, target, lift)
+        p.restore()
+        mapped = transform.mapRect(rect)
+        self._sheet_rects[target] = mapped.intersected(area)
 
+    def _sheet_pixmap(
+        self, t: Theme, index: int, entry: StartEntry, rect: QRectF, target: str
+    ) -> tuple[float, QPixmap]:
+        """The sheet drawn at rest, and how far down the sheet the image starts.
+
+        A tucked sheet is clipped to its strip, so only the strip is kept.
+        """
+        top = 0.0 if index == 0 else rect.height() - _STRIP - 4.0
+        dpr = self.devicePixelRatioF()
+        thumb = None if index > 0 else self._thumbs.get(self._thumb_key(entry))
+        key = (target, entry, index == 0, target == self._hover, rect.width(), rect.height(),
+               dpr, t.dark, t.accent, self._bg.rgba(), None if thumb is None else thumb.cacheKey())
+        pixmap = self._sheet_cache.get(key)
+        if pixmap is None:
+            size = rect.size() + QSizeF(2 * _SHEET_MARGIN, 2 * _SHEET_MARGIN - top)
+            pixmap = QPixmap((size * dpr).toSize())
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.translate(0.0, -top)
+            local = QRectF(QPointF(_SHEET_MARGIN, _SHEET_MARGIN), rect.size())
+            self._draw_sheet(painter, t, index, entry, local, target, 0.0)
+            painter.end()
+            # Stale ones (a hover that moved on, an older theme) go with the next miss.
+            self._sheet_cache = {k: v for k, v in self._sheet_cache.items() if k[0] != target}
+            self._sheet_cache[key] = pixmap
+        return top, pixmap
+
+    def _draw_sheet(self, p: QPainter, t: Theme, index: int, entry: StartEntry,
+                    rect: QRectF, target: str, lift: float) -> None:
+        """The sheet itself, its shadow and its name strip, in *rect*."""
         radius = radius_for(_CARD_RADIUS)
         # Shadow: a soft one for every sheet, a deeper one as it is lifted.
         p.setPen(Qt.PenStyle.NoPen)
@@ -572,7 +647,7 @@ class StartPage(EmptyStateView):
         p.setClipPath(clip.simplified(), Qt.ClipOperation.IntersectClip)
         # A tucked sheet is all card above its strip: the sheet over it shrinks
         # as it tilts at the stack's edges, and its paper would show round it.
-        tucked = index > 0 and reveal == 0.0
+        tucked = index > 0 and lift <= 0.0
         p.fillRect(thumb, card if tucked else paper)
         pixmap = None if tucked else self._thumbs.get(self._thumb_key(entry))
         if pixmap is not None:
@@ -616,9 +691,6 @@ class StartPage(EmptyStateView):
             p.setPen(pen)
             p.drawLine(QPointF(c.x() - 5.0, c.y()), QPointF(c.x() + 5.0, c.y()))
             p.drawPolyline([QPointF(c.x() + 1.0, c.y() - 4.0), QPointF(c.x() + 5.0, c.y()), QPointF(c.x() + 1.0, c.y() + 4.0)])
-        p.restore()
-        mapped = transform.mapRect(rect)
-        self._sheet_rects[target] = mapped.intersected(area)
 
     # ── The right-hand column ────────────────────────────────────────
 
@@ -860,6 +932,8 @@ class StartPage(EmptyStateView):
         if target == self._hover:
             return
         self._hover = target
+        if target.startswith("page:"):
+            self._thumb_first(target)
         self.setCursor(Qt.CursorShape.PointingHandCursor if target else Qt.CursorShape.ArrowCursor)
         self._glide.start()
         self.update()
@@ -944,6 +1018,10 @@ class StartPage(EmptyStateView):
     # underneath, which would start a stroke on a page that is not there.
     def mouseMoveEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()
+        if self._scrolled_at is not None:
+            if (a0.position() - self._scrolled_at).manhattanLength() < 6.0:
+                return
+            self._scrolled_at = None
         if not self._rehover.isActive():
             self._set_hover(self._target_at(a0.position()))
 
@@ -969,19 +1047,28 @@ class StartPage(EmptyStateView):
         stack = self._stack_area()
         on_stack = stack is not None and stack.contains(a0.position()) and self._max_stack > 0
         pixels = a0.pixelDelta().y()
-        notches = a0.angleDelta().y() / 120.0
+        angle = a0.angleDelta().y()
+        notches = angle / 120.0
+        # A touchpad, or a wheel without notches, comes in small steps that
+        # are already smooth: followed as they come, not eased after.
+        fine = bool(pixels) or 0 < abs(angle) < 120
         if on_stack:
-            if pixels:
-                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, self._stack_y - pixels))
+            # The stack scrolls as one piece: an open sheet folds away, and
+            # none opens under the pointer until the pointer moves.
+            self._set_hover("")
+            self._scrolled_at = a0.position()
+            if fine:
+                step = pixels or notches * _STRIP * 1.5
+                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - step))
                 self._update_stack()
             else:
                 self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - notches * _STRIP * 1.5))
                 self._glide.start()
-            self._rehover.start()
             return
         if not self._max_scroll:
             return
-        if pixels:  # a touchpad: already smooth, followed as it comes
+        if fine:
+            pixels = pixels or notches * 80.0
             self._scroll_y = self._scroll_goal = max(0.0, min(self._max_scroll, self._scroll_y - pixels))
             self._place_today()
             self.update()
@@ -996,6 +1083,8 @@ class StartPage(EmptyStateView):
 
     def event(self, e) -> bool:  # noqa: N802 (Qt override)
         etype = e.type()
+        if etype in _INPUT:
+            self._defer_thumbs()
         if etype in (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd):
             points = e.points()
             if etype == QEvent.Type.TouchBegin:
