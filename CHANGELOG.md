@@ -9,6 +9,10 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-07
+
+Tested on Fedora 44 only.
+
 ### Added
 
 - A table shows a slim + bar under it and another to its right while you type in it or point at it. Click one to add a row at the bottom or a column at the right.
@@ -23,7 +27,6 @@ the git history and are summaries rather than complete lists.
 - The Recent stack on the Start page scrolls smoothly and in one piece. An open sheet folds away when you scroll, and none slides out until you move the pointer; before, sheets opened and closed under the pointer as the stack moved past it. A touchpad or a smooth wheel moves it at once, without trailing behind.
 - The Start page no longer lags for the first second or so after it opens. The page thumbnails were all made up front, so scrolling and pointing waited behind them.
 - After you leave a table at the end of a text box with the → key, the caret sits on a new line under the table. Before, it blinked in the table's bottom-right corner.
-
 - After you pick another folder, the welcome comes back to finish the setup. Before, a click on the window could close it and start the tour.
 - A reinstall that kept your settings no longer opens straight into the guided tour without the welcome.
 
