@@ -930,6 +930,7 @@ class ToolBar(QWidget):
         self._collapsed: list[str] = []
         self._emptied_groups: list[QWidget] = []
         self._collapsing = False
+        self._on_start = False
         self._measuring = False
         self._collapsed_floor = 0
         self._build_ui()
@@ -1570,9 +1571,14 @@ class ToolBar(QWidget):
 
     def island_rect(self) -> QRectF:
         left, top, right, bottom = self.ISLAND_INSET
-        return QRectF(self.rect()).adjusted(
-            left + 0.5, top + 0.5, -right - 0.5, -bottom - 0.5
-        )
+        rect = QRectF(self.rect())
+        if self._on_start:
+            # Only the window's controls are left, at the far end of the row:
+            # the island holds them instead of spanning the empty width.
+            shown = [w.geometry().left() for w in self.findChildren(QWidget) if w.parentWidget() is self and w.isVisible()]
+            if shown:
+                rect.setLeft(min(shown) - self.layout().contentsMargins().left() - left)
+        return rect.adjusted(left + 0.5, top + 0.5, -right - 0.5, -bottom - 0.5)
 
     def set_island_theme(self, tint: QColor, dark: bool) -> None:
         self._island_tint = QColor(tint)
@@ -1777,6 +1783,9 @@ class ToolBar(QWidget):
                 for widget in widgets:
                     widget.setVisible(True)
             self._apply_mode_visibility()
+            if self._on_start:
+                self._clear_for_start()
+                return
 
             dropped: list[str] = []
             for key, widgets in steps:
@@ -1798,6 +1807,28 @@ class ToolBar(QWidget):
             self._hide_emptied_groups()
         finally:
             self._collapsing = False
+
+    def set_start_page(self, showing: bool) -> None:
+        """Over the Start page only the window's own controls stay: the page
+        tools, zoom and undo have no page to act on there."""
+        if showing == self._on_start:
+            return
+        self._on_start = showing
+        self._apply_responsive_collapse()
+        self.update()
+
+    def on_start_page(self) -> bool:
+        return self._on_start
+
+    def _clear_for_start(self) -> None:
+        self._zoom_label.setVisible(False)
+        self._overflow_btn.setVisible(False)
+        self._collapsed = []
+        # Hidden through _emptied_groups, so the next pass shows them again.
+        for group in self.findChildren(QWidget, "toolbarGroup"):
+            if not group.isHidden():
+                group.setVisible(False)
+                self._emptied_groups.append(group)
 
     def _hide_emptied_groups(self) -> None:
         """A group is only a pill drawn around its controls — once the collapse

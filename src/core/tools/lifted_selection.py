@@ -12,6 +12,11 @@ keeps the rest of the page and each frame is a blit plus this picture.
 
 The pixmap is drawn at whole device pixels, which is where Qt's device cache
 puts a translated item anyway.
+
+A rotate rides the same picture, turned about the pivot: re-rendering the page
+under a turning selection cost ~17 ms a frame. The turned picture is a little
+soft until release, when the ink is redrawn where it landed. Items that must
+stay live while hidden from the scene (the rotate dial) are drawn over it.
 """
 
 from __future__ import annotations
@@ -28,22 +33,28 @@ _MAX_VIEWPORTS = 2.0
 
 
 class LiftedSelection:
-    def __init__(self, view, items: list[QGraphicsItem]) -> None:
+    def __init__(
+        self, view, items: list[QGraphicsItem], live: list[QGraphicsItem]
+    ) -> None:
         self._view = view
         self._items = items  # top-level, in no particular order
+        self._live = live
         # Each root's own opacity, kept to paint with and to hand back.
-        self._opacity = {item: item.opacity() for item in items}
+        self._opacity = {item: item.opacity() for item in [*items, *live]}
         self._pix: QPixmap | None = None
         self._scale = 0.0
         self._scene_rect = QRectF()
         self.offset = QPointF()
+        self.turn = QTransform()  # scene units, applied after the offset
 
     @classmethod
-    def lift(cls, view, items: list[QGraphicsItem]) -> LiftedSelection | None:
-        lifted = cls(view, items)
+    def lift(
+        cls, view, items: list[QGraphicsItem], live: list[QGraphicsItem] = ()
+    ) -> LiftedSelection | None:
+        lifted = cls(view, items, list(live))
         if not lifted._render():
             return None
-        for item in items:
+        for item in lifted._opacity:
             item.setOpacity(0.0)
         return lifted
 
@@ -55,8 +66,14 @@ class LiftedSelection:
         self._pix = None
 
     def painted_rect(self) -> QRectF:
-        """Where the picture is on the page now, in scene units."""
-        return self._scene_rect.translated(self.offset)
+        """Where the picture and the live items are on the page now, in scene units."""
+        rect = self._placement().mapRect(self._scene_rect)
+        for item in self._live:
+            rect = rect.united(item.sceneBoundingRect())
+        return rect
+
+    def _placement(self) -> QTransform:
+        return QTransform.fromTranslate(self.offset.x(), self.offset.y()) * self.turn
 
     def _scene_to_device(self) -> QTransform:
         dpr = self._view.devicePixelRatioF()
@@ -123,15 +140,30 @@ class LiftedSelection:
             # The zoom moved under the drag: the picture is at the wrong size.
             if not self._render():
                 return
-        corner = self._scene_to_device().map(self.painted_rect().topLeft())
-        dpr = self._view.devicePixelRatioF()
-        at = QPoint(round(corner.x()), round(corner.y()))
-        painter.save()
-        painter.resetTransform()
         pix = self._pix
-        pix.setDevicePixelRatio(dpr)
-        painter.drawPixmap(QPointF(at.x() / dpr, at.y() / dpr), pix)
+        painter.save()
+        if self.turn.isIdentity():
+            corner = self._scene_to_device().map(
+                self._scene_rect.translated(self.offset).topLeft()
+            )
+            dpr = self._view.devicePixelRatioF()
+            at = QPoint(round(corner.x()), round(corner.y()))
+            painter.resetTransform()
+            pix.setDevicePixelRatio(dpr)
+            painter.drawPixmap(QPointF(at.x() / dpr, at.y() / dpr), pix)
+        else:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.setTransform(self._placement(), True)
+            pix.setDevicePixelRatio(1.0)  # the source rect below is in pixels
+            painter.drawPixmap(self._scene_rect, pix, QRectF(pix.rect()))
         painter.restore()
+        option = QStyleOptionGraphicsItem()
+        for item in self._live:
+            painter.save()
+            painter.setTransform(item.sceneTransform(), True)
+            option.exposedRect = item.boundingRect()
+            item.paint(painter, option, None)
+            painter.restore()
 
 
     def _opacity_of(self, item: QGraphicsItem) -> float:

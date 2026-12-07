@@ -64,6 +64,7 @@ class StartPageMixin:
         ):
             start.hide()
             self._start_thumb_scene = None
+            self._sync_toolbar_for_start()
             return
         if start.parent() is not viewport:
             start.setParent(viewport)
@@ -81,6 +82,7 @@ class StartPageMixin:
         # Under the glass panels, which are its siblings on the viewport.
         start.lower()
         start.show()
+        self._sync_toolbar_for_start()
 
     def _refresh_week_stats(self) -> None:
         """Count this week's writing again if a page changed since the last count."""

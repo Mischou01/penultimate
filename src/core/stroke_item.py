@@ -1286,6 +1286,28 @@ class StrokeItem(QGraphicsItem):
         if not pos_compensates:
             self.update()
 
+    def turn_by(self, t: QTransform) -> None:
+        """Carry the stroke through a rigid motion *t* (item coordinates).
+
+        A turn keeps every length and angle between points, so like a shift
+        it leaves the fit, the pressure profile and the stroker landing on the
+        same outline, turned: the built paths are turned instead of rebuilt.
+        """
+        for point in self.stroke.points:
+            point.x, point.y = t.map(point.x, point.y)
+        self.prepareGeometryChange()
+        if self._path is not None:
+            self._path = t.map(self._path)
+            margin = 1.0 if self._is_dot else 2.0
+            self._rect = self._path.boundingRect().adjusted(-margin, -margin, margin, margin)
+        if self._center_path is not None:
+            self._center_path = t.map(self._center_path)
+        if self._tail_path is not None:
+            self._tail_path = t.map(self._tail_path)
+        if self._shape_path is not None:
+            self._shape_path = t.map(self._shape_path)
+        self.update()
+
     def replace_points(self, points: list[QPointF]) -> None:
         """Replace model points. Input points are in SCENE coordinates."""
         if len(points) != len(self.stroke.points):

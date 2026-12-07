@@ -32,6 +32,14 @@ from .base import KeyboardModifiers, _bypass_render_buffer, _count_label, _wrap_
 from .lifted_selection import LiftedSelection
 
 
+def _is_rigid(t: QTransform) -> bool:
+    """A turn and a shift and nothing else: lengths and angles all kept."""
+    if t.type().value > QTransform.TransformationType.TxRotate.value:
+        return False
+    a, b, c, d = t.m11(), t.m12(), t.m21(), t.m22()
+    return abs(a - d) < 1e-9 and abs(b + c) < 1e-9 and abs(a * a + b * b - 1.0) < 1e-9
+
+
 class SelectionOverlayItem(QGraphicsPathItem):
     # Chrome, not content: every constant below is in SCREEN pixels and is
     # multiplied by ``_scale`` (scene units per pixel) before it reaches the
@@ -1009,7 +1017,7 @@ class SelectionOverlayItem(QGraphicsPathItem):
         return True
 
     def _lift(self) -> None:
-        """Carry the selection as a picture for the rest of this move."""
+        """Carry the selection as a picture for the rest of this move or turn."""
         self._lift_tried = True
         scene = self.scene()
         views = scene.views() if scene is not None else []
@@ -1028,7 +1036,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
             parent = parent_item(item)
             if parent is None or parent not in targets:
                 roots.append(item)
-        self.lifted = LiftedSelection.lift(views[0], [*roots, self])
+        # A turn keeps its dial live, so the overlay is not in the picture.
+        if self._mode == "rotate":
+            self.lifted = LiftedSelection.lift(views[0], roots, live=[self])
+        else:
+            self.lifted = LiftedSelection.lift(views[0], [*roots, self])
         if self.lifted is not None:
             _bypass_render_buffer(scene, "selection-drag", False)
 
@@ -1240,6 +1252,11 @@ class SelectionOverlayItem(QGraphicsPathItem):
         if self._mode == "rotate":
             self._raw_angle += self._turn_swept_to(scene_pos)
             self._current_angle = self._resolve_rotation(self._raw_angle, shift)
+            if not self._lift_tried:
+                self._lift()
+            if self.lifted is not None:
+                self.lifted.turn = self._build_total_transform() or QTransform()
+                return
             self._apply_transform()
             return
 
@@ -1383,7 +1400,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
             item.setRotation(0.0)
             item.setTransform(QTransform())
             item.setPos(data["pos"])
-            item.replace_points([total_t.map(p) for p in data["points_scene"]])
+            start = data["scene_transform"]
+            local = start * total_t * start.inverted()[0]
+            if _is_rigid(local):
+                item.turn_by(local)
+            else:
+                item.replace_points([total_t.map(p) for p in data["points_scene"]])
 
     def interaction_mode(self) -> str | None:
         """Which drag is in flight — "move", "rotate", a handle key, or None."""
@@ -1431,9 +1453,12 @@ class SelectionOverlayItem(QGraphicsPathItem):
             self._bake_move_offsets()
             self._drop_lifted()
         elif was is not None and was not in self._BUTTON_MODES:
+            if self.lifted is not None:
+                self._apply_transform()  # the turn so far rode the picture only
             self._bake_stroke_geometry()
             if was in self._ANGLE_MODES:
                 self._bake_rotation()
+            self._drop_lifted()
         # Before the clamp, so its sync_to_model() isn't suppressed as a preview.
         for item, _data in self._start_data:
             if isinstance(item, TextBoxItem):

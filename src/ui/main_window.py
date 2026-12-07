@@ -440,6 +440,7 @@ class MainWindow(
         self._canvas_split.setHandleWidth(2)
         self._canvas_split.addWidget(self._panes[0].frame)
         self._center_stack.addWidget(self._canvas_split)
+        self._center_stack.currentChanged.connect(lambda _i: self._sync_toolbar_for_start())
         # Covers the canvas while no page is open, so an empty section never
         # shows a stale or half-painted canvas.
         self._build_start_page()
@@ -1774,6 +1775,13 @@ class MainWindow(
         self._toolbar.set_fullscreen_state(True)
         self._reposition_dock()
 
+    def _sync_toolbar_for_start(self) -> None:
+        self._toolbar.set_start_page(
+            not self._start_page.isHidden()
+            and self._center_stack.currentWidget() is self._canvas_split
+        )
+        self._reposition_dock()
+
     def _exit_fullscreen(self) -> None:
         finish_running(self, "_sidebar_slide")
         if not self._is_fullscreen:
@@ -1829,6 +1837,8 @@ class MainWindow(
             self._toolbar.minimumSizeHint().width(),
         )
         x = area.x() + (area.width() - width) // 2
+        if self._toolbar.on_start_page():
+            x = area.right() - width - 16  # just the window's controls: in the corner
         # y=6 on top of the toolbar's own 10px shadow margin.
         self._toolbar.setGeometry(x, 6, width, hint.height())
         self._toolbar.raise_()

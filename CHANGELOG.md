@@ -13,8 +13,13 @@ the git history and are summaries rather than complete lists.
 
 - A table shows a slim + bar under it and another to its right while you type in it or point at it. Click one to add a row at the bottom or a column at the right.
 
+### Changed
+
+- On the Start page the toolbar shrinks to a small island in the corner with the fullscreen button and ☰. The pen and text tools come back when you open a page. Before, the whole toolbar sat over the Start page, which in fullscreen covered its top.
+
 ### Fixed
 
+- Rotating a selection follows the pointer smoothly, even on a busy page, and letting go no longer stalls for a moment while the ink is redrawn. The selection may look a little soft while it turns and is sharp again once you let go.
 - The Recent stack on the Start page scrolls smoothly and in one piece. An open sheet folds away when you scroll, and none slides out until you move the pointer; before, sheets opened and closed under the pointer as the stack moved past it. A touchpad or a smooth wheel moves it at once, without trailing behind.
 - The Start page no longer lags for the first second or so after it opens. The page thumbnails were all made up front, so scrolling and pointing waited behind them.
 - After you leave a table at the end of a text box with the → key, the caret sits on a new line under the table. Before, it blinked in the table's bottom-right corner.
