@@ -684,6 +684,31 @@ def _remove_column(table: QTextTable, row: int, column: int) -> tuple[int, int]:
     return row, column
 
 
+def _append_row(table: QTextTable, row: int, column: int) -> tuple[int, int]:
+    table.appendRows(1)
+    return table.rows() - 1, 0
+
+
+def _append_column(table: QTextTable, row: int, column: int) -> tuple[int, int]:
+    table.appendColumns(1)
+    return 0, table.columns() - 1
+
+
+def append_table_row(item: TextBoxItem, found: TableAtCaret) -> bool:
+    return _change_table(item, found, _append_row)
+
+
+def append_table_column(item: TextBoxItem, found: TableAtCaret) -> bool:
+    return _change_table(item, found, _append_column)
+
+
+def table_outline(table: QTextTable) -> QRectF:
+    """The box *table*'s outer lines enclose, as table_cell_rect measures them."""
+    first = table_cell_rect(table, table.cellAt(0, 0))
+    last = table_cell_rect(table, table.cellAt(table.rows() - 1, table.columns() - 1))
+    return QRectF(first.topLeft(), last.bottomRight())
+
+
 def add_table_row(item: TextBoxItem, found: TableAtCaret) -> bool:
     return _change_table(item, found, _add_row)
 

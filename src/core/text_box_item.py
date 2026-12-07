@@ -29,6 +29,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QKeyEvent,
     QPainter,
     QPainterPath,
@@ -299,6 +300,15 @@ class TextBoxItem(QGraphicsTextItem):
         self._cell_glow_fade: QVariantAnimation | None = None
         self._table_btn_hovered = False
         self._table_btn_pressed = False
+        # The add-row and add-column bars of the caret's or hovered table, and
+        # that table's first position; see _sync_table_handle.
+        self._table_bars: tuple[QRectF, QRectF] | None = None
+        self._table_bars_at = -1
+        self._table_bar_hovered = -1  # 0 = row bar, 1 = column bar
+        self._table_hover_at = -1  # first position of the table under the pointer
+        # Where the empty line after a closing table is drawn while the caret
+        # is on it; see _table_tail_for_caret.
+        self._table_tail: QRectF | None = None
         self._calc_ghost: _Ghost | None = None
         self._fill_ghost: _FillGhost | None = None
         # (table, line index, edges at the press) while a column line is dragged.
@@ -669,6 +679,7 @@ class TextBoxItem(QGraphicsTextItem):
             cursor.clearSelection()
             self.setTextCursor(cursor)
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self._table_hover_at = -1
         self._sync_table_handle()
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
@@ -2496,7 +2507,21 @@ class TextBoxItem(QGraphicsTextItem):
         """
         self._sync_table_cell()
         rect = self._table_handle_for_caret()
+        bars_at, bars = self._table_bars_for(self._active_table())
+        tail = self._table_tail_for_caret()
         old = self._table_handle
+        if bars != self._table_bars or tail != self._table_tail:
+            # Named, or an edited box's repaint ledger only redraws the edges
+            # the bounds moved, and a bar inside them stays on screen.
+            for gone in self._table_chrome_rects():
+                self.update(gone)
+            self.prepareGeometryChange()
+            self._table_bars, self._table_bars_at, self._table_tail = bars, bars_at, tail
+            if bars is None:
+                self._table_bar_hovered = -1
+            self._place_table_tail()
+            for shown in self._table_chrome_rects():
+                self.update(shown)
         if rect == old:
             return
         if rect is None or old is None:
@@ -2508,6 +2533,149 @@ class TextBoxItem(QGraphicsTextItem):
             self._table_btn_hovered = self._table_btn_pressed = False
         else:
             self.update(rect)
+
+    # ── Add-row and add-column bars ──────────────────────────────────
+    #
+    # A slim + bar under the table and another right of it, shown while the
+    # caret is in the table or the pointer is over it.
+    _TABLE_BAR = 9.0
+    _TABLE_BAR_GAP = 3.0
+
+    def _table_starting_at(self, first: int) -> QTextTable | None:
+        if first < 0:
+            return None
+        cursor = QTextCursor(cast(QTextDocument, self.document()))
+        cursor.setPosition(min(first, cursor.document().characterCount() - 1))
+        table = cursor.currentTable()
+        return table if table is not None and table.firstPosition() == first else None
+
+    def _active_table(self) -> QTextTable | None:
+        if not self.is_editing() or self._math_editor is not None:
+            return None
+        return self.textCursor().currentTable() or self._table_starting_at(
+            self._table_hover_at
+        )
+
+    def _table_bars_for(
+        self, table: QTextTable | None
+    ) -> tuple[int, tuple[QRectF, QRectF] | None]:
+        if table is None:
+            return -1, None
+        box = text_commands.table_outline(table)
+        bar, gap = self._TABLE_BAR, self._TABLE_BAR_GAP
+        row = QRectF(box.left(), box.bottom() + gap, box.width(), bar)
+        column = QRectF(box.right() + gap, box.top(), bar, box.height())
+        # Clear of the box's outline rather than across it.
+        outline = QGraphicsTextItem.boundingRect(self).adjusted(-2.0, -2.0, 2.0, 2.0)
+        if row.top() - gap < outline.bottom() < row.bottom() + gap:
+            row.moveTop(outline.bottom() + gap)
+        if column.left() - gap < outline.right() < column.right() + gap:
+            column.moveLeft(outline.right() + gap)
+        return table.firstPosition(), (row, column)
+
+    def _table_bar_at(self, pos: QPointF) -> int:
+        bars = self._table_bars
+        if bars is None:
+            return -1
+        return next((i for i, bar in enumerate(bars) if bar.contains(pos)), -1)
+
+    def _sync_table_hover(self, pos: QPointF | None) -> None:
+        """Show the bars of the table under *pos*, or of none when it is None."""
+        at = -1
+        bars = self._table_bars
+        if pos is not None and self.is_editing():
+            # The table and its bars together, so the gap between them keeps
+            # the bars up on the way over.
+            if bars is not None and bars[0].united(bars[1]).contains(pos):
+                at = self._table_bars_at
+            else:
+                doc = cast(QTextDocument, self.document())
+                hit = doc.documentLayout().hitTest(pos, Qt.HitTestAccuracy.FuzzyHit)
+                if hit >= 0:
+                    cursor = QTextCursor(doc)
+                    cursor.setPosition(hit)
+                    table = cursor.currentTable()
+                    if table is not None and text_commands.table_outline(table).contains(pos):
+                        at = table.firstPosition()
+        bar = self._table_bar_at(pos) if pos is not None else -1
+        if at != self._table_hover_at:
+            self._table_hover_at = at
+            self._sync_table_handle()
+            bar = self._table_bar_at(pos) if pos is not None else -1
+        if bar != self._table_bar_hovered:
+            self._table_bar_hovered = bar
+            if self._table_bars is not None:
+                for each in self._table_bars:
+                    self.update(each)
+
+    def _append_to_table(self, column: bool) -> None:
+        table = self._table_starting_at(self._table_bars_at)
+        if table is None:
+            return
+        if self.textCursor().currentTable() is not table:
+            self.setTextCursor(table.cellAt(0, 0).firstCursorPosition())
+        if column:
+            self._change_table(text_commands.append_table_column, "Add column")
+        else:
+            self._change_table(text_commands.append_table_row, "Add row")
+
+    def _paint_table_bars(self, painter: QPainter) -> None:
+        bars = self._table_bars
+        if bars is None:
+            return
+        ink = QColor("#e8e5dc") if self._dark else QColor("#3d3929")
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for i, bar in enumerate(bars):
+            hovered = i == self._table_bar_hovered
+            wash = QColor(ink)
+            wash.setAlphaF(0.16 if hovered else 0.06)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(wash)
+            painter.drawRoundedRect(bar, 3.0, 3.0)
+            plus = QColor(ink)
+            plus.setAlphaF(0.8 if hovered else 0.4)
+            pen = QPen(plus, 1.3)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            c, arm = bar.center(), 2.8
+            painter.drawLine(QPointF(c.x() - arm, c.y()), QPointF(c.x() + arm, c.y()))
+            painter.drawLine(QPointF(c.x(), c.y() - arm), QPointF(c.x(), c.y() + arm))
+        painter.restore()
+
+    # ── The line after a closing table ───────────────────────────────
+    #
+    # Qt tucks an empty last block that follows a table into the table's
+    # bottom-right corner, so the caret on it blinks there. While the caret is
+    # on it, it is laid out as a line under the table instead.
+
+    def _table_tail_for_caret(self) -> QRectF | None:
+        if not self.is_editing() or self._math_editor is not None:
+            return None
+        doc = cast(QTextDocument, self.document())
+        block = self.textCursor().block()
+        if block.length() != 1 or block.next().isValid() or block.position() == 0:
+            return None
+        before = QTextCursor(doc)
+        before.setPosition(block.position() - 1)
+        if before.currentTable() is None or block.layout() is None:
+            return None
+        margin = doc.documentMargin()
+        height = (
+            block.layout().boundingRect().height()
+            or QFontMetricsF(doc.defaultFont()).height()
+        )
+        top = doc.size().height() - margin
+        return QRectF(margin, top, max(1.0, doc.textWidth() - 2 * margin), height)
+
+    def _place_table_tail(self) -> None:
+        """Lay the caret's empty line out under the table; see _table_tail_for_caret."""
+        tail = self._table_tail
+        block = cast(QTextDocument, self.document()).lastBlock()
+        if tail is not None and block.length() == 1:
+            layout = block.layout()
+            if layout is not None and layout.position() != tail.topLeft():
+                layout.setPosition(tail.topLeft())
 
     _CELL_GLOW = 4.0  # how far the halo reaches past the cell's lines
     _CELL_GLOW_HOLD_MS = 500
@@ -2712,7 +2880,7 @@ class TextBoxItem(QGraphicsTextItem):
         if self._column_drag is not None or self._column_line_at(pos) is not None:
             return Qt.CursorShape.SplitHCursor
         handle = self._table_handle
-        if handle is not None and handle.contains(pos):
+        if handle is not None and handle.contains(pos) or self._table_bar_at(pos) >= 0:
             return Qt.CursorShape.PointingHandCursor
         return None
 
@@ -2792,10 +2960,13 @@ class TextBoxItem(QGraphicsTextItem):
 
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
+        self._sync_table_hover(event.pos())
         rect = self._table_handle
         chrome = self.chrome_cursor(event.pos())
         if chrome == Qt.CursorShape.SplitHCursor:
             self.setCursor(chrome)
+        elif self._table_bar_hovered >= 0:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif rect is not None and rect.contains(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             if not self._table_btn_hovered:
@@ -2821,6 +2992,7 @@ class TextBoxItem(QGraphicsTextItem):
     def hoverLeaveEvent(self, event) -> None:
         super().hoverLeaveEvent(event)
         self.unsetCursor()
+        self._sync_table_hover(None)
         if self._table_btn_hovered:
             self._table_btn_hovered = False
             if self._table_handle is not None:
@@ -2846,6 +3018,12 @@ class TextBoxItem(QGraphicsTextItem):
                 self._column_drag = (
                     table, line, text_commands.table_column_edges(table)
                 )
+                event.accept()
+                return
+
+            bar = self._table_bar_at(event.pos())
+            if bar >= 0:
+                self._append_to_table(column=bar == 1)
                 event.accept()
                 return
 
@@ -3162,9 +3340,18 @@ class TextBoxItem(QGraphicsTextItem):
         if self._table_cell is not None:
             g = self._CELL_GLOW + 1.0
             rect.adjust(-g, -g, g, g)
+        for extra in self._table_chrome_rects():
+            rect = rect.united(extra.adjusted(-1.0, -1.0, 1.0, 1.0))
         for ghost in self._ghost_rects():
             rect = rect.united(ghost)
         return rect
+
+    def _table_chrome_rects(self) -> list[QRectF]:
+        rects = [] if self._table_bars is None else list(self._table_bars)
+        if self._table_tail is not None:
+            pad = self._INDICATOR_PAD + cast(QTextDocument, self.document()).documentMargin()
+            rects.append(self._table_tail.adjusted(0.0, 0.0, 0.0, pad))
+        return rects
 
     def _ghost_rects(self) -> list[QRectF]:
         rects = [] if self._calc_ghost is None else [self._calc_ghost.rect]
@@ -3176,7 +3363,7 @@ class TextBoxItem(QGraphicsTextItem):
     # so without these the handle is painted but no click or hover finds it.
     def shape(self) -> QPainterPath:
         path = super().shape()
-        for extra in (self._table_handle, *self._ghost_rects()):
+        for extra in (self._table_handle, *self._table_chrome_rects(), *self._ghost_rects()):
             if extra is not None:
                 path.addRect(extra)
         return path
@@ -3184,7 +3371,7 @@ class TextBoxItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return super().contains(point) or any(
             extra is not None and extra.contains(point)
-            for extra in (self._table_handle, *self._ghost_rects())
+            for extra in (self._table_handle, *self._table_chrome_rects(), *self._ghost_rects())
         )
 
     def placement_rect(self) -> QRectF:
@@ -3205,6 +3392,9 @@ class TextBoxItem(QGraphicsTextItem):
         """Draw a subtle rounded outline around the box so its bounds are
         visible while it's being edited or is selected."""
         inner = QGraphicsTextItem.boundingRect(self)
+        if self._table_tail is not None:
+            margin = cast(QTextDocument, self.document()).documentMargin()
+            inner.setBottom(max(inner.bottom(), self._table_tail.bottom() + margin))
         rect = inner.adjusted(-2.0, -2.0, 2.0, 2.0)
 
         color = QColor(150, 145, 134, 120) if self._dark else QColor(150, 140, 122, 130)
@@ -3574,6 +3764,7 @@ class TextBoxItem(QGraphicsTextItem):
             # QGraphicsTextItem also draw the document caret shows two at once.
             self._draw_document_without_caret(painter, option)
         else:
+            self._place_table_tail()
             self._paint_table_cell(painter, under_text=True)
             super().paint(painter, option, widget)
             self._paint_table_cell(painter, under_text=False)
@@ -3591,6 +3782,7 @@ class TextBoxItem(QGraphicsTextItem):
             self._paint_active_indicator(painter)
 
         self._paint_table_handle(painter)
+        self._paint_table_bars(painter)
 
     def _paint_equations(self, painter: QPainter, option) -> None:
         """Draw the inline formulae over the text Qt has just laid out.

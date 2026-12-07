@@ -9,7 +9,13 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Added
+
+- A table shows a slim + bar under it and another to its right while you type in it or point at it. Click one to add a row at the bottom or a column at the right.
+
 ### Fixed
+
+- After you leave a table at the end of a text box with the → key, the caret sits on a new line under the table. Before, it blinked in the table's bottom-right corner.
 
 - After you pick another folder, the welcome comes back to finish the setup. Before, a click on the window could close it and start the tour.
 - A reinstall that kept your settings no longer opens straight into the guided tour without the welcome.
