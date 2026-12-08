@@ -603,11 +603,16 @@ class _Eyedropper(QWidget):
 
 
 def glass_color(
-    parent: QWidget | None, initial: QColor | str, *, title: str = "Custom colour"
+    parent: QWidget | None,
+    initial: QColor | str,
+    *,
+    title: str = "Custom colour",
+    remember: bool = True,
 ) -> QColor | None:
     """Pick a colour, starting from *initial*; ``None`` if backed out.
 
-    What is picked joins the recent colours shown the next time.
+    What is picked joins the recent colours shown the next time, unless
+    *remember* is off (setup writes nothing until its last button).
     """
     host = parent.window() if parent is not None else None
     if host is None or not host.isVisible():
@@ -627,5 +632,6 @@ def glass_color(
     picker.deleteLater()
     if not answer:
         return None
-    _remember(color)
+    if remember:
+        _remember(color)
     return color

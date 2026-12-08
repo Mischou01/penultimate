@@ -213,6 +213,11 @@ class ModelSetupCard(TourCard):
         self._progress.hide()
         self.adjustSize()
 
+    def start_download(self) -> None:
+        """Fetch without being asked here: the user already said yes (setup)."""
+        if not self._downloading and not self._needs_install:
+            self._start_download()
+
     def _start_download(self) -> None:
         self._downloading = True
         self._title.setText("Downloading")

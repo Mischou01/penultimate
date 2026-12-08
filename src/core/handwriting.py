@@ -168,6 +168,13 @@ def _get_yaml():
     return _YAML
 
 
+def is_installed() -> bool:
+    """Whether the OCR extras are on disk, without importing them (cheap)."""
+    from importlib.util import find_spec
+
+    return all(find_spec(name) for name in ("onnxruntime", "yaml", "huggingface_hub"))
+
+
 def is_available() -> bool:
     """Whether the OCR extras are installed. Resolves the lazy imports."""
     return _get_ort() is not None and _get_yaml() is not None

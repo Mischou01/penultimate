@@ -96,7 +96,6 @@ from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.tools import ToolsMixin
 from .window.voice import VoiceMixin
-from .window.welcome import WelcomeMixin
 from .window.year_in_ink import YearInInkMixin
 from ..core.glass_dialog import (
     glass_confirm,
@@ -293,7 +292,6 @@ class MainWindow(
     AssistantAccessMixin,
     StudioMixin,
     YearInInkMixin,
-    WelcomeMixin,
     ActivityMixin,
     QMainWindow,
 ):
@@ -303,8 +301,10 @@ class MainWindow(
     share is all set up in __init__ here, and Qt's event overrides stay here.
     """
 
-    def __init__(self):
+    def __init__(self, just_set_up: bool = False):
         super().__init__()
+        # Setup (ui/setup_window.py) ran this launch: the tour follows it.
+        self._just_set_up = just_set_up
         self.setWindowTitle("penultimate")
         self._restore_window_geometry()
 
@@ -1235,13 +1235,15 @@ class MainWindow(
         return self._tour
 
     def _maybe_start_tour(self) -> None:
-        """First launch welcomes, then walks the core chapter; after that it is opt-in."""
+        """After setup, walks the core chapter; after that it is opt-in."""
         from ..ui.tour import tour_is_seen
 
-        if not self._maybe_welcome() and not tour_is_seen():
-            # The tour follows the welcome or not at all: settings kept from
-            # an earlier install skip the welcome, and a reinstall then opened
-            # on a tour with no word of hello.
+        if self._just_set_up:
+            self._fetch_setup_models()
+        if not self._just_set_up and not tour_is_seen():
+            # The tour follows setup or not at all: settings kept from an
+            # earlier install skip setup, and a reinstall then opened on a
+            # tour with no word of hello.
             set_pref("tour_seen", True)
         asked = self._keep_menu_entry(may_ask=tour_is_seen())
         if not tour_is_seen():
@@ -1252,6 +1254,25 @@ class MainWindow(
         if self._maybe_offer_year_in_ink():
             return  # one nudge a launch, and at the year's turn this is it
         self._maybe_show_tip()
+
+    def _fetch_setup_models(self) -> None:
+        """A model switched on in setup was agreed to there, size and all:
+        fetch it now, behind the activity pill, rather than ask again."""
+        from ..core import handwriting, speech
+
+        def fetch(card_for):
+            def answered(payload) -> None:
+                if getattr(payload, "ready", True) or not getattr(payload, "installed", True):
+                    return
+                card_for(int(getattr(payload, "download_bytes", 0) or 0)).start_download()
+                self._refresh_activity()
+
+            return answered
+
+        if self._handwriting_enabled:
+            handwriting.check_ready(fetch(self._handwriting_card))
+        if get_pref("experimental_voice"):
+            speech.check_ready(fetch(self._voice_card))
 
     def _maybe_show_tip(self) -> None:
         """Offer at most one nudge, and only at a pause.

@@ -79,7 +79,7 @@ removes the virtualenv, the menu entry and saved keys.
 A workspace is a folder of small files, one per page, and it is the live notebook:
 
 ```
-penultimate_workspace/
+Penultimate/
 ├── workspace.json     notebook title and section order
 ├── Maths/ Physics/    one folder per section, <uid>.page inside
 ├── assets/            images and PDFs, named by content hash

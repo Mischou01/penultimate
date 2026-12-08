@@ -9,6 +9,11 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+
+- The first launch opens a setup window before the app. In six short steps you pick light, dark or the system's look and an accent colour (one of the six, or your own from the colour picker), say whether you write with a pen or a mouse (and what the pen's side button does), choose where your notes live, and turn on updates, voice typing, handwriting search and, for the AppImage, a place in your apps. What you switch on there downloads its model as soon as setup is done, with its progress in the toolbar. Your notes can go in a new notebook, a notebook you already have, or one brought down from kDrive or Google Drive. Nothing is written to your computer until you press Open Penultimate; close the window before that and the next launch starts setup again.
+- A new notebook from setup goes in Documents/Penultimate. Notebooks already in Documents/penultimate_workspace stay where they are, and setup offers to open one it finds there.
+
 ## [0.30.0] — 2026-12-07
 
 Tested on Fedora 44 only.

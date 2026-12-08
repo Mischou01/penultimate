@@ -157,7 +157,13 @@ def main() -> None:
     # matching this name against the installed .desktop file. Harmless on xcb.
     app.setDesktopFileName("penultimate")
 
-    window = MainWindow()
+    # A first launch sets up before the app opens; closed, it leaves no trace.
+    from .ui.setup_window import needs_setup, run_setup
+
+    just_set_up = needs_setup()
+    if just_set_up and not run_setup():
+        sys.exit(0)
+    window = MainWindow(just_set_up=just_set_up)
     window.show()
 
     # Logging out, rebooting or Ctrl+C would otherwise kill the process where

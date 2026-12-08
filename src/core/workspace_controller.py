@@ -108,8 +108,11 @@ class WorkspaceController:
             )
 
         # The default folder's name is a path, not a name anybody chose; on the
-        # first launch it would title the notebook "penultimate_workspace".
-        if directory.name == platform_paths._WORKSPACE_DIR_NAME:
+        # first launch it would title the notebook "Penultimate".
+        if directory.name in (
+            platform_paths.WORKSPACE_DIR_NAME,
+            platform_paths.LEGACY_WORKSPACE_DIR_NAME,
+        ):
             title = "My Notebook"
         else:
             title = directory.name or "New Notebook"

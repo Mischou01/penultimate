@@ -13,7 +13,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths
 
-_WORKSPACE_DIR_NAME = "penultimate_workspace"
+WORKSPACE_DIR_NAME = "Penultimate"
+# What it was called before 0.31; setup still finds a notebook kept there.
+LEGACY_WORKSPACE_DIR_NAME = "penultimate_workspace"
 
 
 def _standard(location: QStandardPaths.StandardLocation) -> Path:
@@ -47,7 +49,7 @@ def default_workspace_dir() -> Path:
 
     Created on demand. This is the fallback the first-run flow lands on.
     """
-    return _ensure(documents_dir() / _WORKSPACE_DIR_NAME)
+    return _ensure(documents_dir() / WORKSPACE_DIR_NAME)
 
 
 def cache_dir() -> Path:

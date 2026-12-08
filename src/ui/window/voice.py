@@ -62,7 +62,7 @@ class VoiceMixin:
         if not payload.ready and orb.is_open():
             self._show_voice_setup(int(payload.download_bytes or 0))
 
-    def _show_voice_setup(self, size: int = 0) -> None:
+    def _voice_card(self, size: int = 0):
         card = self._voice_setup
         if card is None:
             from ...ui.voice_setup_card import VoiceSetupCard
@@ -74,6 +74,10 @@ class VoiceMixin:
             self._voice_setup = card
         else:
             card.set_size(size)
+        return card
+
+    def _show_voice_setup(self, size: int = 0) -> None:
+        card = self._voice_card(size)
         card.set_needs_install(self._voice_needs_install)
         card.set_theme(self._theme)
         card.show()
