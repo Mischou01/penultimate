@@ -6,6 +6,8 @@ which pages go, and the progress while they do.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import shutil
 import tempfile
 from pathlib import Path
@@ -36,6 +38,7 @@ from ..page_html import render_page
 
 class ExportMixin:
     def _export_pdf(self) -> None:
+        feature_use.mark("export")
         self._scene.sync_text_items_to_model()
 
         pages = [page for section in self._notebook.sections for page in section.pages]
@@ -266,6 +269,7 @@ class ExportMixin:
 
     def _publish_to_web(self, pages: list[Page] | None = None) -> None:
         """Build *pages*, or the ones asked for, and push them to GitHub Pages."""
+        feature_use.mark("publish")
         if pages is not None:
             self._scene.sync_text_items_to_model()
             if not pages:
@@ -394,6 +398,7 @@ class ExportMixin:
         the whole notebook is a deliberate choice rather than what a shortcut
         does by default — and the counts are on the buttons to make it one.
         """
+        feature_use.mark("export")
         self._scene.sync_text_items_to_model()
 
         page = self._scene.current_page

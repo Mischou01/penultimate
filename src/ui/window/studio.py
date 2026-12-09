@@ -10,6 +10,8 @@ imported, the shortcuts are stood down, and the panel is never built.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import re
 from pathlib import Path
 
@@ -174,6 +176,7 @@ class StudioMixin:
         return panel
 
     def _toggle_studio(self) -> None:
+        feature_use.mark("ai_studio")
         if not self._studio_enabled:
             return
         if self._studio is not None and not self._studio.isHidden():

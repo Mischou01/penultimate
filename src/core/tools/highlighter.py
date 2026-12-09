@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QTextCursor
 
 from ..pdf_text_overlay import PdfTextOverlayItem, pdf_text_at
+from .. import feature_use
 from ..qt_compat import is_deleted
 from ..restyle import highlight_color, highlight_range
 from ..text_box_item import TextBoxItem, text_box_at
@@ -125,6 +126,7 @@ class HighlighterTool(PenTool):
         if hit is None:
             return False
         overlay, index = hit
+        feature_use.mark("pdf_highlight")
         glyph = overlay.mapRectToScene(overlay.char_rect(index))
         self._pdf_text, self._pdf_anchor = overlay, index
         self._band = (glyph.top(), glyph.bottom())

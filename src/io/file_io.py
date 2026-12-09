@@ -186,6 +186,18 @@ def _save_page_assets(assets_dir: Path, page: Page) -> None:
         media.asset_path = f"assets/{asset_filename}"
 
 
+def store_asset(workspace_path: Path | str, source: Path | str) -> str:
+    """Copy *source* into the notebook's ``assets/``; its notebook-relative path."""
+    data = Path(source).read_bytes()
+    name = hashlib.sha256(data).hexdigest() + Path(source).suffix.lower()
+    assets_dir = Path(workspace_path) / "assets"
+    assets_dir.mkdir(exist_ok=True)
+    target = assets_dir / name
+    if not target.exists():
+        target.write_bytes(data)
+    return f"assets/{name}"
+
+
 def _atomic_write_json(
     path: Path,
     payload: object,
@@ -261,6 +273,7 @@ def save_page(
     assets_dir.mkdir(exist_ok=True)
 
     _save_page_assets(assets_dir, page)
+    page.notebook_dir = str(workspace_path)
 
     page.stamp_edited_on(this_device())
     page_dict = page.to_dict()

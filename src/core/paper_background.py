@@ -643,7 +643,7 @@ class PaperBackground:
     def _draw_custom_background(
         self, painter: QPainter, page: Page, scene_rect: Callable[[], QRectF]
     ) -> None:
-        image_path = page.background_image_path
+        image_path = page.background_image_file()
         if not image_path:
             return
 

@@ -48,7 +48,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, motion, note_font, table_series, text_commands, text_decor, text_dpi, text_markdown
+from . import calc, feature_use, motion, note_font, table_series, text_commands, text_decor, text_dpi, text_markdown
 from .canvas_of import canvas_of
 from .preferences import get_pref
 from .math_edit import CARET_MARK, MathEditController, iter_slots
@@ -673,6 +673,13 @@ class TextBoxItem(QGraphicsTextItem):
     def end_editing(self) -> None:
         if self._math_editor is not None:
             self._end_math_edit()
+        if self.is_editing():
+            # What was typed, for the hints that look for maths or columns
+            # written out by hand.
+            typed = self.document().toPlainText()
+            if typed.strip():
+                feature_use.mark("write")
+            feature_use.note("text_done", typed)
         self.prepareGeometryChange()
         cursor = self.textCursor()
         if cursor.hasSelection():
@@ -847,6 +854,8 @@ class TextBoxItem(QGraphicsTextItem):
 
         ``start_editing=False`` drops it in as finished content — what a paste
         wants, so the caret carries on in the text after the formula."""
+        if start_editing:
+            feature_use.mark("equations")
         if not self.is_editing():
             self.begin_editing()
         self.close_typing_run()
@@ -3523,6 +3532,7 @@ class TextBoxItem(QGraphicsTextItem):
         ghost = self._calc_ghost
         if ghost is None:
             return
+        feature_use.mark("calculations")
         editor = self._math_editor
         if editor is not None:
             editor.insert_nodes(from_latex(ghost.answer.latex).children)
@@ -3595,6 +3605,7 @@ class TextBoxItem(QGraphicsTextItem):
         ghost = self._fill_ghost
         if ghost is None:
             return
+        feature_use.mark("table_numbers")
 
         def fill(item: TextBoxItem, found: text_commands.TableAtCaret) -> bool:
             cursor, table = found
@@ -4005,6 +4016,7 @@ class TextBoxItem(QGraphicsTextItem):
             cursor: QTextCursor with the word selected.
             new_word: The replacement word.
         """
+        feature_use.mark("spellcheck")
         cursor.insertText(new_word)
         self.sync_to_model()
 

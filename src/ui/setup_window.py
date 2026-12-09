@@ -768,10 +768,10 @@ class SetupWindow(CloudSyncMixin, QWidget):
             right = _label(value, "summaryValue")
             right.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self._summary.addWidget(right, i, 1)
-        tour = "Penultimate opens with a short tour of the toolbar and sidebar. You can skip it."
+        first = "A card in the corner lists five things to try. F1 opens the Guide to every feature."
         self._ready_note.setText(
-            f"Your notebook downloads first. {tour}"
-            if self._nb == "cloud" and cloud.local_copy(self._remote["uid"]) is None else tour)
+            f"Your notebook downloads first. {first}"
+            if self._nb == "cloud" and cloud.local_copy(self._remote["uid"]) is None else first)
         self._restyle()
 
     # ── The last button ──────────────────────────────────────────────

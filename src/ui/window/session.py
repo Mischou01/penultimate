@@ -7,6 +7,8 @@ with "Show Start on launch" off, on the page you were last on).
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import hashlib
 from datetime import datetime, timedelta
 
@@ -162,5 +164,6 @@ class SessionMixin:
 
     def _go_to_start_page(self) -> None:
         """Leave the page for the Start page, keeping its tab open."""
+        feature_use.mark("start_page")
         if self._scene.current_page is not None:
             self._sidebar.show_no_page()

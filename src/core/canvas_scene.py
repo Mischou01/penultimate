@@ -37,7 +37,7 @@ from PySide6.QtGui import (
 from .qt_compat import hand_clipboard_back, is_deleted, parent_item
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
-from . import motion, paint_stats
+from . import feature_use, motion, paint_stats
 from .canvas_audit import CanvasAudit
 
 from ..model.media_item import MediaItem
@@ -1376,8 +1376,11 @@ class CanvasScene(QGraphicsScene):
         # No caret anymore — snap the toolbar swatch back to the default ink.
         self.notify_text_color(text_commands.THEME_INK)
 
-        if self._is_text_item_empty(item):
-            self._remove_text_item(item)
+        # end_editing() takes the box's focus, and its focusOutEvent finalizes
+        # it in turn: an empty box may already be gone.
+        if item.scene() is not self or self._is_text_item_empty(item):
+            if item.scene() is self:
+                self._remove_text_item(item)
             if clear_selection:
                 self.clearSelection()
             self.clearFocus()
@@ -2252,6 +2255,8 @@ class CanvasScene(QGraphicsScene):
         return (undos, redos)
 
     def undo(self, steps: int = 1) -> None:
+        if steps == 1:
+            feature_use.note("undo", self.can_undo())
         self._settle_text_run()
         if self._undo is not None and self._undo.undo(self, steps):
             self._after_history_step()

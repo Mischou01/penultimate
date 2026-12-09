@@ -164,6 +164,9 @@ class Page:
         default=None, repr=False, compare=False
     )
     disk_digest: str | None = field(default=None, repr=False, compare=False)
+    # The notebook folder this page was last read from or written to, where a
+    # relative ``background_image_path`` (``assets/...``) is found.
+    notebook_dir: str | None = field(default=None, repr=False, compare=False)
     # The modified_at this device last recorded itself against in
     # ``edited_on`` (or read from the file). A save that finds modified_at moved
     # past it is an edit made here, and says so.
@@ -293,6 +296,7 @@ class Page:
         from pathlib import Path
 
         wp = Path(str(workspace_path))
+        self.notebook_dir = str(wp)
         for media in self.media_items:
             asset_path = media.asset_path
             if not asset_path:
@@ -304,6 +308,17 @@ class Page:
                     media.asset_bytes = full_asset_path.read_bytes()
                 except OSError:
                     media.asset_bytes = None
+
+    def background_image_file(self) -> str | None:
+        """The custom paper image on this machine, or None."""
+        from pathlib import Path
+
+        path = self.background_image_path
+        if not path or Path(path).is_absolute():
+            return path  # picked before images were copied into the notebook
+        if self.notebook_dir is None:
+            return None
+        return str(Path(self.notebook_dir) / path)
 
     def resolve_missing_assets(self, workspace_path: str | object) -> list:
         """Take up the media files that were not there when this page was read.

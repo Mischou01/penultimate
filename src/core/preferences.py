@@ -131,14 +131,21 @@ _SPEC: dict[str, tuple[object, type]] = {
     "math_source": (True, bool),
     # Entering a table cell lights it up for a moment.
     "table_cell_glow": (False, bool),
-    # Onboarding. The two set-valued keys are comma-joined rather than real
-    # QSettings lists: a one-element list reads back as a bare str (see
+    # Onboarding. Set-valued keys are comma-joined rather than real QSettings
+    # lists: a one-element list reads back as a bare str (see
     # Sidebar._load_open_pages), and that trap is not worth re-litigating.
-    "tour_seen": (False, bool),
-    "tour_chapters_done": ("", str),
-    "tips_enabled": (True, bool),
-    "tips_seen": ("", str),
     "sessions_started": (0, int),
+    # core/feature_use: features used at least once, and the running counts
+    # some hints wait on (a JSON object of name -> int).
+    "features_used": ("", str),
+    "feature_counts": ("{}", str),
+    # The First steps card: "" not yet shown, "open", "folded" (only its ring
+    # on the toolbar), "closed" or "done".
+    "first_steps": ("", str),
+    "hints_enabled": (True, bool),
+    "hints_seen": ("", str),
+    # Hints that faded unanswered: uid -> the day (ordinal) they may come back.
+    "hints_snoozed": ("{}", str),
     # The last finished year the recap was offered for, so the January nudge
     # comes once per year and never again after it was seen.
     "recap_offered_year": (0, int),

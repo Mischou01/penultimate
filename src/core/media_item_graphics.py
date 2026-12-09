@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import time
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .qt_compat import is_deleted
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPainterPath, QPen
 from PySide6.QtGui import QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsPixmapItem, QStyle
@@ -88,10 +89,10 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
 
         # What the raster up now was drawn for; see _night.
         self._raster_night: pdf_render.Night | None = None
-        if media_item.kind == "pdf":
-            self._base_pixmap = QPixmap()
-        else:
-            self._base_pixmap = self._load_base_pixmap()
+        # An image is decoded when first painted, not here: a page builds all
+        # its cards, and a thumbnail paints only those at the top.
+        self._base_pixmap = QPixmap()
+        self._image_pending = media_item.kind != "pdf"
 
         self.setShapeMode(QGraphicsPixmapItem.ShapeMode.BoundingRectShape)
         self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
@@ -151,7 +152,13 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
             return None
         return scene_obj  # type: ignore[return-value]
 
+    def _ensure_image(self) -> None:
+        if self._image_pending:
+            self._image_pending = False
+            self._base_pixmap = self._load_base_pixmap()
+
     def _load_base_pixmap(self) -> QPixmap:
+        self._image_pending = False
         pix = self._load_image_preview()
         if pix is not None and not pix.isNull():
             return pix
@@ -488,6 +495,60 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if result.page_count > 0:
             self.media_item.pdf_page_count = max(1, result.page_count)
 
+    def preview_render_later(self, target_px_width: float, done) -> bool:
+        """:meth:`ensure_preview_render` on the PDF thread; *done()* runs once
+        the raster is in. False, and no call, when there is nothing to render.
+        """
+        if self.media_item.kind != "pdf" or self._render_failed:
+            return False
+        if not self._base_pixmap.isNull():
+            return False
+        night = self._night()
+        ref = weakref.ref(self)
+
+        def deliver(result: pdf_render.RenderResult) -> None:
+            item = ref()
+            if item is not None and not is_deleted(item) and result.image is not None:
+                item._take_raster(result.image, night)
+            done()
+
+        pdf_render.request_render(
+            self._pdf_cache_key(),
+            self._resolve_source_bytes(),
+            self.media_item.source_path,
+            self.media_item.page_index,
+            max(target_px_width, _MIN_TARGET_PX_W),
+            extract_text=False,
+            stale=lambda: False,  # done() has to run
+            deliver=deliver,
+            night=night,
+        )
+        return True
+
+    def decode_small(self, target_px_width: float) -> None:
+        """Decode a not-yet-painted image only *target_px_width* wide.
+
+        For a throwaway thumbnail scene: a camera photo decoded whole for a
+        card a couple of hundred pixels wide was 160 ms.
+        """
+        if not self._image_pending:
+            return
+        data = self._resolve_source_bytes()
+        if not data or self._is_svg_data(data):
+            return
+        buffer = QBuffer()
+        buffer.setData(QByteArray(data))
+        buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+        reader = QImageReader(buffer)
+        size = reader.size()
+        width = max(1, math.ceil(target_px_width))
+        if size.isValid() and size.width() > width:
+            reader.setScaledSize(QSize(width, max(1, round(size.height() * width / size.width()))))
+        image = reader.read()
+        if not image.isNull():
+            self._image_pending = False
+            self._base_pixmap = QPixmap.fromImage(image)
+
     def export_pixmap(self) -> QPixmap:
         """The picture this card would paint, for an exporter that wants it.
 
@@ -495,7 +556,21 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         draws ``_base_pixmap`` itself. Call ``ensure_export_render`` first or a
         PDF card hands back a null one.
         """
-        return self._base_pixmap
+        self._ensure_image()
+        pix = self._base_pixmap
+        page = self.media_item.page_index
+        marks = [h for h in self.media_item.highlights if h["page"] == page]
+        if pix.isNull() or not marks:
+            return pix
+        pix = pix.copy()
+        dpr = pix.devicePixelRatio()
+        painter = QPainter(pix)
+        painter.setPen(Qt.PenStyle.NoPen)
+        rect = QRectF(0.0, 0.0, pix.width() / dpr, pix.height() / dpr)
+        for tint, path in pdf_highlights.paths(marks, page, rect):
+            painter.fillPath(path, tint)
+        painter.end()
+        return pix
 
     def _placeholder_pixmap(self) -> QPixmap:
         """The "Loading PDF…" card, memoised on everything it draws from.
@@ -686,6 +761,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
 
         rect = self.boundingRect()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        self._ensure_image()
         if self.media_item.kind == "pdf":
             self._consider_pdf_render(painter, option, widget, rect)
         elif self._svg_data is not None:

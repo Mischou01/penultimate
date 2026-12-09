@@ -11,6 +11,7 @@ from contextlib import nullcontext
 
 from PySide6.QtCore import Qt
 
+from ...core import feature_use
 from ...core.canvas_scene import CanvasScene
 from ...core.glass_dialog import glass_number
 from ...core.preferences import get_pref, set_pref
@@ -60,6 +61,8 @@ class ToolsMixin:
         # An explicit toolbar pick overrides any pending hold-restore.
         self._stylus_hold_prev_tool = None
         self._stylus_kept_selection_from = None
+        if ttype != self._current_tool_type:
+            feature_use.note("tool_switched")
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
         self._sync_toolbar_for_tool(ttype)
@@ -77,6 +80,7 @@ class ToolsMixin:
                     self._stylus_kept_selection_from or self._current_tool_type
                 )
                 self._stylus_kept_selection_from = None
+                feature_use.mark("pen_buttons")
             self._switch_tool(mapped)
         elif self._stylus_hold_prev_tool is not None:
             prev, self._stylus_hold_prev_tool = self._stylus_hold_prev_tool, None
@@ -112,6 +116,7 @@ class ToolsMixin:
         """Switch to a tool via keyboard shortcut."""
         if self._current_tool_type == ttype:
             return
+        feature_use.note("tool_switched")
         self._current_tool_type = ttype
         self._toolbar.sync_active_tool(ttype)
         self._sync_toolbar_for_tool(ttype)
@@ -290,6 +295,8 @@ class ToolsMixin:
         previous_style = page.ruler_style
         if style == previous_style:
             return
+        if style != RulerStyle.OFF:
+            feature_use.mark("ruler")
 
         if previous_style == RulerStyle.OFF and style != RulerStyle.OFF:
             viewport_center = self._view.viewport().rect().center()

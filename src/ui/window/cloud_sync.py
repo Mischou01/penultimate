@@ -9,6 +9,8 @@ cursor; the rounds after them never do.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import contextlib
 from pathlib import Path
 
@@ -225,6 +227,7 @@ class CloudSyncMixin:
         return False
 
     def _cloud_connect(self, provider: str = "kdrive") -> None:
+        feature_use.mark("sync")
         if not self.current_workspace_path:
             return
         self._autosave()

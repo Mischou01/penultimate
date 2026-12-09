@@ -6,6 +6,8 @@ The files themselves are ``io/templates.py``; this is only the doors to it.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from datetime import date
 
 from ...core.glass_dialog import glass_choose, glass_confirm, glass_info, glass_text, glass_warn
@@ -46,6 +48,7 @@ class TemplatesMixin:
         return page_from_template(template, title, self._fill_ins_for(section))
 
     def _on_save_template_requested(self, section_uid: str, page_uid: str) -> None:
+        feature_use.mark("templates")
         page = self._notebook.find_page(section_uid, page_uid)
         if page is None:
             return
@@ -90,6 +93,7 @@ class TemplatesMixin:
     def _on_new_page_from_template_requested(
         self, section_uid: str, after_page_uid: str, template_uid: str
     ) -> None:
+        feature_use.mark("templates")
         section = self._notebook.find_section(section_uid)
         template = find_template(self.current_workspace_path, template_uid)
         if section is None or template is None:

@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from ...model.stroke import Point, Stroke
+from .. import feature_use
 from ..hidpi import pixmap_cursor
 from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import (
@@ -1014,6 +1015,7 @@ class PenTool(CanvasTool):
         self._hold_reference_vector = reference_vector
         self._hold_initial_pos = pos
         self._hold_shape_recognized = True
+        feature_use.mark("shape_snap")
         self._has_moved_since_recognition = False
         self._hold_timer.stop()
         # Leaving freehand preview for shape adjustment: restore the tight
@@ -1285,6 +1287,7 @@ class PenTool(CanvasTool):
                 # since model points are now parent-relative.
                 item.setPos(0, 0)
                 item.update_path()
+                feature_use.mark("write_on_pdf")
 
             page.strokes.append(self._current_stroke)
             self.scene.register_item(STROKE, item)
@@ -1294,6 +1297,9 @@ class PenTool(CanvasTool):
                     text="Draw stroke",
                 )
             )
+            if self.tool_type is ToolType.PEN:
+                feature_use.mark("write")
+                feature_use.note("stroke")
         else:
             self.scene.removeItem(item)
 

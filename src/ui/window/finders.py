@@ -8,6 +8,8 @@ ink.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from typing import Callable
 
 from PySide6.QtCore import QRectF, QTimer
@@ -47,7 +49,6 @@ class FindersMixin:
             "export_copy": ("Export a copy of the notebook", "Notebook", self._export_workspace_copy),
             "import": ("Import notes from another app", "Notebook", self._on_import_notes),
             "year_in_ink": ("Your year in ink", "Notebook", self._open_year_in_ink),
-            "tour": ("Take the guided tour", "Help", lambda: self.start_tour_chapter("core")),
         }
 
     def _palette_fits(self, action_id: str) -> bool:
@@ -153,6 +154,7 @@ class FindersMixin:
         return commands
 
     def _open_command_palette(self) -> None:
+        feature_use.mark("command_palette")
         self._dismiss_settings()
         if self._command_palette is None:
             self._command_palette = CommandPalette(self)
@@ -176,6 +178,7 @@ class FindersMixin:
 
     # ── Notebook search (Ctrl+F) ─────────────────────────────────────
     def _open_search(self) -> None:
+        feature_use.mark("search")
         self._dismiss_settings()
         self._show_canvas()
         self._search_panel.set_theme(self._theme)

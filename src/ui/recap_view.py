@@ -1,8 +1,8 @@
 """Your year in ink, on screen: a handful of cards stepped through over the app.
 
-The tour's shape rather than the presentation engine's — a dimming scrim and a
-glass card, both children of the main window, so a pen tap on "Next" can never
-reach the canvas as ink (see ui/tour_overlay.py).
+Not the presentation engine — a dimming scrim and a glass card, both children
+of the main window, so a pen tap on "Next" can never reach the canvas as ink
+(see ui/tour_overlay.py).
 
 The figures are painted rather than assembled from stock widgets, because the
 pictures *are* the feature: a calendar of the year shaded by ink, the hours of
@@ -1382,18 +1382,20 @@ class _Scrim(QWidget):
         self.clicked.emit()
 
 
-def render_thumbnail(scene, ref: PageRef, size: QSize, dark: bool, dpr: float) -> QPixmap | None:
-    """A small picture of the top of a page; the card writes its title under it."""
+def render_thumbnail(scene, ref: PageRef, size: QSize, dark: bool, dpr: float, then) -> None:
+    """A small picture of the top of a page, handed to *then* (None if there
+    is none); the card writes its title under it. PDF pages render off the
+    GUI thread, so the picture can come a few event-loop turns later."""
     from ..core.page_export import page_thumbnail
 
     try:
-        return page_thumbnail(scene, ref.file, ref.workspace, size, dark, dpr)
+        page_thumbnail(scene, ref.file, ref.workspace, size, dark, dpr, then=then)
     except (OSError, ValueError, KeyError, TypeError):
-        return None  # moved or rewritten since the scan; the card keeps its frame
+        then(None)  # moved or rewritten since the scan; the card keeps its frame
 
 
 class RecapOverlay(QObject):
-    """Owns the scrim and the card over *host*, like the tour controller."""
+    """Owns the scrim and the card over *host*."""
 
     closed = Signal()
     save_requested = Signal()
@@ -1550,16 +1552,24 @@ class RecapOverlay(QObject):
             from ..core.page_export import build_export_scene
 
             self._thumb_scene = build_export_scene(dark=self._dark, include_header=False)
+        scene = self._thumb_scene
+
+        def landed(pixmap: QPixmap | None) -> None:
+            if scene is not self._thumb_scene or not self.is_open():
+                return  # closed (and maybe reopened) while a PDF rendered
+            if stamp is not None:
+                self._thumbs[key] = pixmap
+            current = self._card.thumbnails()
+            if current is not None:
+                current.set_pixmap(month, pixmap)
+            if self._queue:
+                QTimer.singleShot(0, self._render_next)
+
         try:
-            pixmap = render_thumbnail(self._thumb_scene, ref, thumbnails.thumb_size(), self._dark, dpr)
+            render_thumbnail(scene, ref, thumbnails.thumb_size(), self._dark, dpr, landed)
         except Exception as exc:  # noqa: BLE001 - a thumbnail is never worth a crash
             print(f"Year in ink thumbnail failed: {exc}")
-            pixmap = None
-        if stamp is not None:
-            self._thumbs[key] = pixmap
-        thumbnails.set_pixmap(month, pixmap)
-        if self._queue:
-            QTimer.singleShot(0, self._render_next)
+            landed(None)
 
 
 class RecapOffer(TourTip):

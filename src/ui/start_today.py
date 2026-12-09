@@ -68,7 +68,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import motion
+from ..core import feature_use, motion
 from ..core.glass_dialog import glass_choose, glass_form
 from ..core.glass_menu import GlassMenu, add_glass_submenu
 from ..core.glass_popup import css_radius, radius_for
@@ -749,6 +749,7 @@ class TodayPanel(QWidget):
         text = self._add.committed_text()
         if not text:
             return
+        feature_use.mark("todos")
         self._agenda.add_todo(text)
         self._add.clear()
         self._save()

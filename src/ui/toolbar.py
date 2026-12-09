@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import glass_tooltip
+from ..core import feature_use, glass_tooltip
 from ..core.accent import accent
 from ..core.island import paint_island
 from ..core.glass_color import glass_color
@@ -869,6 +869,7 @@ class ToolBar(QWidget):
     settings_requested = Signal()
     # The background activity pill was clicked: the activity's key.
     activity_clicked = Signal(str)
+    first_steps_requested = Signal()
     studio_requested = Signal()
     fullscreen_toggle_requested = Signal()
 
@@ -1065,6 +1066,7 @@ class ToolBar(QWidget):
         # Through a lambda: handed emit itself, PySide connects the
         # argument-less clicked() overload and the bool never arrives.
         self._fill_btn.clicked.connect(lambda checked: self.fill_toggled.emit(checked))
+        self._fill_btn.clicked.connect(lambda checked: checked and feature_use.mark("fill"))
         colors_group.addWidget(self._fill_btn)
         self.set_selection_fill(None)
 
@@ -1310,6 +1312,13 @@ class ToolBar(QWidget):
         layout.addWidget(self._activity_pill)
         self._save_indicator = _SaveStatusIndicator()
         layout.addWidget(self._save_indicator)
+        from .guide_cards import FirstStepsRing
+
+        # Only while the First steps card is folded away: the way back to it.
+        self._first_steps_ring = FirstStepsRing()
+        self._first_steps_ring.clicked.connect(self.first_steps_requested.emit)
+        self._first_steps_ring.hide()
+        layout.addWidget(self._first_steps_ring)
 
         # Appears only when the bar is too narrow to show everything; holds
         # whatever the collapse dropped (see _apply_responsive_collapse).
@@ -1550,6 +1559,7 @@ class ToolBar(QWidget):
             layout.removeWidget(button)
             layout.addWidget(button)
         set_pref("tool_order", ",".join(tool.name for tool in order))
+        feature_use.mark("tool_order")
         layout.activate()
         self.sync_tool_pill()
 
@@ -2439,6 +2449,8 @@ class ToolBar(QWidget):
     def _set_select_style_from_menu(self, style: str) -> None:
         if style not in self._select_style_actions:
             return
+        if style == "text":
+            feature_use.mark("pdf_text")
         style_changed = style != self._select_style
         if style_changed:
             self._select_style = style
@@ -2449,14 +2461,14 @@ class ToolBar(QWidget):
         if style_changed:
             self.select_style_changed.emit(style)
 
-    def tour_targets(self) -> dict:
-        """What the guided tour can spotlight, by key.
+    def hint_targets(self) -> dict:
+        """What a hint can open beside, by key.
 
-        Handing out a name->target map keeps the tour from reaching into these
-        attributes itself; a key that disappears just stops spotlighting.
-        Controls the bar can collapse are resolvers, asked when the step
-        shows: a collapsed one is pointed at through the ⋯ button that now
-        holds it.
+        Handing out a name->target map keeps the hints from reaching into these
+        attributes themselves; a key that disappears puts its hint in the
+        corner. Controls the bar can collapse are resolvers, asked when the
+        hint shows: a collapsed one is pointed at through the ⋯ button that
+        now holds it.
         """
         tools = {
             f"toolbar.tool.{ttype.name.lower()}": button
@@ -2614,6 +2626,13 @@ class ToolBar(QWidget):
     def set_activities(self, activities: list[Activity]) -> None:
         """What runs in the background, most important first; [] = nothing."""
         self._activity_pill.set_activities(activities)
+
+    def set_first_steps_ring(self, shown: bool, done: int, total: int) -> None:
+        self._first_steps_ring.set_progress(done, total)
+        self._first_steps_ring.setVisible(shown)
+
+    def set_first_steps_theme(self, theme) -> None:
+        self._first_steps_ring.set_theme(theme)
 
     def set_update_available(self, available: bool) -> None:
         """Mark (or unmark) the burger button — an update is waiting inside."""

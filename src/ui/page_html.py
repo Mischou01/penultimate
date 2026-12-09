@@ -19,6 +19,8 @@ one to its own SVG through the same ``math_layout`` code the canvas paints with.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -182,8 +184,13 @@ def _media_source(
         if pixmap.isNull():
             return None
         data, suffix = _encode(pixmap)
-        stem = model.asset_sha256 or model.uid
-        return f"{ASSET_DIR}/{stem}-p{model.page_index}.{suffix}", data
+        name = f"{model.asset_sha256 or model.uid}-p{model.page_index}"
+        marks = [h for h in model.highlights if h["page"] == model.page_index]
+        if marks:
+            # Two cards of one page marked differently are two pictures.
+            digest = hashlib.sha256(json.dumps(marks, sort_keys=True).encode())
+            name += f"-{digest.hexdigest()[:10]}"
+        return f"{ASSET_DIR}/{name}.{suffix}", data
 
     asset = model.asset_path or ""
     if asset and workspace is not None:

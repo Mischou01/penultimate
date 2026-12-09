@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from ...core import motion
+from ...core import feature_use, motion
 from ...core.glass_dialog import glass_confirm, glass_warn
 from ...core.media_item_graphics import set_dark_pdfs
 from ...core.paper_background import set_ruling_strength
@@ -92,7 +92,9 @@ class SettingsMixin:
         window.presentation_panel_requested.connect(self._open_presentation_panel)
         window.year_in_ink_requested.connect(self._open_year_in_ink)
         window.shortcuts_requested.connect(self._open_shortcuts_dialog)
-        window.tour_requested.connect(self.start_tour_chapter)
+        window.guide_requested.connect(self._open_guide)
+        window.first_steps_requested.connect(self._show_first_steps_from_settings)
+        window.hints_toggled.connect(lambda on: set_pref("hints_enabled", bool(on)))
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.math_source_toggled.connect(lambda on: set_pref("math_source", bool(on)))
         # Read by text boxes as the caret enters each cell.
@@ -325,6 +327,7 @@ class SettingsMixin:
         set_pref("math_suggestions", self._math_suggestions_enabled)
 
     def _open_settings_popup(self) -> None:
+        feature_use.note("menu_opened")
         popup = self._ensure_settings_popup()
         popup.open_at(self._toolbar.settings_anchor_pos())
 
@@ -345,9 +348,7 @@ class SettingsMixin:
         popup.export_copy_requested.connect(self._export_workspace_copy)
         popup.settings_requested.connect(self._open_settings_window)
         popup.shortcuts_requested.connect(self._open_shortcuts_dialog)
-        popup.guided_tour_requested.connect(
-            lambda: self._open_settings_window("about")
-        )
+        popup.guide_requested.connect(self._open_guide)
         self._settings_popup = popup
         popup.set_theme(self._theme)
         return popup
@@ -357,6 +358,7 @@ class SettingsMixin:
         if window is None:
             return
 
+        window.set_hints_enabled(bool(get_pref("hints_enabled")))
         window.set_theme_mode(self._theme_mode)
         window.set_transparency(self._transparency)
         window.set_accent(self._accent)

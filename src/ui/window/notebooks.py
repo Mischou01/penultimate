@@ -8,6 +8,8 @@ side: dialogs, the sidebar and the canvas.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import json
 import shutil
 import sys
@@ -415,6 +417,7 @@ class NotebookMixin:
         notes across actually has, and asking afterwards would mean opening
         the wrong dialog first.
         """
+        feature_use.mark("import")
         if not self.current_workspace_path:
             glass_warn(
                 self,

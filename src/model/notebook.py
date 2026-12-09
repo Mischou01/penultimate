@@ -286,6 +286,7 @@ class Notebook:
             return None
 
         duplicate = Page.from_dict(page.to_dict())
+        duplicate.notebook_dir = page.notebook_dir
         duplicate.uid = uuid.uuid4().hex[:12]
         duplicate.title = f"{page.title} Copy"
         duplicate.created_at = duplicate.modified_at = time.time()

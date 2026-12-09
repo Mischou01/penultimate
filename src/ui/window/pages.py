@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ...core import feature_use
 from ...core.glass_dialog import glass_confirm, glass_info
 from ...io.file_io import (
     delete_page_file,
@@ -21,6 +22,7 @@ from ...io.file_io import (
     save_workspace,
     save_workspace_metadata_checkpoint,
     section_dir_name,
+    store_asset,
 )
 from ...model.page import NEW_PAGE_LAYOUT, BackgroundStyle, Page, PageLayout
 from ...model.section import Section
@@ -74,7 +76,10 @@ class PageActionsMixin:
             self._toolbar.set_ruler_style(page.ruler_style)
             self._sync_settings_window_from_state()
             self._persist_session()
-            self._maybe_show_tip()
+            if any(media.kind == "pdf" for media in page.media_items):
+                feature_use.note("pdf_page_opened")
+            # A page switch is a pause, so a hint waiting for one may show.
+            feature_use.note("page_shown", page.uid)
             # In fullscreen the sidebar is summoned for one errand; picking the
             # page is the errand finishing, so give the canvas its width back.
             if self._is_fullscreen and self._sidebar.isVisible():
@@ -119,6 +124,8 @@ class PageActionsMixin:
             section_uid, parent_uid or None, before_uid or None
         ):
             return
+        if parent_uid:
+            feature_use.mark("nest_sections")
         if self.current_workspace_path:
             save_workspace_metadata_checkpoint(
                 self.current_workspace_path, self._notebook
@@ -371,6 +378,7 @@ class PageActionsMixin:
         )
 
     def _on_duplicate_page_requested(self, section_uid: str, page_uid: str) -> None:
+        feature_use.note("page_duplicated")
         page = self._notebook.find_page(section_uid, page_uid)
         if page is not None and not page.is_loaded and self.current_workspace_path:
             page.load_content(self.current_workspace_path)
@@ -578,6 +586,13 @@ class PageActionsMixin:
         if not path:
             self._sync_background_controls_from_current_page()
             return
+        if self.current_workspace_path:
+            # A copy in the notebook travels with it; the picked path would not.
+            try:
+                path = store_asset(self.current_workspace_path, path)
+            except OSError:
+                pass
+            page.notebook_dir = str(self.current_workspace_path)
         if (
             page.background == BackgroundStyle.CUSTOM
             and page.background_image_path == path

@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 
 from ...model.stroke import Point, Stroke
+from .. import feature_use
 from ..hidpi import pixmap_cursor
 from ..shape_recognition import CLOSED_SHAPES
 from ..highlight_marks import text_runs
@@ -128,6 +129,10 @@ class EraserTool(CanvasTool):
             self.scene.push_command(
                 steps[0] if len(steps) == 1 else Steps(steps, text="Erase")
             )
+            if isinstance(self, PartialEraserTool):
+                feature_use.mark("partial_eraser")
+            else:
+                feature_use.note("erased")
 
     def _stroke_command(self) -> Command | None:
         if not self._erased:

@@ -11,8 +11,6 @@ from PySide6.QtCore import QEvent as QtEvent
 from PySide6.QtCore import (
     QByteArray,
     QEasingCurve,
-    QPoint,
-    QPointF,
     QRect,
     QRectF,
     QSettings,
@@ -46,7 +44,7 @@ from ..core.glass_popup import (
     is_plain,
     set_transparency,
 )
-from ..core import crash_guard, glass_lens, motion
+from ..core import crash_guard, feature_use, glass_lens, motion
 from ..core.media_item_graphics import set_dark_pdfs
 from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, has_pref, set_pref
@@ -79,6 +77,7 @@ from .window.cloud_sync import CloudSyncMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
 from .window.folder_sync import FolderSyncMixin
+from .window.guide import GuideMixin
 from .window.history import HistoryMixin
 from .window.ink_search import InkSearchMixin
 from .window.media import MediaMixin
@@ -122,7 +121,6 @@ if TYPE_CHECKING:
     from ..ui.settings_popup import SettingsPopup
     from ..ui.settings_window import SettingsWindow
     from ..ui.shortcuts_dialog import ShortcutsPanel
-    from ..ui.tour import TourController
     from ..ui.trash_panel import TrashPanel
     from ..ui.voice_orb import VoiceOrb
     from ..ui.voice_setup_card import VoiceSetupCard
@@ -293,6 +291,7 @@ class MainWindow(
     StudioMixin,
     YearInInkMixin,
     ActivityMixin,
+    GuideMixin,
     QMainWindow,
 ):
     """The composition root: builds the window and wires its parts together.
@@ -303,7 +302,7 @@ class MainWindow(
 
     def __init__(self, just_set_up: bool = False):
         super().__init__()
-        # Setup (ui/setup_window.py) ran this launch: the tour follows it.
+        # Setup (ui/setup_window.py) ran this launch: First steps follows it.
         self._just_set_up = just_set_up
         self.setWindowTitle("penultimate")
         self._restore_window_geometry()
@@ -394,7 +393,12 @@ class MainWindow(
         self._history_thumbs: dict[tuple, QPixmap] = {}
         self._history_previews: dict[tuple, QPixmap] = {}
         self._history_preview_wanted: str | None = None
-        self._tour: TourController | None = None
+        self._guide_panel = None
+        self._first_steps = None
+        self._gesture_demo = None
+        self._hints = None
+        stop_listening = feature_use.listen(self._on_feature_event)
+        self.destroyed.connect(lambda: stop_listening())
         # Your year in ink — the overlay, its pool-thread scan, the January offer.
         self._recap = None
         self._recap_scanner = None
@@ -533,7 +537,7 @@ class MainWindow(
         # whichever pane you are writing in.
         self._toolbar.undo_requested.connect(lambda: self._scene.undo())
         self._toolbar.redo_requested.connect(lambda: self._scene.redo())
-        self._toolbar.undo_steps_requested.connect(lambda n: self._scene.undo(n))
+        self._toolbar.undo_steps_requested.connect(self._undo_from_list)
         self._toolbar.redo_steps_requested.connect(lambda n: self._scene.redo(n))
         self._toolbar.text_style_changed.connect(self._on_text_style_changed)
         self._toolbar.text_color_changed.connect(self._on_text_color_changed)
@@ -552,6 +556,7 @@ class MainWindow(
         QApplication.clipboard().dataChanged.connect(self._sync_paste_pill)
         self._sync_paste_pill()
         self._toolbar.settings_requested.connect(self._open_settings_popup)
+        self._toolbar.first_steps_requested.connect(self._show_first_steps)
         self._toolbar.activity_clicked.connect(self._on_activity_clicked)
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
@@ -770,9 +775,9 @@ class MainWindow(
             bool(self._update_checker.pending_version())
         )
         QTimer.singleShot(4000, self._update_checker.check)
-        # Deferred: the tour spotlights widgets, and their geometry is only
+        # Deferred: the cards are placed by widgets whose geometry is only
         # real once the window has been shown and laid out.
-        QTimer.singleShot(0, self._maybe_start_tour)
+        QTimer.singleShot(0, self._maybe_start_onboarding)
         QTimer.singleShot(1500, glass_lens.warm_up)
 
         # Registered last, so a failure never finds a half-built window: from
@@ -1116,6 +1121,7 @@ class MainWindow(
         reg("graph_plotter", self._open_graph_plotter)
         reg("find", self._open_search)
         reg("command_palette", self._open_command_palette)
+        reg("guide", self._open_guide)
         reg("split_view", self._toggle_split_view)
         reg("toggle_fullscreen", self._toggle_fullscreen)
         reg("toggle_sidebar", self._on_sidebar_toggled)
@@ -1146,114 +1152,22 @@ class MainWindow(
             lambda: self._start_presentation(from_here=False, rehearse=True),
         )
 
-    # ── Guided tour ──────────────────────────────────────────────────
+    # ── Onboarding (ui/window/guide.py) ──────────────────────────────
 
-    def _tour_targets(self) -> dict:
-        """Spotlight targets as resolvers, not widgets: the tour asks at the
-        moment it paints, so a hidden panel yields nothing rather than a stale
-        rectangle."""
-
-        def resolvers(source: dict) -> dict:
-            return {
-                key: target if callable(target) else (lambda w=target: w)
-                for key, target in source.items()
-            }
-
-        return {
-            "canvas": lambda: self._view,
-            "window": lambda: self,
-            "page.heading": self._page_heading_tour_rect,
-            **resolvers(self._toolbar.tour_targets()),
-            **resolvers(self._sidebar.tour_targets()),
-        }
-
-    def _tour_stages(self) -> dict:
-        """What a tour step can open, and how it is put away again."""
-        from ..ui.settings_window import CATEGORIES
-
-        def close_settings() -> None:
-            if self._settings_window is not None and self._settings_window.is_open():
-                self._settings_window.close_animated()
-
-        def close_frames() -> None:
-            panel = self._presentation_panel
-            if panel is not None and panel.is_open():
-                panel.close_animated()
-
-        stages = {
-            f"settings:{uid}": (lambda uid=uid: self._open_settings_window(uid), close_settings)
-            for uid, _label in CATEGORIES
-        }
-        stages["search"] = (self._open_search, self._close_search)
-        stages["frames"] = (self._open_presentation_panel, close_frames)
-        stages["plotter"] = (self._open_graph_plotter, self._show_canvas)
-        return stages
-
-    def _tour_lookup(self, key: str) -> QRect | QWidget | None:
-        """Targets named on the fly: ``settings/<category>/<group title>``, and
-        the cards of the panels a stage opens (``search``, ``frames``)."""
-        kind, _, rest = key.partition("/")
-        if kind == "settings" and self._settings_window is not None:
-            category, _, titles = rest.partition("/")
-            united = QRect()
-            # "Ink+Pen buttons": one spotlight over neighbouring groups.
-            for title in titles.split("+"):
-                rect = self._settings_window.tour_group(category, title)
-                if rect is not None and not rect.isEmpty():
-                    united = united.united(rect)
-            if united.isEmpty():
-                return None
-            return united.translated(self._settings_window.mapTo(self, QPoint(0, 0)))
-        panels = {"search": self._search_panel, "frames": self._presentation_panel}
-        panel = panels.get(kind)
-        if panel is not None and panel.isVisible():
-            card = panel.card_geometry()  # in its parent's coordinates
-            return QRect(panel.parentWidget().mapTo(self, card.topLeft()), card.size())
-        return None
-
-    def _page_heading_tour_rect(self) -> QRect | None:
-        """The page title and its tag/link row, in window coordinates — or
-        None while they are scrolled out of sight."""
-        rect = self._scene.page_heading_rect()
-        if rect is None:
-            return None
-        viewport = self._view.viewport()
-        on_screen = self._view.mapFromScene(rect).boundingRect() & viewport.rect()
-        if on_screen.isEmpty():
-            return None
-        return on_screen.translated(viewport.mapTo(self, QPoint(0, 0)))
-
-    def _ensure_tour(self) -> TourController:
-        if self._tour is None:
-            from ..ui.tour import TourController
-
-            self._tour = TourController(
-                self, self._tour_targets(), self._tour_stages(), self._tour_lookup
-            )
-            self._tour.set_theme(self._theme)
-            self._tour.finished.connect(self._view.setFocus)
-        return self._tour
-
-    def _maybe_start_tour(self) -> None:
-        """After setup, walks the core chapter; after that it is opt-in."""
-        from ..ui.tour import tour_is_seen
-
+    def _maybe_start_onboarding(self) -> None:
+        """Right after setup, the First steps card; from then on, hints."""
+        hints = self._ensure_hints()  # counting starts on the first launch
         if self._just_set_up:
             self._fetch_setup_models()
-        if not self._just_set_up and not tour_is_seen():
-            # The tour follows setup or not at all: settings kept from an
-            # earlier install skip setup, and a reinstall then opened on a
-            # tour with no word of hello.
-            set_pref("tour_seen", True)
-        asked = self._keep_menu_entry(may_ask=tour_is_seen())
-        if not tour_is_seen():
-            self.start_tour_chapter("core")
-            return
-        if asked:
+            self._start_first_steps()
+        asked = self._keep_menu_entry(may_ask=not self._just_set_up)
+        if not self._just_set_up:
+            self._restore_first_steps()
+        if self._just_set_up or asked:
             return
         if self._maybe_offer_year_in_ink():
             return  # one nudge a launch, and at the year's turn this is it
-        self._maybe_show_tip()
+        hints.at_pause()
 
     def _fetch_setup_models(self) -> None:
         """A model switched on in setup was agreed to there, size and all:
@@ -1274,56 +1188,11 @@ class MainWindow(
         if get_pref("experimental_voice"):
             speech.check_ready(fetch(self._voice_card))
 
-    def _maybe_show_tip(self) -> None:
-        """Offer at most one nudge, and only at a pause.
-
-        Called on a page switch and at launch rather than while typing: a tip
-        that interrupts a sentence has cost more than it gave.
-        """
-        from ..ui.tour import tour_is_seen
-
-        # _on_page_selected fires during __init__, before the first-run tour is
-        # scheduled — without this a tip could land under the scrim.
-        if not tour_is_seen():
-            return
-        if self._tour is not None and self._tour.is_running():
-            return
-        from ..ui.tour_triggers import next_tip
-
-        tip = next_tip(self._notebook, int(get_pref("sessions_started")))
-        if tip is None:
-            return
-        self._ensure_tour().show_tip(tip.uid, tip.title, tip.body, tip.target)
-
-    def start_tour_chapter(self, uid: str) -> None:
-        from ..ui.tour_content import chapter_by_uid
-
-        chapter = chapter_by_uid(uid)
-        if chapter is None or not chapter.steps:
-            return
-        self._dismiss_settings()
-        self._show_canvas()
-        # The steps talk about the page in front of you, so leave the Start
-        # page for the one last written on.
-        if self._scene.current_page is None:
-            entry = next(iter(self._start_entries()), None)
-            if entry is not None:
-                self._open_from_start(entry.section_uid, entry.page_uid)
-        # Steps spotlight the sidebar, so it has to be on screen — but only for
-        # the tour; the collapsed default is still what the next launch gets.
-        if not self._sidebar.isVisible():
-            self._set_sidebar_visible(True, persist=False)
-        self._ensure_tour().start(chapter)
-
     # ── Keys, and the shortcuts panel ────────────────────────────────
     def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         if a0 is not None and self._recap is not None and self._recap.handle_key(a0.key()):
             a0.accept()
             return
-        if a0 is not None and self._tour is not None and self._tour.is_running():
-            if self._tour.handle_key(a0.key()):
-                a0.accept()
-                return
         super().keyPressEvent(a0)
 
     def _open_shortcuts_dialog(self) -> None:
@@ -1420,7 +1289,7 @@ class MainWindow(
     def _dismiss_settings(self) -> None:
         """Take the whole settings surface away — the menu and the window.
 
-        Every caller is another surface opening (a panel, a tool page, a tour)
+        Every caller is another surface opening (a panel, a tool page, the Guide)
         or the app closing, and none of them wants a settings card left over
         behind it.
         """
@@ -1450,6 +1319,7 @@ class MainWindow(
 
     # ── Connections row (tag/link chips under the page title) ────────
     def _open_connections_picker(self, scene_pos) -> None:
+        feature_use.mark("links_tags")
         page = self._scene.current_page
         if page is None:
             return
@@ -1579,6 +1449,7 @@ class MainWindow(
             for panel in (
                 self._search_panel,
                 self._shortcuts_panel,
+                self._guide_panel,
                 self._trash_panel,
                 self._history_panel,
                 self._presentation_minimap,
@@ -1693,6 +1564,10 @@ class MainWindow(
             not self._sidebar.isVisible(), persist=not self._is_fullscreen, animate=True
         )
 
+    def _undo_from_list(self, steps: int) -> None:
+        feature_use.mark("undo_list")
+        self._scene.undo(steps)
+
     def _set_sidebar_visible(
         self, visible: bool, *, persist: bool = True, animate: bool = False
     ) -> None:
@@ -1709,6 +1584,7 @@ class MainWindow(
             picture, rect = snapshot(sidebar), sidebar.geometry()
         self._sidebar.setVisible(visible)
         if visible:
+            feature_use.mark("sidebar")
             self._place_sidebar()
             sidebar.raise_()
             self._hover_strip.raise_()
@@ -2064,7 +1940,6 @@ class MainWindow(
                 self._voice_setup,
                 self._trash_panel,
                 self._history_panel,
-                self._tour,
                 self._recap,
                 self._recap_offer,
                 self._presentation_panel,
@@ -2073,6 +1948,7 @@ class MainWindow(
             ):
                 if surface is not None:
                     surface.set_theme(t)
+            self._theme_guide(t)
             self._presentation.set_theme(dark, t.accent)
             self._apply_presentation_theme()
 
@@ -2126,8 +2002,7 @@ class MainWindow(
         super().resizeEvent(a0)
         self._reposition_dock()
         self._position_settings_window()  # after the dock, which raises itself
-        if self._tour is not None:
-            self._tour.relayout()
+        self._relayout_guide()
         if self._recap is not None:
             self._recap.relayout()
         if self._recap_offer is not None:

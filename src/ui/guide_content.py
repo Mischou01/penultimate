@@ -1,0 +1,355 @@
+"""What the Guide, the First steps card and the hints say.
+
+Kept apart from the widgets so copy can be reworded without touching them.
+Every ``uid`` here is a feature id that ``core.feature_use.mark`` is called
+with where the feature happens; a feature nobody marks never leaves "Not tried
+yet". Copy style: plain and factual, every key and menu name checked against
+core/shortcuts.py and the real menus.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Feature:
+    uid: str
+    category: str
+    title: str
+    body: str
+    key: str  # the shortcut, or where it is found
+    glyph: str  # what the card's picture shows
+    since: str = ""  # the version it arrived in, for Recently added
+
+
+CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("ink", "Pen and shapes"),
+    ("text", "Text and maths"),
+    ("pages", "Pages and notebooks"),
+    ("pdf", "PDFs and images"),
+    ("present", "Presenting"),
+    ("files", "Saving and sharing"),
+    ("extra", "Extras"),
+)
+
+FEATURES: tuple[Feature, ...] = (
+    # Pen and shapes
+    Feature("shape_snap", "ink", "Shape snapping",
+            "Keep the pen still at the end of a stroke to replace it with a clean "
+            "shape. Drag before lifting to resize it.", "Hold still", "◻"),
+    Feature("partial_eraser", "ink", "Erase part of a stroke",
+            "Choose Partial in the eraser's menu to erase only the part of a "
+            "stroke you touch.", "Eraser menu", "⌫", "0.24.0"),
+    Feature("fill", "ink", "Fill a shape",
+            "Select a closed shape: a Fill button appears in the toolbar after "
+            "the colour. Its arrow picks a fill colour of its own.",
+            "Toolbar", "◼", "0.24.0"),
+    Feature("pen_buttons", "ink", "Pen buttons",
+            "Holding a pen button switches to another tool until you let go. "
+            "Settings ▸ Writing sets which tool.", "Settings", "✎"),
+    Feature("tool_order", "ink", "Toolbar order",
+            "Hold a tool icon for a moment, then drag it to a new place.",
+            "Hold and drag", "⇄"),
+    Feature("ruler", "ink", "Ruler and protractor",
+            "Strokes started along its edge are drawn straight. Its menu has a "
+            "flat ruler, a protractor and a triangle.", "Ruler", "⟂"),
+    Feature("undo_list", "ink", "Undo several steps",
+            "Hold or right-click the undo button to see the list of steps, and "
+            "pick one to go back to it.", "Hold undo", "↶"),
+    # Text and maths
+    Feature("equations", "text", "Equations",
+            "Type \\ and a name in a text box: \\frac, \\sqrt, \\sum, \\lim and "
+            "many more. Tab moves to the next field.", "\\", "\\frac"),
+    Feature("calculations", "text", "Calculations",
+            "End a calculation with = and the result is shown in grey. Tab "
+            "inserts it.", "=  Tab", "2·π ="),
+    Feature("tables", "text", "Tables",
+            "Press Tab twice on an empty line. The + bars under and beside a "
+            "table add rows and columns.", "Tab Tab", "▦", "0.30.0"),
+    Feature("table_numbers", "text", "Number sequences",
+            "After three numbers such as 0, 10, 20 in a table, the rest is "
+            "suggested. Tab fills it in.", "Tab", "0 10 20 …"),
+    Feature("equation_colour", "text", "Colour part of an equation",
+            "Select part of an equation and pick a text colour. Ctrl+H "
+            "highlights it instead.",
+            "Select", "x²", "0.28.0"),
+    Feature("spellcheck", "text", "Spell check",
+            "While the text tool is selected, the toolbar has a spell check "
+            "button and the language. Right-click an underlined word for "
+            "suggestions.", "Text tool", "abc"),
+    # Pages and notebooks
+    Feature("sidebar", "pages", "The sidebar",
+            "Sections and their pages. Press F9 or click along the window's "
+            "edge to show or hide it.", "F9", "▤"),
+    Feature("command_palette", "pages", "Command palette",
+            "Type the name of any command or setting, such as split, export or "
+            "dark, and press Enter.", "Ctrl+K", "⌘"),
+    Feature("split_view", "pages", "Split view",
+            "Ctrl+\\ shows two pages side by side. Middle-click a page in the "
+            "sidebar to open it next to the current one.", "Ctrl+\\", "▯▯"),
+    Feature("links_tags", "pages", "Links and tags",
+            "[[Page title]] in a text box links to a page; #word tags it. The + "
+            "under a page title adds either.", "[[ ]]  #", "[[ ]]"),
+    Feature("graph_view", "pages", "Graph view",
+            "Shows all pages and the links between them.", "Ctrl+G", "⁂"),
+    Feature("nest_sections", "pages", "Sections inside sections",
+            "Drop a section onto another in the sidebar to nest it.",
+            "Drag", "⊟"),
+    Feature("page_history", "pages", "Page history",
+            "Right-click a page ▸ Page History… to go back to an earlier "
+            "version.", "Right-click", "↺"),
+    Feature("templates", "pages", "Templates",
+            "Right-click a page ▸ Template ▸ Save as Template…. Right-click a "
+            "section to set the template its new pages start from.",
+            "Right-click", "▥"),
+    Feature("start_page", "pages", "Start page",
+            "The last page you wrote on, recent pages, to-dos and the day's "
+            "schedule.", "Ctrl+D", "☀"),
+    Feature("todos", "pages", "To-dos",
+            "The Start page keeps a to-do list next to the day's schedule. "
+            "Assistants connected over MCP can read and change it too.",
+            "Ctrl+D", "☑"),
+    Feature("search", "pages", "Search",
+            "Ctrl+F searches all pages. With handwriting search turned on in "
+            "Settings ▸ Features, it finds handwriting too.", "Ctrl+F", "⌕"),
+    # PDFs and images
+    Feature("paste_image", "pdf", "Pasting images",
+            "Ctrl+V pastes a screenshot or a copied file at the pointer. Files "
+            "can also be dragged onto the page.", "Ctrl+V", "⎘"),
+    Feature("pdf_text", "pdf", "Select PDF text",
+            "Choose PDF Text in the select tool's menu.", "Select menu", "Aa"),
+    Feature("pdf_highlight", "pdf", "Highlight PDF text",
+            "A highlighter stroke started on a PDF's text marks the words.",
+            "Highlighter", "▬"),
+    Feature("write_on_pdf", "pdf", "Writing on PDFs",
+            "Ink written on a PDF or an image is attached to it and moves "
+            "with it.", "Automatic", "⇲"),
+    # Presenting
+    Feature("frames", "present", "Frames",
+            "Saved views of a page that a presentation steps through. With "
+            "the frame panel open, drag on the canvas to add one.",
+            "Ctrl+Shift+P", "▭"),
+    Feature("present", "present", "Present",
+            "F5 presents from the first frame, Shift+F5 from the current one. M "
+            "shows all frames.", "F5", "▶"),
+    Feature("rehearse", "present", "Rehearse",
+            "Ctrl+F5 times each frame, so the next run can be paced by it.",
+            "Ctrl+F5", "⏱"),
+    Feature("second_screen", "present", "Second screen",
+            "While presenting with a second screen, the audience sees the slide "
+            "and you see your notes, a clock and the next frame.",
+            "Automatic", "▭▭"),
+    # Saving and sharing
+    Feature("sync", "files", "Sync",
+            "Connect kDrive or Google Drive in Settings ▸ Saving & Sharing, or "
+            "keep the notebook folder in Syncthing, Dropbox or Nextcloud.",
+            "Settings", "⇅"),
+    Feature("export", "files", "Print and export",
+            "Export saves a PDF, PNG, SVG or web page.", "Ctrl+E", "⇪"),
+    Feature("publish", "files", "Publish to the web",
+            "Right-click a page or section ▸ Publish to Web… puts it on GitHub "
+            "Pages.", "Right-click", "◎"),
+    Feature("import", "files", "Import from Xournal++",
+            "Import notes from another app, in the command palette, brings in "
+            "Xournal++ files or another notebook.", "Ctrl+K", "⇣"),
+    # Extras
+    Feature("plotter", "extra", "Graph plotter",
+            "Functions, polar and parametric curves. Insert into page adds the "
+            "plot as a figure.", "Ctrl+Alt+P", "f(x)"),
+    Feature("ai_studio", "extra", "AI Studio",
+            "Summaries, explanations and flashcards from your notes. Turned on "
+            "in Settings ▸ AI.", "Settings ▸ AI", "✦"),
+    Feature("year_in_ink", "extra", "Year in ink",
+            "What you wrote this year, one card at a time. Your year in ink, in "
+            "the command palette.", "Ctrl+K", "❄"),
+)
+
+_BY_UID = {f.uid: f for f in FEATURES}
+
+
+def feature(uid: str) -> Feature | None:
+    return _BY_UID.get(uid)
+
+
+def _minor(version: str) -> tuple[int, int]:
+    parts = (version.split(".") + ["0", "0"])[:2]
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return (0, 0)
+
+
+def recently_added(installed: str, releases: int = 3) -> tuple[Feature, ...]:
+    """Features from the last *releases* minor versions up to *installed*."""
+    major, minor = _minor(installed)
+    return tuple(
+        f for f in FEATURES
+        if f.since and _minor(f.since)[0] == major
+        and minor - releases < _minor(f.since)[1] <= minor
+    )
+
+
+# ── First steps ─────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class FirstStep:
+    uid: str  # the feature that ticks it
+    title: str
+    key: str
+    body: str
+
+
+FIRST_STEPS: tuple[FirstStep, ...] = (
+    FirstStep("write", "Write something", "Pen or text",
+              "Write with the pen, or click with the text tool and type. The page "
+              "gets longer as you write."),
+    FirstStep("shape_snap", "Draw a shape and hold still", "Pen",
+              "Draw a box, circle, line or arrow and keep the pen still at the "
+              "end. The stroke is replaced by a clean shape. Drag before lifting "
+              "to resize it."),
+    FirstStep("equations", "Type \\ for an equation", "\\",
+              "In a text box, type \\ and a command such as \\frac, \\sqrt or "
+              "\\sum. End a calculation with = to see the result."),
+    FirstStep("sidebar", "Open the sidebar", "F9",
+              "The sidebar lists sections and pages. It starts hidden: click "
+              "along the window's edge or press F9."),
+    FirstStep("command_palette", "Open the command palette", "Ctrl+K",
+              "Type the name of a command or setting, such as split, export or "
+              "dark, and press Enter."),
+)
+
+
+# ── Hints ───────────────────────────────────────────────────────────
+#
+# Two kinds. A "slow way" hint follows something done the long way round, but
+# only where that action is common enough to happen and cheap to spot: undo in
+# a burst, ≡ opened again and again, Duplicate Page used as a template. Where
+# the slow way would need a tight time window or guesswork about ink to catch
+# ("switched pages four times in a minute"), the hint waits for a count
+# instead, kept across launches, so it does arrive for someone who would
+# benefit. Thresholds live in hints.py next to the code that counts.
+
+SLOW = "slow"
+THRESHOLD = "threshold"
+LAUNCH = "launch"
+
+
+@dataclass(frozen=True)
+class Hint:
+    uid: str
+    feature: str  # used already: the hint is never shown
+    title: str
+    body: str
+    why: str
+    kind: str
+    target: str | None = None  # anchor key; None puts it in the corner
+
+
+HINTS: tuple[Hint, ...] = (
+    # The slow way
+    Hint("undo_steps", "undo_list", "Undo several steps",
+         "Hold or right-click the undo button to see the list of steps, and pick "
+         "one to go back to it.",
+         "Because you pressed undo several times in a row.", SLOW, "toolbar.history"),
+    Hint("page_history", "page_history", "Page history",
+         "There is nothing left to undo here, but Page History keeps earlier "
+         "versions of the page. Right-click the page in the sidebar ▸ Page "
+         "History….",
+         "Because you pressed undo with nothing left to undo.", SLOW, "toolbar.history"),
+    Hint("equations", "equations", "Equations",
+         "In a text box, type \\ and a command such as \\frac or \\sqrt to write an "
+         "equation. End a calculation with = to see the result.",
+         "Because you typed maths as plain text.", SLOW, "toolbar.tool.text"),
+    Hint("tables", "tables", "Tables",
+         "Press Tab twice on an empty line to start a table. Tab moves to the next "
+         "cell, and the + bars add rows and columns.",
+         "Because you lined text up in columns.", SLOW, "toolbar.tool.text"),
+    Hint("command_palette", "command_palette", "Command palette",
+         "Ctrl+K finds any command or setting by name, such as export, split or "
+         "dark.",
+         "Because you often open the ≡ menu.", SLOW, "toolbar.settings"),
+    Hint("paste_image", "paste_image", "Pasting images",
+         "Ctrl+V pastes a screenshot or a copied file at the pointer, and files "
+         "can be dragged onto the page.",
+         "Because you have added several images with the insert button.", SLOW,
+         "toolbar.insert"),
+    Hint("templates", "templates", "Templates",
+         "Right-click a page ▸ Template ▸ Save as Template…, then start new pages "
+         "from it. A section can start all its new pages from one.",
+         "Because you have duplicated pages several times.", SLOW, "sidebar.tree"),
+    Hint("split_view", "split_view", "Split view",
+         "Ctrl+\\ shows two pages side by side. Middle-click a page in the sidebar "
+         "to open it next to the current one.",
+         "Because you went back and forth between the same two pages.", SLOW),
+    # A count reached
+    Hint("shape_snap", "shape_snap", "Shape snapping",
+         "Keep the pen still for a moment at the end of a stroke. It is replaced by "
+         "a clean box, circle, line or arrow.",
+         "Because you draw a lot by hand.", THRESHOLD, "toolbar.tool.pen"),
+    Hint("partial_eraser", "partial_eraser", "Erase part of a stroke",
+         "Choose Partial in the eraser's menu to erase only the part of a stroke "
+         "you touch.",
+         "Because you erase often.", THRESHOLD, "toolbar.tool.eraser"),
+    Hint("tool_order", "tool_order", "Toolbar order",
+         "Hold a tool icon for a moment, then drag it next to the tools you use "
+         "most.",
+         "Because you switch tools often.", THRESHOLD, "toolbar.tools"),
+    Hint("search", "search", "Search",
+         "Ctrl+F searches all pages in the notebook. With handwriting search "
+         "turned on, it finds handwriting too.",
+         "Because your notebook has grown to several pages.", THRESHOLD),
+    Hint("graph_view", "graph_view", "Graph view",
+         "Ctrl+G shows all pages and the links between them.",
+         "Because several of your pages link to each other.", THRESHOLD),
+    Hint("spellcheck", "spellcheck", "Spell check",
+         "While the text tool is selected, the toolbar has a spell check button "
+         "and the language. The dictionaries are included.",
+         "Because you type long notes.", THRESHOLD, "toolbar.spell"),
+    Hint("table_numbers", "table_numbers", "Numbers in tables",
+         "After three numbers in a row or column, such as 0, 10, 20, the rest is "
+         "suggested in grey and Tab fills it in. Plot Table, in the menu of the "
+         "grip left of a row, plots them.",
+         "Because you have a table with numbers in it.", THRESHOLD),
+    Hint("pdf_text", "pdf_text", "Select PDF text",
+         "Choose PDF Text in the select tool's menu to select and copy a PDF's "
+         "text. A highlighter stroke on the text marks the words.",
+         "Because you often open pages with a PDF on them.", THRESHOLD,
+         "toolbar.tool.select"),
+    Hint("nest_sections", "nest_sections", "Sections inside sections",
+         "Drop a section onto another in the sidebar to nest it.",
+         "Because your notebook has many sections.", THRESHOLD, "sidebar.tree"),
+    Hint("sidebar", "sidebar", "The sidebar",
+         "Your sections and pages are in the sidebar. Click along the window's "
+         "edge or press F9 to show it.",
+         "Because the sidebar has not been opened yet.", THRESHOLD),
+    Hint("todos", "todos", "To-dos on the Start page",
+         "Ctrl+D opens the Start page, which keeps a to-do list and the day's "
+         "schedule next to your recent pages.",
+         "Because you write on most days.", THRESHOLD),
+    Hint("pen_buttons", "pen_buttons", "Pen buttons",
+         "Holding a pen button switches to another tool until you let go. By "
+         "default the eraser button erases and the side button selects; "
+         "Settings ▸ Writing changes that.",
+         "Because you write with a pen.", THRESHOLD),
+    Hint("second_screen", "second_screen", "Presenting on a second screen",
+         "Press F5 to present. The audience sees the slide, and this screen shows "
+         "your notes, a clock and the next frame.",
+         "Because a second screen is connected and this page has frames.", THRESHOLD),
+    # After a few launches, only when nothing else is due
+    Hint("plotter", "plotter", "Graph plotter",
+         "Ctrl+Alt+P opens a plotter for functions, polar and parametric curves. "
+         "Insert into page adds the plot as a figure.",
+         "Shown once, after a few days of use.", LAUNCH),
+    Hint("present", "frames", "Presenting a page",
+         "Ctrl+Shift+P opens the frame panel, where you save views of a page as "
+         "frames. F5 presents them.",
+         "Shown once, after a few days of use.", LAUNCH),
+)
+
+_HINTS_BY_UID = {h.uid: h for h in HINTS}
+
+
+def hint(uid: str) -> Hint | None:
+    return _HINTS_BY_UID.get(uid)

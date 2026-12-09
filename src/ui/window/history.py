@@ -8,6 +8,8 @@ thumbnails. The records themselves are TrashController and HistoryController's
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer
@@ -510,6 +512,7 @@ class HistoryMixin:
             self._open_page_history(page.uid)
 
     def _open_page_history(self, page_uid: str) -> None:
+        feature_use.mark("page_history")
         location = self._workspace.locate_page(page_uid)
         if location is not None:
             self._open_history_panel(*location)

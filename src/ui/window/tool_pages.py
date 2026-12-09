@@ -7,6 +7,8 @@ drop its plot onto a page, chosen here.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 import contextlib
 
 from PySide6.QtCore import QPoint, QRectF, Qt
@@ -104,6 +106,7 @@ class ToolPagesMixin:
         return page
 
     def _open_graph_view(self) -> None:
+        feature_use.mark("graph_view")
         self._dismiss_settings()
         if self._graph_window is None:
             from ...ui.graph_view import GraphWindow
@@ -177,6 +180,7 @@ class ToolPagesMixin:
         self._show_canvas()
 
     def _open_graph_plotter(self) -> None:
+        feature_use.mark("plotter")
         self._dismiss_settings()
         if self._graph_plotter is None:
             from ...ui.graph_plotter import GraphPlotterWindow

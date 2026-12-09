@@ -575,8 +575,8 @@ def _copy(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(5.4, 5.4, 8.4, 8.4), 1.3, 1.3)
 
 
-def _tour(path: QPainterPath) -> None:
-    """A flag at the place the tour starts."""
+def _guide(path: QPainterPath) -> None:
+    """A flag: where to start."""
     path.moveTo(3.8, 2.2)
     path.lineTo(3.8, 14.0)
     path.moveTo(3.8, 3.2)
@@ -734,7 +734,7 @@ GLYPHS: dict[str, Glyph] = {
     "export_copy": _copy,
     "import": _import,
     "year_in_ink": _year_in_ink,
-    "tour": _tour,
+    "guide": _guide,
     # settings pages
     "appearance": _appearance,
     "writing": _pen,

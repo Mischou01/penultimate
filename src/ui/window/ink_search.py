@@ -102,20 +102,6 @@ class InkSearchMixin:
         )
 
     def _show_handwriting_setup(self, size: int, installed: bool) -> None:
-        tour = self._tour
-        if tour is not None and tour.is_running():
-            # Switched on in setup, the card would land on the tour's first
-            # card: it waits until the tour is done or skipped.
-            if not getattr(self, "_handwriting_waits_for_tour", False):
-                self._handwriting_waits_for_tour = True
-
-                def after_tour() -> None:
-                    tour.finished.disconnect(after_tour)
-                    self._handwriting_waits_for_tour = False
-                    self._start_ink_indexing_when_ready()
-
-                tour.finished.connect(after_tour)
-            return
         card = self._handwriting_setup
         if card is not None and card.downloading and not card.isVisible():
             return  # fetching quietly after setup; the activity pill shows it

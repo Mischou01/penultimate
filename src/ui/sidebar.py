@@ -1228,8 +1228,8 @@ class Sidebar(QWidget):
         self._tree.set_pill_colors(fill, edge, hover, hover_edge)
         self._open_list.set_hover_colors(hover, hover_edge)
 
-    def tour_targets(self) -> dict[str, QWidget]:
-        """Widgets the guided tour can spotlight, by key."""
+    def hint_targets(self) -> dict[str, QWidget]:
+        """Widgets a hint can open beside, by key."""
         return {
             "sidebar": self,
             "sidebar.title": self._title,

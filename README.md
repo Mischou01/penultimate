@@ -104,7 +104,7 @@ The Windows and Linux downloads update themselves. macOS is untested.
 | `Ctrl+F` | Search the notebook |
 | `Ctrl+D` | Start page |
 | `Ctrl+\` | Split view |
-| `Ctrl+G` / `Ctrl+P` | Notebook graph / graph plotter |
+| `Ctrl+G` / `Ctrl+Alt+P` | Notebook graph / graph plotter |
 | `F5` / `Ctrl+F5` | Present / rehearse |
 | `Ctrl` + wheel, pinch | Zoom |
 | `Space` + drag, middle-drag | Pan |

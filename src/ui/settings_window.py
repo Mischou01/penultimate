@@ -23,7 +23,6 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import (
     QEasingCurve,
-    QPoint,
     QRect,
     QRectF,
     QSignalBlocker,
@@ -284,7 +283,7 @@ CATEGORY_NOTES: dict[str, str] = {
     "features": "Extras you can switch on, or leave out entirely.",
     "ai": "The AI Studio: which model it asks, and what it may read.",
     "saving": "When the notebook is saved, and where else it goes.",
-    "about": "Tours, shortcuts, and the copy you are running.",
+    "about": "The Guide, shortcuts, and the copy you are running.",
 }
 
 
@@ -761,7 +760,9 @@ class SettingsWindow(OverlayPanel):
     presentation_panel_requested = Signal()
     year_in_ink_requested = Signal()
     shortcuts_requested = Signal()
-    tour_requested = Signal(str)  # chapter uid
+    guide_requested = Signal()
+    first_steps_requested = Signal()
+    hints_toggled = Signal(bool)
     math_suggestions_toggled = Signal(bool)
     math_source_toggled = Signal(bool)
     table_cell_glow_toggled = Signal(bool)
@@ -823,8 +824,6 @@ class SettingsWindow(OverlayPanel):
         self._rows: list[_Row] = []
         #: (category, title, description, row) for every row, for the search.
         self._index: list[tuple[str, str, str, _Row]] = []
-        #: (category, group title) -> the group's heading and its box, for the tour.
-        self._groups: dict[tuple[str, str], tuple[QLabel, QFrame]] = {}
         self._group_text = ""
         self._row_group: dict[_Row, str] = {}
         self._building = ""
@@ -1078,29 +1077,6 @@ class SettingsWindow(OverlayPanel):
         swap.add(Layer(after, home, home, (0.0, 1.0), (0.1, 0.85)))
         self._page_swap = swap
         swap.start()
-
-    def tour_group(self, category: str, title: str) -> QRect | None:
-        """The group *title* on *category*'s page, scrolled into view, as the
-        part of it on screen in this window's coordinates — or None while that
-        page is not the one showing."""
-        found = self._groups.get((category, title))
-        index = self._rail_pages.get(category)
-        if found is None or index is None or not self.isVisible():
-            return None
-        scroll = self._stack.widget(index)
-        if self._stack.currentWidget() is not scroll:
-            return None
-        label, box = found
-        if box.isHidden():
-            return None
-        scroll.ensureWidgetVisible(box, 0, 48)
-        scroll.ensureWidgetVisible(label, 0, 16)
-        viewport = scroll.viewport()
-        shown = QRect(viewport.mapTo(self, QPoint(0, 0)), viewport.size())
-        def placed(widget: QWidget) -> QRect:
-            return QRect(widget.mapTo(self, QPoint(0, 0)), widget.size())
-
-        return placed(label).united(placed(box)) & shown
 
     def show_category(self, uid: str) -> None:
         """Select a rail entry by id. Unknown ids leave the selection alone."""
@@ -1369,7 +1345,6 @@ class SettingsWindow(OverlayPanel):
         rows.setSpacing(0)
         layout.addWidget(box)
         if self._building:
-            self._groups[(self._building, title)] = (label, box)
             self._group_text = f"{title} {note}"
         return rows
 
@@ -1835,7 +1810,7 @@ class SettingsWindow(OverlayPanel):
         self._row(
             experimental,
             "3D surfaces",
-            "Adds a 3D surface plot type to the graph plotter (Ctrl+P).",
+            "Adds a 3D surface plot type to the graph plotter (Ctrl+Alt+P).",
             self._plots_3d_btn,
         )
 
@@ -2473,8 +2448,6 @@ class SettingsWindow(OverlayPanel):
             install_location,
             installed_version,
         )
-        from .tour_content import ALL_CHAPTERS
-
         help_rows = self._group(page, layout, "Help")
         shortcuts_btn = self._chip(None, "Customize…")
         shortcuts_btn.clicked.connect(self.shortcuts_requested.emit)
@@ -2485,20 +2458,30 @@ class SettingsWindow(OverlayPanel):
             shortcuts_btn,
         )
 
-        chapters = []
-        for chapter in ALL_CHAPTERS:
-            chip = self._chip(None, chapter.chip_label())
-            chip.setToolTip(chapter.summary)
-            chip.setEnabled(bool(chapter.steps))
-            chip.clicked.connect(
-                lambda _checked=False, uid=chapter.uid: self.tour_requested.emit(uid)
-            )
-            chapters.append(chip)
+        guide_btn = self._chip(None, "Open")
+        guide_btn.clicked.connect(self.guide_requested.emit)
         self._row(
             help_rows,
-            "Guided tour",
-            "A short walk through one part of the app.",
-            below=(self._buttons(*chapters),),
+            "Guide",
+            "Every feature by topic, and the ones you have not tried yet. F1 "
+            "opens it from anywhere.",
+            guide_btn,
+        )
+        self._hints_switch = self._switch(self.hints_toggled)
+        self._row(
+            help_rows,
+            "Hints",
+            "Now and then, a short card about a feature you have not used yet, "
+            "at most one a launch.",
+            self._hints_switch,
+        )
+        first_steps_btn = self._chip(None, "Show again")
+        first_steps_btn.clicked.connect(self.first_steps_requested.emit)
+        self._row(
+            help_rows,
+            "First steps",
+            "The card from the first launch: five things to try.",
+            first_steps_btn,
         )
 
         links = []
@@ -2786,6 +2769,11 @@ class SettingsWindow(OverlayPanel):
     def set_math_source_enabled(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._math_source_btn)
         self._math_source_btn.setChecked(enabled)
+        del blocker
+
+    def set_hints_enabled(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._hints_switch)
+        self._hints_switch.setChecked(enabled)
         del blocker
 
     def set_math_suggestions_enabled(self, enabled: bool) -> None:

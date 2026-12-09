@@ -21,6 +21,7 @@ from typing import Callable
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
 
+from . import feature_use
 from .accent import accent as accent_color
 from .math_layout import (
     BINARY,
@@ -704,6 +705,7 @@ class MathEditController:
         atoms = self.marked_atoms()
         if not atoms:
             return False
+        feature_use.mark("equation_colour")
         for atom in atoms:
             if color is not None or clear_color:
                 atom.color = color

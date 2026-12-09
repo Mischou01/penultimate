@@ -9,11 +9,32 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-09
+
+Tested on Fedora 44 only.
+
+### Added
+
+- The Guide (F1, or Guide… in the ≡ menu) lists every feature by topic with its key and what it does. Not tried yet shows the features you have not used, Recently added the ones from the last few releases, and Try it picks up the tool or opens the place the feature lives. Pointing at a card plays a short animation of the gesture, such as a shape snapping clean or a calculation getting its answer. Features you have used are marked.
+- After setup, a First steps card in the corner lists five things to try and ticks each one as you do it. Show me plays the gesture on a card in the middle of the page, without adding anything to the note, and picks up the tool; for a feature with a key, the keys are shown before it opens. Fold it away and a ring on the toolbar shows how far you are and brings it back. Show again, in Settings ▸ Help & About ▸ First steps, brings it back.
+- Hints: from the second launch on, at most one a launch, a short card about a feature you have not used yet. Some come after you do something the long way, such as several undos in a row, undo with nothing left to undo, maths typed as plain text, text lined up in columns with tabs, the ≡ menu opened often, images added through the insert button, pages duplicated, or going back and forth between two pages. Others come once a feature is likely to help: a notebook with several pages, links or sections, long notes, a table of numbers, a lot of drawing or erasing, a pen. A hint waits for a page switch or a pause in writing, never shows while you type or a menu is open, and fades after 15 seconds if left alone. ⋯ ▸ No more hints, or the switch in Settings ▸ Help & About, turns them off.
+
+### Changed
+
+- Ctrl+P prints, as in other apps, and the graph plotter moves to Ctrl+Alt+P. Keys you changed yourself stay as they are.
+
+### Removed
+
+- The guided tour and its chapters in Settings. The Guide, First steps and hints take their place, and the last page of the setup window says so.
+
 ### Fixed
 
 - The Start page no longer keeps the computer busy while you are not touching it. Since 0.30.0 its toolbar kept resizing itself and redrawing the whole page dozens of times a second, which made scrolling, the Recent stack and Ctrl+K lag.
 - Highlighting or selecting PDF text keeps up with the pen on pages with a lot of text.
 - Pointing at and scrolling the Recent stack on the Start page is smoother.
+- A custom paper image now travels with the notebook. It is copied into the notebook when you pick it, so other computers and synced copies show it instead of plain paper. Paper picked before this still works on the computer it was picked on.
+- Highlights on PDF pages show in pages published to the web.
+- Page previews on the Start page and in your year in ink build faster, most of all for pages with photos or annotated PDFs. In the year in ink, PDF pages render without holding up the snow.
 
 ## [0.31.0] — 2026-12-08
 

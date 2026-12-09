@@ -7,6 +7,8 @@ CanvasPane (ui/canvas_panes.py); one Page is never on two canvases at once.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from PySide6.QtCore import QPoint, QTimer
 
 from ...core.canvas_view import CanvasView
@@ -28,6 +30,7 @@ class SplitViewMixin:
         order can know it — so the shortcut leads to a picker, and the choice
         is made once instead of corrected afterwards.
         """
+        feature_use.mark("split_view")
         if self._is_split():
             self._set_split(False)
         else:

@@ -6,6 +6,8 @@ rehearsal readout and the prompt to keep or drop what was drawn.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
@@ -30,6 +32,7 @@ class PresentationMixin:
         self._open_presentation_panel()
 
     def _open_presentation_panel(self) -> None:
+        feature_use.mark("frames")
         self._set_split(False)  # frames are drawn on the pane the run uses
         self._dismiss_settings()
         self._show_canvas()
@@ -154,6 +157,7 @@ class PresentationMixin:
         # Presenting takes the whole screen, and the controller was handed the
         # first pane's view and scene when the window was built. Fold back to
         # one canvas rather than teach it about two.
+        feature_use.mark("rehearse" if rehearse else "present")
         self._set_split(False)
         if self._presentation.is_presenting():
             return
@@ -286,6 +290,7 @@ class PresentationMixin:
         screen = audience_screen(self)
         if screen is None or self._audience_view is not None:
             return
+        feature_use.mark("second_screen")
         strip = self._presenter_strip
         if strip is None:
             strip = PresenterStrip(self._scene, self._view.viewport())

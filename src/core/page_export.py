@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from math import ceil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QMarginsF, QRectF, QSize, QSizeF, Qt
 from PySide6.QtGui import (
@@ -165,19 +165,31 @@ def _load_top_of_page(scene: CanvasScene, page: Page, size: QSize) -> QRectF | N
     furthest out on each side — so the page's extent, and with it the crop,
     comes out exactly as with all of it — and then gains only the strokes
     that reach into that crop. Ink on a card (parent_uid) is in the card's
-    coordinates and always comes along.
+    coordinates: it is placed by its card's position, and comes along
+    whole for a card that is turned.
     """
     from .qt_compat import parent_item
     from .undo import STROKE, TEXT
 
     strokes = page.strokes
-    loose = [s for s in strokes if s.parent_uid is None and s.points]
-    if len(loose) < _TRIM_STROKES_FROM:
+    cards = {m.uid: m for m in page.media_items}
+
+    def scene_box(s) -> tuple[float, float, float, float] | None:
+        x, y, w, h = s.bounding_rect()
+        if s.parent_uid is None:
+            return (x, y, w, h)
+        card = cards.get(s.parent_uid)
+        if card is None or abs(card.rotation) > 1e-6:
+            return None
+        return (x + card.x, y + card.y, w, h)
+
+    boxes = {id(s): box for s in strokes if s.points and (box := scene_box(s)) is not None}
+    if len(boxes) < _TRIM_STROKES_FROM:
         scene.load_page(page)
         return _thumbnail_source(scene, page, size)
 
-    boxes = {id(s): s.bounding_rect() for s in loose}
-    keep: set[int] = {id(s) for s in strokes if s.parent_uid is not None}
+    placed = [s for s in strokes if id(s) in boxes]
+    keep: set[int] = {id(s) for s in strokes if id(s) not in boxes}
     # A few per side: an item's own bounds pad a little past the model's.
     for key in (
         lambda s: boxes[id(s)][0],
@@ -185,7 +197,7 @@ def _load_top_of_page(scene: CanvasScene, page: Page, size: QSize) -> QRectF | N
         lambda s: -(boxes[id(s)][0] + boxes[id(s)][2]),
         lambda s: -(boxes[id(s)][1] + boxes[id(s)][3]),
     ):
-        keep.update(id(s) for s in sorted(loose, key=key)[:3])
+        keep.update(id(s) for s in sorted(placed, key=key)[:3])
     page.strokes = [s for s in strokes if id(s) in keep]
     scene.load_page(page)
     source = _thumbnail_source(scene, page, size)
@@ -193,29 +205,35 @@ def _load_top_of_page(scene: CanvasScene, page: Page, size: QSize) -> QRectF | N
         return None
 
     reach = source.adjusted(-64, -64, 64, 64)  # wide pens and their caps
-    for s in loose:
+    for s in placed:
         x, y, w, h = boxes[id(s)]
         if QRectF(x, y, w, h).intersects(reach):
             keep.add(id(s))
     # Ink and text share a z: the order they were added is the order they
-    # stack in, so each late stroke goes under whatever followed it on the page.
-    first_text = next(
-        (item for box in page.text_boxes
-         if (item := scene.item_for(TEXT, box)) is not None and parent_item(item) is None),
-        None,
-    )
-    above = first_text
+    # stack in, so each late stroke goes under whatever followed it on the page
+    # (or on its card).
+    above: dict[str | None, Any] = {}
+    for box in page.text_boxes:
+        item = scene.item_for(TEXT, box)
+        if item is None:
+            continue
+        holder = parent_item(item)
+        owner = getattr(holder, "media_item", None)
+        uid = None if holder is None else getattr(owner, "uid", None)
+        above.setdefault(uid, item)
     loaded: list = []
+    # One scan: item_for rescans the scene on every miss, and most are misses.
+    built = scene.uid_item_index()
     for s in reversed(strokes):
         if id(s) not in keep:
             continue
-        item = scene.item_for(STROKE, s)
+        item = built.get(s.uid)
         if item is None:
             item = scene._build_item(STROKE, s)
-            if above is not None:
-                item.stackBefore(above)
-        if s.parent_uid is None:
-            above = item
+            over = above.get(s.parent_uid)
+            if over is not None:
+                item.stackBefore(over)
+        above[s.parent_uid] = item
         loaded.append(s)
     # Left trimmed: the scene's model must match its items (canvas_audit).
     page.strokes = loaded[::-1]
@@ -224,15 +242,28 @@ def _load_top_of_page(scene: CanvasScene, page: Page, size: QSize) -> QRectF | N
 
 
 def page_thumbnail(
-    scene: CanvasScene, file: str, workspace: str, size: QSize, dark: bool, dpr: float
+    scene: CanvasScene,
+    file: str,
+    workspace: str,
+    size: QSize,
+    dark: bool,
+    dpr: float,
+    *,
+    then: Callable[[QPixmap | None], None] | None = None,
 ) -> QPixmap | None:
     """The top-left of the page saved in *file*, at *size*.
 
     *scene* is an export scene without the header: whoever shows a thumbnail
     shows the title beside it. Read from the file rather than a notebook's Page,
     because the open page is on the canvas and one Page never goes on two scenes.
+
+    With *then*, PDF pages are rendered on the PDF thread and the picture goes
+    to ``then`` (returning None); *scene* must not be given another page until
+    it has.
     """
     import json
+
+    from .qt_compat import is_deleted
 
     page = Page.from_dict(json.loads(Path(file).read_bytes()))
     page.file_path = file
@@ -244,22 +275,50 @@ def page_thumbnail(
     source = _load_top_of_page(scene, page, size)
     if source is None:
         scene.clear_active_page()
+        if then is not None:
+            then(None)
         return None
     px_per_unit = size.width() * dpr / max(source.width(), 1.0)
+    cards: list[tuple[MediaGraphicsItem, float]] = []
     for item in scene.items(source):
         item.setCacheMode(QGraphicsItem.CacheMode.NoCache)
         if isinstance(item, MediaGraphicsItem):
-            item.ensure_preview_render(item.sceneBoundingRect().width() * px_per_unit)
-    pixmap = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-    scene.render(painter, QRectF(0, 0, size.width(), size.height()), source, Qt.AspectRatioMode.KeepAspectRatio)
-    painter.end()
-    scene.clear_active_page()
-    return pixmap
+            px_width = item.sceneBoundingRect().width() * px_per_unit
+            item.decode_small(px_width)
+            cards.append((item, px_width))
+
+    def finish() -> QPixmap | None:
+        if is_deleted(scene):
+            return None
+        pixmap = QPixmap(round(size.width() * dpr), round(size.height() * dpr))
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        scene.render(painter, QRectF(0, 0, size.width(), size.height()), source, Qt.AspectRatioMode.KeepAspectRatio)
+        painter.end()
+        scene.clear_active_page()
+        return pixmap
+
+    if then is None:
+        for item, px_width in cards:
+            item.ensure_preview_render(px_width)
+        return finish()
+
+    left = 0
+
+    def landed() -> None:
+        nonlocal left
+        left -= 1
+        if left == 0:
+            then(finish())
+
+    # Results come back through the event loop, never inside this call.
+    left = sum(1 for item, px_width in cards if item.preview_render_later(px_width, landed))
+    if left == 0:
+        then(finish())
+    return None
 
 
 # ── Cutting a page into sheets ───────────────────────────────────────

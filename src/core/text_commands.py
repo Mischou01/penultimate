@@ -31,6 +31,8 @@ from PySide6.QtGui import (
     QTextTableFormat,
 )
 
+from . import feature_use
+
 if TYPE_CHECKING:
     from .text_box_item import TextBoxItem
 
@@ -393,6 +395,7 @@ def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> 
     # A table inside a cell is never what Ctrl+T in a table meant.
     if cursor.isNull() or columns < 2 or cursor.currentTable() is not None:
         return False
+    feature_use.mark("tables")
     table_fmt = QTextTableFormat()
     table_fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
     table_fmt.setBorderBrush(QBrush(QColor(TABLE_BORDER)))

@@ -101,7 +101,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import motion
+from . import feature_use, motion
 from .qt_compat import is_deleted
 
 from . import glass_tooltip, paint_stats
@@ -216,6 +216,8 @@ class _PointerTargetWatch(QObject):
 
 class CanvasView(QGraphicsView):
     """Main drawing surface."""
+
+    _pen_noted = False  # a pen has touched the canvas this launch
 
     # QGraphicsView's own constructor can call scrollContentsBy before __init__
     # gets to assign it, and an AttributeError raised inside a Qt override takes
@@ -1753,6 +1755,9 @@ class CanvasView(QGraphicsView):
     def tabletEvent(self, a0: QTabletEvent | None) -> None:  # noqa: C901
         if a0 is None:
             return
+        if not CanvasView._pen_noted and a0.type() == QEvent.Type.TabletPress:
+            CanvasView._pen_noted = True  # once a launch: a hint waits on it
+            feature_use.note("pen_input")
         # Is the pen on paper, or on a panel floating over it?  Asked only
         # while nothing is in flight: once a stroke or a ruler drag has begun,
         # the canvas owns the pen until it comes up.  Dropping the moves — and

@@ -47,12 +47,12 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("export_pdf", "Export (PDF, PNG, SVG, web)", "File", "Ctrl+E"),
     # The conventional Ctrl+P is the graph plotter and Ctrl+Shift+P edits
     # presentation frames — both predate this. Rebindable in Settings.
-    ShortcutDef("print", "Print", "File", "Ctrl+Alt+P"),
+    ShortcutDef("print", "Print", "File", "Ctrl+P"),
     ShortcutDef("zoom_in", "Zoom in", "View & Zoom", "Ctrl++"),
     ShortcutDef("zoom_out", "Zoom out", "View & Zoom", "Ctrl+Alt+-"),
     ShortcutDef("zoom_reset", "Reset zoom", "View & Zoom", "Ctrl+0"),
     ShortcutDef("graph_view", "Open graph view", "View & Zoom", "Ctrl+G"),
-    ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+P"),
+    ShortcutDef("graph_plotter", "Open graph plotter", "View & Zoom", "Ctrl+Alt+P"),
     ShortcutDef("toggle_fullscreen", "Toggle fullscreen", "View & Zoom", "F11"),
     ShortcutDef("find", "Find in notebook", "Navigation", "Ctrl+F"),
     # The one shortcut worth learning if you learn none of the others: it can
@@ -66,6 +66,7 @@ SHORTCUT_DEFS: list[ShortcutDef] = [
     ShortcutDef("close_tab", "Close tab", "Navigation", "Ctrl+W"),
     ShortcutDef("split_view", "Split the canvas in two", "Navigation", "Ctrl+\\"),
     ShortcutDef("start_page", "Start page", "Navigation", "Ctrl+D"),
+    ShortcutDef("guide", "Open the Guide", "Navigation", "F1"),
     ShortcutDef("tool_pen", "Pen tool", "Tools", "Ctrl+Shift+1"),
     ShortcutDef("tool_highlighter", "Highlighter tool", "Tools", "Ctrl+Shift+2"),
     ShortcutDef("tool_eraser", "Eraser tool", "Tools", "Ctrl+Shift+3"),

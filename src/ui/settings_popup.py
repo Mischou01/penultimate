@@ -52,7 +52,7 @@ class SettingsPopup(QFrame):
     export_copy_requested = Signal()
     settings_requested = Signal()
     shortcuts_requested = Signal()
-    guided_tour_requested = Signal()
+    guide_requested = Signal()
 
     PAD = 11  # shadow slack around the glass card (see glass_menu.SHADOW_PAD)
     RADIUS = 16.0
@@ -188,9 +188,9 @@ class SettingsPopup(QFrame):
                 self.shortcuts_requested,
             ),
             (
-                "Guided tour…",
-                "Short walkthroughs of what the app can do",
-                self.guided_tour_requested,
+                "Guide…",
+                "Every feature by topic (F1)",
+                self.guide_requested,
             ),
         ):
             button = self._chip(label)

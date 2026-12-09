@@ -7,6 +7,8 @@ recap_task.py and ui/recap_view.py.
 
 from __future__ import annotations
 
+from ...core import feature_use
+
 from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog
@@ -51,15 +53,14 @@ class YearInInkMixin:
 
     def _open_year_in_ink(self, year: int = 0) -> None:
         """Show the recap, reading the notebooks again if anything changed."""
+        feature_use.mark("year_in_ink")
         self._dismiss_settings()
         self._show_canvas()
         self._dismiss_recap_offer()
         self._recap_offer_year = 0
         self._mark_season_seen()
-        if self._tour is not None:
-            if self._tour.is_running():
-                self._tour.stop()
-            self._tour.stop_tip()
+        if self._hints is not None:
+            self._hints.dismiss()
         # What is on screen but not yet on disk belongs in the year too.
         self._autosave()
         self._recap_year = int(year or 0)
@@ -146,9 +147,7 @@ class YearInInkMixin:
         year, self._recap_offer_year = self._recap_offer_year, 0
         if not year:
             return
-        if (self._tour is not None and self._tour.is_running()) or (
-            self._recap is not None and self._recap.is_open()
-        ):
+        if self._recap is not None and self._recap.is_open():
             return  # busy with something else; January has other launches
         set_pref("recap_offered_year", year)
         if year not in recap.years_with_ink():

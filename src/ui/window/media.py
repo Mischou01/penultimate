@@ -14,6 +14,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QSize, QSize
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import QFileDialog
 
+from ...core import feature_use
 from ...core.canvas_view import CanvasView
 from ...core.glass_dialog import glass_choose, glass_info, glass_warn
 from ...core.paste_ghost import PasteGhost, fit_image_size
@@ -58,6 +59,7 @@ class MediaMixin:
         )
         if not path:
             return
+        feature_use.note("image_inserted")
         self._place_by_pointing(
             "image",
             path,
@@ -119,6 +121,7 @@ class MediaMixin:
         other pane is a perfectly clear way of saying which page you meant, and
         insertion goes through "the current page" like every other path.
         """
+        feature_use.mark("paste_image")
         index = self._panes.index(pane) if pane in self._panes else -1
         if index >= 0:
             self._set_active_pane(index)
@@ -221,6 +224,7 @@ class MediaMixin:
 
     def _on_image_pasted(self, pane: CanvasPane, image: QImage, at: QPointF) -> None:
         """A screenshot or copied picture, kept as a PNG inside the notebook."""
+        feature_use.mark("paste_image")
         if pane in self._panes:
             self._set_active_pane(self._panes.index(pane))
         if self._scene.current_page is None:
