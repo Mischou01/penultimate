@@ -176,6 +176,7 @@ class CommandPalette(QWidget):
         self._dark = True
         self._tint = QColor(38, 38, 36, 208)
         self._backdrop: QPixmap | None = None
+        self._backdrop_tall: QPixmap | None = None  # for the tallest the card gets
         self._backdrop_mean: QColor | None = None
         self._commands: list[Command] = []
 
@@ -237,7 +238,24 @@ class CommandPalette(QWidget):
         self.update()
 
     def _take_backdrop(self) -> None:
-        self._backdrop = capture_backdrop(self, self._card_rect())
+        # Grabbing and blurring the window costs a keystroke's worth of time,
+        # so it is done once, as tall as the list can grow, and cut to size.
+        shown = self._list.maximumHeight() if not self._list.isHidden() else self._empty.height()
+        room = max(0, _MAX_ROWS * _ROW_H + 6 - shown)
+        self._backdrop_tall = capture_backdrop(self, self._card_rect().adjusted(0, 0, 0, room))
+        self._cut_backdrop()
+
+    def _cut_backdrop(self) -> None:
+        tall = self._backdrop_tall
+        card = self._card_rect()
+        dpr = tall.devicePixelRatio() if tall is not None else 1.0
+        size = (round(card.width() * dpr), round(card.height() * dpr))
+        if tall is not None and (size[0] > tall.width() or size[1] > tall.height()):
+            self._take_backdrop()  # wider or taller than it was grabbed for
+            return
+        self._backdrop = None if tall is None else tall.copy(0, 0, *size)
+        if self._backdrop is not None:
+            self._backdrop.setDevicePixelRatio(dpr)
         self._backdrop_mean = mean_color(self._backdrop)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
@@ -245,7 +263,7 @@ class CommandPalette(QWidget):
         # Typing grows and shrinks the card, and a snapshot taken at another
         # size would be stretched to fit it: the page behind comes out squashed.
         if self.isVisible():
-            self._take_backdrop()
+            self._cut_backdrop()
 
     # ── contents ─────────────────────────────────────────────────────
     def _refill(self) -> None:

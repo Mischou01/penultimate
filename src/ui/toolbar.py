@@ -1772,6 +1772,12 @@ class ToolBar(QWidget):
             return
         self._collapsing = True
         try:
+            if self._on_start:
+                # Never show the groups first and hide them after: shown, they
+                # make the bar taller, the resize runs this pass again, and the
+                # bar flips between two heights for as long as Start is up.
+                self._clear_for_start()
+                return
             layout = self.layout()
             steps = self._collapse_steps()
             # Start from everything the current mode wants shown; the mode pass
@@ -1783,9 +1789,6 @@ class ToolBar(QWidget):
                 for widget in widgets:
                     widget.setVisible(True)
             self._apply_mode_visibility()
-            if self._on_start:
-                self._clear_for_start()
-                return
 
             dropped: list[str] = []
             for key, widgets in steps:

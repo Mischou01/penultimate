@@ -9,6 +9,12 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Start page no longer keeps the computer busy while you are not touching it. Since 0.30.0 its toolbar kept resizing itself and redrawing the whole page dozens of times a second, which made scrolling, the Recent stack and Ctrl+K lag.
+- Highlighting or selecting PDF text keeps up with the pen on pages with a lot of text.
+- Pointing at and scrolling the Recent stack on the Start page is smoother.
+
 ## [0.31.0] — 2026-12-08
 
 Tested on Fedora 44 only.

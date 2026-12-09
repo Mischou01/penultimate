@@ -139,6 +139,7 @@ class StartPage(EmptyStateView):
         self._press = ""
         self._thumbs: dict[tuple, QPixmap | None] = {}
         self._sheet_cache: dict[tuple, QPixmap] = {}
+        self._body_cache: dict[tuple, QPixmap] = {}
         self._thumb_queue: list[StartEntry] = []
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setSingleShot(True)
@@ -422,10 +423,19 @@ class StartPage(EmptyStateView):
 
     def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         painter = QPainter(self)
-        painter.fillRect(a0.rect() if a0 is not None else self.rect(), self._bg)
+        exposed = a0.rect() if a0 is not None else self.rect()
+        painter.fillRect(exposed, self._bg)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._theme is not None:
-            self._paint_content(painter, self._theme)
+            stack = self._stack_rect
+            if stack is not None and stack.toAlignedRect().contains(exposed):
+                # A frame of the stack alone (hover, its own scroll): the rest of
+                # the page is most of the cost and has not changed.
+                self._targets = [(rect, name) for rect, name in self._targets if not name.startswith("page:")]
+                self._sheet_rects = {}
+                self._paint_stack(painter, self._theme, stack)
+            else:
+                self._paint_content(painter, self._theme)
         painter.end()
 
     def _font(self, px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
@@ -630,36 +640,12 @@ class StartPage(EmptyStateView):
             p.setBrush(QColor(0, 0, 0, round(strength * depth / (ring + 1))))
             p.drawRoundedRect(rect.adjusted(-spread, -spread + 4.0 * depth, spread, spread + 4.0 * depth),
                               radius + spread, radius + spread)
-        bg = QColor(self._bg)
-        card = _over(bg, t.chip_fill)
-        paper = _over(card, QColor(t.field))
-        hovered = target == self._hover
-        p.setPen(QPen(t.hover_edge if hovered else t.chip_edge, 1.0))
-        p.setBrush(card)
-        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-
-        thumb = QRectF(rect.left() + 1.0, rect.top() + 1.0, rect.width() - 2.0, rect.height() - _STRIP - 1.0)
-        clip = QPainterPath()
-        clip.addRoundedRect(thumb, radius - 1.0, radius - 1.0)
-        clip.addRect(thumb.adjusted(0, thumb.height() / 2, 0, 0))
-        clip.setFillRule(Qt.FillRule.WindingFill)
-        p.save()
-        p.setClipPath(clip.simplified(), Qt.ClipOperation.IntersectClip)
-        # A tucked sheet is all card above its strip: the sheet over it shrinks
-        # as it tilts at the stack's edges, and its paper would show round it.
-        tucked = index > 0 and lift <= 0.0
-        p.fillRect(thumb, card if tucked else paper)
-        pixmap = None if tucked else self._thumbs.get(self._thumb_key(entry))
-        if pixmap is not None:
+        if lift > 0.0:
+            # In motion: the card and its picture come from a cache, as at rest.
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            source = QRectF(pixmap.rect())
-            dpr = pixmap.devicePixelRatio()
-            source.setHeight(min(source.height(), thumb.height() * dpr * source.width() / max(1.0, thumb.width() * dpr)))
-            p.drawPixmap(QRectF(thumb.left(), thumb.top(), thumb.width(), thumb.width() * source.height() / source.width()),
-                         pixmap, source)
-        p.restore()
-        p.setPen(QPen(t.chip_edge, 1.0))
-        p.drawLine(QPointF(rect.left() + 1.0, thumb.bottom()), QPointF(rect.right() - 1.0, thumb.bottom()))
+            p.drawPixmap(rect.topLeft() - QPointF(1.0, 1.0), self._body_pixmap(t, entry, rect, target))
+        else:
+            self._draw_body(p, t, index, entry, rect, target)
 
         strip = QRectF(rect.left() + 16.0, rect.bottom() - _STRIP, rect.width() - 32.0, _STRIP)
         arrow = max(0.0, min(1.0, lift * 1.4 if index else lift))
@@ -691,6 +677,59 @@ class StartPage(EmptyStateView):
             p.setPen(pen)
             p.drawLine(QPointF(c.x() - 5.0, c.y()), QPointF(c.x() + 5.0, c.y()))
             p.drawPolyline([QPointF(c.x() + 1.0, c.y() - 4.0), QPointF(c.x() + 5.0, c.y()), QPointF(c.x() + 1.0, c.y() + 4.0)])
+
+    def _body_pixmap(self, t: Theme, entry: StartEntry, rect: QRectF, target: str) -> QPixmap:
+        """The card and picture of a sheet out of the stack, a pixel spare round it."""
+        dpr = self.devicePixelRatioF()
+        thumb = self._thumbs.get(self._thumb_key(entry))
+        key = (target, entry, target == self._hover, rect.width(), rect.height(),
+               dpr, t.dark, t.accent, self._bg.rgba(), None if thumb is None else thumb.cacheKey())
+        pixmap = self._body_cache.get(key)
+        if pixmap is None:
+            pixmap = QPixmap(((rect.size() + QSizeF(2.0, 2.0)) * dpr).toSize())
+            pixmap.setDevicePixelRatio(dpr)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            self._draw_body(painter, t, 0, entry, QRectF(QPointF(1.0, 1.0), rect.size()), target)
+            painter.end()
+            self._body_cache = {k: v for k, v in self._body_cache.items() if k[0] != target}
+            self._body_cache[key] = pixmap
+        return pixmap
+
+    def _draw_body(self, p: QPainter, t: Theme, index: int, entry: StartEntry, rect: QRectF, target: str) -> None:
+        """The card and its page picture: a sheet without its shadow and name."""
+        radius = radius_for(_CARD_RADIUS)
+        bg = QColor(self._bg)
+        card = _over(bg, t.chip_fill)
+        paper = _over(card, QColor(t.field))
+        hovered = target == self._hover
+        p.setPen(QPen(t.hover_edge if hovered else t.chip_edge, 1.0))
+        p.setBrush(card)
+        p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+        thumb = QRectF(rect.left() + 1.0, rect.top() + 1.0, rect.width() - 2.0, rect.height() - _STRIP - 1.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(thumb, radius - 1.0, radius - 1.0)
+        clip.addRect(thumb.adjusted(0, thumb.height() / 2, 0, 0))
+        clip.setFillRule(Qt.FillRule.WindingFill)
+        p.save()
+        p.setClipPath(clip.simplified(), Qt.ClipOperation.IntersectClip)
+        # A tucked sheet is all card above its strip: the sheet over it shrinks
+        # as it tilts at the stack's edges, and its paper would show round it.
+        tucked = index > 0
+        p.fillRect(thumb, card if tucked else paper)
+        pixmap = None if tucked else self._thumbs.get(self._thumb_key(entry))
+        if pixmap is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            source = QRectF(pixmap.rect())
+            dpr = pixmap.devicePixelRatio()
+            source.setHeight(min(source.height(), thumb.height() * dpr * source.width() / max(1.0, thumb.width() * dpr)))
+            p.drawPixmap(QRectF(thumb.left(), thumb.top(), thumb.width(), thumb.width() * source.height() / source.width()),
+                         pixmap, source)
+        p.restore()
+        p.setPen(QPen(t.chip_edge, 1.0))
+        p.drawLine(QPointF(rect.left() + 1.0, thumb.bottom()), QPointF(rect.right() - 1.0, thumb.bottom()))
 
     # ── The right-hand column ────────────────────────────────────────
 

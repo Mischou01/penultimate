@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import typing
 
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import QGraphicsObject
@@ -35,6 +36,13 @@ class PdfTextOverlayItem(QGraphicsObject):
         # no pypdfium2 objects are held here.
         self._char_boxes = list(text_data.char_boxes)
         self.char_count = len(self._char_boxes)
+        # (x0, y0, x1, y1) per glyph, ordered, for a lookup per pointer move
+        # that a page of thousands of glyphs can afford.
+        boxes = np.asarray(self._char_boxes, dtype=float).reshape(-1, 4)
+        self._box_x0 = np.minimum(boxes[:, 0], boxes[:, 2])
+        self._box_x1 = np.maximum(boxes[:, 0], boxes[:, 2])
+        self._box_y0 = np.minimum(boxes[:, 1], boxes[:, 3])
+        self._box_y1 = np.maximum(boxes[:, 1], boxes[:, 3])
         self._full_text = text_data.text
         self.pdf_width = text_data.page_width
         self.pdf_height = text_data.page_height
@@ -68,27 +76,17 @@ class PdfTextOverlayItem(QGraphicsObject):
         pdf_x = pos.x() / scale_x
         pdf_y = self.pdf_height - (pos.y() / scale_y)
 
-        # Search for closest character since get_index is not available without textpage
-        best_dist = float("inf")
-        best_idx = -1
-
-        for i, box in enumerate(self._char_boxes):
-            left, bottom, right, top = box
-            # box is (left, bottom, right, top)
-            # check if point is inside box (with some tolerance)
-            tol = 5.0
-            x0, x1 = min(left, right), max(left, right)
-            y0, y1 = min(bottom, top), max(bottom, top)
-            if x0 - tol <= pdf_x <= x1 + tol and y0 - tol <= pdf_y <= y1 + tol:
-                # Calculate distance to center of the box
-                cx = (left + right) / 2
-                cy = (bottom + top) / 2
-                dist = (pdf_x - cx) ** 2 + (pdf_y - cy) ** 2
-                if dist < best_dist:
-                    best_dist = dist
-                    best_idx = i
-
-        return best_idx
+        # The glyph whose centre is nearest, among those the point is within
+        # a few points of; the first of equals, as a scan in order would find.
+        tol = 5.0
+        near = (
+            (self._box_x0 - tol <= pdf_x) & (pdf_x <= self._box_x1 + tol)
+            & (self._box_y0 - tol <= pdf_y) & (pdf_y <= self._box_y1 + tol)
+        )
+        if not near.any():
+            return -1
+        dist = ((self._box_x0 + self._box_x1) / 2 - pdf_x) ** 2 + ((self._box_y0 + self._box_y1) / 2 - pdf_y) ** 2
+        return int(np.argmin(np.where(near, dist, np.inf)))
 
     def char_rect(self, index: int) -> QRectF:
         """Where character *index* sits, in item coordinates (empty if unknown)."""
@@ -178,32 +176,34 @@ class PdfTextOverlayItem(QGraphicsObject):
         option: QStyleOptionGraphicsItem | None,
         widget: QWidget | None = None,
     ) -> None:
-        if painter is None:
+        if painter is None or not self._band_rects():
             return
-        if self._selection_start == -1 or self._selection_end == -1:
-            return
-        start = min(self._selection_start, self._selection_end)
-        end = max(self._selection_start, self._selection_end)
-        if start < 0 or end >= self.char_count:
-            return
-
-        scale_x, scale_y = self._get_scale_factors()
         # United so neighbouring lines that touch don't double the tint.
         band = QPainterPath()
-        for left, bottom, right, top in self._line_boxes(start, end):
-            band.addRect(
-                QRectF(
-                    left * scale_x,
-                    (self.pdf_height - top) * scale_y,
-                    (right - left) * scale_x,
-                    (top - bottom) * scale_y,
-                )
-            )
+        for rect in self._band_rects():
+            band.addRect(rect)
         colour = QColor(self._selection_tint or accent("border"))
         colour.setAlpha(90)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(colour)
         painter.drawPath(band.simplified())
+
+    def _band_rects(self) -> list[QRectF]:
+        """The selection's lines, in item coordinates."""
+        start = min(self._selection_start, self._selection_end)
+        end = max(self._selection_start, self._selection_end)
+        if start < 0 or end >= self.char_count:
+            return []
+        scale_x, scale_y = self._get_scale_factors()
+        return [
+            QRectF(
+                left * scale_x,
+                (self.pdf_height - top) * scale_y,
+                (right - left) * scale_x,
+                (top - bottom) * scale_y,
+            )
+            for left, bottom, right, top in self._line_boxes(start, end)
+        ]
 
     def select_from(self, index: int, tint: str | None = None) -> None:
         self._selection_start = self._selection_end = index
@@ -213,8 +213,20 @@ class PdfTextOverlayItem(QGraphicsObject):
     def extend_selection_to(self, scene_pos: QPointF) -> None:
         idx = self._char_index_at_pos(self.mapFromScene(scene_pos))
         if idx != -1 and idx != self._selection_end:
+            before = self._band_rects()
             self._selection_end = idx
-            self.update()
+            # Only the lines whose band changed: the item spans the whole page,
+            # and repainting all of it per pointer move lags the drag. Through
+            # the scene, because Qt reports an item's update(rect) to the
+            # render buffer as the whole item.
+            after = self._band_rects()
+            scene = self.scene()
+            for rect in set(map(_rect_key, before)) ^ set(map(_rect_key, after)):
+                changed = QRectF(*rect).adjusted(-1.0, -1.0, 1.0, 1.0)
+                if scene is None:
+                    self.update(changed)
+                else:
+                    scene.update(self.mapRectToScene(changed))
 
     def select_word_at(self, index: int) -> None:
         text = self._full_text
@@ -275,6 +287,10 @@ class PdfTextOverlayItem(QGraphicsObject):
         )
         self.clear_selection()
         return pdf_highlights.apply(scene, card, marks, "Highlight PDF text")
+
+
+def _rect_key(rect: QRectF) -> tuple[float, float, float, float]:
+    return rect.x(), rect.y(), rect.width(), rect.height()
 
 
 def describe_link(link: PdfLink) -> str:
