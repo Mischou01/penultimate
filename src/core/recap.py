@@ -76,6 +76,18 @@ class Moment:
     page: PageRef | None = None
 
 
+@dataclass(frozen=True)
+class InkStroke:
+    """One stroke to draw again: when it began after the first, and its points
+    as (x, y, seconds into the stroke)."""
+
+    start: float
+    colour: str
+    width: float
+    points: tuple[tuple[float, float, float], ...]
+    highlighter: bool = False
+
+
 @dataclass
 class YearStats:
     year: int
@@ -118,6 +130,10 @@ class YearStats:
     equations: int = 0
     tags_used: int = 0
     pdf_pages_annotated: int = 0
+    #: Pages that got ink, per month.
+    month_pages_inked: list[int] = field(default_factory=lambda: [0] * 12)
+    #: The first sitting on the year's first page, stroke by stroke.
+    first_ink: list[InkStroke] = field(default_factory=list)
 
     @property
     def shapes_snapped(self) -> int:
@@ -157,11 +173,13 @@ class Recap:
         return [n for n in self.notebooks if not n.reachable]
 
 
-SEASON_FROM_DECEMBER = 20
+SEASON_FROM_DECEMBER = 1
+#: The recap wears its snow and ribbon until Twelfth Night.
+FESTIVE_TO_JANUARY = 6
 
 
 def season_year(today: date) -> int | None:
-    """The year being looked back on from Dec 20 to the end of January, else None."""
+    """The year being looked back on from 1 December to the end of January, else None."""
     if today.month == 12 and today.day >= SEASON_FROM_DECEMBER:
         return today.year
     if today.month == 1:
@@ -169,10 +187,30 @@ def season_year(today: date) -> int | None:
     return None
 
 
-def offer_year_due(today: date, offered_year: int) -> int | None:
-    """The season's year to offer a recap of, once, or None."""
+def mood(year: int, today: date) -> str:
+    """How the recap of *year* dresses on *today*: "festive" in December and the
+    first days of January, "so_far" for a year still under way, else "plain"."""
+    if year >= today.year:
+        return "festive" if today.month == 12 else "so_far"
+    if year == today.year - 1 and today.month == 1 and today.day <= FESTIVE_TO_JANUARY:
+        return "festive"
+    return "plain"
+
+
+#: "Later" puts the offer off this many days, and this many Laters end it.
+OFFER_LATER_DAYS = 3
+OFFER_MAX_LATERS = 3
+
+
+def offer_year_due(today: date, offered_year: int, snoozed_until: date | None = None) -> int | None:
+    """The season's year to offer a recap of, or None: once seen it is not
+    offered again, and a Later keeps it away until *snoozed_until*."""
     year = season_year(today)
-    return year if year is not None and offered_year < year else None
+    if year is None or offered_year >= year:
+        return None
+    if snoozed_until is not None and today < snoozed_until:
+        return None
+    return year
 
 
 # ── reading ──────────────────────────────────────────────────────────
@@ -440,6 +478,7 @@ def _finish(acc: _Year) -> YearStats:  # noqa: C901
                 acc.refs[key],
             )
 
+    stats.month_pages_inked = [len(c) for c in acc.page_mm_by_month]
     month_mm = [sum(c.values()) for c in acc.page_mm_by_month]
     if any(month_mm):
         stats.busiest_month = max(range(12), key=month_mm.__getitem__) + 1
@@ -513,7 +552,88 @@ def scan(
             if pause:
                 time.sleep(pause)
 
-    return Recap(years=state.finish(), notebooks=coverage, signature=signature)
+    years = state.finish()
+    for stats in years.values():
+        stats.first_ink = _first_ink(stats)
+    return Recap(years=years, notebooks=coverage, signature=signature)
+
+
+def year_has_ink(sources: list[Source], year: int, *, pause: float = 0.0) -> bool:
+    """Whether any page in *sources* holds a stroke from *year* — all the
+    offer needs to know. Newest pages first and stopping at the first hit, so
+    a year that has ink usually costs one file, not the whole year's scan."""
+    floor = datetime(year, 1, 1).timestamp()
+    pages: list[tuple[float, Path]] = []
+    for source in sources:
+        root = Path(source.path)
+        try:
+            if not (root / "workspace.json").is_file():
+                continue
+            for page in _notebook_files(root)[1]:
+                mtime = page.stat().st_mtime
+                if mtime >= floor:  # untouched since before the year: no ink from it
+                    pages.append((mtime, page))
+        except OSError:
+            continue
+    pages.sort(reverse=True)
+    for _mtime, page in pages:
+        data = _read_json(page)
+        for stroke in (data or {}).get("strokes") or []:
+            if isinstance(stroke, dict) and _year_of(stroke.get("created_at")) == year:
+                return True
+        if pause:
+            time.sleep(pause)
+    return False
+
+
+_FIRST_INK_MAX = 400
+
+
+def _first_ink(stats: YearStats) -> list[InkStroke]:
+    """The strokes of the year's first sitting on its first page, read again
+    from that one file: the scan keeps no points, and only this page needs them."""
+    first = stats.first_stroke
+    if first is None or first.page is None:
+        return []
+    data = _read_json(Path(first.page.file))
+    if data is None:
+        return []
+    t0 = first.when.timestamp()
+    dated = []
+    for stroke in data.get("strokes") or []:
+        try:
+            created = float(stroke.get("created_at") or 0.0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if created >= t0 - 0.001 and datetime.fromtimestamp(created).year == stats.year:
+            dated.append((created, stroke))
+    dated.sort(key=lambda pair: pair[0])
+    ink: list[InkStroke] = []
+    end = t0
+    for created, stroke in dated:
+        if created - end > SITTING_GAP_S or len(ink) >= _FIRST_INK_MAX:
+            break
+        try:
+            raw = stroke.get("points") or []
+            points = tuple(
+                (float(p[0]), float(p[1]), float(p[3]) if len(p) >= 4 else i * 0.012)
+                for i, p in enumerate(raw)
+            )
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not points:
+            continue
+        duration = min(max(points[-1][2] - points[0][2], 0.0), MAX_STROKE_S)
+        colour = str(stroke.get("color") or "#000000").lower()
+        ink.append(InkStroke(
+            start=created - t0,
+            colour=INK if colour in _DEFAULT_INK else colour,
+            width=float(stroke.get("base_width") or 2.0),
+            points=points,
+            highlighter=stroke.get("tool") == "highlighter",
+        ))
+        end = max(end, created + duration)
+    return ink
 
 
 # ── words for numbers ────────────────────────────────────────────────
@@ -566,6 +686,87 @@ def distance_comparison(mm: float) -> str:
     ratio = mm / length
     amount = f"{ratio:.1f}" if ratio < 10 else format_count(int(round(ratio)))
     return f"{lead}, that is {amount} {many}."
+
+
+def distance_guesses(mm: float, year: int) -> tuple[list[float], int]:
+    """Three answers to "how far did your pen travel?", smallest first, and
+    which one is true. Where the truth sits changes from year to year."""
+    spread = [(1.0, 3.5, 12.0), (0.2, 1.0, 4.0), (1 / 12, 0.25, 1.0)][year % 3]
+    return [mm * k for k in spread], spread.index(1.0)
+
+
+def words_comparison(words: int) -> str:
+    """Typed words as something a person can picture, or "" for a handful."""
+    if words < 500:
+        return ""
+    if words >= 60_000:
+        novels = words / 80_000
+        return f"About {novels:.1f} novels’ worth of words." if novels >= 1.05 else "About a novel’s worth of words."
+    return f"About as many words as a {max(2, round(words / 250))}-page story."
+
+
+def time_of_day(stats: YearStats) -> str | None:
+    """When the year was mostly written: night, morning, afternoon or evening."""
+    if stats.busiest_hour is None:
+        return None
+    hour = stats.busiest_hour
+    if hour >= 21 or hour < 5:
+        return "night"
+    if hour < 12:
+        return "morning"
+    if hour < 17:
+        return "afternoon"
+    return "evening"
+
+
+@dataclass(frozen=True)
+class WriterType:
+    uid: str
+    name: str
+    reason: str
+
+
+def _share(values: list, hours: tuple[int, ...]) -> float:
+    total = sum(values)
+    return sum(values[h] for h in hours) / total if total else 0.0
+
+
+def writer_type(stats: YearStats) -> WriterType:
+    """A name for how this year was written, and the fact it rests on."""
+    hours = stats.hourly_s if any(stats.hourly_s) else stats.hourly_strokes
+    night = _share(hours, (21, 22, 23, 0, 1, 2, 3))
+    morning = _share(hours, (5, 6, 7, 8, 9))
+    snapped = stats.shapes_snapped
+    marks = stats.pen_strokes + stats.highlighter_strokes
+    highlight = stats.highlighter_strokes / marks if marks else 0.0
+    if night >= 0.4:
+        found = WriterType("night", "Night Scribbler", f"{night:.0%} of your ink landed between 21:00 and 04:00.")
+    elif morning >= 0.35:
+        found = WriterType("morning", "Early Bird", f"{morning:.0%} of your ink landed before 10:00.")
+    elif snapped >= 50 and snapped >= 0.03 * stats.strokes:
+        return WriterType("shapes", "Shape Maker", f"You held still for {format_count(snapped)} clean shapes.")
+    elif len(stats.colours) >= 4 and stats.colours[0][1] <= 0.6:
+        found = WriterType(
+            "colours", "Colourist",
+            f"{len(stats.colours)} colours, and none of them more than {stats.colours[0][1]:.0%} of the ink.",
+        )
+    elif stats.pdf_pages_annotated >= 20 or highlight >= 0.2:
+        reason = (
+            f"You wrote on {format_count(stats.pdf_pages_annotated)} PDF pages."
+            if stats.pdf_pages_annotated >= 20
+            else f"{highlight:.0%} of your strokes were highlighter."
+        )
+        found = WriterType("annotator", "Annotator", reason)
+    elif stats.longest_streak >= 21:
+        found = WriterType("streak", "Daily Writer", f"You wrote {stats.longest_streak} days in a row.")
+    else:
+        found = WriterType(
+            "steady", "Steady Hand",
+            f"{format_count(stats.strokes)} strokes over {format_count(stats.active_days)} days.",
+        )
+    if snapped >= 10:
+        return WriterType(found.uid, found.name, f"{found.reason} And you snapped {format_count(snapped)} shapes clean.")
+    return found
 
 
 def month_name(month: int) -> str:

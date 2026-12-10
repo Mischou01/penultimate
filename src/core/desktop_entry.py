@@ -9,7 +9,7 @@ The entry is named after the desktop file name the app reports
 (``penultimate``), which is how a Wayland compositor matches the window to its
 icon. Only the AppImage's own entry carries :data:`_MARK`: that is what lets a
 moved AppImage repoint it, and what keeps it from ever mistaking a source
-install's launcher for its own.
+install's launcher for its own: that one it replaces only when the user says so.
 
 Run as a module it is the command line the shell scripts use::
 

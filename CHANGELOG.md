@@ -9,6 +9,37 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-10
+
+Tested on Fedora 44 only.
+
+### Added
+
+- When First steps is closed or finished, it shrinks into the ≡ button and a card there shows where the Guide is: ≡ ▸ Guide… or F1. Open Guide on the card opens it. The card shows once.
+- The ruler's Guide card has a Try it button, which puts the ruler on the page.
+- Year in ink has two new screens. One shows the colours you wrote with, your usual line width and pen against highlighter. The other counts up the pages, sections and words you made.
+
+### Changed
+
+- The Guide is no longer see-through: the page behind it made the cards hard to read.
+- Year in ink is now a short story, one fact per screen, instead of six busy cards. It plays itself, with a bar along the top; tap the right side to go on and the left to go back, or pause it. The story:
+  - replays the first lines you wrote that year;
+  - asks you to guess how far your pen went;
+  - fills in the calendar day by day;
+  - deals out your busiest month's page;
+  - ends on your kind of writer (such as Night Scribbler) and one card with the year's numbers. Save as image saves that card.
+- In December and the first days of January, Year in ink has snow on every screen. It opens by untying a ribbon, its progress bar is lit like a string of lights and the last card is a gift tag. Opened earlier in the year, it shows the year so far.
+- The Year in ink notification comes from 1 December instead of 20 December, as a small snowy card in the corner with Take a look and Later. Later brings it back three days on (the third Later ends it for the season). If the app is closed while the card is up, it comes back at the next launch; until now it was gone after being shown once.
+
+### Fixed
+
+- In December and January the app was slow for several seconds after launch while it read the whole year to decide whether to show the Year in ink card. It now only looks for one page with ink from the year, newest pages first.
+- Try it on "Erase part of a stroke" switched the eraser on but left it erasing whole strokes; it now switches the eraser to Partial. In the same way, Try it on "Select PDF text" now picks PDF Text in the select tool, "Highlight PDF text" turns Snap to text back on, and "Shape snapping" turns shape snapping on if it was off.
+- The AppImage offers to put itself in your apps even when an older copy of
+  Penultimate (a source install, or a stale entry) is already there: setup, the
+  question at launch and Settings ▸ Help & About offer "Use this copy", and the
+  old entry stays unless you say yes.
+
 ## [0.32.0] — 2026-12-09
 
 Tested on Fedora 44 only.

@@ -1,20 +1,24 @@
-"""Your year in ink, on screen: a handful of cards stepped through over the app.
+"""Your year in ink, on screen: a short story told one fact at a time.
 
-Not the presentation engine — a dimming scrim and a glass card, both children
-of the main window, so a pen tap on "Next" can never reach the canvas as ink
+Not the presentation engine — a dimming scrim and a stage, both children of
+the main window, so a pen tap on the stage can never reach the canvas as ink
 (see ui/tour_overlay.py).
 
-The figures are painted rather than assembled from stock widgets, because the
-pictures *are* the feature: a calendar of the year shaded by ink, the hours of
-the day, the real pen colours. Each figure grows in as its card arrives.
+Every beat is painted in one 960 × 600 design space and scaled to the stage,
+so the layout is the same at any window size and a saved picture is the same
+picture. The story keeps its own palette rather than the app theme: it is a
+thing to look at, like a poster, and its colours are part of what it says.
 """
 
 from __future__ import annotations
 
-import html
-from pathlib import Path
+import math
+import re
+import time
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -29,102 +33,292 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QRegion
-from PySide6.QtWidgets import (
-    QFrame,
-    QGraphicsOpacityEffect,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QStackedWidget,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontMetricsF,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRegion,
 )
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core import motion
-from ..core.emoji_font import font_stack_css
-from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.island import paint_shadow
 from ..core.recap import (
     INK,
+    InkStroke,
     PageRef,
     Recap,
     YearStats,
     distance_comparison,
+    distance_guesses,
     format_count,
     format_distance,
     format_duration,
+    mood,
     month_name,
     season_year,
     short_date,
+    time_of_day,
+    words_comparison,
+    writer_type,
 )
-from ..core.theme import Theme, build
-from .tour_overlay import TourTip
+from ..core.theme import Theme
+from ..model.page import MM_TO_PX
 
-_SANS = "'Segoe UI', 'Inter', sans-serif"
-_MONO = "'JetBrains Mono', 'DejaVu Sans Mono', 'Menlo', 'Consolas', monospace"
-_MONO_FAMILIES = ["JetBrains Mono", "DejaVu Sans Mono", "Menlo", "Consolas", "monospace"]
+W, H = 960.0, 600.0
+_ASSETS = Path(__file__).resolve().parent.parent / "assets"
+_DISPLAY = "Bricolage Grotesque"
+_BODY = ["Inter", "Adwaita Sans", "Segoe UI", "sans-serif"]
 
+CHARCOAL, CREAM, INK_C = "#24221F", "#F4EFE6", "#2A2622"
+MUTED, SOFT, FAINT = "#5A524A", "#CFC6B8", "#9A9088"
+CLAY_DEEP, CLAY, PEACH, BLUSH = "#B4532F", "#C96442", "#E58A62", "#FBE9DF"
+MUSTARD, PLUM, LILAC, SAGE, SAGE_INK = "#E3B04B", "#4E3044", "#E9DCE4", "#8A9A78", "#1F2419"
+BERRY, BOW, SNOWBANK = "#A7313A", "#C8434D", "#FBF8F2"
+LIGHTS = ("#E3B04B", "#D8545C", "#8FBF8F")
 
-def _mix(a: QColor, b: QColor, t: float) -> QColor:
-    return QColor.fromRgbF(
-        a.redF() + (b.redF() - a.redF()) * t,
-        a.greenF() + (b.greenF() - a.greenF()) * t,
-        a.blueF() + (b.blueF() - a.blueF()) * t,
-    )
-
-
-class Tokens:
-    """The card's colours, derived once from the app theme."""
-
-    def __init__(self, theme: Theme) -> None:
-        dark = self.dark = theme.dark
-        self.bg = QColor(theme.card)
-        self.text = QColor(theme.text)
-        self.muted = QColor(theme.muted)
-        self.accent = QColor(theme.accent)
-        self.line = QColor(theme.border)
-        self.faint = _mix(self.muted, self.bg, 0.35)
-        empty = _mix(self.line, self.bg, 0.3)
-        # One hue, five steps: the calendar's shading is ink, not a heat scale.
-        self.ramp = [empty] + [_mix(empty, self.accent, t) for t in (0.3, 0.55, 0.8, 1.0)]
-        self.ink = QColor("#ffffff" if dark else "#000000")
-
-    def strong(self, text: str) -> str:
-        return f'<span style="color:{self.text.name()}; font-weight:600">{text}</span>'
-
-    def figure(self, text: str) -> str:
-        return (
-            f'<span style="color:{self.text.name()}; font-weight:600; '
-            f'font-family:{_MONO}">{text}</span>'
-        )
+BEAT_S = 5.5  # how long a beat stays when the story plays itself
+SETTLE_S = 4.2  # by then every beat has finished arriving
 
 
-def _mono(px: float, weight: QFont.Weight = QFont.Weight.DemiBold) -> QFont:
-    font = QFont()
-    font.setFamilies(_MONO_FAMILIES)
-    font.setStyleHint(QFont.StyleHint.Monospace)
+# ── type ─────────────────────────────────────────────────────────────
+
+
+def _register_display() -> None:
+    if _DISPLAY not in QFontDatabase.families():
+        QFontDatabase.addApplicationFont(str(_ASSETS / "BricolageGrotesque.ttf"))
+
+
+def _display(px: float, tracking: float = -0.03) -> QFont:
+    font = QFont(_DISPLAY)
     font.setPixelSize(max(1, round(px)))
-    font.setWeight(weight)
+    font.setWeight(QFont.Weight.ExtraBold)
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, px * tracking)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    font.setVariableAxis(QFont.Tag("opsz"), float(min(96.0, max(12.0, px))))
     return font
 
 
-def _sans(px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+def _body(px: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     font = QFont()
+    font.setFamilies(_BODY)
     font.setPixelSize(max(1, round(px)))
     font.setWeight(weight)
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     return font
+
+
+def _fit(font_for: Callable[[float], QFont], px: float, text: str, width: float) -> QFont:
+    """The largest size up to *px* at which *text* fits on one line of *width*."""
+    font = font_for(px)
+    advance = QFontMetricsF(font).horizontalAdvance(text)
+    if advance > width:
+        font = font_for(px * width / advance * 0.98)
+    return font
+
+
+# ── easing ───────────────────────────────────────────────────────────
+
+
+def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return lo if v < lo else hi if v > hi else v
+
+
+def _out_back(u: float, s: float = 1.3) -> float:
+    u -= 1.0
+    return u * u * ((s + 1) * u + s) + 1.0
+
+
+def _out_cubic(u: float) -> float:
+    return 1.0 - (1.0 - u) ** 3
+
+
+def _in_out(u: float) -> float:
+    return 4 * u ** 3 if u < 0.5 else 1 - (-2 * u + 2) ** 3 / 2
+
+
+def _rise(t: float, delay: float = 0.0, dur: float = 0.7) -> tuple[float, float]:
+    """(opacity, y offset) of something sliding up into place."""
+    u = _clamp((t - delay) / dur)
+    return _clamp(u * 1.6), 28.0 * (1.0 - _out_back(u, 1.2))
+
+
+def _pop(t: float, delay: float = 0.0, dur: float = 0.8) -> tuple[float, float]:
+    """(opacity, scale) of something springing into place."""
+    u = _clamp((t - delay) / dur)
+    return _clamp(u * 1.5), 0.6 + 0.4 * _out_back(u, 2.2)
+
+
+def _draw_frac(t: float, delay: float, dur: float) -> float:
+    return _in_out(_clamp((t - delay) / dur))
+
+
+# ── drawing ──────────────────────────────────────────────────────────
+
+_SVG_TOKEN = re.compile(r"[MLCSQZmlcsqz]|-?\d*\.?\d+(?:e-?\d+)?")
+
+
+def _svg(d: str) -> QPainterPath:
+    """A path from SVG path data — absolute M, L, C, S, Q and Z are enough here."""
+    tokens = _SVG_TOKEN.findall(d)
+    path = QPainterPath()
+    i, command = 0, "M"
+    last_ctrl: QPointF | None = None
+
+    def num() -> float:
+        nonlocal i
+        i += 1
+        return float(tokens[i - 1])
+
+    while i < len(tokens):
+        if tokens[i].isalpha():
+            command = tokens[i]
+            i += 1
+            if command in "Zz":
+                path.closeSubpath()
+                continue
+        if command == "M":
+            path.moveTo(num(), num())
+            command = "L"
+        elif command == "L":
+            path.lineTo(num(), num())
+        elif command == "C":
+            c1, c2, end = QPointF(num(), num()), QPointF(num(), num()), QPointF(num(), num())
+            path.cubicTo(c1, c2, end)
+            last_ctrl = c2
+            continue
+        elif command == "S":
+            here = path.currentPosition()
+            c1 = here * 2 - last_ctrl if last_ctrl is not None else here
+            c2, end = QPointF(num(), num()), QPointF(num(), num())
+            path.cubicTo(c1, c2, end)
+            last_ctrl = c2
+            continue
+        elif command == "Q":
+            c, end = QPointF(num(), num()), QPointF(num(), num())
+            path.quadTo(c, end)
+        last_ctrl = None
+    return path
+
+
+def _ink(p: QPainter, path: QPainterPath, colour: str | QColor, width: float, frac: float = 1.0) -> None:
+    """*path* drawn as far as *frac* of its length, with round ends."""
+    if frac <= 0:
+        return
+    pen = QPen(QColor(colour), width)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    if frac < 1:
+        # Dash units are pen widths: one dash as long as the drawn part.
+        total = path.length() / width
+        pen.setDashPattern([max(0.001, total * frac), total + 4])
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(path)
+
+
+def _line(p: QPainter, text: str, font: QFont, colour: str, rect: QRectF, *,
+          align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft, opacity: float = 1.0,
+          dy: float = 0.0, scale: float = 1.0) -> None:
+    """One line of *text* centred vertically in *rect*."""
+    if opacity <= 0:
+        return
+    metrics = QFontMetricsF(font)
+    advance = metrics.horizontalAdvance(text)
+    if align & Qt.AlignmentFlag.AlignHCenter:
+        x = rect.center().x() - advance / 2
+    elif align & Qt.AlignmentFlag.AlignRight:
+        x = rect.right() - advance
+    else:
+        x = rect.left()
+    base = rect.top() + (rect.height() - metrics.ascent() - metrics.descent()) / 2 + metrics.ascent()
+    p.save()
+    p.setOpacity(p.opacity() * opacity)
+    if scale != 1.0:
+        centre = QPointF(x + advance / 2, rect.center().y())
+        p.translate(centre)
+        p.scale(scale, scale)
+        p.translate(-centre)
+    p.translate(0, dy)
+    p.setFont(font)
+    p.setPen(QColor(colour))
+    p.drawText(QPointF(x, base), text)
+    p.restore()
+
+
+def _runs(p: QPainter, runs: list[tuple[str, str]], font: QFont, rect: QRectF, *,
+          opacity: float = 1.0, dy: float = 0.0) -> None:
+    """A line in several colours, left-aligned."""
+    if opacity <= 0:
+        return
+    metrics = QFontMetricsF(font)
+    x = rect.left()
+    base = rect.top() + (rect.height() - metrics.ascent() - metrics.descent()) / 2 + metrics.ascent()
+    p.save()
+    p.setOpacity(p.opacity() * opacity)
+    p.translate(0, dy)
+    p.setFont(font)
+    for text, colour in runs:
+        p.setPen(QColor(colour))
+        p.drawText(QPointF(x, base), text)
+        x += metrics.horizontalAdvance(text)
+    p.restore()
+
+
+_WRAP = Qt.TextFlag.TextWordWrap
+
+
+def _wrapped_h(text: str, font: QFont, width: float) -> float:
+    return QFontMetricsF(font).boundingRect(QRectF(0, 0, width, 10_000), int(_WRAP), text).height()
+
+
+def _para(p: QPainter, text: str, font: QFont, colour: str, rect: QRectF, *,
+          align: Qt.AlignmentFlag = Qt.AlignmentFlag.AlignLeft, opacity: float = 1.0, dy: float = 0.0) -> None:
+    if opacity <= 0 or not text:
+        return
+    p.save()
+    p.setOpacity(p.opacity() * opacity)
+    p.translate(0, dy)
+    p.setFont(font)
+    p.setPen(QColor(colour))
+    p.drawText(rect, int(align | Qt.AlignmentFlag.AlignTop) | int(_WRAP), text)
+    p.restore()
+
+
+def _stack(heights: list[float], gaps: list[float], centre: float = H / 2 + 6) -> list[float]:
+    """Tops for blocks of *heights* with *gaps* between, centred on *centre*."""
+    total = sum(heights) + sum(gaps)
+    y = centre - total / 2
+    tops = []
+    for index, h in enumerate(heights):
+        tops.append(y)
+        y += h + (gaps[index] if index < len(gaps) else 0)
+    return tops
+
+
+def _pill(p: QPainter, rect: QRectF, fill: str | QColor) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(fill))
+    p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+
+
+def _with_alpha(colour: str, alpha: float) -> QColor:
+    c = QColor(colour)
+    c.setAlphaF(alpha)
+    return c
+
+
+# ── words ────────────────────────────────────────────────────────────
 
 
 def _distance(mm: float) -> str:
     number, unit = format_distance(mm)
     return f"{number} {unit}"
-
-
-def _quote(title: str) -> str:
-    return f"“{html.escape(title)}”"
 
 
 def _join(names: list[str]) -> str:
@@ -137,6 +331,11 @@ def _plural(word: str, count: int) -> str:
     if count == 1:
         return word
     return word + ("es" if word.endswith(("s", "x", "ch", "sh")) else "s")
+
+
+def _quoted(title: str, limit: int = 38) -> str:
+    title = title if len(title) <= limit else title[: limit - 1].rstrip() + "…"
+    return f"“{title}”"
 
 
 def coverage_text(recap: Recap) -> str:
@@ -152,603 +351,71 @@ def coverage_text(recap: Recap) -> str:
     )
 
 
-def hand_sentence(stats: YearStats) -> str:
-    parts: list[str] = []
-    if stats.mean_width is not None:
-        width = stats.mean_width
-        nib = "a fine" if width < 2.0 else "a bold" if width > 4.5 else "a medium"
-        if stats.mean_pressure is not None:
-            p = stats.mean_pressure
-            touch = "a light" if p < 0.45 else "a firm" if p > 0.7 else "a steady"
-            parts.append(f"You write with {touch} hand and {nib} nib.")
-        else:
-            parts.append(f"You write with {nib} nib.")
-    snapped = stats.shapes_snapped
-    if snapped:
-        shape = stats.shapes[0][0].replace("_", " ")
-        times = "once" if snapped == 1 else f"{format_count(snapped)} times"
-        mostly = f" — mostly {_plural(shape, 2)}" if len(stats.shapes) > 1 else ""
-        parts.append(f"You held still for a clean shape {times}{mostly}.")
-    return " ".join(parts)
-
-
-# ── figures ──────────────────────────────────────────────────────────
-
-
-class _Figure(QWidget):
-    """Something drawn with QPainter that grows in as its card arrives."""
-
-    def __init__(self, tokens: Tokens, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.tokens = tokens
-        self.reveal = 1.0
-
-    def set_reveal(self, t: float) -> None:
-        self.reveal = t
-        self.update()
-
-
-class _Hero(_Figure):
-    """The distance, counting up to itself."""
-
-    def __init__(self, tokens: Tokens, mm: float, parent: QWidget | None = None) -> None:
-        super().__init__(tokens, parent)
-        self._mm = mm
-        self.setFixedHeight(82)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        number, unit = format_distance(self._mm * self.reveal)
-        _final, final_unit = format_distance(self._mm)
-        if unit != final_unit:  # never flicker "cm" on the way to "km"
-            number, unit = format_distance(self._mm)
-            number = "0" if self.reveal < 0.02 else number
-        big, small = _mono(66), _mono(26, QFont.Weight.Medium)
-        big_w = QFontMetrics(big).horizontalAdvance(number)
-        small_w = QFontMetrics(small).horizontalAdvance(unit)
-        gap = 8
-        x = (self.width() - big_w - gap - small_w) / 2
-        baseline = self.height() - 14
-        p.setFont(big)
-        p.setPen(self.tokens.text)
-        p.drawText(QPointF(x, baseline), number)
-        p.setFont(small)
-        p.setPen(self.tokens.muted)
-        p.drawText(QPointF(x + big_w + gap, baseline), unit)
-
-
-class _Squiggle(_Figure):
-    """A line of ink drawn across under the hero figure."""
-
-    def __init__(self, tokens: Tokens, parent: QWidget | None = None) -> None:
-        super().__init__(tokens, parent)
-        self.setFixedHeight(20)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        if self.reveal <= 0:
-            return
-        w = min(self.width() - 8.0, 290.0)
-        s = w / 280.0
-        x0 = (self.width() - w) / 2
-        path = QPainterPath(QPointF(x0 + 4 * s, 13.5))
-        path.cubicTo(x0 + 40 * s, 8.5, x0 + 78 * s, 15.0, x0 + 116 * s, 10.5)
-        path.cubicTo(x0 + 154 * s, 6.0, x0 + 192 * s, 14.5, x0 + 231 * s, 9.5)
-        path.cubicTo(x0 + 246 * s, 7.5, x0 + 261 * s, 8.0, x0 + 276 * s, 10.5)
-        width = 3.2
-        pen = QPen(self.tokens.accent, width)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        # Dash units are pen widths: one dash as long as the revealed length.
-        total = path.length() / width
-        pen.setDashPattern([max(0.001, total * self.reveal), total + 4])
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(pen)
-        p.drawPath(path)
-
-
-class _NotebookSplit(_Figure):
-    """The year's distance, split by the notebook it went into."""
-
-    def __init__(self, tokens: Tokens, parts: list[tuple[str, float]], parent=None) -> None:
-        super().__init__(tokens, parent)
-        self._parts = parts
-        self.setFixedHeight(40)
-
-    def _colour(self, index: int) -> QColor:
-        return _mix(self.tokens.accent, self.tokens.line, min(0.85, index * 0.3))
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        total = sum(mm for _name, mm in self._parts) or 1.0
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        x, width = 0.0, float(self.width())
-        for index, (_name, mm) in enumerate(self._parts):
-            seg = width * mm / total * self.reveal
-            p.setBrush(self._colour(index))
-            p.drawRoundedRect(QRectF(x, 2, max(0.0, seg - 2), 8), 3, 3)
-            x += seg
-        p.setFont(_sans(12))
-        metrics = QFontMetrics(p.font())
-        x = 0.0
-        for index, (name, mm) in enumerate(self._parts):
-            label = f"{name} {_distance(mm)}"
-            need = 14 + metrics.horizontalAdvance(label) + 16
-            if x + need > self.width():
-                p.setPen(self.tokens.faint)
-                p.drawText(QPointF(x, 33), f"+{len(self._parts) - index} more")
-                break
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(self._colour(index))
-            p.drawEllipse(QRectF(x, 24, 8, 8))
-            p.setPen(self.tokens.muted)
-            p.drawText(QPointF(x + 14, 33), label)
-            x += need
-
-
-class _Calendar(_Figure):
-    """The year, one square a day, Monday at the top, shaded by ink."""
-
-    TOP = 16.0
-    LEGEND = 24.0
-
-    def __init__(self, tokens: Tokens, stats: YearStats, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self.setMouseTracking(True)
-        self.setFixedHeight(132)
-        self._start = date(stats.year, 1, 1)
-        self._values = stats.daily_mm
-        self._lead = self._start.weekday()
-        self._weeks = (self._lead + len(self._values) + 6) // 7
-        inked = sorted(v for v in self._values if v > 0)
-        # Quartiles of the days that had ink: a year of short notes still
-        # shows its shape instead of one dark day and 300 pale ones.
-        self._cuts = [inked[int(len(inked) * q)] for q in (0.25, 0.5, 0.75)] if inked else []
-
-    def level(self, value: float) -> int:
-        if value <= 0:
-            return 0
-        return 1 + sum(value > cut for cut in self._cuts)
-
-    def _grid(self) -> tuple[float, float, float]:
-        rows_h = self.height() - self.TOP - self.LEGEND
-        step = min(self.width() / self._weeks, rows_h / 7)
-        x0 = (self.width() - step * self._weeks) / 2
-        return x0, step, max(1.5, step * 0.2)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        x0, step, gap = self._grid()
-        cell = step - gap
-        tokens = self.tokens
-
-        p.setFont(_mono(10, QFont.Weight.Normal))
-        p.setPen(tokens.muted)
-        for month in range(1, 13):
-            first = date(self._start.year, month, 1)
-            column = ((first - self._start).days + self._lead) // 7
-            p.drawText(QPointF(x0 + column * step, self.TOP - 5), first.strftime("%b"))
-
-        # The year sweeps in from January, a few weeks feathered at the edge.
-        front = self.reveal * (self._weeks + 6)
-        p.setPen(Qt.PenStyle.NoPen)
-        radius = max(1.0, cell * 0.22)
-        # Days still to come this year are not days without ink.
-        future_from = (date.today() - self._start).days + 1
-        for index, value in enumerate(self._values):
-            column, row = divmod(index + self._lead, 7)
-            fade = max(0.0, min(1.0, (front - column) / 6))
-            if fade <= 0:
-                continue
-            colour = QColor(tokens.ramp[self.level(value)])
-            colour.setAlphaF(fade * (0.35 if index >= future_from else 1.0))
-            p.setBrush(colour)
-            p.drawRoundedRect(
-                QRectF(x0 + column * step, self.TOP + row * step, cell, cell), radius, radius
-            )
-
-        y = self.height() - 8
-        p.setFont(_mono(10, QFont.Weight.Normal))
-        p.setPen(tokens.muted)
-        p.drawText(QPointF(x0, y), "ink per day")
-        right = x0 + self._weeks * step - gap
-        more_w = QFontMetrics(p.font()).horizontalAdvance("More")
-        p.drawText(QPointF(right - more_w, y), "More")
-        x = right - more_w - 6 - 5 * (cell + 3)
-        for colour in tokens.ramp:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(colour)
-            p.drawRoundedRect(QRectF(x, y - cell + 1, cell, cell), radius, radius)
-            x += cell + 3
-        p.setPen(tokens.muted)
-        less_w = QFontMetrics(p.font()).horizontalAdvance("Less")
-        p.drawText(QPointF(right - more_w - 12 - 5 * (cell + 3) - less_w, y), "Less")
-
-    def day_at(self, pos: QPointF) -> date | None:
-        x0, step, _gap = self._grid()
-        column = int((pos.x() - x0) // step)
-        row = int((pos.y() - self.TOP) // step)
-        if not (0 <= row < 7 and 0 <= column < self._weeks):
-            return None
-        index = column * 7 + row - self._lead
-        if not 0 <= index < len(self._values):
-            return None
-        return date.fromordinal(self._start.toordinal() + index)
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        day = self.day_at(event.position())
-        tip = ""
-        if day is not None:
-            mm = self._values[day.timetuple().tm_yday - 1]
-            tip = f"{short_date(day)} · {_distance(mm) if mm > 0 else 'no ink'}"
-        if tip != self.toolTip():
-            self.setToolTip(tip)
-        super().mouseMoveEvent(event)
-
-
-class _Hours(_Figure):
-    """When in the day the pen was down."""
-
-    BARS = 50.0
-
-    def __init__(self, tokens: Tokens, stats: YearStats, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self._values = stats.hourly_s if any(stats.hourly_s) else stats.hourly_strokes
-        self.setFixedHeight(int(self.BARS) + 20)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        peak = max(self._values) or 1
-        gap = 3.0
-        bar_w = (self.width() - 23 * gap) / 24
-        p.setPen(Qt.PenStyle.NoPen)
-        for hour, value in enumerate(self._values):
-            share = value / peak
-            h = max(2.0, self.BARS * share * self.reveal)
-            x = hour * (bar_w + gap)
-            p.setBrush(self.tokens.accent if share >= 0.18 else self.tokens.ramp[1])
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(x, self.BARS - h, bar_w, h), 2.5, 2.5)
-            path.addRect(QRectF(x, self.BARS - min(h, 3.0), bar_w, min(h, 3.0)))
-            p.drawPath(path.simplified())
-        p.setFont(_mono(10, QFont.Weight.Normal))
-        p.setPen(self.tokens.faint)
-        metrics = QFontMetrics(p.font())
-        for hour in (0, 6, 12, 18, 23):
-            label = f"{hour:02d}"
-            centre = hour * (bar_w + gap) + bar_w / 2
-            x = min(max(0.0, centre - metrics.horizontalAdvance(label) / 2),
-                    self.width() - metrics.horizontalAdvance(label))
-            p.drawText(QPointF(x, self.height() - 4), label)
-
-
 def _colour_names() -> dict[str, str]:
     from .toolbar import ToolBar
 
     return {colour.lower(): name for name, colour in ToolBar.COLOR_CHOICES}
 
 
-class _Swatches(_Figure):
-    """The pen colours of the year, wearing the colours themselves."""
-
-    ROW = 30.0
-
-    def __init__(self, tokens: Tokens, colours: list[tuple[str, float]], parent=None) -> None:
-        super().__init__(tokens, parent)
-        names = _colour_names()
-        self._chips = [
-            ("Ink" if c == INK else names.get(c, c.upper()), c, share) for c, share in colours
-        ]
-        self._name_font, self._pct_font = _sans(12), _mono(11.5, QFont.Weight.Medium)
-        self.setFixedHeight(int(self.ROW))
-
-    @staticmethod
-    def _pct(share: float) -> str:
-        return f"{share * 100:.0f}%" if share >= 0.01 else "<1%"
-
-    def _placed(self, width: int) -> list[tuple[QRectF, int]]:
-        name_m, pct_m = QFontMetrics(self._name_font), QFontMetrics(self._pct_font)
-        placed: list[tuple[QRectF, int]] = []
-        x = y = 0.0
-        for index, (name, _colour, share) in enumerate(self._chips):
-            w = 6 + 16 + 7 + name_m.horizontalAdvance(name) + 6 + pct_m.horizontalAdvance(self._pct(share)) + 12
-            if x and x + w > width:
-                x, y = 0.0, y + self.ROW + 8
-            placed.append((QRectF(x, y, w, self.ROW), index))
-            x += w + 7
-        return placed
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        placed = self._placed(self.width())
-        # As many rows as the chips need at this width, and not a row more.
-        self.setFixedHeight(int(max((r.bottom() for r, _i in placed), default=self.ROW)))
-        super().resizeEvent(event)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        name_font, pct_font = self._name_font, self._pct_font
-        name_m, pct_m = QFontMetrics(name_font), QFontMetrics(pct_font)
-        for chip, index in self._placed(self.width()):
-            name, colour, share = self._chips[index]
-            pct = self._pct(share)
-            x, y, w = chip.x(), chip.y(), chip.width()
-            alpha = max(0.0, min(1.0, self.reveal * len(self._chips) - index))
-            p.setOpacity(alpha)
-            chip = QRectF(x, y, w, self.ROW)
-            p.setPen(QPen(self.tokens.line, 1))
-            p.setBrush(_mix(self.tokens.bg, self.tokens.line, 0.15))
-            p.drawRoundedRect(chip.adjusted(0.5, 0.5, -0.5, -0.5), self.ROW / 2, self.ROW / 2)
-            dot = QRectF(x + 6, y + (self.ROW - 16) / 2, 16, 16)
-            fill = self.tokens.ink if colour == INK else QColor(colour)
-            p.setBrush(fill)
-            ring = QColor(self.tokens.text)
-            ring.setAlphaF(0.25)
-            p.setPen(QPen(ring, 1))
-            p.drawEllipse(dot)
-            p.setFont(name_font)
-            p.setPen(self.tokens.muted)
-            tx = dot.right() + 7
-            p.drawText(QPointF(tx, y + self.ROW / 2 + name_m.ascent() / 2 - 1), name)
-            p.setFont(pct_font)
-            p.setPen(self.tokens.text)
-            p.drawText(
-                QPointF(tx + name_m.horizontalAdvance(name) + 6, y + self.ROW / 2 + pct_m.ascent() / 2 - 1),
-                pct,
-            )
-        p.setOpacity(1.0)
+def _colour_word(hex_colour: str) -> str:
+    """A plain name for a colour the toolbar has no name for."""
+    c = QColor(hex_colour)
+    hue, sat, light = c.hslHueF(), c.hslSaturationF(), c.lightnessF()
+    if sat < 0.15 or hue < 0:
+        return "Black" if light < 0.2 else "White" if light > 0.9 else "Grey"
+    degrees = hue * 360
+    if 15 <= degrees < 45 and light < 0.35:
+        return "Brown"
+    for limit, name in ((15, "Red"), (45, "Orange"), (68, "Yellow"), (165, "Green"),
+                        (195, "Teal"), (255, "Blue"), (290, "Purple"), (345, "Pink")):
+        if degrees < limit:
+            return name
+    return "Red"
 
 
-class _Split(_Figure):
-    """Pen against highlighter."""
-
-    def __init__(self, tokens: Tokens, stats: YearStats, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self._pen = stats.pen_share
-        self.setFixedHeight(34)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w = float(self.width())
-        pen_w = w * self._pen * self.reveal
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(self.tokens.ramp[2])
-        p.drawRoundedRect(QRectF(0, 0, w, 10), 3, 3)
-        p.setBrush(self.tokens.accent)
-        p.drawRoundedRect(QRectF(0, 0, max(0.0, pen_w - 1), 10), 3, 3)
-        p.setFont(_sans(12))
-        left = f"Pen {self._pen * 100:.0f}%"
-        right = f"Highlighter {(1 - self._pen) * 100:.0f}%"
-        p.setPen(self.tokens.muted)
-        p.drawText(QPointF(0, 30), left)
-        p.drawText(QPointF(w - QFontMetrics(p.font()).horizontalAdvance(right), 30), right)
+def _longest_run(daily: list[float]) -> tuple[int, int] | None:
+    """Day indices (first, last) of the longest run of days with ink."""
+    best: tuple[int, int] | None = None
+    start = None
+    for index, mm in enumerate(daily + [0.0]):
+        if mm > 0 and start is None:
+            start = index
+        elif mm <= 0 and start is not None:
+            if best is None or index - 1 - start > best[1] - best[0]:
+                best = (start, index - 1)
+            start = None
+    return best
 
 
-class _Thumbnails(_Figure):
-    """The busiest page of each month, as it looks."""
-
-    COLUMNS = 6
-    GAP = 10.0
-    LABELS = 30.0
-
-    def __init__(self, tokens: Tokens, months: list[PageRef | None], parent=None) -> None:
-        super().__init__(tokens, parent)
-        self.setMouseTracking(True)
-        self._months = months
-        self._pixmaps: dict[int, QPixmap] = {}
-        self.setFixedHeight(214)
-
-    def thumb_size(self) -> QSize:
-        w = (self.width() - (self.COLUMNS - 1) * self.GAP) / self.COLUMNS
-        h = (self.height() - self.GAP) / 2 - self.LABELS
-        h = min(h, w * 0.75)
-        return QSize(max(1, int(w)), max(1, int(h)))
-
-    def set_pixmap(self, month: int, pixmap: QPixmap | None) -> None:
-        if pixmap is not None:
-            self._pixmaps[month] = pixmap
-            self.update()
-
-    def _cell(self, month: int) -> QRectF:
-        size = self.thumb_size()
-        row, column = divmod(month, self.COLUMNS)
-        x = column * (size.width() + self.GAP)
-        y = row * (size.height() + self.LABELS + self.GAP)
-        return QRectF(x, y, size.width(), size.height())
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        tokens = self.tokens
-        month_font, title_font = _mono(9.5, QFont.Weight.Medium), _sans(11)
-        for month, ref in enumerate(self._months):
-            rect = self._cell(month)
-            p.setOpacity(max(0.0, min(1.0, self.reveal * 12 - month)))
-            p.setPen(QPen(tokens.line, 1, Qt.PenStyle.SolidLine if ref else Qt.PenStyle.DashLine))
-            p.setBrush(_mix(tokens.bg, QColor("#ffffff" if not tokens.dark else "#000000"), 0.35) if ref else Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
-            pixmap = self._pixmaps.get(month)
-            if pixmap is not None:
-                clip = QPainterPath()
-                clip.addRoundedRect(rect.adjusted(1, 1, -1, -1), 4, 4)
-                p.save()
-                p.setClipPath(clip)
-                p.drawPixmap(rect.toRect(), pixmap)
-                p.restore()
-            p.setFont(month_font)
-            p.setPen(tokens.faint)
-            p.drawText(QPointF(rect.left(), rect.bottom() + 13), month_name(month + 1)[:3].upper())
-            p.setFont(title_font)
-            p.setPen(tokens.text if ref else tokens.faint)
-            title = ref.title if ref else "—"
-            elided = QFontMetrics(title_font).elidedText(
-                title, Qt.TextElideMode.ElideRight, int(rect.width())
-            )
-            p.drawText(QPointF(rect.left(), rect.bottom() + 27), elided)
-        p.setOpacity(1.0)
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        tip = ""
-        for month, ref in enumerate(self._months):
-            if ref is not None and self._cell(month).adjusted(0, 0, 0, self.LABELS).contains(event.position()):
-                tip = f"{ref.title} — {ref.notebook}"
-                break
-        if tip != self.toolTip():
-            self.setToolTip(tip)
-        super().mouseMoveEvent(event)
-
-
-class _Glyph(_Figure):
-    def __init__(self, tokens: Tokens, kind: str, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self._kind = kind
-        self.setFixedSize(18, 18)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(self.tokens.accent, 1.8)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        path = QPainterPath()
-        if self._kind == "stroke":
-            path.moveTo(2.5, 11.5)
-            path.cubicTo(5, 5, 8, 3.5, 10, 8)
-            path.cubicTo(12, 12.5, 14, 11, 15.5, 6)
-        elif self._kind == "ring":
-            path.addEllipse(QRectF(3, 3, 12, 12))
-            path.moveTo(9, 6)
-            path.lineTo(9, 9)
-            path.lineTo(11, 10.5)
-        elif self._kind == "return":
-            path.moveTo(3, 14)
-            path.lineTo(14, 3.5)
-            path.moveTo(8, 3.5)
-            path.lineTo(14, 3.5)
-            path.lineTo(14, 9.5)
-        elif self._kind == "sun":
-            path.addEllipse(QRectF(5.5, 5.5, 7, 7))
-            for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
-                path.moveTo(9 + dx * 6, 9 + dy * 6)
-                path.lineTo(9 + dx * 8, 9 + dy * 8)
-        elif self._kind == "moon":
-            path.moveTo(12.5, 3.5)
-            path.cubicTo(6, 3.5, 4, 11, 8, 14)
-            path.cubicTo(10.5, 15.5, 14, 14.5, 15, 12)
-            path.cubicTo(10.5, 12.5, 8.5, 7, 12.5, 3.5)
-        else:
-            path.addRect(QRectF(3.5, 7, 3, 7.5))
-            path.addRect(QRectF(7.5, 3.5, 3, 11))
-            path.addRect(QRectF(11.5, 9, 3, 5.5))
-        p.drawPath(path)
-
-
-class _Sheet(_Figure):
-    """Label on the left, figure on the right, a hairline under each row."""
-
-    ROW = 34.0
-
-    def __init__(self, tokens: Tokens, rows: list[tuple[str, str]], parent=None) -> None:
-        super().__init__(tokens, parent)
-        self._rows = rows
-        self.setFixedHeight(int(self.ROW * ((len(rows) + 1) // 2)))
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        columns = 2
-        gap = 34.0
-        col_w = (self.width() - gap) / columns
-        per_column = (len(self._rows) + 1) // 2
-        label_font, value_font = _sans(13), _mono(14, QFont.Weight.DemiBold)
-        for index, (label, value) in enumerate(self._rows):
-            column, row = divmod(index, per_column)
-            x = column * (col_w + gap)
-            y = row * self.ROW
-            p.setOpacity(max(0.0, min(1.0, self.reveal * len(self._rows) - index)))
-            p.setFont(label_font)
-            p.setPen(self.tokens.muted)
-            p.drawText(QRectF(x, y, col_w, self.ROW - 1), Qt.AlignmentFlag.AlignVCenter, label)
-            p.setFont(value_font)
-            p.setPen(self.tokens.text)
-            p.drawText(
-                QRectF(x, y, col_w, self.ROW - 1),
-                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                value,
-            )
-            p.setPen(QPen(self.tokens.line, 1))
-            p.drawLine(QPointF(x, y + self.ROW - 0.5), QPointF(x + col_w, y + self.ROW - 0.5))
-        p.setOpacity(1.0)
-
-
-class _Progress(_Figure):
-    def __init__(self, tokens: Tokens, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self.fraction = 0.0
-        self.setFixedHeight(6)
-        self.setMaximumWidth(280)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(self.tokens.ramp[0])
-        p.drawRoundedRect(QRectF(self.rect()), 3, 3)
-        p.setBrush(self.tokens.accent)
-        p.drawRoundedRect(QRectF(0, 0, self.width() * self.fraction, self.height()), 3, 3)
-
-
-class _Dots(_Figure):
-    def __init__(self, tokens: Tokens, parent=None) -> None:
-        super().__init__(tokens, parent)
-        self.count = 0
-        self.current = 0
-        self.setFixedHeight(12)
-
-    def set_state(self, count: int, current: int) -> None:
-        self.count, self.current = count, current
-        self.setFixedWidth(max(1, count * 12))
-        self.update()
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        for index in range(self.count):
-            p.setBrush(self.tokens.accent if index == self.current else self.tokens.line)
-            p.drawEllipse(QRectF(index * 12 + 3, 3, 6, 6))
-
-
-# ── the card ─────────────────────────────────────────────────────────
+# ── the story ────────────────────────────────────────────────────────
 
 
 @dataclass
-class _Card:
+class _Beat:
     uid: str
-    title: str
-    widget: QWidget
-    figures: list[_Figure]
+    bg: str
+    light: bool  # a light ground: dark text and dark chrome
+    paint: Callable[[QPainter, float], None]
+    waits: bool = False  # does not move on by itself
 
 
-class RecapCard(QWidget):
-    """The glass card: a header with the year, the step's figures, the footer."""
+@dataclass
+class _Tile:
+    value: str
+    label: str
+
+
+class RecapStory(QWidget):
+    """The stage: one beat at a time, a progress bar along the top."""
 
     close_requested = Signal()
     save_requested = Signal()
     year_requested = Signal(int)
-    step_changed = Signal(str)  # the card's uid
+    step_changed = Signal(str)  # the beat's uid
 
-    CARD_W = 660
-    PAD = 14
-    RADIUS = 18.0
-    REVEAL_MS = 1100
-    FADE_MS = 170
+    PAD = 24  # room for the shadow around the stage
+    RADIUS = 22.0
+    BACK_ZONE = 0.3  # the left part of the stage that steps back
 
     _KEYS = {
         Qt.Key.Key_Escape, Qt.Key.Key_Left, Qt.Key.Key_Right,
@@ -757,505 +424,222 @@ class RecapCard(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("recapCard")
+        _register_display()
+        self.setObjectName("recapStory")
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
-        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.tokens = Tokens(build(dark=False))
-        self._applied_sheet = ""
-        self._cards: list[_Card] = []
+        self.setMouseTracking(True)
+        self._dark = False
+        self._beats: list[_Beat] = []
         self._index = 0
         self._years: list[int] = []
         self._year: int | None = None
-        self._thumbnails: _Thumbnails | None = None
-        self._progress: _Progress | None = None
-        self._progress_label: QLabel | None = None
-        self._build_ui()
-
-        self._reveal = QVariantAnimation(self)
-        motion.timed(self._reveal, self.REVEAL_MS)
-        self._reveal.setStartValue(0.0)
-        self._reveal.setEndValue(1.0)
-        self._reveal.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._reveal.valueChanged.connect(self._apply_reveal)
-
-        self._fade_effect = QGraphicsOpacityEffect(self._stack)
-        self._fade_effect.setEnabled(False)
-        self._stack.setGraphicsEffect(self._fade_effect)
-        self._fade = QVariantAnimation(self)
-        motion.timed(self._fade, self.FADE_MS)
-        self._fade.setStartValue(0.0)
-        self._fade.setEndValue(1.0)
-        self._fade.valueChanged.connect(lambda v: self._fade_effect.setOpacity(float(v)))
-        self._fade.finished.connect(lambda: self._fade_effect.setEnabled(False))
-        self.set_theme(build(dark=False))
-
-    def _build_ui(self) -> None:
-        inset = self.PAD + 22
-        root = QVBoxLayout(self)
-        root.setContentsMargins(inset, inset - 4, inset, inset - 6)
-        root.setSpacing(14)
-
-        header = QHBoxLayout()
-        header.setSpacing(4)
-        self._title = QLabel(self)
-        self._title.setObjectName("recapTitle")
-        header.addWidget(self._title)
-        header.addStretch()
-        self._prev_year = self._icon_button("‹", "The year before")
-        self._prev_year.clicked.connect(lambda: self._step_year(-1))
-        header.addWidget(self._prev_year)
-        self._year_label = QLabel(self)
-        self._year_label.setObjectName("recapYear")
-        header.addWidget(self._year_label)
-        self._next_year = self._icon_button("›", "The year after")
-        self._next_year.clicked.connect(lambda: self._step_year(1))
-        header.addWidget(self._next_year)
-        header.addSpacing(10)
-        self._counter = QLabel(self)
-        self._counter.setObjectName("recapCounter")
-        header.addWidget(self._counter)
-        header.addSpacing(6)
-        self._close = self._icon_button("✕", "Close (Esc)")
-        self._close.clicked.connect(self.close_requested.emit)
-        header.addWidget(self._close)
-        root.addLayout(header)
-
-        self._stack = QStackedWidget(self)
-        root.addWidget(self._stack, stretch=1)
-
-        rule = QFrame(self)
-        rule.setObjectName("recapRule")
-        rule.setFixedHeight(1)
-        root.addWidget(rule)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(6)
-        self._dots = _Dots(self.tokens, self)
-        footer.addWidget(self._dots)
-        footer.addSpacing(10)
-        footer.addStretch(1)
-        self._save = self._button("Save image", "recapGhost")
-        self._save.setToolTip("Save this card as a picture")
-        self._save.clicked.connect(self.save_requested.emit)
-        footer.addWidget(self._save)
-        self._back = self._button("Back", "recapGhost")
-        self._back.clicked.connect(self.back)
-        footer.addWidget(self._back)
-        self._next = self._button("Next", "recapPrimary")
-        self._next.clicked.connect(self.advance)
-        footer.addWidget(self._next)
-        root.addLayout(footer)
-        self._chrome = [
-            self._save, self._back, self._next, self._close,
-            self._prev_year, self._next_year, self._counter,
-        ]
-
-    def _icon_button(self, text: str, tip: str) -> QToolButton:
-        button = QToolButton(self)
-        button.setObjectName("recapIcon")
-        button.setText(text)
-        button.setToolTip(tip)
-        button.setFixedSize(26, 26)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._retain(button)
-        return button
-
-    def _button(self, text: str, name: str) -> QPushButton:
-        button = QPushButton(text, self)
-        button.setObjectName(name)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._retain(button)
-        return button
-
-    @staticmethod
-    def _retain(widget: QWidget) -> None:
-        policy = widget.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        widget.setSizePolicy(policy)
+        self._stats: YearStats | None = None
+        self._mood = "plain"
+        self._today = date.today()
+        self._hits: list[tuple[QRectF, Callable[[], None]]] = []
+        self._playing = motion.factor() > 0
+        self._anim_t0 = time.monotonic()
+        self._run_acc = 0.0
+        self._run_since = time.monotonic()
+        self._guess: int | None = None
+        self._guess_at = 0.0
+        self._loading = (0, 0)
+        self._message = ("", "")
+        self._coverage = ""
+        self._month_thumb: QPixmap | None = None
+        self._thumb_at = 0.0
+        self._snow = None
+        self._clock = QTimer(self)
+        self._clock.setTimerType(Qt.TimerType.PreciseTimer)
+        self._clock.setInterval(16)
+        self._clock.timeout.connect(self._tick)
 
     # ── geometry ─────────────────────────────────────────────────────
-    def card_geometry(self) -> QRect:
-        return self.geometry().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+    def stage_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
 
-    def move_card(self, x: int, y: int) -> None:
-        self.move(int(x) - self.PAD, int(y) - self.PAD)
+    def set_stage(self, stage: QRect) -> None:
+        self.setGeometry(stage.adjusted(-self.PAD, -self.PAD, self.PAD, self.PAD))
 
-    def set_card_width(self, width: int) -> None:
-        self.setFixedWidth(int(width) + 2 * self.PAD)
+    def _scale(self) -> float:
+        return self.stage_rect().width() / W
 
-    # ── theme ────────────────────────────────────────────────────────
-    def set_theme(self, theme: Theme) -> None:
-        self.tokens = Tokens(theme)
-        self._dots.tokens = self.tokens
-        t = self.tokens
-        ghost_hover = css_color(theme.hover_fill)
-        sans, mono, r = font_stack_css(_SANS), font_stack_css(_MONO), css_radius
-        sheet = f"""
-            QWidget#recapCard {{ background: transparent; }}
-            QStackedWidget, QStackedWidget > QWidget {{ background: transparent; }}
-            QLabel {{ background: transparent; color: {t.text.name()}; font-family: {sans}; }}
-            QLabel#recapTitle {{ font-size: 15px; font-weight: 600; }}
-            QLabel#recapYear {{ font-family: {mono}; font-size: 12px; font-weight: 600; }}
-            QLabel#recapCounter, QLabel#recapFaint {{
-                font-family: {mono}; font-size: 11px; color: {t.faint.name()};
-            }}
-            QLabel#recapEyebrow {{
-                font-family: {mono}; font-size: 12px; letter-spacing: 3px; color: {t.muted.name()};
-            }}
-            QLabel#recapHeadline {{ font-size: 19px; font-weight: 600; }}
-            QLabel#recapBody {{ font-size: 14px; color: {t.muted.name()}; }}
-            QLabel#recapNote {{ font-size: 13px; color: {t.muted.name()}; }}
-            QLabel#recapStatValue {{ font-family: {mono}; font-size: 21px; font-weight: 600; }}
-            QLabel#recapStatKey {{ font-size: 12px; color: {t.muted.name()}; }}
-            QFrame#recapRule {{ background: {t.line.name()}; border: none; }}
-            QToolButton#recapIcon {{
-                background: transparent; border: none; border-radius: {r(7)}px;
-                color: {t.muted.name()}; font-size: 15px;
-            }}
-            QToolButton#recapIcon:hover {{ background: {ghost_hover}; color: {t.text.name()}; }}
-            QToolButton#recapIcon:disabled {{ color: {t.line.name()}; }}
-            QPushButton {{
-                font-family: {sans}; font-size: 12px; border-radius: {r(9)}px; padding: 7px 13px;
-            }}
-            QPushButton#recapGhost {{ background: transparent; border: none; color: {t.muted.name()}; }}
-            QPushButton#recapGhost:hover {{ background: {ghost_hover}; color: {t.text.name()}; }}
-            QPushButton#recapPrimary {{
-                background: {t.accent.name()}; border: none; color: #ffffff;
-                font-weight: 600; padding: 7px 18px;
-            }}
-        """
-        # A stylesheet set on a shown widget rewrites its palette, and that
-        # palette change asks for a restyle: only ever apply a new one.
-        if sheet != self._applied_sheet:
-            self._applied_sheet = sheet
-            self.setStyleSheet(sheet)
-        for card in self._cards:
-            for figure in card.figures:
-                figure.tokens = t
-                figure.update()
-        self.update()
+    def _to_design(self, pos: QPointF) -> QPointF:
+        stage = self.stage_rect()
+        return (pos - stage.topLeft()) / self._scale()
 
     # ── content ──────────────────────────────────────────────────────
-    def _clear(self) -> None:
-        self._reveal.stop()
-        while self._stack.count():
-            widget = self._stack.widget(0)
-            self._stack.removeWidget(widget)
-            widget.deleteLater()
-        self._cards = []
-        self._thumbnails = None
-        self._progress = None
-        self._progress_label = None
+    def set_dark(self, dark: bool) -> None:
+        self._dark = dark
+        self.update()
 
-    def _page(self) -> tuple[QWidget, QVBoxLayout]:
-        page = QWidget(self._stack)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(12)
-        return page, layout
-
-    def _label(self, parent: QWidget, text: str, name: str, *, centre: bool = False) -> QLabel:
-        label = QLabel(text, parent)
-        label.setObjectName(name)
-        label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.RichText)
-        if centre:
-            label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        return label
-
-    def _stats_row(self, parent: QWidget, items: list[tuple[str, str]]) -> QWidget:
-        row = QWidget(parent)
-        grid = QGridLayout(row)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(0)
-        for column, (value, key) in enumerate(items):
-            value_label = QLabel(value, row)
-            value_label.setObjectName("recapStatValue")
-            key_label = QLabel(key, row)
-            key_label.setObjectName("recapStatKey")
-            grid.addWidget(value_label, 0, column)
-            grid.addWidget(key_label, 1, column)
-            grid.setColumnStretch(column, 1)
-        return row
-
-    def _set_cards(self, cards: list[_Card], index: int = 0, *, animate: bool = True) -> None:
-        for card in cards:
-            # Centred: every card is as tall as the tallest, and a short one
-            # hanging from the header leaves a hole above the footer.
-            card.widget.layout().insertStretch(0)
-            card.widget.layout().addStretch()
-            self._stack.addWidget(card.widget)
-        self._cards = cards
-        self.go(min(index, len(cards) - 1), animate=animate)
-
-    def _chrome_for(self, *, stepping: bool) -> None:
-        self._save.setVisible(stepping)
-        self._back.setVisible(stepping)
-        self._next.setVisible(stepping)
-        self._dots.setVisible(stepping)
-        self._counter.setVisible(stepping)
+    def _set_beats(self, beats: list[_Beat], index: int = 0, *, animate: bool = True) -> None:
+        self._beats = beats
+        self.go(index, animate=animate)
 
     def show_loading(self, done: int = 0, total: int = 0) -> None:
-        if self._progress is None:
-            self._clear()
-            page, layout = self._page()
-            layout.addWidget(self._label(page, "Reading your year…", "recapHeadline", centre=True))
-            self._progress = _Progress(self.tokens, page)
-            layout.addWidget(self._progress, alignment=Qt.AlignmentFlag.AlignHCenter)
-            self._progress_label = self._label(page, "", "recapFaint", centre=True)
-            layout.addWidget(self._progress_label)
-            self._set_cards([_Card("loading", "Your year in ink", page, [self._progress])])
-            self._chrome_for(stepping=False)
+        self._loading = (done, total)
+        if self.current_uid() != "loading":
+            self._set_mood("plain")
             self._set_years([], None)
-        self._progress.setMinimumWidth(240)
-        self._progress.fraction = done / total if total else 0.0
-        self._progress.update()
-        self._progress_label.setText(
-            f"{format_count(done)} of {format_count(total)} pages" if total else "Finding your notebooks"
-        )
+            self._set_beats([_Beat("loading", CHARCOAL, False, self._paint_loading, waits=True)])
+        self.update()
 
     def show_message(self, title: str, body: str, *, years: list[int] | None = None,
                      year: int | None = None) -> None:
-        self._clear()
-        page, layout = self._page()
-        layout.addWidget(self._label(page, html.escape(title), "recapHeadline", centre=True))
-        layout.addWidget(self._label(page, body, "recapBody", centre=True))
-        self._set_cards([_Card("message", "Your year in ink", page, [])])
-        self._chrome_for(stepping=False)
+        self._message = (title, body)
+        self._set_mood("plain")
         self._set_years(years or [], year)
+        self._set_beats([_Beat("message", CHARCOAL, False, self._paint_message, waits=True)])
 
-    def show_year(self, recap: Recap, year: int, *, index: int = 0, animate: bool = True) -> None:
-        self._clear()
+    def show_year(self, recap: Recap, year: int, *, index: int = 0, animate: bool = True,
+                  today: date | None = None) -> None:
         stats = recap.years[year]
-        cards = [self._opening(recap, stats), self._day_by_day(stats)]
-        if sum(1 for ref in stats.month_pages if ref is not None) >= 3:
-            cards.append(self._twelve_pages(stats))
-        cards += [self._hand(stats), self._superlatives(stats), self._written(recap, stats)]
-        self._chrome_for(stepping=True)
+        self._stats, self._year = stats, year
+        self._coverage = coverage_text(recap)
+        self._month_thumb = None
+        self._guess = None
+        self._today = today or date.today()
+        self._set_mood(mood(year, self._today))
         self._set_years(recap.years_with_ink(), year)
-        self._set_cards(cards, index, animate=animate)
+        self._prepare(stats)
+        beats = [_Beat("intro", CHARCOAL, False, self._paint_intro)]
+        if stats.first_ink:
+            beats.append(_Beat("first", CREAM, True, self._paint_first))
+        beats.append(_Beat("guess", MUSTARD, True, self._paint_guess, waits=True))
+        beats.append(_Beat("distance", CLAY_DEEP, False, self._paint_distance))
+        if self._inks:
+            beats.append(_Beat("ink", CREAM, True, self._paint_ink))
+        beats.append(_Beat("days", CHARCOAL, False, self._paint_days))
+        if self._made:
+            beats.append(_Beat("made", MUSTARD, True, self._paint_made))
+        if stats.busiest_hour is not None:
+            beats.append(_Beat("hours", PLUM, False, self._paint_hours))
+        if stats.busiest_month is not None:
+            beats.append(_Beat("month", SAGE, True, self._paint_month))
+        beats.append(_Beat("writer", CLAY_DEEP, False, self._paint_writer))
+        beats.append(_Beat("summary", CHARCOAL, False, self._paint_summary, waits=True))
+        self._set_beats(beats, index, animate=animate)
+
+    def set_month_thumb(self, pixmap: QPixmap | None) -> None:
+        if pixmap is not None and not pixmap.isNull():
+            self._month_thumb = pixmap
+            self._thumb_at = self._anim_time()
+            self.update()
+
+    def _set_mood(self, value: str) -> None:
+        self._mood = value
+        festive = value == "festive"
+        if festive and self._snow is None:
+            from .snow import Snowfall
+
+            self._snow = Snowfall(self, per_10k=0.75, max_r=3.0, pace=0.8, seed=12)
+            self._snow.resize(W, H)
+            self._snow.frame.connect(self.update)
+        elif not festive and self._snow is not None:
+            self._snow.deleteLater()
+            self._snow = None
+
+    def is_festive(self) -> bool:
+        return self._snow is not None
 
     def _set_years(self, years: list[int], year: int | None) -> None:
         self._years, self._year = years, year
-        self._year_label.setText(str(year) if year else "")
-        position = years.index(year) if year in years else -1
-        self._prev_year.setVisible(len(years) > 1)
-        self._next_year.setVisible(len(years) > 1)
-        self._prev_year.setEnabled(position > 0)
-        self._next_year.setEnabled(0 <= position < len(years) - 1)
 
-    def _step_year(self, delta: int) -> None:
+    def step_year(self, delta: int) -> None:
         if self._year not in self._years:
             return
         position = self._years.index(self._year) + delta
         if 0 <= position < len(self._years):
             self.year_requested.emit(self._years[position])
 
-    # ── the six cards ────────────────────────────────────────────────
-    def _opening(self, recap: Recap, stats: YearStats) -> _Card:
-        t = self.tokens
-        page, layout = self._page()
-        layout.setSpacing(4)
-        layout.addWidget(self._label(page, str(stats.year), "recapEyebrow", centre=True))
-        hero = _Hero(t, stats.distance_mm, page)
-        layout.addWidget(hero)
-        squiggle = _Squiggle(t, page)
-        layout.addWidget(squiggle)
-        pages = format_count(stats.pages_inked)
-        sub = (
-            f"of pen travel, across {t.figure(pages)} {_plural('page', stats.pages_inked)} "
-            f"and {t.figure(format_count(stats.strokes))} {_plural('stroke', stats.strokes)}"
-        )
-        if stats.pen_down_s >= 60:
-            sub += f" — {t.figure(format_duration(stats.pen_down_s))} with the nib down."
-        else:
-            sub += "."
-        layout.addSpacing(6)
-        layout.addWidget(self._label(page, sub, "recapBody", centre=True))
-        figures: list[_Figure] = [hero, squiggle]
-        comparison = distance_comparison(stats.distance_mm)
-        if comparison:
-            layout.addWidget(self._label(page, comparison, "recapNote", centre=True))
-        if len(stats.by_notebook) > 1:
-            layout.addSpacing(14)
-            split = _NotebookSplit(t, stats.by_notebook, page)
-            layout.addWidget(split)
-            figures.append(split)
-        coverage = coverage_text(recap)
-        if coverage:
-            layout.addSpacing(8)
-            layout.addWidget(self._label(page, html.escape(coverage), "recapFaint", centre=True))
-        return _Card("opening", "Your year in ink", page, figures)
-
-    def _day_by_day(self, stats: YearStats) -> _Card:
-        t = self.tokens
-        page, layout = self._page()
-        calendar = _Calendar(t, stats, page)
-        layout.addWidget(calendar)
-        streak = f"{stats.longest_streak} {_plural('day', stats.longest_streak)}"
-        layout.addWidget(self._stats_row(page, [
-            (format_count(stats.active_days), "days with ink"),
-            (streak, "longest streak"),
-            (short_date(stats.busiest_day) if stats.busiest_day else "—", "busiest day"),
-        ]))
-        layout.addSpacing(4)
-        hours = _Hours(t, stats, page)
-        layout.addWidget(hours)
-        sentence = ""
-        if stats.busiest_hour is not None:
-            sentence = f"You write most around {t.figure(f'{stats.busiest_hour:02d}:00')}"
-            late = stats.latest_stroke
-            if late is not None and late.hour != stats.busiest_hour:
-                sentence += (
-                    f" — and your latest stroke landed at {t.figure(late.strftime('%H:%M'))}"
-                    f" on {short_date(late)}."
-                )
+    def _prepare(self, stats: YearStats) -> None:
+        """Everything the beats say, worked out once per year shown."""
+        names = _colour_names()
+        colours = list(stats.colours)
+        if len(colours) > 4:
+            colours = colours[:3] + [("others", sum(share for _c, share in colours[3:]))]
+        self._inks: list[tuple[str, str, float]] = []
+        for colour, share in colours:
+            if colour == INK:
+                self._inks.append(("Ink", INK_C, share))
+            elif colour == "others":
+                self._inks.append(("Others", "#A39A8E", share))
             else:
-                sentence += "."
-        if sentence:
-            layout.addWidget(self._label(page, sentence, "recapNote"))
-        return _Card("days", "Day by day", page, [calendar, hours])
+                self._inks.append((names.get(colour) or _colour_word(colour), colour, share))
 
-    def _twelve_pages(self, stats: YearStats) -> _Card:
-        page, layout = self._page()
-        thumbnails = _Thumbnails(self.tokens, stats.month_pages, page)
-        layout.addWidget(thumbnails)
-        layout.addWidget(self._label(page, "The page you put the most ink on, each month.", "recapNote"))
-        self._thumbnails = thumbnails
-        return _Card("pages", "Twelve pages", page, [thumbnails])
+        made = [
+            (stats.pages_made, "page"), (stats.sections_made, "section"), (stats.words_typed, "word"),
+        ]
+        self._made = [
+            (count, _plural(word, count) + (" typed" if word == "word" else ""))
+            for count, word in made if count
+        ]
+        self._writer = writer_type(stats)
+        self._replay = self._schedule_replay(stats.first_ink)
 
-    def _hand(self, stats: YearStats) -> _Card:
-        t = self.tokens
-        page, layout = self._page()
-        figures: list[_Figure] = []
-        if stats.colours:
-            swatches = _Swatches(t, stats.colours, page)
-            layout.addWidget(swatches)
-            figures.append(swatches)
-        if stats.highlighter_strokes:
-            split = _Split(t, stats, page)
-            layout.addWidget(split)
-            figures.append(split)
-        layout.addWidget(self._stats_row(page, [
-            (f"{stats.mean_pressure:.2f}" if stats.mean_pressure is not None else "—", "mean pressure"),
-            (f"{stats.mean_width:.1f} px" if stats.mean_width is not None else "—", "mean width"),
-            (format_count(stats.shapes_snapped), "shapes snapped"),
-        ]))
-        sentence = hand_sentence(stats)
-        if stats.mean_pressure is None and stats.pen_strokes:
-            sentence += " No pressure was recorded — a mouse or a stylus without it."
-        if sentence:
-            layout.addWidget(self._label(page, html.escape(sentence), "recapNote"))
-        return _Card("hand", "Your hand", page, figures)
-
-    def _superlatives(self, stats: YearStats) -> _Card:
-        t = self.tokens
-        page, layout = self._page()
-        layout.setSpacing(14)
-        rows: list[tuple[str, str]] = []
-        if stats.longest_stroke is not None:
-            moment = stats.longest_stroke
-            rows.append(("stroke", (
-                f"Longest single stroke: {t.figure(_distance(moment.amount))} — "
-                f"{short_date(moment.when)}, in {_quote(moment.page.title)}."
-            )))
-        if stats.longest_sitting is not None:
-            moment = stats.longest_sitting
-            rows.append(("ring", (
-                f"Longest unbroken sitting: {t.figure(format_duration(moment.amount))} "
-                f"on {short_date(moment.when)}."
-            )))
-        if stats.most_returned is not None:
-            moment = stats.most_returned
-            rows.append(("return", (
-                f"You came back to {_quote(moment.page.title)} on "
-                f"{t.figure(str(int(moment.amount)))} separate days."
-            )))
-        if stats.first_stroke is not None:
-            moment = stats.first_stroke
-            rows.append(("sun", (
-                f"The year's first stroke: {short_date(moment.when)} at "
-                f"{t.figure(moment.when.strftime('%H:%M'))}, in {_quote(moment.page.title)}."
-            )))
+        tiles = [_Tile(_distance(stats.distance_mm), "of ink"),
+                 _Tile(format_count(stats.active_days), "days written on")]
+        if stats.longest_streak > 1:
+            tiles.append(_Tile(f"{stats.longest_streak} days", "longest streak"))
+        if stats.busiest_hour is not None:
+            tiles.append(_Tile(f"{stats.busiest_hour:02d}:00", "busiest hour"))
         if stats.busiest_month is not None:
-            rows.append(("month", f"Your busiest month was {t.strong(month_name(stats.busiest_month))}."))
-        if stats.latest_stroke is not None and stats.latest_stroke.hour < 5:
-            rows.append(("moon", (
-                f"Night owl: ink at {t.figure(stats.latest_stroke.strftime('%H:%M'))} "
-                f"on {short_date(stats.latest_stroke)}."
-            )))
-        figures: list[_Figure] = []
-        for kind, text in rows:
-            row = QHBoxLayout()
-            row.setSpacing(12)
-            glyph = _Glyph(t, kind, page)
-            row.addWidget(glyph, alignment=Qt.AlignmentFlag.AlignTop)
-            label = self._label(page, text, "recapBody")
-            row.addWidget(label, stretch=1)
-            layout.addLayout(row)
-            figures.append(glyph)
-        return _Card("superlatives", "Superlatives", page, figures)
+            tiles.append(_Tile(month_name(stats.busiest_month), "busiest month"))
+        for count, label in self._made:
+            tiles.append(_Tile(format_count(count), label.replace("pages", "pages made")
+                               .replace("sections", "sections made")))
+        if stats.shapes_snapped:
+            tiles.append(_Tile(format_count(stats.shapes_snapped), "shapes snapped"))
+        tiles.append(_Tile(format_count(stats.strokes), _plural("stroke", stats.strokes)))
+        self._tiles = tiles[:8]
 
-    def _written(self, recap: Recap, stats: YearStats) -> _Card:
-        page, layout = self._page()
-        sheet = _Sheet(self.tokens, [
-            ("Pages made", format_count(stats.pages_made)),
-            ("Sections made", format_count(stats.sections_made)),
-            ("Words typed", format_count(stats.words_typed)),
-            ("Equations written", format_count(stats.equations)),
-            ("Tags used", format_count(stats.tags_used)),
-            ("PDF pages annotated", format_count(stats.pdf_pages_annotated)),
-        ], page)
-        layout.addWidget(sheet)
-        coverage = coverage_text(recap)
-        if coverage:
-            layout.addSpacing(6)
-            layout.addWidget(self._label(page, html.escape(coverage), "recapFaint"))
-        return _Card("written", "The written year", page, [sheet])
+    @staticmethod
+    def _schedule_replay(ink: list[InkStroke]) -> list[tuple[float, float, InkStroke]]:
+        """(begin, end, stroke) on a clock of a few seconds: each stroke at its
+        own pace, the pauses between them cut short."""
+        out = []
+        cursor, prev_end = 0.0, None
+        for stroke in ink:
+            span = stroke.points[-1][2] - stroke.points[0][2]
+            pause = 0.0 if prev_end is None else min(max(stroke.start - prev_end, 0.0), 0.25)
+            begin = cursor + pause
+            end = begin + _clamp(span, 0.05, 2.0)
+            out.append((begin, end, stroke))
+            cursor, prev_end = end, stroke.start + span
+        total = cursor
+        if total > 3.4:
+            k = 3.4 / total
+            out = [(b * k, e * k, s) for b, e, s in out]
+        return out
 
     # ── stepping ─────────────────────────────────────────────────────
     def card_uids(self) -> list[str]:
-        return [card.uid for card in self._cards]
+        return [beat.uid for beat in self._beats]
 
     def current_uid(self) -> str:
-        return self._cards[self._index].uid if self._cards else ""
+        return self._beats[self._index].uid if self._beats else ""
 
-    def thumbnails(self) -> _Thumbnails | None:
-        return self._thumbnails
+    def is_playing(self) -> bool:
+        return self._playing
 
     def go(self, index: int, *, animate: bool = True) -> None:
-        if not self._cards:
+        if not self._beats:
             return
-        index = max(0, min(index, len(self._cards) - 1))
-        self._index = index
-        card = self._cards[index]
-        self._stack.setCurrentWidget(card.widget)
-        self._title.setText(card.title)
-        last = index == len(self._cards) - 1
-        self._counter.setText(f"{index + 1} / {len(self._cards)}")
-        self._dots.set_state(len(self._cards), index)
-        self._back.setEnabled(index > 0)
-        self._back.setVisible(self._next.isVisible() and index > 0)
-        self._next.setText("Done" if last else "Next")
-        if animate:
-            self._fade_effect.setOpacity(0.0)
-            self._fade_effect.setEnabled(True)
-            self._fade.start()
-            self._reveal.stop()
-            self._apply_reveal(0.0)
-            self._reveal.start()
-        else:
-            # A transition still running from an earlier step would keep
-            # writing its half-way values over this card.
-            self.finish_animations()
-        self.step_changed.emit(card.uid)
+        self._index = max(0, min(index, len(self._beats) - 1))
+        now = time.monotonic()
+        self._anim_t0 = now if animate else now - 1000.0
+        self._run_acc, self._run_since = 0.0, now
+        if self.current_uid() == "guess":
+            self._guess = None
+        self._sync_clock()
+        self.update()
+        self.step_changed.emit(self.current_uid())
 
     def advance(self) -> None:
-        if self._index >= len(self._cards) - 1:
+        if self._index >= len(self._beats) - 1:
             self.close_requested.emit()
         else:
             self.go(self._index + 1)
@@ -1264,33 +648,86 @@ class RecapCard(QWidget):
         if self._index > 0:
             self.go(self._index - 1)
 
+    def restart(self) -> None:
+        self._playing = motion.factor() > 0
+        self.go(0)
+
+    def set_playing(self, playing: bool) -> None:
+        if playing == self._playing:
+            return
+        now = time.monotonic()
+        if self._playing:
+            self._run_acc += now - self._run_since
+        self._run_since = now
+        self._playing = playing
+        self._sync_clock()
+        self.update()
+
+    def pick_guess(self, index: int) -> None:
+        if self.current_uid() != "guess" or self._guess is not None:
+            return
+        self._guess = index
+        self._guess_at = time.monotonic()
+        self._sync_clock()
+        self.update()
+
     def finish_animations(self) -> None:
-        self._reveal.stop()
-        self._fade.stop()
-        self._fade_effect.setEnabled(False)
-        self._apply_reveal(1.0)
+        self._anim_t0 = time.monotonic() - 1000.0
+        self.update()
 
-    def _apply_reveal(self, value) -> None:
-        if self._cards:
-            for figure in self._cards[self._index].figures:
-                figure.set_reveal(float(value))
+    # ── clock ────────────────────────────────────────────────────────
+    def _anim_time(self) -> float:
+        factor = motion.factor()
+        if factor <= 0:
+            return 1000.0
+        return (time.monotonic() - self._anim_t0) / factor
 
-    def capture(self) -> QPixmap:
-        """The card as it stands, without the buttons — for saving."""
-        self.finish_animations()
-        shown = [w for w in self._chrome if w.isVisible()]
-        for widget in shown:
-            widget.hide()
-        try:
-            rect = self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
-            return self.grab(rect)
-        finally:
-            for widget in shown:
-                widget.show()
+    def _run_time(self) -> float:
+        extra = time.monotonic() - self._run_since if self._playing else 0.0
+        return self._run_acc + extra
+
+    def _needs_frames(self) -> bool:
+        if not self.isVisible() or not self._beats:
+            return False
+        beat = self._beats[self._index]
+        if self._anim_time() < SETTLE_S:
+            return True
+        if self._guess is not None and beat.uid == "guess":
+            return True
+        return self._playing and not beat.waits
+
+    def _sync_clock(self) -> None:
+        # Once a beat has arrived only the progress bar moves: no need for 60 fps.
+        self._clock.setInterval(16 if self._anim_time() < SETTLE_S else 50)
+        if self._needs_frames():
+            if not self._clock.isActive():
+                self._clock.start()
+        else:
+            self._clock.stop()
+
+    def _tick(self) -> None:
+        if self._beats:
+            beat = self._beats[self._index]
+            if beat.uid == "guess" and self._guess is not None and time.monotonic() - self._guess_at > 1.3:
+                self.advance()
+                return
+            if self._playing and not beat.waits and self._run_time() >= BEAT_S:
+                self.advance()
+                return
+        self.update()
+        self._sync_clock()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_clock)
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().hideEvent(event)
+        self._clock.stop()
 
     # ── input ────────────────────────────────────────────────────────
     def event(self, event) -> bool:  # noqa: D401 (Qt override)
-        # The arrows and Enter are ours while the card is up, not a shortcut's.
+        # The arrows and Enter are ours while the story is up, not a shortcut's.
         if event.type() == QEvent.Type.ShortcutOverride and event.key() in self._KEYS:
             event.accept()
             return True
@@ -1303,10 +740,11 @@ class RecapCard(QWidget):
         super().keyPressEvent(event)
 
     def handle_key(self, key: int) -> bool:
+        stepping = self.current_uid() not in ("loading", "message")
         if key == Qt.Key.Key_Escape:
             self.close_requested.emit()
         elif key in (Qt.Key.Key_Right, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            if self._next.isVisible():
+            if stepping:
                 self.advance()
         elif key == Qt.Key.Key_Left:
             self.back()
@@ -1314,21 +752,751 @@ class RecapCard(QWidget):
             return False
         return True
 
+    def _hit_at(self, pos: QPointF) -> Callable[[], None] | None:
+        for rect, action in reversed(self._hits):
+            if rect.contains(pos):
+                return action
+        return None
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        event.accept()
+        if not self.stage_rect().contains(event.position()):
+            return
+        pos = self._to_design(event.position())
+        action = self._hit_at(pos)
+        if action is not None:
+            action()
+        elif self.current_uid() not in ("loading", "message", "summary"):
+            if pos.x() < W * self.BACK_ZONE:
+                self.back()
+            else:
+                self.advance()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        inside = self.stage_rect().contains(event.position())
+        hit = inside and self._hit_at(self._to_design(event.position())) is not None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if hit else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
     # ── painting ─────────────────────────────────────────────────────
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        rect = QRectF(self.rect().adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD))
+        if not self._beats:
+            return
+        stage = self.stage_rect()
         p = QPainter(self)
-        paint_shadow(p, rect, self.RADIUS, self.tokens.dark)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # Opaque under the glass, as on the tour card: it sits on a dimmed
-        # window, and at glass alpha the app would read straight through.
-        base = QPainterPath()
-        corner = radius_for(self.RADIUS)
-        base.addRoundedRect(rect, corner, corner)
-        p.fillPath(base, self.tokens.bg)
-        tint = QColor(self.tokens.bg)
-        tint.setAlpha(212 if self.tokens.dark else 205)
-        paint_glass(p, rect.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, None, tint, self.tokens.dark)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        paint_shadow(p, stage, self.RADIUS, True)
+        clip = QPainterPath()
+        clip.addRoundedRect(stage, self.RADIUS, self.RADIUS)
+        p.setClipPath(clip)
+        p.translate(stage.topLeft())
+        s = self._scale()
+        p.scale(s, s)
+        beat = self._beats[self._index]
+        p.fillRect(QRectF(0, 0, W, H), QColor(beat.bg))
+        self._hits = []
+        t = self._anim_time()
+        beat.paint(p, t)
+        if self._snow is not None:
+            self._paint_snow(p, beat.light)
+        self._paint_chrome(p, beat)
+
+    def _paint_snow(self, p: QPainter, light: bool) -> None:
+        rim = QColor(60, 50, 40, 80) if light else None
+        self._snow.paint(p, QColor(255, 255, 255), 0.95, rim=rim)
+        bank = _svg("M0 572 C 90 556, 160 580, 260 568 S 420 554, 520 570 S 700 584, 800 566 "
+                    "S 920 558, 960 568 L 960 600 L 0 600 Z")
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_with_alpha(SNOWBANK, 0.92))
+        p.drawPath(bank)
+
+    def _chip(self, p: QPainter, rect: QRectF, text: str, colour: str, action, *, enabled: bool = True) -> None:
+        _pill(p, rect, QColor(128, 120, 110, 77))
+        _line(p, text, _body(13, QFont.Weight.DemiBold), colour, rect,
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=1.0 if enabled else 0.35)
+        if enabled:
+            self._hits.append((rect, action))
+
+    def _paint_chrome(self, p: QPainter, beat: _Beat) -> None:
+        text = INK_C if beat.light else CREAM
+        right = W - 24
+        close = QRectF(right - 32, 8, 32, 32)
+        _pill(p, close, QColor(128, 120, 110, 77))
+        pen = QPen(QColor(text), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        c = close.center()
+        p.drawLine(c + QPointF(-5, -5), c + QPointF(5, 5))
+        p.drawLine(c + QPointF(-5, 5), c + QPointF(5, -5))
+        self._hits.append((close, self.close_requested.emit))
+        right = close.left() - 8
+
+        stepping = beat.uid not in ("loading", "message")
+        if stepping:
+            label = "Pause" if self._playing else "Play"
+            chip = QRectF(right - 64, 8, 64, 32)
+            self._chip(p, chip, label, text, lambda: self.set_playing(not self._playing))
+            right = chip.left() - 8
+        if len(self._years) > 1 and self._year in self._years:
+            position = self._years.index(self._year)
+            year_rect = QRectF(right - 104, 8, 104, 32)
+            _pill(p, year_rect, QColor(128, 120, 110, 77))
+            _line(p, str(self._year), _body(13, QFont.Weight.DemiBold), text, year_rect,
+                  align=Qt.AlignmentFlag.AlignHCenter)
+            prev_rect = QRectF(year_rect.left(), 8, 30, 32)
+            next_rect = QRectF(year_rect.right() - 30, 8, 30, 32)
+            for rect, glyph, ok, delta in ((prev_rect, "‹", position > 0, -1),
+                                           (next_rect, "›", position < len(self._years) - 1, 1)):
+                _line(p, glyph, _body(17, QFont.Weight.DemiBold), text, rect,
+                      align=Qt.AlignmentFlag.AlignHCenter, opacity=1.0 if ok else 0.3)
+                if ok:
+                    self._hits.append((rect, lambda d=delta: self.step_year(d)))
+            right = year_rect.left() - 8
+
+        if not stepping:
+            return
+        count = len(self._beats)
+        x0, x1, gap = 24.0, right - 6, 6.0
+        seg = (x1 - x0 - gap * (count - 1)) / count
+        run = _clamp(self._run_time() / BEAT_S) if self._playing and not beat.waits else 0.0
+        festive = self._mood == "festive"
+        for i in range(count):
+            rect = QRectF(x0 + i * (seg + gap), 22, seg, 4)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(128, 120, 110, 90))
+            p.drawRoundedRect(rect, 2, 2)
+            fill = 1.0 if i < self._index else (max(run, 0.08) if i == self._index else 0.0)
+            if fill <= 0:
+                continue
+            colour = QColor(LIGHTS[i % 3] if festive else text)
+            if festive:
+                p.setBrush(_with_alpha(colour.name(), 0.35))
+                p.drawRoundedRect(rect.adjusted(-2, -3, 2, 3), 5, 5)
+            p.setBrush(colour)
+            p.drawRoundedRect(QRectF(rect.left(), rect.top(), rect.width() * fill, 4), 2, 2)
+
+    # ── the beats ────────────────────────────────────────────────────
+    _SQUIGGLE = ("M20 90 C 60 20, 100 20, 110 80 S 150 130, 180 70 S 230 10, 250 70 S 290 120, 320 60 "
+                 "C 340 30, 360 40, 370 80 S 420 120, 440 60 S 480 40, 500 70")
+
+    def _paint_loading(self, p: QPainter, t: float) -> None:
+        done, total = self._loading
+        _line(p, "Reading your year…", _display(44), CREAM, QRectF(0, 210, W, 60),
+              align=Qt.AlignmentFlag.AlignHCenter)
+        path = _svg(self._SQUIGGLE)
+        p.save()
+        p.translate(220, 260)
+        _ink(p, path, "#3A3733", 6)
+        _ink(p, path, CLAY, 6, done / total if total else 0.04)
+        p.restore()
+        caption = f"{format_count(done)} of {format_count(total)} pages" if total else "Finding your notebooks"
+        _line(p, caption, _body(16), SOFT, QRectF(0, 410, W, 24), align=Qt.AlignmentFlag.AlignHCenter)
+
+    def _paint_message(self, p: QPainter, t: float) -> None:
+        title, body = self._message
+        title_font, body_font = _display(44), _body(18)
+        title_h = _wrapped_h(title, title_font, 720)
+        body_h = _wrapped_h(body, body_font, 640)
+        top, body_top = _stack([title_h, body_h], [18])
+        o, dy = _rise(t)
+        _para(p, title, title_font, CREAM, QRectF(120, top, 720, title_h),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+        o, dy = _rise(t, 0.2)
+        _para(p, body, body_font, SOFT, QRectF(160, body_top, 640, body_h),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+
+    def _paint_intro(self, p: QPainter, t: float) -> None:
+        year = str(self._year)
+        festive, so_far = self._mood == "festive", self._mood == "so_far"
+        if festive:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_with_alpha(MUSTARD, 0.16))
+            for y in range(14, int(H), 28):
+                for x in range(14, int(W), 28):
+                    p.drawEllipse(QPointF(x, y), 2.2, 2.2)
+
+        if so_far:
+            title = f"{year}, so far"
+            sub = (f"It’s only {month_name(self._today.month)}. The year isn’t finished, "
+                   "but nobody said you can’t peek.")
+        else:
+            title = year
+            sub = "Your year in ink, wrapped up for the holidays." if festive else "Your year in ink"
+        title_font = _fit(_display, 120 if so_far else 132, title, 880)
+        sub_font = _body(22)
+        sub_h = _wrapped_h(sub, sub_font, 640)
+        squiggle_top, title_top, sub_top = _stack([140, 136, sub_h], [8, 8])
+
+        path = _svg(self._SQUIGGLE)
+        p.save()
+        p.translate(220, squiggle_top)
+        if so_far:
+            dots = QPen(QColor("#6E655B"), 5)
+            dots.setCapStyle(Qt.PenCapStyle.RoundCap)
+            dots.setDashPattern([0.01, 2.6])
+            p.setPen(dots)
+            p.drawPath(path)
+            _ink(p, path, CLAY, 7, 0.54 * _draw_frac(t, 0, 1.8))
+        else:
+            _ink(p, path, MUSTARD if festive else CLAY, 7, _draw_frac(t, 1.0 if festive else 0.0, 2.4))
+        p.restore()
+
+        late = 1.5 if festive else 1.2
+        o, dy = _rise(t, late)
+        _line(p, title, title_font, CREAM, QRectF(0, title_top, W, 136),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+        o, dy = _rise(t, late + 0.4)
+        _para(p, sub, sub_font, SOFT, QRectF(160, sub_top, 640, sub_h),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+        if festive:
+            self._paint_ribbon(p, t)
+
+    def _paint_ribbon(self, p: QPainter, t: float) -> None:
+        """The present comes undone: the bow first, then the ribbon slides off."""
+        across = _in_out(_clamp((t - 0.7) / 0.7))
+        down = _in_out(_clamp((t - 0.75) / 0.7))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(BERRY))
+        half_w, half_h = W / 2, H / 2
+        if across < 1:
+            p.drawRect(QRectF(-across * half_w * 1.02, 270, half_w, 60))
+            p.drawRect(QRectF(half_w + across * half_w * 1.02, 270, half_w, 60))
+        if down < 1:
+            p.drawRect(QRectF(450, -down * half_h * 1.02, 60, half_h))
+            p.drawRect(QRectF(450, half_h + down * half_h * 1.02, 60, half_h))
+        u = _clamp((t - 0.3) / 0.7)
+        if u >= 1:
+            return
+        if u < 0.3:
+            scale, turn, alpha = 1 + 0.5 * u, -20 * u, 1.0
+        else:
+            k = (u - 0.3) / 0.7
+            scale, turn, alpha = 1.15 * (1 - k * k), -6 + 46 * k, 1 - k
+        p.save()
+        p.setOpacity(alpha)
+        p.translate(480, 296)
+        p.rotate(turn)
+        p.scale(scale, scale)
+        p.translate(-95, -60)
+        tails = QPen(QColor(BOW), 12)
+        tails.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(tails)
+        p.drawLine(QPointF(86, 72), QPointF(64, 116))
+        p.drawLine(QPointF(104, 72), QPointF(126, 116))
+        loops = _svg("M95 60 C 60 10, 10 14, 18 52 C 24 84, 70 76, 95 60 Z "
+                     "M95 60 C 130 10, 180 14, 172 52 C 166 84, 120 76, 95 60 Z")
+        edge = QPen(QColor(MUSTARD), 4)
+        edge.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(edge)
+        p.setBrush(QColor(BOW))
+        p.drawPath(loops)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(MUSTARD))
+        p.drawEllipse(QPointF(95, 60), 15, 15)
+        p.restore()
+
+    def _paint_first(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        when = stats.first_stroke.when
+        moment = f"{when.day} {month_name(when.month)}, {when:%H:%M}"
+        title = stats.first_stroke.page.title if stats.first_stroke.page else ""
+        if len(stats.first_ink) == 1:
+            caption = f"Your first stroke of the year, in {_quoted(title)}, drawn again the way you drew it."
+        else:
+            caption = f"The first lines of your year, in {_quoted(title)}, drawn again the way you wrote them."
+        cap_font = _body(18)
+        cap_h = _wrapped_h(caption, cap_font, 768)
+        label_top, date_top, ink_top, cap_top = _stack([26, 76, 190, cap_h], [16, 18, 18])
+        o, dy = _rise(t)
+        _line(p, "It started on", _body(20), MUTED, QRectF(96, label_top, 768, 26), opacity=o, dy=dy)
+        o, dy = _rise(t, 0.25)
+        _line(p, moment, _fit(_display, 72, moment, 768), INK_C, QRectF(96, date_top, 768, 76),
+              opacity=o, dy=dy)
+        self._paint_replay(p, QRectF(96, ink_top, 768, 190), t - 0.7)
+        o, dy = _rise(t, 2.6)
+        _para(p, caption, cap_font, MUTED, QRectF(96, cap_top, 768, cap_h), opacity=o, dy=dy)
+
+    def _paint_replay(self, p: QPainter, box: QRectF, t: float) -> None:
+        if t <= 0 or not self._replay:
+            return
+        xs = [pt[0] for _b, _e, s in self._replay for pt in s.points]
+        ys = [pt[1] for _b, _e, s in self._replay for pt in s.points]
+        left, top = min(xs), min(ys)
+        span_w, span_h = max(max(xs) - left, 1.0), max(max(ys) - top, 1.0)
+        k = min(box.width() / span_w, box.height() / span_h, 3.0)
+        ox = box.left()
+        oy = box.top() + (box.height() - span_h * k) / 2
+        for begin, end, stroke in self._replay:
+            if t <= begin:
+                break
+            frac = _clamp((t - begin) / max(end - begin, 1e-3))
+            points = stroke.points
+            t_first, t_last = points[0][2], points[-1][2]
+            cut = t_first + (t_last - t_first) * frac
+            path = QPainterPath(QPointF(ox + (points[0][0] - left) * k, oy + (points[0][1] - top) * k))
+            for x, y, pt in points[1:]:
+                if pt > cut and frac < 1:
+                    break
+                path.lineTo(ox + (x - left) * k, oy + (y - top) * k)
+            if len(points) == 1:
+                path.lineTo(path.currentPosition() + QPointF(0.01, 0))
+            colour = QColor(INK_C if stroke.colour == INK else stroke.colour)
+            width = _clamp(stroke.width * k, 1.6, 9.0)
+            if stroke.highlighter:
+                colour.setAlphaF(0.45)
+                width = _clamp(stroke.width * k, 6.0, 24.0)
+            _ink(p, path, colour, width)
+
+    def _paint_guess(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        guesses, right = distance_guesses(stats.distance_mm, stats.year)
+        question = ("How far did your pen travel this year, so far?" if self._mood == "so_far"
+                    else "How far did your pen travel this year?")
+        q_font = _display(54, -0.02)
+        q_h = _wrapped_h(question, q_font, 720)
+        q_top, chips_top, note_top = _stack([q_h, 48, 24], [36, 30])
+        o, dy = _rise(t)
+        _para(p, question, q_font, CHARCOAL, QRectF(120, q_top, 720, q_h),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+        font = _body(17, QFont.Weight.DemiBold)
+        metrics = QFontMetricsF(font)
+        labels = [_distance(mm) for mm in guesses]
+        widths = [metrics.horizontalAdvance(label) + 52 for label in labels]
+        x = (W - sum(widths) - 16 * (len(widths) - 1)) / 2
+        o, dy = _rise(t, 0.3)
+        picked = self._guess
+        for index, (label, width) in enumerate(zip(labels, widths)):
+            rect = QRectF(x, chips_top + dy, width, 48)
+            bg, fg = CREAM, CHARCOAL
+            if picked is not None and index == right:
+                bg, fg = CHARCOAL, CREAM
+            elif picked == index:
+                bg, fg = "#8A3A1E", CREAM
+            p.save()
+            p.setOpacity(o)
+            _pill(p, rect, bg)
+            _line(p, label, font, fg, rect, align=Qt.AlignmentFlag.AlignHCenter)
+            p.restore()
+            if picked is None:
+                self._hits.append((rect, lambda i=index: self.pick_guess(i)))
+            x += width + 16
+        if picked is not None:
+            note = "Spot on." if picked == right else f"Not quite. It was {labels[right]}."
+            _line(p, note, _body(17), CHARCOAL, QRectF(0, note_top, W, 24),
+                  align=Qt.AlignmentFlag.AlignHCenter)
+
+    def _paint_distance(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        big = _distance(stats.distance_mm)
+        sub = f"of ink, across {format_count(stats.strokes)} {_plural('stroke', stats.strokes)}."
+        note = distance_comparison(stats.distance_mm)
+        if not note and stats.pen_down_s >= 60:
+            note = f"{format_duration(stats.pen_down_s)} with the pen down."
+        big_top, sub_top, line_top, note_top = _stack([172, 34, 120, 24], [6, 6, 6])
+        o, scale = _pop(t)
+        _line(p, big, _fit(lambda px: _display(px, -0.042), 190, big, 768), CREAM,
+              QRectF(96, big_top, 768, 172), opacity=o, scale=scale)
+        o, dy = _rise(t, 0.4)
+        _line(p, sub, _body(26, QFont.Weight.Medium), CREAM, QRectF(96, sub_top, 768, 34), opacity=o, dy=dy)
+        p.save()
+        p.translate(0, line_top)
+        _ink(p, _svg("M0 60 C 120 10, 200 110, 320 60 S 520 10, 640 60 S 840 110, 960 50"),
+             CREAM, 6, _draw_frac(t, 0.6, 2.4))
+        p.restore()
+        o, dy = _rise(t, 2.4)
+        _line(p, note, _body(18), BLUSH, QRectF(96, note_top, 768, 24), opacity=o, dy=dy)
+
+    def _paint_ink(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        names = [name.lower() for name, _c, _s in self._inks]
+        if len(self._inks) == 1:
+            headline = f"All of it in {names[0]}."
+        else:
+            headline = f"Mostly {names[0]}, then {names[1]}."
+        headline = headline[0].upper() + headline[1:]
+        rows = len(self._inks)
+        has_width = stats.mean_width is not None
+        tops = _stack([26, 60, rows * 36 + (rows - 1) * 10, 26 if has_width or stats.highlighter_strokes else 0],
+                      [14, 28, 22])
+        o, dy = _rise(t)
+        _line(p, "What you wrote with", _body(20), MUTED, QRectF(72, tops[0], 816, 26), opacity=o, dy=dy)
+        o, dy = _rise(t, 0.15)
+        _line(p, headline, _fit(_display, 56, headline, 816), INK_C, QRectF(72, tops[1], 816, 60),
+              opacity=o, dy=dy)
+        top_share = self._inks[0][2] or 1.0
+        for i, (name, colour, share) in enumerate(self._inks):
+            y = tops[2] + i * 46
+            delay = 0.4 + i * 0.22
+            w = max(24.0, share / top_share * 520)
+            path = QPainterPath(QPointF(88, y + 18))
+            path.cubicTo(88 + w * 0.3, y + 8, 88 + w * 0.6, y + 28, 88 + w, y + 16)
+            _ink(p, path, colour, 20, _in_out(_clamp((t - delay) / 1.0)))
+            o, dy = _rise(t, delay)
+            pct = f"{share * 100:.0f}%" if share >= 0.01 else "<1%"
+            pct_font = _display(26, -0.01)
+            pct_w = QFontMetricsF(pct_font).horizontalAdvance(pct)
+            _line(p, pct, pct_font, INK_C, QRectF(648, y, 80, 36), opacity=o, dy=dy)
+            _line(p, name, _body(18), MUTED, QRectF(648 + pct_w + 10, y + 2, 200, 36), opacity=o, dy=dy)
+        o, dy = _rise(t, 1.4)
+        if o <= 0:
+            return
+        x = 72.0
+        y = tops[3] + dy
+        p.save()
+        p.setOpacity(o)
+        font = _body(18)
+        metrics = QFontMetricsF(font)
+        if has_width:
+            sample = QPainterPath(QPointF(x + 4, y + 17))
+            sample.cubicTo(x + 30, y + 9, x + 60, y + 21, x + 92, y + 13)
+            _ink(p, sample, INK_C, _clamp(stats.mean_width, 1.5, 10.0))
+            text = f"Your usual line is {stats.mean_width / MM_TO_PX:.1f} mm wide."
+            _line(p, text, font, INK_C, QRectF(x + 110, y, 400, 26))
+            x += 110 + metrics.horizontalAdvance(text) + 40
+        if stats.highlighter_strokes:
+            pen = f"Pen {stats.pen_share * 100:.0f}% · "
+            _line(p, pen, font, INK_C, QRectF(x, y, 300, 26))
+            x += metrics.horizontalAdvance(pen)
+            word = "Highlighter"
+            word_w = metrics.horizontalAdvance(word)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_with_alpha(MUSTARD, 0.55))
+            p.drawRoundedRect(QRectF(x - 4, y + 1, word_w + 8, 24), 3, 3)
+            _line(p, word, font, INK_C, QRectF(x, y, 200, 26))
+            _line(p, f" {(1 - stats.pen_share) * 100:.0f}%", font, INK_C, QRectF(x + word_w, y, 100, 26))
+        p.restore()
+
+    def _paint_days(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        days = stats.active_days
+        start = date(stats.year, 1, 1)
+        run = _longest_run(stats.daily_mm)
+        if run is not None and run[1] > run[0]:
+            first = date.fromordinal(start.toordinal() + run[0])
+            last = date.fromordinal(start.toordinal() + run[1])
+            span = f"from {first.day} to {short_date(last)}" if first.month == last.month else \
+                f"from {short_date(first)} to {short_date(last)}"
+            sentence = f"Your longest streak: {run[1] - run[0] + 1} days in a row, {span}."
+        elif stats.busiest_day is not None:
+            sentence = f"Your busiest day was {short_date(stats.busiest_day)}."
+        else:
+            sentence = ""
+        lead = start.weekday()
+        weeks = (lead + len(stats.daily_mm) + 6) // 7
+        step = min(15.0, 816 / weeks)
+        cell = step - 3
+        head_top, grid_top, sent_top = _stack([68, step * 7, 26], [28, 28])
+        o, dy = _rise(t)
+        _runs(p, [("You wrote on ", CREAM), (f"{days} {_plural('day', days)}", PEACH), (".", CREAM)],
+              _display(64), QRectF(72, head_top, 816, 68), opacity=o, dy=dy)
+        inked = sorted(v for v in stats.daily_mm if v > 0)
+        cuts = [inked[int(len(inked) * q)] for q in (1 / 3, 2 / 3)] if inked else []
+        shades = ("#3A3733", "#7A3E27", CLAY_DEEP, PEACH)
+        future_from = (self._today - start).days + 1
+        p.setPen(Qt.PenStyle.NoPen)
+        for index, value in enumerate(stats.daily_mm):
+            column, row = divmod(index + lead, 7)
+            jitter = ((index * 7919) % 97) / 97 * 0.06
+            u = _clamp((t - column * 0.018 - jitter) / 0.3)
+            if u <= 0:
+                continue
+            level = 0 if value <= 0 else 1 + sum(value > cut for cut in cuts)
+            colour = QColor(shades[level])
+            colour.setAlphaF(u * (0.35 if index >= future_from else 1.0))
+            size = cell * (0.2 + 0.8 * _out_cubic(u))
+            cx, cy = 72 + column * step + cell / 2, grid_top + row * step + cell / 2
+            p.setBrush(colour)
+            p.drawRoundedRect(QRectF(cx - size / 2, cy - size / 2, size, size), 3, 3)
+        o, dy = _rise(t, 1.8)
+        _line(p, sentence, _body(20), SOFT, QRectF(72, sent_top, 816, 26), opacity=o, dy=dy)
+
+    def _paint_made(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        note = words_comparison(stats.words_typed)
+        if not note and stats.equations:
+            note = f"And {format_count(stats.equations)} {_plural('equation', stats.equations)}."
+        ease = _out_cubic(_clamp((t - 0.3) / 1.4))
+        finals = [format_count(count) for count, _label in self._made]
+        font = _display(112, -0.035)
+        metrics = QFontMetricsF(font)
+        widths = [max(metrics.horizontalAdvance(text), 60) for text in finals]
+        gap = 72.0
+        if sum(widths) + gap * (len(widths) - 1) > 816:
+            k = 816 / (sum(widths) + gap * (len(widths) - 1))
+            font, widths, gap = _display(112 * k, -0.035), [w * k for w in widths], gap * k
+        label_top, numbers_top, words_top, note_top = _stack([26, 112, 26, 26], [18, 4, 26])
+        o, dy = _rise(t)
+        _line(p, "Besides the ink, you made", _body(20), CHARCOAL, QRectF(72, label_top, 816, 26),
+              opacity=o, dy=dy)
+        x = 72.0
+        for index, ((count, label), width) in enumerate(zip(self._made, widths)):
+            o, dy = _rise(t, 0.1 * (index + 1))
+            _line(p, format_count(round(count * ease)), font, CHARCOAL,
+                  QRectF(x, numbers_top, width + 40, 112), opacity=o, dy=dy)
+            _line(p, label, _body(20, QFont.Weight.Medium), CHARCOAL,
+                  QRectF(x, words_top, width + 80, 26), opacity=o, dy=dy)
+            x += width + gap
+        o, dy = _rise(t, 1.6)
+        _line(p, note, _body(20), CHARCOAL, QRectF(72, note_top, 816, 26), opacity=o, dy=dy)
+
+    def _paint_hours(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        heading = {
+            "night": "Most of it after dark.",
+            "morning": "Mostly in the morning.",
+            "afternoon": "Mostly in the afternoon.",
+            "evening": "Mostly in the evening.",
+        }[time_of_day(stats)]
+        sentence = f"Your busiest hour was {stats.busiest_hour:02d}:00."
+        late = stats.latest_stroke
+        if late is not None and late.hour != stats.busiest_hour and (late.hour < 5 or late.hour >= 23):
+            sentence += f" The latest stroke landed at {late:%H:%M} on {short_date(late)}."
+        head_top, bars_top, sent_top = _stack([68, 190, 26], [26, 26])
+        o, dy = _rise(t)
+        _line(p, heading, _display(64), CREAM, QRectF(72, head_top, 816, 68), opacity=o, dy=dy)
+        values = stats.hourly_s if any(stats.hourly_s) else stats.hourly_strokes
+        peak = max(values) or 1
+        bar_w = (816 - 23 * 8) / 24
+        floor = bars_top + 170
+        p.setPen(Qt.PenStyle.NoPen)
+        for hour, value in enumerate(values):
+            u = _clamp((t - hour * 0.04) / 0.6)
+            share = value / peak
+            h = (8 + 156 * share) * _out_back(u, 1.2) if u > 0 else 0
+            x = 72 + hour * (bar_w + 8)
+            if hour == stats.busiest_hour:
+                colour = MUSTARD
+            elif share >= 0.5:
+                colour = "#D9A7C6"
+            else:
+                colour = "#9C7290"
+            if h > 0:
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(x, floor - h, bar_w, h), 6, 6)
+                path.addRect(QRectF(x, floor - min(h, 4), bar_w, min(h, 4)))
+                p.setBrush(QColor(colour))
+                p.drawPath(path.simplified())
+            if hour % 6 == 0:
+                _line(p, f"{hour:02d}", _body(11), LILAC, QRectF(x - 10, floor + 6, bar_w + 20, 14),
+                      align=Qt.AlignmentFlag.AlignHCenter)
+        o, dy = _rise(t, 1.6)
+        sent_font = _body(20)
+        _para(p, sentence, sent_font, LILAC, QRectF(72, sent_top, 816, _wrapped_h(sentence, sent_font, 816)),
+              opacity=o, dy=dy)
+
+    def _paint_month(self, p: QPainter, t: float) -> None:
+        stats = self._stats
+        month = stats.busiest_month
+        pages = stats.month_pages_inked[month - 1]
+        sentence = (f"{pages} {_plural('page', pages)} got ink that month. "
+                    "This is the one that got the most.")
+        sent_font = _body(18)
+        sent_h = _wrapped_h(sentence, sent_font, 340)
+        label_top, name_top, sent_top = _stack([26, 104, sent_h], [14, 14])
+        o, dy = _rise(t)
+        _line(p, "Your busiest month", _body(20), SAGE_INK, QRectF(72, label_top, 440, 26), opacity=o, dy=dy)
+        name = month_name(month)
+        o, dy = _rise(t, 0.2)
+        _line(p, name, _fit(lambda px: _display(px, -0.04), 104, name, 450), SAGE_INK,
+              QRectF(72, name_top, 450, 104), opacity=o, dy=dy)
+        o, dy = _rise(t, 0.5)
+        _para(p, sentence, sent_font, SAGE_INK, QRectF(72, sent_top, 340, sent_h), opacity=o, dy=dy)
+
+        card = QRectF(588, 105, 300, 390)
+        ref = stats.month_pages[month - 1]
+        for index, (fill, turn) in enumerate((("#E7E0D2", -7.0), ("#EFE9DD", 4.0), ("#FBF8F2", 0.0))):
+            u = _out_cubic(_clamp((t - 0.15 * index) / 0.6))
+            if u <= 0:
+                continue
+            p.save()
+            p.setOpacity(u)
+            p.translate(card.center() + QPointF(120 * (1 - u), 40 * (1 - u)))
+            p.rotate(turn + 14 * (1 - u))
+            p.translate(-card.center())
+            if index == 2:
+                paint_shadow(p, card, 10, False)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(fill))
+            p.drawRoundedRect(card, 10, 10)
+            if index == 2:
+                _line(p, ref.title if ref else "", _body(15, QFont.Weight.DemiBold), INK_C,
+                      QRectF(card.left() + 22, card.top() + 16, 256, 24))
+                if self._month_thumb is not None:
+                    area = QRectF(card.left() + 22, card.top() + 50, 256, 318)
+                    size = self._month_thumb.deviceIndependentSize()
+                    k = min(area.width() / size.width(), area.height() / size.height())
+                    target = QRectF(area.left(), area.top(), size.width() * k, size.height() * k)
+                    p.setOpacity(u * _clamp((t - self._thumb_at) / 0.4 + (1 if t > 900 else 0)))
+                    p.drawPixmap(target, self._month_thumb, QRectF(self._month_thumb.rect()))
+            p.restore()
+
+    def _paint_writer(self, p: QPainter, t: float) -> None:
+        writer = self._writer
+        reason_font = _body(19)
+        reason_h = _wrapped_h(writer.reason, reason_font, 560)
+        label_top, icon_top, name_top, reason_top = _stack([26, 84, 100, reason_h], [16, 16, 16])
+        o, dy = _rise(t)
+        _line(p, "Your kind of writer", _body(20), BLUSH, QRectF(0, label_top, W, 26),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+        o, scale = _pop(t, 0.2)
+        if o > 0:
+            p.save()
+            p.setOpacity(o)
+            p.translate(480, icon_top + 42)
+            p.scale(scale * 3.5, scale * 3.5)
+            p.translate(-12, -12)
+            _ink(p, self._writer_icon(writer.uid), CREAM, 1.6)
+            p.restore()
+        o, scale = _pop(t, 0.4)
+        _line(p, writer.name, _fit(_display, 96, writer.name, 816), CREAM, QRectF(0, name_top, W, 100),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, scale=scale)
+        o, dy = _rise(t, 0.9)
+        _para(p, writer.reason, reason_font, BLUSH, QRectF(200, reason_top, 560, reason_h),
+              align=Qt.AlignmentFlag.AlignHCenter, opacity=o, dy=dy)
+
+    @staticmethod
+    def _writer_icon(uid: str) -> QPainterPath:
+        """A 24 × 24 line drawing for each kind of writer."""
+        if uid == "night":
+            return _svg("M20 14.5 C 18.5 18.5, 14 21, 9.5 20 C 4.5 19, 2 14, 3.5 9.5 "
+                        "C 4.5 6.5, 7 4.5, 9.5 4 C 7.5 9, 10 15, 15 16 C 17 16.4, 18.6 15.6, 20 14.5 Z")
+        if uid == "morning":
+            path = QPainterPath()
+            path.addEllipse(QPointF(12, 12), 4.5, 4.5)
+            for k in range(8):
+                a = math.radians(45 * k)
+                path.moveTo(12 + 7 * math.cos(a), 12 + 7 * math.sin(a))
+                path.lineTo(12 + 9.5 * math.cos(a), 12 + 9.5 * math.sin(a))
+            return path
+        if uid == "shapes":
+            path = QPainterPath()
+            path.addRect(QRectF(3, 12, 8, 8))
+            path.addEllipse(QPointF(17, 16), 4, 4)
+            path.addPath(_svg("M12 3 L 17 10 L 7 10 Z"))
+            return path
+        if uid == "colours":
+            path = _svg("M12 3 C 6.5 3, 3 7, 3 12 C 3 17, 7 21, 12 21 C 13.5 21, 14 19.5, 13.5 18.5 "
+                        "C 13 17, 14 16, 15.5 16 L 17 16 C 19.5 16, 21 14, 21 11.5 C 21 6.8, 17 3, 12 3 Z")
+            for x, y in ((8, 9), (12, 7), (16, 9.5), (7.5, 13.5)):
+                path.addEllipse(QPointF(x, y), 1.1, 1.1)
+            return path
+        if uid == "annotator":
+            return _svg("M4 20 L 9 20 M 9 20 L 7 16 L 15 4 L 20 7.5 L 12 19.5 Z M 13.5 6.5 L 18.5 10")
+        if uid == "streak":
+            return _svg("M12 21 C 7.5 21, 5 18, 5 14.5 C 5 10.5, 8 9, 9 5.5 C 11 7, 11.5 9, 11 11 "
+                        "C 13 10, 14 7.5, 13.5 3 C 17.5 6, 19 10, 19 14 C 19 18, 16.5 21, 12 21 Z")
+        return _svg("M3 15 C 6 6, 9 5, 11 11 C 13 17, 15.5 17, 17 10 C 18 6, 20 6, 21 9")
+
+    # ── the last beat: the year on one card ──────────────────────────
+    def _closing(self) -> tuple[str, str]:
+        if self._mood == "so_far":
+            return "Your year, so far.", "Come back in December for the rest of it."
+        return "That was your year.", "Happy holidays." if self._mood == "festive" else ""
+
+    def paint_tag(self, p: QPainter, card: QRectF) -> None:
+        """The year on one card: what Save as image saves."""
+        stats = self._stats
+        festive = self._mood == "festive"
+        if festive:
+            string = QPainterPath(QPointF(card.center().x(), card.top() + 12))
+            string.cubicTo(card.center().x() - 12, card.top() - 4, card.center().x() + 12,
+                           card.top() - 16, card.center().x(), card.top() - 36)
+            _ink(p, string, MUSTARD, 2.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(CREAM))
+        p.drawRoundedRect(card, 22, 22)
+        if festive:
+            p.setPen(QPen(QColor(MUSTARD), 2.5))
+            p.setBrush(QColor(CHARCOAL))
+            p.drawEllipse(QPointF(card.center().x(), card.top() + 12), 7, 7)
+        inner = card.adjusted(28, 28, -28, -28)
+        _line(p, str(stats.year), _display(34, -0.01), INK_C, QRectF(inner.left(), inner.top(), 160, 42))
+        _line(p, "so far, in ink" if self._mood == "so_far" else "in ink", _body(13), MUTED,
+              QRectF(inner.left(), inner.top() + 6, inner.width(), 42), align=Qt.AlignmentFlag.AlignRight)
+        strip = QRectF(inner.left(), inner.top() + 58, inner.width(), 10)
+        clip = QPainterPath()
+        clip.addRoundedRect(strip, 5, 5)
+        p.save()
+        p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+        x = strip.left()
+        total = sum(share for _n, _c, share in self._inks) or 1.0
+        p.setPen(Qt.PenStyle.NoPen)
+        for _name, colour, share in self._inks or [("Ink", INK_C, 1.0)]:
+            w = strip.width() * share / total
+            p.setBrush(QColor(colour))
+            p.drawRect(QRectF(x, strip.top(), w + 0.5, strip.height()))
+            x += w
+        p.restore()
+        col_w = (inner.width() - 12) / 2
+        for index, tile in enumerate(self._tiles):
+            row, column = divmod(index, 2)
+            x = inner.left() + column * (col_w + 12)
+            y = strip.bottom() + 20 + row * 65
+            _line(p, tile.value, _fit(lambda px: _display(px, -0.01), 28, tile.value, col_w), INK_C,
+                  QRectF(x, y, col_w, 32))
+            _line(p, tile.label, _body(13), MUTED, QRectF(x, y + 33, col_w, 16))
+        _line(p, self._writer.name, _body(15, QFont.Weight.DemiBold), CLAY_DEEP,
+              QRectF(inner.left(), inner.bottom() - 20, inner.width(), 20))
+
+    def _paint_summary(self, p: QPainter, t: float) -> None:
+        card = QRectF(161, 80, 330, 470)
+        o, scale = _pop(t)
+        if o > 0:
+            p.save()
+            p.setOpacity(o)
+            p.translate(card.center())
+            p.scale(scale, scale)
+            p.translate(-card.center())
+            paint_shadow(p, card, 22, True)
+            self.paint_tag(p, card)
+            p.restore()
+        closing, sub = self._closing()
+        head_font, sub_font, cov_font = _display(40, -0.02), _body(17), _body(13)
+        head_h = _wrapped_h(closing, head_font, 260)
+        sub_h = _wrapped_h(sub, sub_font, 260) if sub else 0
+        cov_h = _wrapped_h(self._coverage, cov_font, 260) if self._coverage else 0
+        heights = [head_h, sub_h, 48, 48, cov_h]
+        tops = _stack(heights, [10 if sub else 0, 18, 12, 14 if cov_h else 0], centre=card.center().y())
+        o, dy = _rise(t, 0.4)
+        if o <= 0:
+            return
+        x = card.right() + 48
+        _para(p, closing, head_font, CREAM, QRectF(x, tops[0], 260, head_h), opacity=o, dy=dy)
+        if sub:
+            _para(p, sub, sub_font, SOFT, QRectF(x, tops[1], 260, sub_h), opacity=o, dy=dy)
+        for top, label, fill, fg, action in ((tops[2], "Save as image", CLAY, "#FFFFFF", self.save_requested.emit),
+                                             (tops[3], "Watch again", "#3A3733", CREAM, self.restart)):
+            rect = QRectF(x, top + dy, 260, 48)
+            p.save()
+            p.setOpacity(o)
+            _pill(p, rect, fill)
+            _line(p, label, _body(17, QFont.Weight.DemiBold), fg, rect, align=Qt.AlignmentFlag.AlignHCenter)
+            p.restore()
+            self._hits.append((rect, action))
+        if cov_h:
+            _para(p, self._coverage, cov_font, FAINT, QRectF(x, tops[4], 260, cov_h), opacity=o, dy=dy)
+
+    def capture(self) -> QPixmap:
+        """The year's card on the story's dark ground, for saving."""
+        if self._stats is None:
+            pixmap = QPixmap(self.size())
+            pixmap.fill(QColor(CHARCOAL))
+            self.render(pixmap)
+            return pixmap
+        scale = 2.0
+        margin = 48.0
+        size = QSize(int((330 + 2 * margin) * scale), int((470 + 2 * margin + 20) * scale))
+        pixmap = QPixmap(size)
+        pixmap.fill(QColor(CHARCOAL))
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.scale(scale, scale)
+        self.paint_tag(p, QRectF(margin, margin + 20, 330, 470))
+        p.end()
+        return pixmap
 
 
 class _Scrim(QWidget):
@@ -1341,7 +1509,7 @@ class _Scrim(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.dark = False
         self.snow = None  # a Snowfall at the turn of the year
-        self.hole = QRect()  # the card's body: opaque, so snow there is never seen
+        self.hole = QRect()  # the stage: opaque, so snow there is never seen
 
     def let_it_snow(self, on: bool) -> None:
         if on and self.snow is None:
@@ -1368,12 +1536,12 @@ class _Scrim(QWidget):
             self.snow.resize(self.width(), self.height())
 
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        shade = QColor(0, 0, 0, 165) if self.dark else QColor(24, 22, 18, 140)
+        shade = QColor(0, 0, 0, 175) if self.dark else QColor(24, 22, 18, 150)
         p = QPainter(self)
         p.fillRect(self.rect(), shade)
         if self.snow is not None:
-            # Never into the card's rect: it is not repainted per frame, so a
-            # flake in its round corners would stay there.
+            # Never into the stage: it is not repainted per frame, so a flake
+            # in its round corners would stay there.
             p.setClipRegion(self._snow_region())
             self.snow.paint(p, QColor(255, 255, 255), 0.85 if self.dark else 1.0)
 
@@ -1384,8 +1552,8 @@ class _Scrim(QWidget):
 
 def render_thumbnail(scene, ref: PageRef, size: QSize, dark: bool, dpr: float, then) -> None:
     """A small picture of the top of a page, handed to *then* (None if there
-    is none); the card writes its title under it. PDF pages render off the
-    GUI thread, so the picture can come a few event-loop turns later."""
+    is none). PDF pages render off the GUI thread, so the picture can come a
+    few event-loop turns later."""
     from ..core.page_export import page_thumbnail
 
     try:
@@ -1395,13 +1563,15 @@ def render_thumbnail(scene, ref: PageRef, size: QSize, dark: bool, dpr: float, t
 
 
 class RecapOverlay(QObject):
-    """Owns the scrim and the card over *host*."""
+    """Owns the scrim and the story over *host*."""
 
     closed = Signal()
     save_requested = Signal()
     year_requested = Signal(int)
 
-    MARGIN = 16
+    MARGIN = 20
+    MAX_W = 1120
+    THUMB = QSize(256, 318)
 
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)
@@ -1409,23 +1579,21 @@ class RecapOverlay(QObject):
         self._dark = False
         self._recap: Recap | None = None
         self._year: int | None = None
-        self._queue: list[tuple[int, PageRef]] = []
         self._thumb_scene = None
-        # Kept for the sitting: a reopened recap shows them without drawing again.
+        # Kept for the sitting: a reopened recap shows it without drawing again.
         self._thumbs: dict[tuple, QPixmap | None] = {}
 
         self._scrim = _Scrim(host)
         self._scrim.hide()
         self._scrim.clicked.connect(self.close)
-        self._card = RecapCard(host)
+        self._card = RecapStory(host)
         self._card.hide()
         self._card.close_requested.connect(self.close)
         self._card.save_requested.connect(self.save_requested)
         self._card.year_requested.connect(self.year_requested)
-        self._card.step_changed.connect(self._on_step)
 
     @property
-    def card(self) -> RecapCard:
+    def card(self) -> RecapStory:
         return self._card
 
     @property
@@ -1436,16 +1604,10 @@ class RecapOverlay(QObject):
         return self._card.isVisible()
 
     def set_theme(self, theme: Theme) -> None:
-        dark = theme.dark
-        changed = dark != self._dark
-        self._dark = dark
-        self._scrim.dark = dark
+        self._dark = theme.dark
+        self._scrim.dark = theme.dark
         self._scrim.update()
-        self._card.set_theme(theme)
-        if changed and self._recap is not None and self._year in self._recap.years:
-            # Rich-text figures carry their colour in the markup: rebuild.
-            index = self._card.card_uids().index(self._card.current_uid())
-            self._card.show_year(self._recap, self._year, index=index, animate=False)
+        self._card.set_dark(theme.dark)
 
     def open(self) -> None:
         if not self.is_open():
@@ -1460,38 +1622,31 @@ class RecapOverlay(QObject):
 
     def show_loading(self, done: int = 0, total: int = 0) -> None:
         self._card.show_loading(done, total)
-        self.relayout()
 
     def show_message(self, title: str, body: str) -> None:
         self._recap = None
         self._card.show_message(title, body)
-        self.relayout()
 
     def show_recap(self, recap: Recap, year: int | None) -> None:
         self._recap, self._year = recap, year
-        self._queue = []
         if year is None or year not in recap.years or not recap.years[year].strokes:
             years = recap.years_with_ink()
             reached = coverage_text(recap)
             if not recap.reachable():
-                body = "None of your notebooks could be reached. " + html.escape(reached)
+                body = "None of your notebooks could be reached. " + reached
             elif years:
-                body = "Pick another year above."
+                body = "Pick another year at the top."
             else:
-                body = (
-                    "Every stroke is dated the moment it is written, so the recap "
-                    "fills in by itself as you write. " + html.escape(reached)
-                )
+                body = "Every stroke is dated the moment it is written, so this fills in by itself as you write. " + reached
             label = f"No ink in {year} yet" if year else "No ink yet"
             self._card.show_message(label, body, years=years, year=year)
-        else:
-            self._card.show_year(recap, year)
-        self.relayout()
+            return
+        self._card.show_year(recap, year)
+        self._render_month_page(recap.years[year])
 
     def close(self) -> None:
         if not self.is_open():
             return
-        self._queue = []
         self._scrim.hide()
         self._card.hide()
         if self._thumb_scene is not None:
@@ -1510,93 +1665,180 @@ class RecapOverlay(QObject):
             return
         host = self._host.rect()
         self._scrim.setGeometry(host)
-        width = min(self._card.CARD_W, host.width() - 2 * self.MARGIN)
-        self._card.set_card_width(max(320, width))
-        self._card.adjustSize()
-        height = min(self._card.sizeHint().height(), host.height() - 2 * self.MARGIN + 2 * self._card.PAD)
-        self._card.resize(self._card.width(), max(200, height))
-        size = self._card.card_geometry().size()
-        x = max(self.MARGIN, (host.width() - size.width()) // 2)
-        y = max(self.MARGIN, (host.height() - size.height()) // 2)
-        self._card.move_card(x, y)
-        self._scrim.hole = self._card.card_geometry()
+        width = min(self.MAX_W, host.width() - 2 * self.MARGIN, (host.height() - 2 * self.MARGIN) * W / H)
+        width = max(480, int(width))
+        height = int(width * H / W)
+        stage = QRect((host.width() - width) // 2, max(self.MARGIN, (host.height() - height) // 2), width, height)
+        self._card.set_stage(stage)
+        self._scrim.hole = stage
 
-    # ── thumbnails, one per event-loop turn ──────────────────────────
-    def _on_step(self, uid: str) -> None:
-        thumbnails = self._card.thumbnails()
-        if uid != "pages" or thumbnails is None or self._recap is None or self._year is None:
+    # ── the busiest month's page ─────────────────────────────────────
+    def _render_month_page(self, stats: YearStats) -> None:
+        if stats.busiest_month is None:
             return
-        if getattr(thumbnails, "_queued", False):
+        ref = stats.month_pages[stats.busiest_month - 1]
+        if ref is None:
             return
-        thumbnails._queued = True
-        stats = self._recap.years[self._year]
-        self._queue = [(m, ref) for m, ref in enumerate(stats.month_pages) if ref is not None]
-        QTimer.singleShot(0, self._render_next)
-
-    def _render_next(self) -> None:
-        thumbnails = self._card.thumbnails()
-        if not self._queue or thumbnails is None or not self.is_open():
-            return
-        month, ref = self._queue.pop(0)
         try:
             stamp = Path(ref.file).stat().st_mtime_ns
         except OSError:
             stamp = None
-        dpr = self._host.devicePixelRatioF()
-        key = (ref.file, stamp, self._dark, thumbnails.thumb_size().width(), thumbnails.thumb_size().height(), dpr)
+        dpr = self._host.devicePixelRatioF() * 1.5
+        key = (ref.file, stamp, dpr)
         if key in self._thumbs:
-            thumbnails.set_pixmap(month, self._thumbs[key])
-            self._render_next()  # nothing drawn, so nothing to wait a turn for
+            self._card.set_month_thumb(self._thumbs[key])
             return
         if self._thumb_scene is None:
             from ..core.page_export import build_export_scene
 
-            self._thumb_scene = build_export_scene(dark=self._dark, include_header=False)
+            self._thumb_scene = build_export_scene(dark=False, include_header=False)
         scene = self._thumb_scene
+        year = stats.year
 
         def landed(pixmap: QPixmap | None) -> None:
-            if scene is not self._thumb_scene or not self.is_open():
-                return  # closed (and maybe reopened) while a PDF rendered
+            if scene is not self._thumb_scene or not self.is_open() or self._year != year:
+                return  # closed, or another year, while a PDF rendered
             if stamp is not None:
                 self._thumbs[key] = pixmap
-            current = self._card.thumbnails()
-            if current is not None:
-                current.set_pixmap(month, pixmap)
-            if self._queue:
-                QTimer.singleShot(0, self._render_next)
+            self._card.set_month_thumb(pixmap)
 
         try:
-            render_thumbnail(scene, ref, thumbnails.thumb_size(), self._dark, dpr, landed)
+            render_thumbnail(scene, ref, self.THUMB, False, dpr, landed)
         except Exception as exc:  # noqa: BLE001 - a thumbnail is never worth a crash
             print(f"Year in ink thumbnail failed: {exc}")
-            landed(None)
 
 
-class RecapOffer(TourTip):
-    """The once-a-year nudge, in the tour tip's material."""
+# ── the December notification ────────────────────────────────────────
 
-    def __init__(self, parent: QWidget, year: int) -> None:
+
+class RecapOffer(QWidget):
+    """A small snowy card in the corner, once a season."""
+
+    accepted = Signal()
+    declined = Signal()
+
+    PAD = 16
+    WIDTH = 340
+    PINE = "#23382E"
+
+    def __init__(self, parent: QWidget, year: int, today: date | None = None) -> None:
         super().__init__(parent)
+        _register_display()
         self.year = year
-        self._skip_all_btn.setText("Not now")
-        self._next_btn.setText(f"Show my {year}")
-        self.set_tip(
-            f"Your {year} in ink",
-            "A look back at a year of your writing — how far your pen travelled, "
-            "the days you wrote, your colours. Worked out on this computer; "
-            "nothing is sent anywhere. It stays on your Start page until the "
-            "end of January.",
-        )
+        today = today or date.today()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFixedWidth(self.WIDTH + 2 * self.PAD)
 
-    @property
-    def accepted(self):
-        return self.dismissed
+        root = QVBoxLayout(self)
+        root.setContentsMargins(self.PAD + 20, self.PAD + 18, self.PAD + 20, self.PAD + 30)
+        root.setSpacing(6)
+        eyebrow = QLabel("Year in ink", self)
+        eyebrow.setObjectName("offerEyebrow")
+        eyebrow.setIndent(24)
+        root.addWidget(eyebrow)
+        title = QLabel(f"Your {year} is ready", self)
+        title.setObjectName("offerTitle")
+        title.setFont(_display(28, -0.02))
+        root.addWidget(title)
+        when = "this year" if year == today.year else f"in {year}"
+        body = QLabel(f"A few short screens about what you wrote {when}.", self)
+        body.setObjectName("offerBody")
+        body.setWordWrap(True)
+        root.addWidget(body)
+        root.addSpacing(8)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        self.look = QPushButton("Take a look", self)
+        self.look.setObjectName("offerLook")
+        self.later = QPushButton("Later", self)
+        self.later.setObjectName("offerLater")
+        for button in (self.look, self.later):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumHeight(40)
+            buttons.addWidget(button)
+        buttons.addStretch()
+        root.addLayout(buttons)
+        self.look.clicked.connect(self.accepted)
+        self.later.clicked.connect(self.declined)
+        self.setStyleSheet(f"""
+            QLabel {{ background: transparent; color: {CREAM}; }}
+            QLabel#offerEyebrow {{ color: {MUSTARD}; font-size: 13px; font-weight: 600; }}
+            QLabel#offerBody {{ color: #D6E0D8; font-size: 14px; }}
+            QPushButton {{ border: none; border-radius: 20px; padding: 0 18px; font-size: 14px; font-weight: 600; }}
+            QPushButton#offerLook {{ background: {MUSTARD}; color: {CHARCOAL}; }}
+            QPushButton#offerLook:hover {{ background: #EDC067; }}
+            QPushButton#offerLater {{ background: rgba(244,239,230,30); color: {CREAM}; }}
+            QPushButton#offerLater:hover {{ background: rgba(244,239,230,55); }}
+        """)
 
-    @property
-    def declined(self):
-        return self.disable_tips
+        from .snow import Snowfall
+
+        self.snow = Snowfall(self, per_10k=2.4, max_r=2.4, pace=0.5, seed=5)
+        self.snow.frame.connect(self.update)
+        self._slide = QVariantAnimation(self)
+        motion.timed(self._slide, 700)
+        self._slide.setEasingCurve(QEasingCurve(QEasingCurve.Type.OutBack))
+        self._slide.valueChanged.connect(self._on_slide)
+        self._rest = QPointF()
+
+    def set_theme(self, theme: Theme) -> None:
+        self._dark = theme.dark
+        self.update()
+
+    def card_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        card = self.card_rect()
+        self.snow.resize(card.width(), card.height())
 
     def place(self, host: QRect, margin: int = 16) -> None:
         self.adjustSize()
-        size = self.card_geometry().size()
-        self.move_card(host.width() - size.width() - margin, host.height() - size.height() - margin)
+        x = host.width() - self.width() + self.PAD - margin
+        y = host.height() - self.height() + self.PAD - margin
+        self._rest = QPointF(x, y)
+        self.move(x, y)
+
+    def play_in(self) -> None:
+        self._slide.setStartValue(46.0)
+        self._slide.setEndValue(0.0)
+        self._slide.start()
+
+    def _on_slide(self, value) -> None:
+        self.move(int(self._rest.x()), int(self._rest.y() + float(value)))
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
+        card = self.card_rect()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        paint_shadow(p, card, 18, True)
+        shape = QPainterPath()
+        shape.addRoundedRect(card, 18, 18)
+        p.fillPath(shape, QColor(self.PINE))
+        p.setClipPath(shape)
+        p.save()
+        p.translate(card.topLeft())
+        self.snow.paint(p, QColor(255, 255, 255), 0.9)
+        w, h = card.width(), card.height()
+        drift = QPainterPath(QPointF(0, h - 10))
+        drift.cubicTo(w * 0.12, h - 20, w * 0.24, h - 6, w * 0.38, h - 13)
+        drift.cubicTo(w * 0.52, h - 20, w * 0.64, h - 8, w * 0.76, h - 11)
+        drift.cubicTo(w * 0.88, h - 14, w * 0.95, h - 8, w, h - 14)
+        drift.lineTo(w, h)
+        drift.lineTo(0, h)
+        drift.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_with_alpha(SNOWBANK, 0.9))
+        p.drawPath(drift)
+        p.restore()
+        # The eyebrow's snowflake.
+        centre = QPointF(card.left() + 28, card.top() + 27)
+        pen = QPen(QColor(MUSTARD), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        for k in range(3):
+            a = math.radians(90 + 60 * k)
+            d = QPointF(7 * math.cos(a), 7 * math.sin(a))
+            p.drawLine(centre - d, centre + d)

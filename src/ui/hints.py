@@ -350,7 +350,7 @@ class HintEngine(QObject):
             self._card.try_it.connect(self._on_try_it)
             self._card.no_more.connect(self._on_no_more)
             self._card.ignored.connect(self._on_ignored)
-        self._card.set_hint(h.title, h.body, h.why, can_try=True)
+        self._card.set_hint(h.title, h.body, h.why, can_try=True, action=h.action)
         self.relayout()
         self._card.fade_in()
 

@@ -2870,9 +2870,9 @@ class SettingsWindow(OverlayPanel):
         from ..updater import APPIMAGE
 
         found = desktop_entry.state(APPIMAGE)
-        self._menu_entry_btn.setText("Add to apps" if found == "absent" else "Remove")
-        # A source install's launcher is install.sh's to remove, not ours.
-        self._menu_entry_btn.setEnabled(found != "other")
+        self._menu_entry_btn.setText(
+            {"absent": "Add to apps", "other": "Use this copy"}.get(found, "Remove")
+        )
 
     def _toggle_menu_entry(self) -> None:
         from ..core import desktop_entry
@@ -2880,7 +2880,7 @@ class SettingsWindow(OverlayPanel):
         from ..updater import APPIMAGE
 
         try:
-            if desktop_entry.state(APPIMAGE) == "absent":
+            if desktop_entry.state(APPIMAGE) in ("absent", "other"):
                 desktop_entry.write(APPIMAGE)
             else:
                 desktop_entry.remove(APPIMAGE)

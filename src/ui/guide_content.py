@@ -161,7 +161,7 @@ FEATURES: tuple[Feature, ...] = (
             "Summaries, explanations and flashcards from your notes. Turned on "
             "in Settings ▸ AI.", "Settings ▸ AI", "✦"),
     Feature("year_in_ink", "extra", "Year in ink",
-            "What you wrote this year, one card at a time. Your year in ink, in "
+            "What you wrote this year, one fact at a time. Your year in ink, in "
             "the command palette.", "Ctrl+K", "❄"),
 )
 
@@ -234,6 +234,7 @@ FIRST_STEPS: tuple[FirstStep, ...] = (
 SLOW = "slow"
 THRESHOLD = "threshold"
 LAUNCH = "launch"
+HANDOFF = "handoff"  # shown as First steps goes away, never picked by the engine
 
 
 @dataclass(frozen=True)
@@ -245,6 +246,7 @@ class Hint:
     why: str
     kind: str
     target: str | None = None  # anchor key; None puts it in the corner
+    action: str = "Try it"  # what the button that runs the feature says
 
 
 HINTS: tuple[Hint, ...] = (
@@ -348,7 +350,15 @@ HINTS: tuple[Hint, ...] = (
          "Shown once, after a few days of use.", LAUNCH),
 )
 
-_HINTS_BY_UID = {h.uid: h for h in HINTS}
+GUIDE_HANDOFF = Hint(
+    "guide", "guide", "The Guide is always here",
+    "Every feature by topic, with what you have not tried yet. Open it from "
+    "≡ ▸ Guide… or with F1.",
+    "Shown once, as First steps goes away.", HANDOFF, "toolbar.settings",
+    action="Open Guide",
+)
+
+_HINTS_BY_UID = {h.uid: h for h in (*HINTS, GUIDE_HANDOFF)}
 
 
 def hint(uid: str) -> Hint | None:

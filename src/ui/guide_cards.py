@@ -240,10 +240,11 @@ class HintCard(GlassCard):
         self._linger.setInterval(self.LINGER_MS)
         self._linger.timeout.connect(self._fade_unanswered)
 
-    def set_hint(self, title: str, body: str, why: str, can_try: bool) -> None:
+    def set_hint(self, title: str, body: str, why: str, can_try: bool, action: str = "Try it") -> None:
         self._title.setText(title)
         self._body.setText(_keep_paths_whole(body))
         self._why.setText(why)
+        self._try.setText(action)
         self._try.setVisible(can_try)
         self.fit()
 

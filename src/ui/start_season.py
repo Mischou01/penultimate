@@ -1,4 +1,4 @@
-"""The Start page's card for Year in ink, from Dec 20 to the end of January.
+"""The Start page's card for Year in ink, from 1 December to the end of January.
 
 Its own widget, not painted by the Start page: the snow repaints it every
 frame, and the page's paint pass is too much to run 30 times a second for a

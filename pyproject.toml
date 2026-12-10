@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penultimate"
-version = "0.32.0"
+version = "0.33.0"
 description = "A fast, lightweight, infinite-canvas note-taking app"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
@@ -14,6 +14,7 @@ license-files = [
     "LICENSE",
     "src/assets/PenultimateEmoji.LICENSE.txt",
     "src/assets/AdwaitaSans.LICENSE.txt",
+    "src/assets/BricolageGrotesque.LICENSE.txt",
 ]
 # PySide6 rather than PyQt6: it is LGPL rather than PyQt6's GPL/commercial
 # split, so the terms this app goes out under are its own to pick — which is

@@ -244,18 +244,28 @@ class SettingsMixin:
             with contextlib.suppress(OSError):
                 desktop_entry.write(APPIMAGE)
             return False
-        if found != "absent" or not may_ask or get_pref("menu_entry_offered"):
+        if found not in ("absent", "other") or not may_ask or get_pref("menu_entry_offered"):
             return False
         set_pref("menu_entry_offered", True)
-        if glass_confirm(
-            self,
-            "Add Penultimate to your apps?",
-            "Then it has its icon and shows up in search, like any other app. "
+        follows = (
             "If you move this file, open it once from its new place and the "
-            "entry follows it.",
-            confirm="Add to apps",
-            cancel="Not now",
-            destructive=False,
+            "entry follows it."
+        )
+        if found == "absent":
+            title, words, confirm = (
+                "Add Penultimate to your apps?",
+                "Then it has its icon and shows up in search, like any other app. " + follows,
+                "Add to apps",
+            )
+        else:
+            title, words, confirm = (
+                "Open this copy from your apps?",
+                "Your apps open another copy of Penultimate, maybe an older one. "
+                "Switch them to this file? " + follows,
+                "Use this copy",
+            )
+        if glass_confirm(
+            self, title, words, confirm=confirm, cancel="Not now", destructive=False
         ):
             try:
                 desktop_entry.write(APPIMAGE)

@@ -9,21 +9,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from ...core import feature_use
-from ...core.preferences import get_pref, set_pref
+from ...core.morph_overlay import Layer, MorphOverlay, snapshot
+from ...core.preferences import get_pref, get_pref_set, set_pref
 from ...core.tools import ToolType
 from .. import gesture_demo
-from ..guide_content import FIRST_STEPS
+from ..guide_content import FIRST_STEPS, GUIDE_HANDOFF
 
 _STEP_UIDS = frozenset(step.uid for step in FIRST_STEPS)
 # Try it picks up a tool for these, and a tool needs a page in front of it.
 _ON_A_PAGE = frozenset({
     "write", "shape_snap", "partial_eraser", "fill", "equations", "calculations",
     "tables", "table_numbers", "equation_colour", "spellcheck", "pdf_text",
-    "pdf_highlight", "split_view", "frames", "present", "rehearse",
+    "pdf_highlight", "split_view", "frames", "present", "rehearse", "ruler",
 })
 CORNER = 16
 
@@ -41,11 +42,34 @@ class GuideMixin:
             if not self._sidebar.isVisible():
                 self._set_sidebar_visible(True, animate=True)
 
+        # Each one sets the mode its card names, or Try it would hand over
+        # a tool that does something else.
+        def shape_snap() -> None:
+            if self._stroke_recognition_mode == "off":
+                self._on_stroke_recognition_mode_changed("auto")
+            self._switch_tool(ToolType.PEN)
+
+        def partial_eraser() -> None:
+            if self._eraser_mode != "partial":
+                self._on_eraser_mode_changed("partial")
+            self._switch_tool(ToolType.ERASER)
+
+        def pdf_text() -> None:
+            if self._select_style != "text":
+                self._on_select_style_changed("text")
+            self._switch_tool(ToolType.SELECT)
+
+        def pdf_highlight() -> None:
+            if not self._highlighter_snap:
+                self._on_highlighter_snap_changed(True)
+            self._switch_tool(ToolType.HIGHLIGHTER)
+
         return {
             "write": tool(ToolType.PEN),
-            "shape_snap": tool(ToolType.PEN),
-            "partial_eraser": tool(ToolType.ERASER),
+            "shape_snap": shape_snap,
+            "partial_eraser": partial_eraser,
             "fill": tool(ToolType.SELECT),
+            "ruler": self._toolbar.show_ruler,
             "pen_buttons": settings("writing"),
             "equations": tool(ToolType.TEXT),
             "calculations": tool(ToolType.TEXT),
@@ -63,8 +87,8 @@ class GuideMixin:
             "start_page": self._go_to_start_page,
             "todos": self._go_to_start_page,
             "search": self._open_search,
-            "pdf_text": tool(ToolType.SELECT),
-            "pdf_highlight": tool(ToolType.HIGHLIGHTER),
+            "pdf_text": pdf_text,
+            "pdf_highlight": pdf_highlight,
             "frames": self._open_presentation_panel,
             "present": self._open_presentation_panel,
             "rehearse": self._open_presentation_panel,
@@ -75,6 +99,7 @@ class GuideMixin:
             "plotter": self._open_graph_plotter,
             "ai_studio": settings("ai"),
             "year_in_ink": self._open_year_in_ink,
+            "guide": self._open_guide,
         }
 
     def _guide_try(self, uid: str) -> None:
@@ -204,8 +229,7 @@ class GuideMixin:
 
     def _close_first_steps(self) -> None:
         set_pref("first_steps", "closed")
-        if self._first_steps is not None:
-            self._first_steps.fade_out()
+        self._hand_off_to_guide()
         self._sync_first_steps_ring()
 
     def _sync_first_steps_ring(self) -> None:
@@ -227,9 +251,36 @@ class GuideMixin:
         self._sync_first_steps_ring()
 
     def _finish_first_steps(self) -> None:
-        if self._first_steps is not None:
-            self._first_steps.fade_out()
+        self._hand_off_to_guide()
         self._sync_first_steps_ring()
+
+    def _hand_off_to_guide(self) -> None:
+        """First steps goes for good: once, it shrinks into ≡, where the
+        Guide lives, and a card there says so. Its own link to the Guide was
+        the only door a new user had seen."""
+        card = self._first_steps
+        if card is None or not card.isVisible():
+            return
+        door = self._toolbar.hint_targets().get("toolbar.settings")
+        if (
+            GUIDE_HANDOFF.uid in get_pref_set("hints_seen")
+            or not get_pref("hints_enabled")
+            or door is None
+            or not door.isVisible()
+        ):
+            card.fade_out()
+            return
+        start = QRectF(card.geometry())
+        centre = QPointF(door.mapTo(self, door.rect().center()))
+        scale = 28 / start.width()
+        end = QRectF(0, 0, start.width() * scale, start.height() * scale)
+        end.moveCenter(centre)
+        picture = snapshot(card)
+        card.hide()
+        hints = self._ensure_hints()
+        MorphOverlay(
+            self, response=0.5, on_done=lambda: hints.show(GUIDE_HANDOFF)
+        ).add(Layer(picture, start, end, fade=(1.0, 0.0), span=(0.35, 1.0))).start()
 
     # ── Hints ────────────────────────────────────────────────────────
 

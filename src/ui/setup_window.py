@@ -293,11 +293,11 @@ class SetupWindow(CloudSyncMixin, QWidget):
         self._remote: dict | None = None  # provider, drive, folder, uid
         self._extras = {
             "updates": bool(get_pref("update_check_on_launch")),
-            "apps": True,
+            "apps": self._app_entry_state() == "absent",
             "voice": bool(get_pref("experimental_voice")),
             "handwriting": bool(get_pref("experimental_handwriting_search")),
         }
-        self._offer_apps = self._app_entry_missing()
+        self._offer_apps = self._app_entry_state() in ("absent", "other")
         from ..core import handwriting
 
         # A source install without the OCR extras couldn't use it yet.
@@ -518,7 +518,10 @@ class SetupWindow(CloudSyncMixin, QWidget):
              "When a new version is out, a notice offers it. Nothing installs until "
              "you say so."),
             ("apps", "Add Penultimate to your apps",
-             "With its icon, so your app launcher and search find it."),
+             "With its icon, so your app launcher and search find it."
+             if self._app_entry_state() == "absent" else
+             "Your apps already open another copy of Penultimate. Switch them "
+             "to this one."),
             ("voice", "Voice typing (experimental)",
              "Dictate into text boxes. Its 670 MB speech model downloads once setup "
              "is done."),
@@ -600,14 +603,14 @@ class SetupWindow(CloudSyncMixin, QWidget):
         self._extras[key] = not self._extras[key]
         self._switches[key].setChecked(self._extras[key])
 
-    def _app_entry_missing(self) -> bool:
+    def _app_entry_state(self) -> str:
         from ..updater import APPIMAGE
 
         if not APPIMAGE:
-            return False  # install.sh and the Windows installer made their own
+            return "current"  # install.sh and the Windows installer made their own
         from ..core import desktop_entry
 
-        return desktop_entry.state(APPIMAGE) == "absent"
+        return desktop_entry.state(APPIMAGE)
 
     def _on_notebook_card(self, key: str) -> None:
         was = self._nb

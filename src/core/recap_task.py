@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from .recap import Recap, Source, scan
+from .recap import Recap, Source, scan, year_has_ink
 
 
 class _ScanSignals(QObject):
@@ -50,14 +50,37 @@ class _ScanTask(QRunnable):
         self._emit("finished", result)
 
 
+class _CheckSignals(QObject):
+    checked = Signal(int, bool)
+
+
+class _CheckTask(QRunnable):
+    def __init__(self, signals: _CheckSignals, sources: list[Source], year: int) -> None:
+        super().__init__()
+        self._signals, self._sources, self._year = signals, sources, year
+
+    def run(self) -> None:
+        try:
+            found = year_has_ink(self._sources, self._year, pause=0.001)
+        except Exception:  # noqa: BLE001 - nothing may escape a pool thread
+            found = False
+        try:
+            self._signals.checked.emit(self._year, found)
+        except RuntimeError:
+            pass  # the window closed meanwhile
+
+
 class RecapScanner(QObject):
     """Owns the scan in flight and the last one that finished."""
 
     progress = Signal(int, int)
     finished = Signal(object)  # Recap | Exception
+    checked = Signal(int, bool)  # year, whether it has ink
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._check_signals = _CheckSignals(self)
+        self._check_signals.checked.connect(self.checked)
         self._signals = _ScanSignals(self)
         self._signals.progress.connect(self.progress)
         self._signals.finished.connect(self._on_finished)
@@ -82,6 +105,11 @@ class RecapScanner(QObject):
             _ScanTask(self._signals, sources, self._last)
         )
         return True
+
+    def check(self, sources: list[Source], year: int) -> None:
+        """Find out, cheaply, whether *year* has any ink; the answer comes
+        through :attr:`checked`."""
+        QThreadPool.globalInstance().start(_CheckTask(self._check_signals, sources, year))
 
     def _on_finished(self, result: object) -> None:
         self._busy = False

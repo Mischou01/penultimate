@@ -8,7 +8,7 @@ its key, and either that it is used or a Try it button.
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 
 from ..core import feature_use, motion
 from ..core.emoji_font import font_stack_css
-from ..core.glass_popup import css_color, css_radius
+from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
+from ..core.island import paint_shadow
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.theme import SANS, Theme, build
 from . import gesture_demo
@@ -423,6 +424,19 @@ class GuidePanel(OverlayPanel):
     def _on_feature_event(self, event: str, _value: object) -> None:
         if event == "used" and self.isVisible():
             self._fill()
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        # Opaque, unlike other panels: the page showing through made the
+        # cards hard to read.
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        card = QRectF(self.card_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        paint_shadow(p, card, self.RADIUS, self._theme.dark)
+        base = QPainterPath()
+        corner = radius_for(self.RADIUS)
+        base.addRoundedRect(card, corner, corner)
+        p.fillPath(base, QColor(self._theme.card))
+        paint_glass(p, card, self.RADIUS, None, self._theme.card_tint(*self.TINT_ALPHA), self._theme.dark)
 
     # ── Theme ────────────────────────────────────────────────────────
 

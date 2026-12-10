@@ -149,6 +149,10 @@ _SPEC: dict[str, tuple[object, type]] = {
     # The last finished year the recap was offered for, so the January nudge
     # comes once per year and never again after it was seen.
     "recap_offered_year": (0, int),
+    # "Later" on the offer: no offer before this ISO date, and how many times
+    # it was put off this season (the third Later ends it).
+    "recap_offer_snoozed_until": ("", str),
+    "recap_offer_laters": (0, int),
     # Experimental. Both default to **off**, and off has to mean absent rather
     # than merely hidden: the assistant holds the microphone and wants a 670 MB
     # model, and 3D surfaces are a beta with a heavier render path than

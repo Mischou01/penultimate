@@ -1465,6 +1465,11 @@ class ToolBar(QWidget):
         self._sync_ruler_style_menu_checked(style)
         self.ruler_style_changed.emit(style)
 
+    def show_ruler(self) -> None:
+        """Put the ruler on the page as its button would."""
+        if not self._ruler_style_btn.isChecked():
+            self._ruler_style_btn.click()
+
     def set_ruler_style(self, style: RulerStyle) -> None:
         is_on = style != RulerStyle.OFF
         if is_on:
