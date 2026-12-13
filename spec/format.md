@@ -194,7 +194,8 @@ parent_uid, default_template, page_order`.
   it by the uid inside `section.json`, not by the name.
 - **Renamed elsewhere:** a folder named after an old title (`Maths/` holding the
   section now called `Algebra`) is still that section. A rename on the desktop
-  moves the folder; the phone must cope with either.
+  moves the folder; the phone keeps it, so its pages don't sync again. Both
+  must cope with either.
 - **Duplicate folders:** two folders whose `section.json` carry the same uid are
   one section, with pages from both. A sync can produce this. The folder whose
   name matches the title wins for metadata.
