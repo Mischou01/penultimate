@@ -114,7 +114,7 @@ def _remove_tree(path: Path | str, keep: tuple[str, ...] = ()) -> None:
 # What a notebook folder holds besides its section folders. Anything else in
 # it is somebody else's, and the folder is then not ours to remove whole.
 _NOTEBOOK_FILES = {
-    "workspace.json", "agenda.json", "assets",
+    "workspace.json", "agenda.json", "calendars.json", "assets",
     ".index", ".templates", ".trash", ".history", ".studio",
     ".DS_Store", "Thumbs.db", "desktop.ini", ".stfolder", ".stignore", ".stversions",
 }

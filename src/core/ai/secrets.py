@@ -254,13 +254,15 @@ def set_key(provider: Provider, key: str, *, allow_file: bool = False) -> bool:
 
 
 def forget_all() -> None:
-    """Every key this app saved (sync's tokens too), from the keyring and the file. For uninstalling."""
+    """Every key this app saved (sync's tokens and calendar links too), from the keyring and the file. For uninstalling."""
     from ..preferences import get_pref
     from .providers import PRESETS, load
 
     from ..cloud_sync_controller import keyring_entries
+    from ..preferences import get_pref_set
 
-    for provider in (*PRESETS, *load(str(get_pref("ai_providers"))), *keyring_entries().values()):
+    calendar_links = [Provider(name, "Calendar link", "ical", "") for name in get_pref_set("calendar_secrets")]
+    for provider in (*PRESETS, *load(str(get_pref("ai_providers"))), *keyring_entries().values(), *calendar_links):
         set_key(provider, "")
     key_file().unlink(missing_ok=True)
 

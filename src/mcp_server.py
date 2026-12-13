@@ -47,7 +47,7 @@ from typing import Any
 from .core import mcp_presence, tikz_render
 from .core.markdown_autoformat import HEADING_SCALE
 from .core.text_search import search_notebook
-from .io import agenda, file_io, history, templates
+from .io import agenda, calendars, file_io, history, templates
 from .model.media_item import MediaItem
 from .model.notebook import Notebook
 from .model.page import NEW_PAGE_LAYOUT, PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
@@ -826,6 +826,41 @@ def _event_summary(event: agenda.Event, day: date | None = None) -> dict:
     return out
 
 
+def _outside_events(root: Path, first: date, last: date) -> dict[date, list[dict]]:
+    """Other calendars' events from *first* up to *last*, as the app last
+    fetched them on this computer: only those it shows, read-only."""
+    folder = _setting("calendar_cache_dir")
+    if not folder:
+        return {}
+    hidden = set((_setting("calendars_hidden") or "").split(","))
+    try:
+        notebook = str(json.loads((root / "workspace.json").read_text(encoding="utf-8")).get("uid") or "")
+    except (OSError, ValueError, AttributeError):
+        notebook = ""
+    listed = calendars.Calendars.from_dict(
+        calendars.combine(calendars.load(folder).to_dict(), calendars.load(root).to_dict()))
+    out: dict[date, list[dict]] = {}
+    for account, calendar in listed.all():
+        if calendar.uid in hidden or not listed.shows_in(calendar, notebook):
+            continue
+        try:
+            cal = calendars.parse((Path(folder) / f"{account.uid}.ics").read_bytes())
+            days = calendars.expand(cal, first, last, calendar=calendar)
+        except Exception:  # noqa: BLE001 - a feed not fetched here, or unreadable
+            continue
+        for day, events in days.items():
+            for event in events:
+                item = {"title": event.title, "calendar": calendar.name, "read_only": True}
+                if event.all_day:
+                    item["all_day"] = True
+                else:
+                    item.update(start=_clock(event.start), end=_clock(event.end))
+                if event.location:
+                    item["location"] = event.location
+                out.setdefault(day, []).append(item)
+    return out
+
+
 def _find_in(items: Sequence, ref: str, kind: str, name) -> Any:
     """The one item whose uid is *ref*, or whose text is *ref* bar case."""
     for item in items:
@@ -1449,24 +1484,25 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         The to-dos are one running list rather than a day's: an item stays
         until it is ticked, and a ticked one shows for the rest of that day.
         *day* is YYYY-MM-DD, "today" or "tomorrow"; *days* goes up to 31.
-        Times are 24-hour HH:MM.
+        Times are 24-hour HH:MM. Events from the user's other calendars are
+        under "other_calendars": read-only, and not changed by the event tools.
         """
         _check_access(write=False)
         plan = _load_agenda()
         first = _parse_day(day)
         span = min(max(1, days), _AGENDA_DAYS_MAX)
-        return {
-            "today": date.today().isoformat(),
-            "todos": _todo_list(plan),
-            "schedule": [
-                {
-                    "day": d.isoformat(),
-                    "weekday": d.strftime("%A"),
-                    "events": [_event_summary(e, d) for e in plan.events_on(d)],
-                }
-                for d in (first + timedelta(days=i) for i in range(span))
-            ],
-        }
+        outside = _outside_events(workspace.path, first, first + timedelta(days=span))
+        schedule = []
+        for d in (first + timedelta(days=i) for i in range(span)):
+            entry = {
+                "day": d.isoformat(),
+                "weekday": d.strftime("%A"),
+                "events": [_event_summary(e, d) for e in plan.events_on(d)],
+            }
+            if d in outside:
+                entry["other_calendars"] = outside[d]
+            schedule.append(entry)
+        return {"today": date.today().isoformat(), "todos": _todo_list(plan), "schedule": schedule}
 
     @server.tool()
     def add_todo(text: str | list[str]) -> dict:

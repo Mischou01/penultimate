@@ -26,6 +26,7 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     QSignalBlocker,
+    QSize,
     Qt,
     QTimer,
     QUrl,
@@ -44,6 +45,7 @@ from PySide6.QtGui import (
     QFontInfo,
     QFontMetrics,
     QGuiApplication,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPen,
@@ -570,6 +572,22 @@ SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _and_list(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _colour_dot(colour: str) -> QPixmap:
+    """A calendar's colour, as a dot for its swatch and its menu."""
+    dot = blank_pixmap(14)
+    paint = QPainter(dot)
+    paint.setRenderHint(QPainter.RenderHint.Antialiasing)
+    paint.setPen(Qt.PenStyle.NoPen)
+    paint.setBrush(QColor(colour))
+    paint.drawEllipse(QRectF(1, 1, 12, 12))
+    paint.end()
+    return dot
+
+
 def _fold(text: str) -> str:
     """Lower case with "&" read as "and", so either spelling finds the other,
     and hyphenated words also written whole: "wifi" finds "Wi-Fi"."""
@@ -785,6 +803,15 @@ class SettingsWindow(OverlayPanel):
     cloud_interval_changed = Signal(int)  # seconds
     cloud_mode_changed = Signal(str)
     cloud_wifi_only_changed = Signal(bool)
+    # Other calendars on the Start page. The str is a calendar's or an account's uid.
+    calendar_add_requested = Signal()
+    calendar_refresh_requested = Signal()
+    calendar_link_requested = Signal(str)  # account
+    calendar_remove_requested = Signal(str)  # account
+    calendar_rename_requested = Signal(str)  # calendar
+    calendar_visible_changed = Signal(str, bool)  # calendar
+    calendar_colour_changed = Signal(str, str)  # calendar, "#rrggbb"
+    calendar_notebooks_changed = Signal(str, object)  # calendar, tuple of notebook uids (none: all)
     publish_requested = Signal()
     publish_preview_requested = Signal()
     unpublish_requested = Signal()
@@ -815,6 +842,7 @@ class SettingsWindow(OverlayPanel):
 
         self._pills: list[SlidingPill] = []
         self._switches: list[_Switch] = []
+        self._calendar_switches: list[_Switch] = []  # rebuilt with the calendar lines
         self._sliders: list[_StopsSlider] = []
         self._rail_buttons: dict[str, QPushButton] = {}
         self._rail_pages: dict[str, int] = {}
@@ -1381,6 +1409,13 @@ class SettingsWindow(OverlayPanel):
             self._index.append((self._building, title, description, row))
             self._row_group[row] = self._group_text
         return row
+
+    def _colour_switch(self, switch: _Switch) -> None:
+        t = self._theme_now
+        if t is not None:
+            off = QColor(t.muted)
+            off.setAlpha(110)
+            switch.set_colors(off, QColor(t.accent), QColor("white"))
 
     def _switch(self, signal) -> _Switch:
         switch = _Switch(self)
@@ -2157,6 +2192,31 @@ class SettingsWindow(OverlayPanel):
             self._cloud_wifi_switch,
         )
 
+        calendars = self._group(
+            page,
+            layout,
+            "Calendars",
+            "Events from your other calendars on the Start page, beside your own. "
+            "They're shown, not changed.",
+        )
+        self._calendars_box = QWidget(page)
+        self._calendars_list = QVBoxLayout(self._calendars_box)
+        self._calendars_list.setContentsMargins(0, 4, 0, 0)
+        self._calendars_list.setSpacing(6)
+        self._calendar_add = self._chip(None, "Add calendar…")
+        self._calendar_add.clicked.connect(self.calendar_add_requested.emit)
+        self._calendar_refresh = self._chip(None, "Refresh now")
+        self._calendar_refresh.clicked.connect(self.calendar_refresh_requested.emit)
+        self._row(
+            calendars,
+            "Other calendars",
+            "Google, Nextcloud, Infomaniak, iCloud, Outlook, WebUntis and others, by "
+            "their iCal link. Each shows in all your notebooks unless you choose some. "
+            "The list reaches your other devices with your notebooks; each device "
+            "keeps the links itself.",
+            below=(self._calendars_box, self._buttons(self._calendar_add, self._calendar_refresh)),
+        )
+
         publishing = self._group(
             page,
             layout,
@@ -2435,7 +2495,7 @@ class SettingsWindow(OverlayPanel):
     def _build_about(self, page: QWidget, layout: QVBoxLayout) -> None:
         """The "show me how" doors, and what you are running.
 
-        The update check is automatic (once a day, on a background thread);
+        The update check is automatic (hourly at most, on a background thread);
         applying is not, and deliberately reads as an action with a consequence
         — the app closes and comes back. See :mod:`src.updater` for why it
         cannot just swap the files underneath itself.
@@ -2559,9 +2619,9 @@ class SettingsWindow(OverlayPanel):
         self._update_launch_btn = self._switch(self.update_check_on_launch_toggled)
         self._row(
             about,
-            "Check on launch",
-            "Look for a new version once a day, in the background. Nothing is "
-            "ever installed without asking.",
+            "Check automatically",
+            "Look for a new version in the background, and mark ≡ with a dot "
+            "when there is one. Nothing is ever installed without asking.",
             self._update_launch_btn,
         )
         self._render_update_state()
@@ -2827,6 +2887,85 @@ class SettingsWindow(OverlayPanel):
             row.addWidget(remove)
             rows.addWidget(line)
 
+    def set_calendars(self, calendars: list[dict], notebooks: list[tuple[str, str]] = ()) -> None:
+        """One line per calendar: ``account``, ``uid``, ``name``, ``colour``,
+        ``visible``, ``linked``, ``status`` and ``notebooks`` (the uids it is
+        limited to). *notebooks* are the ones to choose from, as (uid, title)."""
+        from ..io.calendars import COLOURS
+
+        rows = self._calendars_list
+        self._calendar_switches.clear()
+        while rows.count():
+            widget = rows.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        self._calendar_refresh.setVisible(any(c["linked"] for c in calendars))
+        if not calendars:
+            rows.addWidget(self._wrapping(self._hint(self._calendars_box, "None yet.")))
+        for cal in calendars:
+            line = QWidget(self._calendars_box)
+            row = QHBoxLayout(line)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            swatch = QPushButton(line)
+            swatch.setFlat(True)
+            swatch.setFixedSize(20, 20)
+            swatch.setIconSize(QSize(14, 14))
+            swatch.setIcon(QIcon(_colour_dot(cal["colour"])))
+            swatch.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
+            swatch.setCursor(Qt.CursorShape.PointingHandCursor)
+            swatch.setToolTip("Colour")
+            menu = GlassMenu(swatch)
+            for colour, colour_name in COLOURS.items():
+                action = menu.addAction(QIcon(_colour_dot(colour)), colour_name)
+                action.setCheckable(True)
+                action.setChecked(colour == cal["colour"])
+                action.triggered.connect(lambda _=False, u=cal["uid"], c=colour: self.calendar_colour_changed.emit(u, c))
+            swatch.clicked.connect(lambda _=False, m=menu, b=swatch: popup_below(m, b))
+            titles = dict(notebooks)
+            only = [titles.get(uid, "a notebook not opened here") for uid in cal["notebooks"]]
+            where = f"<br>Only in {html.escape(_and_list(only))}." if only else ""
+            text = self._wrapping(self._hint(
+                line, f"<b>{html.escape(cal['name'])}</b> — {html.escape(cal['status'])}{where}"
+            ))
+            text.setTextFormat(Qt.TextFormat.RichText)
+            row.addWidget(swatch)
+            row.addWidget(text, 1)
+            if not cal["linked"]:
+                paste = self._chip(line, "Paste link…")
+                paste.clicked.connect(lambda _=False, a=cal["account"]: self.calendar_link_requested.emit(a))
+                row.addWidget(paste)
+            show_in = self._chip(line, "Show in…")
+            show_in.setToolTip("The notebooks whose Start page shows this calendar")
+            places = GlassMenu(show_in)
+            every = places.addAction("All notebooks")
+            every.setCheckable(True)
+            every.setChecked(not cal["notebooks"])
+            every.triggered.connect(lambda _=False, u=cal["uid"]: self.calendar_notebooks_changed.emit(u, ()))
+            places.addSeparator()
+            for uid, title in notebooks:
+                action = places.addAction(title)
+                action.setCheckable(True)
+                action.setChecked(uid in cal["notebooks"])
+                chosen = tuple(n for n in cal["notebooks"] if n != uid) if uid in cal["notebooks"] else (*cal["notebooks"], uid)
+                action.triggered.connect(lambda _=False, u=cal["uid"], c=chosen: self.calendar_notebooks_changed.emit(u, c))
+            show_in.clicked.connect(lambda _=False, m=places, b=show_in: popup_below(m, b))
+            row.addWidget(show_in)
+            rename = self._chip(line, "Rename…")
+            rename.clicked.connect(lambda _=False, u=cal["uid"]: self.calendar_rename_requested.emit(u))
+            remove = self._chip(line, "Remove")
+            remove.clicked.connect(lambda _=False, a=cal["account"]: self.calendar_remove_requested.emit(a))
+            shown = _Switch(line)
+            self._colour_switch(shown)
+            self._calendar_switches.append(shown)
+            shown.setToolTip("Show on this computer's Start page")
+            shown.setChecked(cal["visible"])
+            shown.toggled.connect(lambda on, u=cal["uid"]: self.calendar_visible_changed.emit(u, on))
+            for widget in (rename, remove, shown):
+                row.addWidget(widget)
+            rows.addWidget(line)
+
     def _confirm_remove(self, button: QPushButton, provider_id: str) -> None:
         if not button.property("armed"):
             button.setProperty("armed", True)
@@ -3043,10 +3182,8 @@ class SettingsWindow(OverlayPanel):
             swatch.set_ring_color(QColor(t.text))
         for slider in self._sliders:
             slider.set_theme(QColor(t.slider), QColor(t.accent), t.dark)
-        for switch in self._switches:
-            off = QColor(t.muted)
-            off.setAlpha(110)
-            switch.set_colors(off, QColor(t.accent), QColor("white"))
+        for switch in (*self._switches, *self._calendar_switches):
+            self._colour_switch(switch)
         if hasattr(self, "_preview"):
             self._preview.set_theme(t)
 

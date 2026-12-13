@@ -43,6 +43,7 @@ from .empty_state import EmptyStateView
 from .start_season import CARD_H as _SEASON_H
 from .start_season import SeasonCard
 from .start_today import TodayPanel, ink_on
+from .start_touch import TOUCH_EVENTS, StartTouch
 
 
 @dataclass(frozen=True)
@@ -145,8 +146,7 @@ class StartPage(EmptyStateView):
         self._thumb_timer.setSingleShot(True)
         self._thumb_timer.timeout.connect(self._render_next_thumb)
         self._render_thumb = None
-        self._touch_start: QPointF | None = None
-        self._touch_stack: tuple[float, float] | None = None  # (finger y, stack scroll) dragging the stack
+        self._touch = StartTouch(self)
         self._scroll_y = 0.0
         self._scroll_goal = 0.0
         self._max_scroll = 0.0
@@ -184,6 +184,9 @@ class StartPage(EmptyStateView):
         if self._season is not None:
             self._season.set_theme(theme, self._bg)
         self._queue_thumbs()
+
+    def today_panel(self) -> TodayPanel:
+        return self._today
 
     def refresh_agenda(self) -> None:
         self._today.refresh()
@@ -1026,6 +1029,25 @@ class StartPage(EmptyStateView):
         else:
             self._update_stack()
 
+    def scroll_by(self, dy: float) -> bool:
+        """Move the page's content down by *dy* at once; False when it has no room to."""
+        y = max(0.0, min(self._max_scroll, self._scroll_y - dy))
+        moved = y != self._scroll_y
+        self._scroll_y = self._scroll_goal = y
+        if moved:
+            self._place_today()
+            self.update()
+        return moved
+
+    def scroll_stack_by(self, dy: float) -> bool:
+        """The same for the Recent stack."""
+        y = max(0.0, min(self._max_stack, self._stack_y - dy))
+        moved = y != self._stack_y
+        self._stack_y = self._stack_goal = y
+        if moved:
+            self._update_stack()
+        return moved
+
     def _update_stack(self) -> None:
         # Only the stack: the calendar and to-do widgets under a whole-page
         # update would repaint on every frame of a scroll.
@@ -1083,6 +1105,7 @@ class StartPage(EmptyStateView):
 
     def wheelEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()
+        self._touch.stop()
         stack = self._stack_area()
         on_stack = stack is not None and stack.contains(a0.position()) and self._max_stack > 0
         pixels = a0.pixelDelta().y()
@@ -1098,8 +1121,7 @@ class StartPage(EmptyStateView):
             self._scrolled_at = a0.position()
             if fine:
                 step = pixels or notches * _STRIP * 1.5
-                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - step))
-                self._update_stack()
+                self.scroll_stack_by(step)
             else:
                 self._stack_goal = max(0.0, min(self._max_stack, self._stack_goal - notches * _STRIP * 1.5))
                 self._glide.start()
@@ -1108,9 +1130,7 @@ class StartPage(EmptyStateView):
             return
         if fine:
             pixels = pixels or notches * 80.0
-            self._scroll_y = self._scroll_goal = max(0.0, min(self._max_scroll, self._scroll_y - pixels))
-            self._place_today()
-            self.update()
+            self.scroll_by(pixels)
             return
         # A wheel's notches ease to where they point.
         self._scroll_goal = max(0.0, min(self._max_scroll, self._scroll_goal - notches * 80.0))
@@ -1124,29 +1144,8 @@ class StartPage(EmptyStateView):
         etype = e.type()
         if etype in _INPUT:
             self._defer_thumbs()
-        if etype in (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd):
-            points = e.points()
-            if etype == QEvent.Type.TouchBegin:
-                self._touch_start = points[0].position() if len(points) == 1 else None
-                stack = self._stack_area()
-                on_stack = self._touch_start is not None and stack is not None and stack.contains(self._touch_start)
-                self._touch_stack = (self._touch_start.y(), self._stack_y) if on_stack and self._max_stack else None
-            elif len(points) != 1:
-                self._touch_start = self._touch_stack = None
-            elif etype == QEvent.Type.TouchUpdate and self._touch_stack is not None:
-                # A finger drags the stack through its sheets.
-                y0, scroll0 = self._touch_stack
-                self._stack_y = self._stack_goal = max(0.0, min(self._max_stack, scroll0 - (points[0].position().y() - y0)))
-                self._update_stack()
-            elif etype == QEvent.Type.TouchEnd and self._touch_start is not None:
-                pos = points[0].position()
-                start, self._touch_start = self._touch_start, None
-                self._touch_stack = None
-                # A tap, not the start of a scroll.
-                if (pos - start).manhattanLength() < 12.0:
-                    target = self._target_at(pos)
-                    if target and target == self._target_at(start):
-                        self._activate(target)
+        if etype in TOUCH_EVENTS:
+            self._touch.handle(e)
             e.accept()
             return True
         return super().event(e)

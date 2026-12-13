@@ -2207,6 +2207,12 @@ class CanvasView(QGraphicsView):
             ):
                 super().mouseDoubleClickEvent(event)
                 return
+            # The title opens itself and selects the word, under either tool.
+            if isinstance(item, PageHeaderItem) and isinstance(
+                self._tool, TextTool | SelectTool
+            ):
+                super().mouseDoubleClickEvent(event)
+                return
             self._tool.on_double_click(pos, event.modifiers())
             event.accept()
             return

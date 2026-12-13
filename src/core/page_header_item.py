@@ -138,6 +138,10 @@ class PageHeaderItem(QGraphicsTextItem):
         self._finish_editing()
         self._scene_update_title(title)
 
+    def commit_if_editing(self) -> None:
+        if self._editing:
+            self._commit_editing()
+
     def _revert_editing(self) -> None:
         self.setPlainText(self._before_edit_text)
         self._finish_editing()

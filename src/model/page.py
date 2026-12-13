@@ -461,6 +461,27 @@ class Page:
             return float(size[0]) * 0.5, True
         return 0.0, False
 
+    def change_layout(self, layout: PageLayout) -> float:
+        """Switch format, carrying the content along with the title's axis.
+
+        The title is re-placed against the new format's axis on every load, but
+        everything else keeps its coordinates — so without this, A4 → Infinite
+        leaves the notes half a sheet to the right of their own heading. Only
+        centred-to-centred moves have an offset to carry; a semi-infinite page
+        has no middle to line anything up with. Returns the shift applied.
+        """
+        old_x, old_centred = self.content_anchor_x()
+        self.layout = layout
+        new_x, new_centred = self.content_anchor_x()
+        dx = new_x - old_x if old_centred and new_centred else 0.0
+        if dx:
+            for stroke in self.strokes:
+                for point in stroke.points:
+                    point.x += dx
+            for item in (*self.text_boxes, *self.media_items, *self.frames):
+                item.x += dx
+        return dx
+
     @property
     def layout_template_size_px(self) -> tuple[float, float] | None:
         template_source: PageLayout | None = None

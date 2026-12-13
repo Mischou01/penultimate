@@ -812,7 +812,9 @@ class _ToolArranger(QObject):
             moved = self._bar.tool_button(t)
             if moved is None:
                 continue
-            slot = float(moved.x())
+            # Only the layout knows the new slots, and only once it has run. Put
+            # back unmoved, a button's x is just where it was let go.
+            slot = float(moved.x()) if reordered else self._slot_x[t]
             self._slot_x[t] = slot
             self._springs.setdefault(t, [0.0, 0.0])[0] = visual[t] - slot
         if not self._ticker.isActive():
@@ -1744,6 +1746,13 @@ class ToolBar(QWidget):
     def resizeEvent(self, a0) -> None:
         super().resizeEvent(a0)
         self._update_text_control_visibility()
+
+    def event(self, e) -> bool:  # noqa: N802 (Qt override)
+        if e.type() == QEvent.Type.LayoutRequest and getattr(self, "_on_start", False):
+            # The island ends at its leftmost control. Qt repaints only where a
+            # control was and is, which leaves the island's old edge standing.
+            self.update()
+        return super().event(e)
 
     def changeEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         super().changeEvent(a0)

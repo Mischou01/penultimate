@@ -31,11 +31,13 @@
 # an install that only ever wanted one of the two.
 
 # Declared in pyproject.toml
+icalendar==7.3.3
 matplotlib==3.11.1
 numpy==2.5.1
 pypdfium2==5.7.0
 pyside6==6.11.2
 pyspellchecker==0.9.0
+recurring-ical-events==3.10.3
 sympy==1.14.0
 
 # Pulled in by the above
@@ -52,3 +54,6 @@ pyside6-essentials==6.11.2
 python-dateutil==2.9.0.post0
 shiboken6==6.11.2
 six==1.17.0
+typing-extensions==4.16.0 ; python_full_version < '3.13'
+tzdata==2026.6
+x-wr-timezone==3.0.0

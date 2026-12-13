@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penultimate"
-version = "0.33.0"
+version = "0.34.0"
 description = "A fast, lightweight, infinite-canvas note-taking app"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
@@ -27,6 +27,9 @@ dependencies = [
     "numpy>=1.26",
     "sympy>=1.12",
     "pyspellchecker>=0.7",
+    # Other calendars' iCal feeds on the Start page (src/io/calendars.py).
+    "icalendar>=6",
+    "recurring-ical-events>=3",
 ]
 
 [project.optional-dependencies]

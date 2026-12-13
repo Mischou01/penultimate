@@ -327,7 +327,7 @@ class GuideMixin:
         if self._center_stack.currentWidget() is not self._canvas_split:
             return True
         recap = self._recap
-        return recap is not None and recap.isVisible()
+        return recap is not None and recap.is_open()
 
     def _on_feature_event(self, event: str, value: object) -> None:
         if event == "used":

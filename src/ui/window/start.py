@@ -78,6 +78,7 @@ class StartPageMixin:
         )
         self._refresh_start_sync()
         self._refresh_week_stats()
+        self._calendars_on_start_shown()
         start.set_season(season_year(date.today()))
         # Under the glass panels, which are its siblings on the viewport.
         start.lower()

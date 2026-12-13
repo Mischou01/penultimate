@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from ..updater import (
     UpdateStatus,
@@ -25,8 +25,10 @@ from ..updater import (
 )
 from .preferences import get_pref, set_pref
 
-# A day between automatic checks. This is a notes app, not a browser.
-CHECK_INTERVAL_S = 24 * 60 * 60
+# An hour between automatic checks, at launch and while the window stays open.
+# A check is one fetch; a daily one missed a release made the same evening.
+CHECK_INTERVAL_S = 60 * 60
+POLL_MS = 15 * 60 * 1000
 
 
 class _CheckSignals(QObject):
@@ -91,6 +93,12 @@ class UpdateChecker(QObject):
         self._busy_text = ""
         self._status: UpdateStatus | None = None
         self._reconcile()
+        # A window left open for days still hears about a release; check()
+        # declines until the interval is up.
+        self._poll = QTimer(self)
+        self._poll.setInterval(POLL_MS)
+        self._poll.timeout.connect(self.check)
+        self._poll.start()
 
     # ── state ────────────────────────────────────────────────────────
     @property
@@ -116,7 +124,7 @@ class UpdateChecker(QObject):
 
         Otherwise the dot outlives the update it was announcing: applying one
         restarts the app, and nothing else would clear the flag until the next
-        daily check came round.
+        check came round.
         """
         pending = self.pending_version()
         if pending and pending == installed_version():
@@ -127,7 +135,7 @@ class UpdateChecker(QObject):
         """Start a check. Returns whether one actually began.
 
         Unforced calls are the automatic path and decline politely: switched
-        off, already checked today, or one already in flight.
+        off, checked within the hour, or one already in flight.
         """
         if self._busy:
             return False
@@ -167,7 +175,7 @@ class UpdateChecker(QObject):
         self._status = status
         # Only a conclusive answer is worth remembering. An unreachable remote
         # says nothing about whether an update exists, so it must not reset the
-        # daily timer (we would stop retrying) or clear a known-pending one.
+        # check timer (we would stop retrying) or clear a known-pending one.
         if status.state in ("available", "current"):
             set_pref("update_last_check", int(time.time()))
             set_pref(

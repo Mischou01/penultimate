@@ -9,6 +9,32 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-13
+
+Tested on Fedora 45 only.
+
+### Added
+
+- The Start page works with a finger. Tap to tick or edit a to-do, add an event or change the day; drag to scroll the calendar, the to-dos or the page, and swipe sideways over the calendar for the next day. Hold an event to move it, hold it by an end to make it longer or shorter, or hold and let go for its menu. Hold a to-do to move it up or down the list. Until now a finger only worked on the pages and buttons around them.
+- Your other calendars on the Start page. Add a calendar by its iCal link in Settings ▸ Saving & Sharing ▸ Calendars: Google Calendar's secret address, Nextcloud, Infomaniak, iCloud, Outlook or a WebUntis timetable. Its events show beside yours in the calendar's own colour, and all-day ones in a strip above the hours. Click one for its details. They can't be moved or changed from Penultimate. Each calendar shows in all your notebooks, or only in the ones you choose with Show in…, and can be renamed, recoloured or hidden on one computer. The list of calendars reaches your other devices with your notebooks, but each device keeps its own copy of the links. On another device, paste a calendar's link once to show it there. Calendars refresh when the Start page opens and every half hour, and follow the sync settings: with When to sync set to Only by hand they refresh only when the Start page opens or you press Refresh now, and with Wi-Fi only they wait on a metered connection. Assistants reading the agenda over MCP see these events too, marked as read-only.
+
+### Changed
+
+- New versions show up sooner. Penultimate now looks for an update at every launch (at most once an hour) and keeps looking while it stays open, instead of once a day, so the dot on ≡ appears soon after a release. In Settings ▸ Help & About, the switch is now called Check automatically.
+
+### Fixed
+
+- The update dot on ≡ no longer goes away when a check can't reach the internet while an update is still waiting.
+- Switching pages after opening Year in ink no longer crashes.
+- Changing a page's format keeps your notes under the title. Going from a sheet such as A4 or A4-Infinite to Infinite used to leave everything half a page to the right of the title.
+- Double-clicking a page title opens it with the Select tool as well as the Text tool, and double-clicking a word in the title selects it.
+- A title you're still typing is no longer lost when you switch pages or quit before pressing Enter.
+- A tool icon let go before it reached a new place glides back to its own, instead of staying on top of its neighbour until you switched tools.
+- Events that are already over today stay in the Start page's calendar, faded. They used to be hidden, so one you added before the current time disappeared as you pressed Enter.
+- The toolbar no longer leaves a smear on the Start page when the background-activity indicator closes.
+- An event title you're still typing on the Start page is kept when you click another time in the calendar.
+- Ticking a to-do right after editing another one now works on the first click.
+
 ## [0.33.0] — 2026-12-10
 
 Tested on Fedora 44 only.

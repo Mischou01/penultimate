@@ -213,6 +213,13 @@ _SPEC: dict[str, tuple[object, type]] = {
     "cloud_sync_mode": ("auto", str),
     "cloud_sync_interval_s": (300, int),
     "cloud_sync_wifi_only": (False, bool),
+    # Other calendars (core/calendar_feeds): the list is in the notebook; which
+    # are hidden on this computer, and which keyring entries hold their links,
+    # are this computer's own. The folder of fetched copies is written down
+    # for the MCP server, which has no Qt to ask.
+    "calendars_hidden": ("", str),
+    "calendar_secrets": ("", str),
+    "calendar_cache_dir": ("", str),
     # Updates. The check is a `git fetch` on a background thread, at most once
     # a day; applying one is always a deliberate click. The pending version is
     # remembered so the dot on the burger button is there the moment the window

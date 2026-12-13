@@ -415,6 +415,7 @@ class CanvasScene(QGraphicsScene):
     def load_page(self, page: Page) -> None:
         """Clear the scene and load all strokes from *page*."""
         if self.current_page is not None:
+            self.commit_page_header_edit()
             self.sync_text_items_to_model()
         # Marks belong to the page they were made on. A reload of the same
         # one keeps them — that is the whole reason they are held by uid.
@@ -588,6 +589,13 @@ class CanvasScene(QGraphicsScene):
             m_width = metadata.boundingRect().width()
             mx = x_anchor - (m_width * 0.5) if centered else x_anchor
             metadata.setPos(QPointF(mx, my))
+
+    def commit_page_header_edit(self) -> None:
+        """A title still being typed is kept when the page goes, not dropped
+        with the item — the title only reaches the model on commit."""
+        header = self._page_header_item
+        if header is not None and not is_deleted(header):
+            header.commit_if_editing()
 
     def set_page_header_title(self, title: str, *, emit_signal: bool = True) -> None:
         page = self.current_page
@@ -888,6 +896,7 @@ class CanvasScene(QGraphicsScene):
 
     def clear_active_page(self) -> None:
         """Reset scene state when no page is selected."""
+        self.commit_page_header_edit()
         self.sync_text_items_to_model()
         self.clear()
         self.current_page = None

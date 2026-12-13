@@ -73,6 +73,7 @@ from ..model.page import (
 from ..core.presentation import PresentationController
 from .window.activity import ActivityMixin
 from .window.assistant import AssistantAccessMixin
+from .window.calendars import CalendarsMixin
 from .window.cloud_sync import CloudSyncMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
@@ -278,6 +279,7 @@ class MainWindow(
     MediaMixin,
     SplitViewMixin,
     StartPageMixin,
+    CalendarsMixin,
     FindersMixin,
     ToolPagesMixin,
     PresentationMixin,
@@ -448,6 +450,7 @@ class MainWindow(
         # Covers the canvas while no page is open, so an empty section never
         # shows a stale or half-painted canvas.
         self._build_start_page()
+        self._build_calendars()
         self._plotter_page: QWidget | None = None
         self._graph_view_page: QWidget | None = None
 
@@ -1802,6 +1805,8 @@ class MainWindow(
             # the autosave interval used to drop every one of them. _autosave
             # is itself gated on the save-state tokens, so a quit that really
             # has nothing to write still writes nothing.
+            for pane in self._panes:
+                pane.scene.commit_page_header_edit()
             self._autosave()
             self._cloud.finish_on_quit()
         except Exception:

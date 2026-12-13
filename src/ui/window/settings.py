@@ -130,6 +130,7 @@ class SettingsMixin:
         window.cloud_interval_changed.connect(self._cloud_interval)
         window.cloud_mode_changed.connect(self._cloud_mode)
         window.cloud_wifi_only_changed.connect(self._cloud_wifi_only)
+        self._connect_calendar_settings(window)
         window.publish_requested.connect(self._publish_to_web)
         window.publish_preview_requested.connect(self._preview_site)
         window.unpublish_requested.connect(self._unpublish_site)
@@ -172,7 +173,9 @@ class SettingsMixin:
         )
 
     def _on_update_status(self, status) -> None:
-        self._toolbar.set_update_available(status.available)
+        # From the remembered version, not this answer: a check that could not
+        # reach the remote must not take down the dot for a known update.
+        self._toolbar.set_update_available(bool(self._update_checker.pending_version()))
         self._push_update_status()
 
     def _on_update_busy_changed(self, _busy: bool) -> None:
@@ -405,6 +408,8 @@ class SettingsMixin:
         self._push_ai_state()
         self._push_publish_state()
         self._push_cloud_state()
+        self._calendars.set_workspace(self.current_workspace_path)
+        self._push_calendar_state()
         self._push_history_options()
         window.set_update_check_on_launch(bool(get_pref("update_check_on_launch")))
         self._push_update_status()

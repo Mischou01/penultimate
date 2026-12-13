@@ -34,7 +34,9 @@ class PageActionsMixin:
         if page is None or page.layout == layout:
             self._sync_background_controls_from_current_page()
             return
-        page.layout = layout
+        if page.change_layout(layout):
+            # Earlier steps still hold the old coordinates.
+            self._scene.discard_undo_history(page.uid)
         self._notebook.touch()
         self._save_current_page_metadata(page)
         self._scene.load_page(page)
@@ -42,6 +44,8 @@ class PageActionsMixin:
             self._view.fit_to_page()
         elif layout == PageLayout.SEMI_INFINITE:
             self._view.scroll_to_start()
+        else:
+            self._view.scroll_to_title()
         self._sync_background_controls_from_current_page()
         self._sync_settings_window_from_state()
 
