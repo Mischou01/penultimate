@@ -1,12 +1,13 @@
 """spec/fixtures/agenda_parse.json, history_snapshot.json, ink_edits.json,
-highlight_edits.json, selection_edits.json and calendar_expand.json are what the desktop does today
+highlight_edits.json, selection_edits.json, calendar_expand.json and tidy_edits.json are what the desktop does today
 with a typed event, with a snapshot of the fixture notebook, with a page ink was
 drawn on and erased from, with PDF text marked by the highlighter, with a
-selection moved or scaled, and with other calendars' iCal feeds.
+selection moved or scaled, with other calendars' iCal feeds, and with pages and sections
+made, renamed, moved, deleted and restored.
 
 When this fails, the desktop changed: run the matching ``spec/make_*_golden.py``
 and commit the result with the change; the phone's ``EventTextTest``,
-``HistoryTest``, ``InkEditTest``, ``HighlightEditTest``, ``SelectionEditTest`` and ``IcalTest`` then say what it has to follow.
+``HistoryTest``, ``InkEditTest``, ``HighlightEditTest``, ``SelectionEditTest``, ``IcalTest`` and ``TidyTest`` then say what it has to follow.
 """
 
 import json
@@ -61,3 +62,10 @@ def test_calendar_expansion_is_current():
 
     committed = json.loads(make_calendar_golden.OUT.read_text(encoding="utf-8"))
     assert make_calendar_golden.build() == committed
+
+
+def test_tidy_edits_are_current():
+    import make_tidy_golden
+
+    committed = json.loads(make_tidy_golden.OUT.read_text(encoding="utf-8"))
+    assert make_tidy_golden.build() == committed

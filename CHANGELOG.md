@@ -10,6 +10,12 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Tidying up on the phone: make a new page (from the section's template, as
+  on your computer) or a new section or subsection; hold a page to rename,
+  move, duplicate or delete it, or hold and drag it onto another page to put
+  it there; rename or delete a section from its ⋯ menu. Deleted pages and
+  sections go to Recently deleted, under Settings, where they can be
+  restored, the same list your computer shows.
 - Your other calendars on Today, in the day view and in the widgets, each in
   its own colour, beside your own events. In Settings ▸ Calendars you can add
   one by its iCal link (Google's secret address, Nextcloud, iCloud, Outlook,

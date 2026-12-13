@@ -92,6 +92,9 @@ class Page private constructor(
         Page(header, extras, Content(strokes, textBoxes, media, c.frames, c.presentationMinutes))
     }
 
+    /** This page with these header fields replaced (`uid`, `title`, `created_at`, …). */
+    fun with(vararg changes: Pair<String, JsonElement>): Page = Page(JsonObject(header + changes), extras, content)
+
     /**
      * Stamped as edited at [now] (seconds), on [device] when given (`edited_on`):
      * only a real edit does this, never a save.

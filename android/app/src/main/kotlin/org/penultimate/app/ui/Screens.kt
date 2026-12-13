@@ -126,6 +126,10 @@ import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.Conflicts
 import org.penultimate.format.io.PageRef
 import org.penultimate.format.io.Section
+import org.penultimate.format.io.Tidy
+import org.penultimate.app.data.ThisDevice
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.Agenda
 import org.penultimate.app.data.OutsideCalendars
@@ -137,9 +141,10 @@ import org.penultimate.render.media.MediaLoader
 import org.penultimate.render.text.Fonts
 import java.time.LocalDate
 
-private sealed interface Screen {
+internal sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
+    data object Deleted : Screen
     data class Day(val day: String) : Screen
     data class OfSection(val uid: String) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
@@ -154,6 +159,7 @@ private val ScreenSaver = Saver<Screen, String>(
 private fun encode(screen: Screen): String = when (screen) {
     Screen.Home -> "h"
     Screen.Settings -> "g"
+    Screen.Deleted -> "x"
     is Screen.Day -> "d:${screen.day}"
     is Screen.OfSection -> "s:${screen.uid}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
@@ -161,6 +167,7 @@ private fun encode(screen: Screen): String = when (screen) {
 
 private fun decode(text: String): Screen = when {
     text == "g" -> Screen.Settings
+    text == "x" -> Screen.Deleted
     text.startsWith("d:") -> Screen.Day(text.substring(2))
     text.startsWith("s:") -> Screen.OfSection(text.substring(2))
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
@@ -205,6 +212,21 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
             Handler(Looper.getMainLooper()).post {
                 pending--
                 if (written != null && pending == 0) agenda = written
+            }
+        }
+    }
+
+    // Pages and sections made, moved or deleted: written on the sync thread, read
+    // back there too, so a new page is in the notebook before it is opened.
+    var trashVersion by remember { mutableIntStateOf(0) }
+    val organise: (Tidy.() -> Screen?) -> Unit = { op ->
+        sync.edit {
+            val next = Tidy(store.folder, System.currentTimeMillis() / 1000.0, ThisDevice.json).op()
+            val fresh = store.read()
+            Handler(Looper.getMainLooper()).post {
+                book = fresh
+                trashVersion++
+                next?.let { screen = it }
             }
         }
     }
@@ -257,6 +279,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     BackHandler(enabled = current != Screen.Home) {
         screen = when (current) {
             is Screen.OfPage -> current.from
+            Screen.Deleted -> Screen.Settings
             else -> Screen.Home
         }
     }
@@ -286,17 +309,23 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
+                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
                                         onDay = { screen = Screen.Day(LocalDate.now().toString()) })
                                     is Screen.Day -> agenda?.let { a ->
                                         val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
                                         DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
                                     }
-                                    is Screen.Settings -> SettingsScreen(sync, store, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
+                                    is Screen.Settings -> SettingsScreen(sync, store, nb.title, onSyncSheet = { sheet = true },
+                                        onDeleted = { screen = Screen.Deleted }, onBack = { screen = Screen.Home })
+                                    is Screen.Deleted -> RecentlyDeleted(store.folder, trashVersion,
+                                        onRestore = { uid -> organise { restore(uid); null } },
+                                        onForget = { uid -> organise { discard(uid); null } },
+                                        onBack = { screen = Screen.Settings })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
                                             onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
-                                            onPage = { screen = Screen.OfPage(it.uid, target) })
+                                            onPage = { screen = Screen.OfPage(it.uid, target) }, organise = organise)
                                     }
                                     is Screen.OfPage -> pageAndSection(nb, target.uid)?.let { (ref, section) ->
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
@@ -357,7 +386,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -390,12 +419,12 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
     LaunchedEffect(sync.running) { if (!sync.running) pulled = false }
     PullToRefreshBox(isRefreshing = pulled && sync.running, onRefresh = {
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
-    }) { HomeBody(book, top, lists, now, onSection) }
+    }) { HomeBody(book, top, lists, now, onSection, onNewSection) }
 }
 
 @Composable
 private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListState>,
-                     now: LazyListScope.() -> Unit, onSection: (String) -> Unit) {
+                     now: LazyListScope.() -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit) {
     if (LocalWide.current) {
         // What is on today and what was open last | the library.
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -406,6 +435,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
                     item { Spacer(Modifier.padding(top = 60.dp)) }
                     item { Label("Sections") }
                     sectionGrid(top, book, columns, onSection)
+                    item { NewTile("New section", Modifier.fillMaxWidth(), 64.dp, onNewSection) }
                 }
             }
         }
@@ -415,6 +445,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
             now()
             item { Label("Sections") }
             sectionGrid(top, book, columns, onSection)
+            item { NewTile("New section", Modifier.fillMaxWidth(), 64.dp, onNewSection) }
         }
     }
 }
@@ -446,9 +477,18 @@ private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt(
 // ── Section ──────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
-                          onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit) {
+internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
+                          onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, organise: (Tidy.() -> Screen?) -> Unit) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
+    val here = Screen.OfSection(section.uid)
+    val drag = remember(section.uid) { PageDrag() }
+    var menuFor by remember { mutableStateOf<PageRef?>(null) }
+    var renaming by remember { mutableStateOf<PageRef?>(null) }
+    var moving by remember { mutableStateOf<PageRef?>(null) }
+    var deleting by remember { mutableStateOf<PageRef?>(null) }
+    var sectionMenu by remember { mutableStateOf(false) }
+    var renamingSection by remember { mutableStateOf(false) }
+    var deletingSection by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE))) {
         val tiles = columnsFor(maxWidth, 200.dp)
         // Pages are mostly A4, so they read best as portrait cards, two abreast on a phone.
@@ -463,15 +503,58 @@ private fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, 
             item {
                 Column {
                     Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
-                    Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                        Text(section.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Box {
+                            Box(Modifier.size(44.dp).clip(CircleShape).clickable { sectionMenu = true }.semantics { contentDescription = "Section options" },
+                                contentAlignment = Alignment.Center) { Text("⋯", style = MaterialTheme.typography.headlineSmall) }
+                            DropdownMenu(sectionMenu, { sectionMenu = false }) {
+                                DropdownMenuItem({ Text("New subsection") }, { sectionMenu = false; organise { Screen.OfSection(newSection(section.uid)) } })
+                                DropdownMenuItem({ Text("Rename") }, { sectionMenu = false; renamingSection = true })
+                                DropdownMenuItem({ Text("Delete", color = MaterialTheme.colorScheme.error) }, { sectionMenu = false; deletingSection = true })
+                            }
+                        }
+                    }
                     Text(contents(section.pages.size, children.size),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             sectionGrid(children, book, tiles, onSection)
-            gridRows(section.pages, cards, key = { it.uid }) { ref, m -> PageCard(ref, thumbs, m) { onPage(ref) } }
+            gridRows(section.pages, cards, key = { it.uid }) { ref, m ->
+                HoldablePage(ref.uid, drag, onOpen = { onPage(ref) }, onMenu = { menuFor = ref },
+                    onDrop = { onto -> organise { movePage(ref.uid, section.uid, dropIndex(section.pages, ref.uid, onto)); null } }, modifier = m) {
+                    PageCard(ref, thumbs, Modifier.fillMaxWidth(), onClick = null)
+                }
+            }
+            item {
+                NewTile("New page", Modifier.fillMaxWidth(), 64.dp) {
+                    organise { Screen.OfPage(newPage(section.uid, LocalDate.now()), here) }
+                }
+            }
+            if (section.pages.size > 1) item {
+                Text("Hold a page for its options, or drag it onto another to put it there.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+            }
         }
     }
+    menuFor?.let { ref ->
+        PageActions(ref, onRename = { renaming = ref }, onMove = { moving = ref },
+            onDuplicate = { organise { duplicatePage(ref.uid); null } }, onDelete = { deleting = ref }, onDismiss = { menuFor = null })
+    }
+    renaming?.let { ref ->
+        NameDialog("Rename page", ref.header.title, "Rename", onDone = { t -> organise { renamePage(ref.uid, t); null } }, onDismiss = { renaming = null })
+    }
+    moving?.let { ref ->
+        MoveSheet(book, section, onPick = { to -> organise { movePage(ref.uid, to.uid, -1); null } }, onDismiss = { moving = null })
+    }
+    deleting?.let { ref ->
+        ConfirmDialog("Delete “${ref.header.title}”?", "It waits in Recently deleted, under Settings, on every device.", "Delete",
+            onConfirm = { organise { deletePage(ref.uid); null } }, onDismiss = { deleting = null })
+    }
+    if (renamingSection) NameDialog("Rename section", section.title, "Rename",
+        onDone = { t -> organise { renameSection(section.uid, t); null } }, onDismiss = { renamingSection = false })
+    if (deletingSection) ConfirmDialog("Delete “${section.title}”?", deleteSectionText(book, section), "Delete",
+        onConfirm = { organise { deleteSection(section.uid); Screen.Home } }, onDismiss = { deletingSection = false })
 }
 
 /**
@@ -817,8 +900,8 @@ internal fun PageThumb(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Mo
 
 /** A page as a card: its picture, title and when it changed. */
 @Composable
-private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)) {
+private fun PageCard(ref: PageRef, thumbs: Thumbnails, modifier: Modifier = Modifier, onClick: (() -> Unit)?) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
         PageThumb(ref, thumbs, Modifier.fillMaxWidth(), shared = true)
         Text(ref.header.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 2.dp, top = 6.dp))

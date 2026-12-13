@@ -56,7 +56,7 @@ import org.penultimate.render.Accent
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SettingsScreen(sync: Sync, store: NotebookStore, notebook: String, onSyncSheet: () -> Unit, onBack: () -> Unit) {
+internal fun SettingsScreen(sync: Sync, store: NotebookStore, notebook: String, onSyncSheet: () -> Unit, onDeleted: () -> Unit, onBack: () -> Unit) {
     val settings = Settings.get(LocalContext.current)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding()
@@ -76,6 +76,7 @@ internal fun SettingsScreen(sync: Sync, store: NotebookStore, notebook: String, 
                 if (sync.source != null) TextButton(onClick = { sync.unlink() }) { Text("Stop syncing") }
             }
             if (sync.source != null) Hint(STOP_HINT)
+            TextButton(onClick = onDeleted, modifier = Modifier.padding(top = 4.dp)) { Text("Recently deleted") }
         }
 
         Card {

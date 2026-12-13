@@ -138,7 +138,7 @@ class Screenshots {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = NotebookStore(context)
         val sync = Sync.get(context, store)
-        shoot("settings", night) { SettingsScreen(sync, store, "Q13", {}, {}) }
+        shoot("settings", night) { SettingsScreen(sync, store, "Q13", {}, {}, {}) }
     }
 
     private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
@@ -244,6 +244,30 @@ class Screenshots {
         }
     }
 
+    /** A section of the fixture notebook, with what it offers for tidying up. */
+    private fun section(night: Boolean) {
+        val folder = conflicted()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val thumbs = Thumbnails(context, folder)
+        val book = org.penultimate.format.io.NotebookReader.read(folder)
+        val papier = book.sections.first { it.title == "Papier" }
+        PageThumbnail.render(papier.pages[0].load(), folder, Fonts(context.assets), 64, Palette.LIGHT)
+        shoot("section", night) {
+            org.penultimate.app.ui.SectionScreen(book, papier, thumbs, androidx.compose.foundation.lazy.LazyListState(), {}, {}, {}, organise = {})
+        }
+    }
+
+    /** Recently deleted, after a page and a section went. */
+    private fun deleted(night: Boolean) {
+        val folder = conflicted()
+        org.penultimate.format.io.Tidy(folder, System.currentTimeMillis() / 1000.0 - 7200, null).deleteSection("c809705f1c94")
+        org.penultimate.format.io.Tidy(folder, System.currentTimeMillis() / 1000.0 - 60, null).deletePage("36a954296732")
+        shoot("recently-deleted", night) { org.penultimate.app.ui.RecentlyDeleted(folder, 0, {}, {}, {}) }
+    }
+
+    @Test fun sectionLight() = section(false)
+    @Test fun sectionDark() = section(true)
+    @Test fun deletedLight() = deleted(false)
     @Test fun customPaperLight() = customPaper(false)
     @Test fun lassoLight() = lasso(false)
     @Test fun lassoDark() = lasso(true)
