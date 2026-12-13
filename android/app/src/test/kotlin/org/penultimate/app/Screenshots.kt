@@ -42,6 +42,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.toArgb
 import org.penultimate.app.ui.UndoPill
 import org.penultimate.render.Palette
+import org.penultimate.app.data.json
 import org.penultimate.app.ui.DayScreen
 import org.penultimate.app.ui.EventSheet
 import org.penultimate.app.ui.PenultimateTheme
@@ -135,11 +136,30 @@ class Screenshots {
 
     private fun settings(night: Boolean) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val sync = Sync.get(context, NotebookStore(context))
-        shoot("settings", night) { SettingsScreen(sync, "Q13", {}, {}) }
+        val store = NotebookStore(context)
+        val sync = Sync.get(context, store)
+        shoot("settings", night) { SettingsScreen(sync, store, "Q13", {}, {}) }
     }
 
     private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
+
+    /** Other calendars' events beside the agenda's own, one of them all day. */
+    private fun dayWithCalendars(night: Boolean) {
+        val ical = org.penultimate.format.calendar.Ical.parse(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:${today.toString().replace("-", "")}T090000\r\n" +
+                "DTEND:${today.toString().replace("-", "")}T103000\r\nSUMMARY:Lecture: Analysis\r\nLOCATION:Hörsaal 3\r\nEND:VEVENT\r\n" +
+                "BEGIN:VEVENT\r\nUID:b\r\nDTSTART;VALUE=DATE:${today.toString().replace("-", "")}\r\nSUMMARY:Grandma's birthday\r\nEND:VEVENT\r\n" +
+                "BEGIN:VEVENT\r\nUID:c\r\nDTSTART:${today.toString().replace("-", "")}T120000\r\nDTEND:${today.toString().replace("-", "")}T130000\r\n" +
+                "SUMMARY:Lunch with Sam\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        )
+        val uni = org.penultimate.format.calendar.CalendarRef("u", "Uni", "#7489c4")
+        val events = ical.expand(today, today.plusDays(1), java.time.ZoneId.systemDefault(), uni)
+        shoot("day-calendars", night) {
+            androidx.compose.runtime.CompositionLocalProvider(org.penultimate.app.ui.LocalOutside provides { d ->
+                events[d].orEmpty().map { it.json() }
+            }) { DayScreen(agenda, today, {}, {}) }
+        }
+    }
 
     private fun tools(night: Boolean) = shoot("tools", night) {
         val palette = if (night) Palette.DARK else Palette.LIGHT
@@ -215,6 +235,8 @@ class Screenshots {
     @Test fun toolOptionsDark() = toolOptions(true)
     @Test fun dayLight() = day(false)
     @Test fun dayDark() = day(true)
+    @Test fun dayCalendarsLight() = dayWithCalendars(false)
+    @Test fun dayCalendarsDark() = dayWithCalendars(true)
     @Test fun homeLight() = home(false)
     @Test fun homeDark() = home(true)
     @Test fun sheetLight() = sheet(false)

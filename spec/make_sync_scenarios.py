@@ -10,7 +10,8 @@ How a scenario becomes a round (the Kotlin test builds it the same way):
   what the in-memory cloud reports unless ``remote_revs`` says otherwise;
 - ``base`` (or null for a first sync) becomes ``SyncState.files`` with
   ``{"d": sha256(text), "m": 0, "s": 0, "r": rev(text)}`` per file, and
-  ``bases`` for the merged files (workspace.json, section.json, agenda.json);
+  ``bases`` for the merged files (workspace.json, section.json, agenda.json,
+  calendars.json);
   each page's text is also kept as a page base (named by its digest), unless
   ``no_page_bases`` says the state is from before they were kept;
 - ``sent`` entries are ``{"text" | "rev"}``: ``d`` is sha256 of the text;
@@ -209,6 +210,15 @@ def agenda(*todos) -> str:
     return _js({"version": 1, "todos": list(todos), "events": []})
 
 
+def calendars(*accounts, removed=None, notebooks=None) -> str:
+    return _js({"version": 1, "accounts": list(accounts), "removed": removed or {}, "notebooks": notebooks or {}})
+
+
+def account(uid, name, colour, edited, only=()):
+    calendar = {"uid": uid, "name": name, "colour": colour, **({"notebooks": list(only)} if only else {})}
+    return {"uid": uid, "kind": "ical", "edited": edited, "calendars": [calendar]}
+
+
 def todo(uid, text, edited, done=0.0, rank=1.0):
     return {"text": text, "done_at": done, "uid": uid, "edited": edited, "rank": rank}
 
@@ -307,6 +317,14 @@ SCENARIOS: list[dict] = [
          base=with_files(NB, agenda_dot_json=AGENDA),
          local=with_files(NB, agenda_dot_json=agenda(todo("t1", "Referat (Laptop)", 30.0), todo("t2", "Physik", 10.0, rank=2.0))),
          remote=with_files(NB, agenda_dot_json=agenda(todo("t1", "Referat (Phone)", 25.0)))),
+    dict(name="calendars: one limited to a notebook here, one added there, one removed there",
+         base=with_files(NB, calendars_dot_json=calendars(account("c1", "Holidays", "#5f9e6e", 10.0), account("c2", "Team", "#d9774b", 10.0))),
+         local=with_files(NB, calendars_dot_json=calendars(
+             account("c1", "Holidays", "#5f9e6e", 20.0, only=["n1"]), account("c2", "Team", "#d9774b", 10.0),
+             notebooks={"n1": {"title": "Notizen", "edited": 5.0}})),
+         remote=with_files(NB, calendars_dot_json=calendars(
+             account("c1", "Holidays", "#5f9e6e", 10.0), account("c3", "Shared", "#a066b0", 15.0),
+             removed={"c2": 12.0}, notebooks={"n2": {"title": "Übungen", "edited": 6.0}}))),
     dict(name="agenda: a first sync merges with no base",
          base=None,
          local=with_files(NB, agenda_dot_json=agenda(todo("t1", "Referat", 10.0))),

@@ -60,9 +60,15 @@ object Merge {
      * and stays removed; on both sides, the later edit wins (ours on a tie); new
      * on either side, it is kept. The order is ours, with theirs' new items after.
      */
-    fun agenda(base: JsonObject?, ours: JsonObject, theirs: JsonObject): JsonObject {
+    fun agenda(base: JsonObject?, ours: JsonObject, theirs: JsonObject) = listsByUid(base, ours, theirs, listOf("todos", "events"))
+
+    /** calendars.json, as `src/io/calendars.py:merge` does it: no base needed (removals are recorded). */
+    fun calendars(@Suppress("UNUSED_PARAMETER") base: JsonObject?, ours: JsonObject, theirs: JsonObject) =
+        org.penultimate.format.model.Calendars.combine(ours, theirs)
+
+    private fun listsByUid(base: JsonObject?, ours: JsonObject, theirs: JsonObject, keys: List<String>): JsonObject {
         val out = LinkedHashMap<String, JsonElement>(ours)
-        for (key in listOf("todos", "events")) {
+        for (key in keys) {
             val baseIds = items(base, key).mapTo(HashSet()) { it["uid"] }
             val mine = items(ours, key).associateByTo(LinkedHashMap()) { it["uid"] }
             val other = items(theirs, key).associateByTo(LinkedHashMap()) { it["uid"] }

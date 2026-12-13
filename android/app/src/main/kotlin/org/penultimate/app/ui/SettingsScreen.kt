@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -43,6 +44,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.penultimate.app.data.NotebookStore
+import org.penultimate.app.data.OutsideCalendars
 import org.penultimate.app.data.Settings
 import org.penultimate.app.data.Sync
 import org.penultimate.render.Accent
@@ -53,7 +56,7 @@ import org.penultimate.render.Accent
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Unit, onBack: () -> Unit) {
+internal fun SettingsScreen(sync: Sync, store: NotebookStore, notebook: String, onSyncSheet: () -> Unit, onBack: () -> Unit) {
     val settings = Settings.get(LocalContext.current)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).safeDrawingPadding()
@@ -100,6 +103,8 @@ internal fun SettingsScreen(sync: Sync, notebook: String, onSyncSheet: () -> Uni
                 Switch(settings.wifiOnly, { settings.updateSync(wifi = it); sync.settingsChanged() })
             }
         }
+
+        CalendarsCard(sync, store)
 
         Card {
             Heading("Writing")
@@ -194,3 +199,162 @@ private fun Swatch(name: String, colour: Color, chosen: Boolean, onClick: () -> 
 }
 
 private fun minutes(m: Int) = if (m < 60 || m % 60 != 0) "$m min" else if (m == 60) "1 hour" else "${m / 60} hours"
+
+/** Other calendars on Today and the day view: the notebook's, by their links, and this phone's own. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CalendarsCard(sync: Sync, store: NotebookStore) {
+    val context = LocalContext.current
+    val calendars = remember { OutsideCalendars.get(context) }
+    val version = calendars.version
+    val listed = remember(version, calendars.refreshing) { calendars.listed() }
+    var granted by remember { mutableStateOf(calendars.canReadPhone()) }
+    val phone = remember(version, granted) { calendars.onPhone() }
+    var adding by remember { mutableStateOf(false) }
+    var pasting by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<OutsideCalendars.Listed?>(null) }
+    var colouring by remember { mutableStateOf<OutsideCalendars.Listed?>(null) }
+    var placing by remember { mutableStateOf<OutsideCalendars.Listed?>(null) }
+    val notebooks = remember(version) { calendars.notebooks() }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted = it }
+
+    Card {
+        Heading("Calendars")
+        Hint("Events from your other calendars on Today and in the day view, beside your own. They're shown, not changed. Each shows in all your notebooks unless you choose some; the list reaches your other devices with your notebooks.")
+        for (c in listed) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                Box(Modifier.size(28.dp).clip(CircleShape).clickable { colouring = c }.padding(6.dp).clip(CircleShape)
+                    .background(Color(0xFF000000.toInt() or c.calendar.colour.removePrefix("#").toInt(16)))
+                    .semantics { contentDescription = "Colour" })
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(c.calendar.name, fontWeight = FontWeight.Medium)
+                    Hint(c.status)
+                    if (c.calendar.notebooks.isNotEmpty()) {
+                        val titles = notebooks.toMap()
+                        Hint("Only in " + andList(c.calendar.notebooks.map { titles[it] ?: "a notebook not on this phone" }) + ".")
+                    }
+                }
+                Switch(c.shown, { calendars.setShown(c.calendar.uid, it) })
+            }
+            FlowRow(Modifier.padding(start = 28.dp)) {
+                if (!c.linked) TextButton(onClick = { pasting = c.account }) { Text("Paste link") }
+                TextButton(onClick = { placing = c }) { Text("Show in") }
+                TextButton(onClick = { renaming = c }) { Text("Rename") }
+                TextButton(onClick = { calendars.remove(sync, store, c.account) }) { Text("Remove") }
+            }
+        }
+        Row(Modifier.padding(top = 4.dp)) {
+            TextButton(onClick = { adding = true }) { Text("Add calendar") }
+            if (listed.any { it.linked }) TextButton(onClick = { calendars.refresh(store, sync, "manual") }, enabled = !calendars.refreshing) {
+                Text(if (calendars.refreshing) "Refreshing…" else "Refresh now")
+            }
+        }
+
+        Label("On this phone")
+        if (!granted) {
+            Hint("Calendars this phone already syncs, such as Google or DAVx⁵ ones. Only this phone shows them.")
+            TextButton(onClick = { ask.launch(android.Manifest.permission.READ_CALENDAR) }) { Text("Show this phone's calendars") }
+        } else if (phone.isEmpty()) Hint("This phone has no calendars.")
+        else for (c in phone) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(Color(0xFF000000.toInt() or c.colour.removePrefix("#").toInt(16))))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(c.name)
+                if (c.account.isNotEmpty() && c.account != c.name) Hint(c.account)
+            }
+            Switch(c.shown, { calendars.setPhoneShown(c.id, it) })
+        }
+    }
+
+    if (adding) LinkDialog("Add a calendar", withName = true, onDismiss = { adding = false }) { link, name ->
+        calendars.add(store, sync, link, name)
+    }
+    pasting?.let { account ->
+        LinkDialog("Paste the calendar's link", withName = false, onDismiss = { pasting = null }) { link, _ ->
+            calendars.paste(store, sync, account, link)
+        }
+    }
+    renaming?.let { c ->
+        var name by remember(c) { mutableStateOf(c.calendar.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename the calendar") },
+            text = { androidx.compose.material3.OutlinedTextField(name, { name = it.replace('\n', ' ') }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { calendars.rename(sync, store, c.calendar.uid, name); renaming = null }) { Text("Rename") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+        )
+    }
+    placing?.let { c ->
+        var chosen by remember(c) { mutableStateOf(c.calendar.notebooks.toSet()) }
+        AlertDialog(
+            onDismissRequest = { placing = null },
+            title = { Text("Show in") },
+            text = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { chosen = emptySet() }) {
+                        androidx.compose.material3.RadioButton(chosen.isEmpty(), { chosen = emptySet() })
+                        Text("All notebooks")
+                    }
+                    for ((uid, title) in notebooks) Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { chosen = if (uid in chosen) chosen - uid else chosen + uid }) {
+                        androidx.compose.material3.Checkbox(uid in chosen, { chosen = if (it) chosen + uid else chosen - uid })
+                        Text(title)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    // Kept in the order the list knows them, so the file doesn't change for nothing.
+                    calendars.showIn(sync, store, c.calendar.uid, notebooks.map { it.first }.filter { it in chosen } +
+                        c.calendar.notebooks.filter { it in chosen && it !in notebooks.toMap() })
+                    placing = null
+                }) { Text("Done") }
+            },
+            dismissButton = { TextButton(onClick = { placing = null }) { Text("Cancel") } },
+        )
+    }
+    colouring?.let { c ->
+        AlertDialog(
+            onDismissRequest = { colouring = null },
+            title = { Text("Colour") },
+            text = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((hex, name) in org.penultimate.format.model.Calendars.COLOURS) {
+                        Swatch(name, Color(0xFF000000.toInt() or hex.removePrefix("#").toInt(16)), hex == c.calendar.colour) {
+                            calendars.recolour(sync, store, c.calendar.uid, hex)
+                            colouring = null
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { colouring = null }) { Text("Close") } },
+        )
+    }
+}
+
+/** Asks for an iCal link (and a name, for a new calendar). */
+@Composable
+private fun LinkDialog(title: String, withName: Boolean, onDismiss: () -> Unit, onDone: (String, String) -> Unit) {
+    var link by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    val valid = OutsideCalendars.httpUrl(link) != null
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(link, { link = it.trim() }, label = { Text("iCal link") },
+                    placeholder = { Text("https://… or webcal://…") }, singleLine = true,
+                    isError = link.isNotEmpty() && !valid)
+                if (withName) androidx.compose.material3.OutlinedTextField(name, { name = it.replace('\n', ' ') }, label = { Text("Name") },
+                    placeholder = { Text("Taken from the calendar if left empty") }, singleLine = true)
+                Hint("In Google Calendar: Settings ▸ the calendar ▸ Secret address in iCal format. Nextcloud, Infomaniak, iCloud, Outlook and WebUntis share links work too. The link stays on this phone.")
+            }
+        },
+        confirmButton = { TextButton(onClick = { onDone(link, name); onDismiss() }, enabled = valid) { Text(if (withName) "Add" else "Show it") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+private fun andList(items: List<String>) = if (items.size == 1) items[0] else items.dropLast(1).joinToString(", ") + " and " + items.last()

@@ -18,6 +18,7 @@ internal object Folder {
     const val WORKSPACE = "workspace.json"
     const val SECTION = "section.json"
     const val AGENDA = "agenda.json"
+    const val CALENDARS = "calendars.json"
     const val HISTORY = ".history"
     const val TEMP_SUFFIX = ".penultimate-dl"
     const val CONFLICT_MARKER = ".penultimate-conflict-"
@@ -34,7 +35,7 @@ internal object Folder {
     fun isMetadata(rel: String) = rel == WORKSPACE || (rel.substringAfterLast('/') == SECTION && '/' in rel)
 
     /** The JSON files whose edits on two devices are merged, not picked between. */
-    fun isMerged(rel: String) = isMetadata(rel) || rel == AGENDA
+    fun isMerged(rel: String) = isMetadata(rel) || rel == AGENDA || rel == CALENDARS
 
     fun isConflictName(name: String) = CONFLICT_MARKERS.any { it in name }
 
@@ -238,7 +239,11 @@ class CloudSync private constructor(
                 }
                 return
             }
-            val merged = if (rel == Folder.AGENDA) Merge.agenda(base, ours, theirs) else Merge.metadata(base, ours, theirs)
+            val merged = when (rel) {
+                Folder.AGENDA -> Merge.agenda(base, ours, theirs)
+                Folder.CALENDARS -> Merge.calendars(base, ours, theirs)
+                else -> Merge.metadata(base, ours, theirs)
+            }
             temp.writeText(PyJson.indented(merged, 2, ascii = false))
             putMerged(rel, temp)
             return

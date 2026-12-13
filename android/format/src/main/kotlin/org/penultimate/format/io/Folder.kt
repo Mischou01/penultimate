@@ -13,6 +13,7 @@ object Folder {
     const val WORKSPACE = "workspace.json"
     const val SECTION = "section.json"
     const val AGENDA = "agenda.json"
+    const val CALENDARS = "calendars.json"
     const val ASSETS = "assets"
     const val PAGE_SUFFIX = ".page"
 

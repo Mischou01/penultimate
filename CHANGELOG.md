@@ -10,6 +10,14 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Your other calendars on Today, in the day view and in the widgets, each in
+  its own colour, beside your own events. In Settings ▸ Calendars you can add
+  one by its iCal link (Google's secret address, Nextcloud, iCloud, Outlook,
+  WebUntis and others), or show the calendars this phone already syncs. They
+  are shown, not changed: tap one to read it. Each calendar shows in all your
+  notebooks, or only in the ones you choose with Show in. The list reaches
+  your other devices with your notebooks; on another device, paste a
+  calendar's link once to show it there. Refreshing follows Wi-Fi only.
 - Settings ▸ Typing ▸ Highlight table cells (off by default): moving into a
   table cell gives it a soft accent glow for a moment, so you can see where
   the caret landed.

@@ -128,6 +128,8 @@ import org.penultimate.format.io.PageRef
 import org.penultimate.format.io.Section
 import org.penultimate.format.json.Py
 import org.penultimate.format.model.Agenda
+import org.penultimate.app.data.OutsideCalendars
+import org.penultimate.app.data.json
 import org.penultimate.render.PageScene
 import org.penultimate.render.PageThumbnail
 import org.penultimate.render.Palette
@@ -186,6 +188,10 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     val thumbs = remember(store) { Thumbnails(context, store.folder) }
     val sync = remember(store) { Sync.get(context, store) }
     var sheet by remember { mutableStateOf(false) }
+    // Other calendars' events, beside the agenda's own (read-only).
+    val outside = remember { OutsideCalendars.get(context) }
+    val outsideVersion = outside.version
+    val outsideOn: (LocalDate) -> List<JsonObject> = remember(outsideVersion) { { day -> outside.eventsOn(day).map { it.json() } } }
 
     // A to-do edit shows at once; the file is changed on the sync thread, and
     // what it then holds (with anything synced in meanwhile) is shown once no
@@ -210,6 +216,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
             else {
                 book = store.read()
                 agenda = store.agenda()
+                outside.settle(store, sync)
+                outside.refresh(store, sync)
                 conflicts = waiting(store.folder)
                 missing = false
             }
@@ -260,7 +268,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         val nb = book
         BoxWithConstraints {
             val wide = maxWidth >= 840.dp && maxHeight >= 480.dp
-            CompositionLocalProvider(LocalWide provides wide) {
+            CompositionLocalProvider(LocalWide provides wide, LocalOutside provides outsideOn) {
                 when {
                     missing -> NoNotebook(sync) { sheet = true }
                     nb == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -284,7 +292,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
                                         DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
                                     }
-                                    is Screen.Settings -> SettingsScreen(sync, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
+                                    is Screen.Settings -> SettingsScreen(sync, store, nb.title, onSyncSheet = { sheet = true }, onBack = { screen = Screen.Home })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
                                             onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },

@@ -5,6 +5,7 @@ import org.penultimate.format.io.Folder
 import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.NotebookReader
 import org.penultimate.format.model.Agenda
+import org.penultimate.format.model.Calendars
 import java.io.File
 import java.time.LocalDate
 
@@ -21,6 +22,13 @@ class NotebookStore(context: Context) {
     fun read(): Notebook = NotebookReader.read(folder)
 
     fun agenda(): Agenda = Agenda.read(Folder.readObject(File(folder, Folder.AGENDA)))
+
+    /** Which other calendars the notebook shows (`calendars.json`). */
+    fun calendars(): Calendars = Calendars.parse(File(folder, Folder.CALENDARS).takeIf { it.isFile }?.readText())
+
+    /** Applies [edit] to the list as it is on disk now and writes it; on [Sync]'s thread, as [editAgenda]. */
+    fun editCalendars(edit: (Calendars) -> Calendars): Calendars =
+        edit(calendars()).also { Folder.writeAtomic(File(folder, Folder.CALENDARS), it.text()) }
 
     /**
      * Applies [edit] to the agenda as it is on disk now and writes the result,

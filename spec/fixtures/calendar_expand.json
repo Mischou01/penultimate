@@ -1,0 +1,469 @@
+[
+ {
+  "name": "school in Berlin",
+  "zone": "Europe/Berlin",
+  "first": "2026-12-14",
+  "last": "2026-12-28",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//spec//EN\r\nBEGIN:VEVENT\r\nUID:maths\nDTSTART;TZID=Europe/Berlin:20261214T080000\nDTEND;TZID=Europe/Berlin:20261214T093000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\nEXDATE;TZID=Europe/Berlin:20261216T080000\nSUMMARY:Maths\nLOCATION:Room 12\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:maths\nRECURRENCE-ID;TZID=Europe/Berlin:20261221T080000\nDTSTART;TZID=Europe/Berlin:20261221T100000\nDTEND;TZID=Europe/Berlin:20261221T113000\nSUMMARY:Maths (moved)\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:ny\nDTSTART:20261215T170000Z\nDTEND:20261215T180000Z\nSUMMARY:Call New York\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:trip\nDTSTART;VALUE=DATE:20261217\nDTEND;VALUE=DATE:20261219\nSUMMARY:Trip\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:late\nDTSTART:20261218T230000\nDTEND:20261219T013000\nSUMMARY:Night shift\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:gone\nDTSTART:20261215T120000\nDTEND:20261215T130000\nSTATUS:CANCELLED\nSUMMARY:Cancelled lunch\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:long\nDTSTART;TZID=Europe/Berlin:20261219T180000\nDTEND;TZID=Europe/Berlin:20261221T090000\nSUMMARY:Weekend away\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:folded\nDTSTART:20261222T140000\nDURATION:PT45M\nSUMMARY:A title that goes on for so long that the feed folds it onto a second\n  line\\, with a comma\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "days": {
+   "2026-12-14": [
+    [
+     "Maths",
+     480,
+     570,
+     false
+    ]
+   ],
+   "2026-12-15": [
+    [
+     "Call New York",
+     1080,
+     1140,
+     false
+    ]
+   ],
+   "2026-12-17": [
+    [
+     "Trip",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-18": [
+    [
+     "Trip",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Night shift",
+     1380,
+     1440,
+     false
+    ]
+   ],
+   "2026-12-19": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Night shift",
+     0,
+     90,
+     false
+    ]
+   ],
+   "2026-12-20": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-21": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Maths (moved)",
+     600,
+     690,
+     false
+    ]
+   ],
+   "2026-12-22": [
+    [
+     "A title that goes on for so long that the feed folds it onto a second line, with a comma",
+     840,
+     885,
+     false
+    ]
+   ],
+   "2026-12-23": [
+    [
+     "Maths",
+     480,
+     570,
+     false
+    ]
+   ]
+  }
+ },
+ {
+  "name": "school in New York",
+  "zone": "America/New_York",
+  "first": "2026-12-14",
+  "last": "2026-12-24",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//spec//EN\r\nBEGIN:VEVENT\r\nUID:maths\nDTSTART;TZID=Europe/Berlin:20261214T080000\nDTEND;TZID=Europe/Berlin:20261214T093000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\nEXDATE;TZID=Europe/Berlin:20261216T080000\nSUMMARY:Maths\nLOCATION:Room 12\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:maths\nRECURRENCE-ID;TZID=Europe/Berlin:20261221T080000\nDTSTART;TZID=Europe/Berlin:20261221T100000\nDTEND;TZID=Europe/Berlin:20261221T113000\nSUMMARY:Maths (moved)\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:ny\nDTSTART:20261215T170000Z\nDTEND:20261215T180000Z\nSUMMARY:Call New York\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:trip\nDTSTART;VALUE=DATE:20261217\nDTEND;VALUE=DATE:20261219\nSUMMARY:Trip\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:late\nDTSTART:20261218T230000\nDTEND:20261219T013000\nSUMMARY:Night shift\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:gone\nDTSTART:20261215T120000\nDTEND:20261215T130000\nSTATUS:CANCELLED\nSUMMARY:Cancelled lunch\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:long\nDTSTART;TZID=Europe/Berlin:20261219T180000\nDTEND;TZID=Europe/Berlin:20261221T090000\nSUMMARY:Weekend away\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:folded\nDTSTART:20261222T140000\nDURATION:PT45M\nSUMMARY:A title that goes on for so long that the feed folds it onto a second\n  line\\, with a comma\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "days": {
+   "2026-12-14": [
+    [
+     "Maths",
+     120,
+     210,
+     false
+    ]
+   ],
+   "2026-12-15": [
+    [
+     "Call New York",
+     720,
+     780,
+     false
+    ]
+   ],
+   "2026-12-17": [
+    [
+     "Trip",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-18": [
+    [
+     "Trip",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Night shift",
+     1380,
+     1440,
+     false
+    ]
+   ],
+   "2026-12-19": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Night shift",
+     0,
+     90,
+     false
+    ]
+   ],
+   "2026-12-20": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-21": [
+    [
+     "Weekend away",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Maths (moved)",
+     240,
+     330,
+     false
+    ]
+   ],
+   "2026-12-22": [
+    [
+     "A title that goes on for so long that the feed folds it onto a second line, with a comma",
+     840,
+     885,
+     false
+    ]
+   ],
+   "2026-12-23": [
+    [
+     "Maths",
+     120,
+     210,
+     false
+    ]
+   ]
+  }
+ },
+ {
+  "name": "google with its own zone",
+  "zone": "Europe/Berlin",
+  "first": "2026-12-14",
+  "last": "2026-12-24",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//spec//EN\r\nX-WR-CALNAME:Work\r\nX-WR-TIMEZONE:America/New_York\r\nBEGIN:VEVENT\r\nUID:standup\nDTSTART:20261214T093000\nDTEND:20261214T094500\nRRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20261222T235959\nSUMMARY:Stand-up\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:utc\nDTSTART:20261216T150000Z\nDTEND:20261216T160000Z\nSUMMARY:Review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "days": {
+   "2026-12-14": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ],
+   "2026-12-15": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ],
+   "2026-12-16": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ],
+    [
+     "Review",
+     960,
+     1020,
+     false
+    ]
+   ],
+   "2026-12-17": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ],
+   "2026-12-18": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ],
+   "2026-12-21": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ],
+   "2026-12-22": [
+    [
+     "Stand-up",
+     930,
+     945,
+     false
+    ]
+   ]
+  }
+ },
+ {
+  "name": "rules",
+  "zone": "Europe/Zurich",
+  "first": "2026-12-01",
+  "last": "2027-02-01",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//spec//EN\r\nBEGIN:VEVENT\r\nUID:second-tuesday\nDTSTART;TZID=Europe/Zurich:20261208T190000\nDTEND;TZID=Europe/Zurich:20261208T210000\nRRULE:FREQ=MONTHLY;BYDAY=2TU\nSUMMARY:Club\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:birthday\nDTSTART;VALUE=DATE:20230105\nRRULE:FREQ=YEARLY\nSUMMARY:Birthday\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:fortnight\nDTSTART;TZID=Europe/Zurich:20261202T070000\nDTEND;TZID=Europe/Zurich:20261202T080000\nRRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4\nSUMMARY:Run\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:no-end\nDTSTART;TZID=Europe/Zurich:20261210T120000\nSUMMARY:Reminder\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:weekly-all-day\nDTSTART;VALUE=DATE:20261201\nRRULE:FREQ=WEEKLY\nEXDATE;VALUE=DATE:20261215\nSUMMARY:Bins\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:last-day\nDTSTART;TZID=Europe/Zurich:20261130T170000\nDURATION:PT1H\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1\nSUMMARY:Invoices\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "days": {
+   "2026-12-01": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-02": [
+    [
+     "Run",
+     420,
+     480,
+     false
+    ]
+   ],
+   "2026-12-08": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Club",
+     1140,
+     1260,
+     false
+    ]
+   ],
+   "2026-12-10": [
+    [
+     "Reminder",
+     720,
+     720,
+     false
+    ]
+   ],
+   "2026-12-16": [
+    [
+     "Run",
+     420,
+     480,
+     false
+    ]
+   ],
+   "2026-12-22": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-29": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2026-12-30": [
+    [
+     "Run",
+     420,
+     480,
+     false
+    ]
+   ],
+   "2026-12-31": [
+    [
+     "Invoices",
+     1020,
+     1080,
+     false
+    ]
+   ],
+   "2027-01-05": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Birthday",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2027-01-12": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ],
+    [
+     "Club",
+     1140,
+     1260,
+     false
+    ]
+   ],
+   "2027-01-13": [
+    [
+     "Run",
+     420,
+     480,
+     false
+    ]
+   ],
+   "2027-01-19": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2027-01-26": [
+    [
+     "Bins",
+     0,
+     1440,
+     true
+    ]
+   ],
+   "2027-01-31": [
+    [
+     "Invoices",
+     1020,
+     1080,
+     false
+    ]
+   ]
+  }
+ },
+ {
+  "name": "over the clock change",
+  "zone": "Europe/Berlin",
+  "first": "2027-03-20",
+  "last": "2027-04-06",
+  "ics": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//spec//EN\r\nBEGIN:VEVENT\r\nUID:yoga\nDTSTART;TZID=Europe/Berlin:20270322T090000\nDTEND;TZID=Europe/Berlin:20270322T100000\nRRULE:FREQ=WEEKLY\nSUMMARY:Yoga\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:call\nDTSTART:20270322T080000Z\nDTEND:20270322T083000Z\nRRULE:FREQ=WEEKLY\nSUMMARY:Call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+  "days": {
+   "2027-03-22": [
+    [
+     "Call",
+     540,
+     570,
+     false
+    ],
+    [
+     "Yoga",
+     540,
+     600,
+     false
+    ]
+   ],
+   "2027-03-29": [
+    [
+     "Yoga",
+     540,
+     600,
+     false
+    ],
+    [
+     "Call",
+     600,
+     630,
+     false
+    ]
+   ],
+   "2027-04-05": [
+    [
+     "Yoga",
+     540,
+     600,
+     false
+    ],
+    [
+     "Call",
+     600,
+     630,
+     false
+    ]
+   ]
+  }
+ }
+]

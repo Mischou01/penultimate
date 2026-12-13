@@ -170,6 +170,13 @@ class Sync private constructor(private val context: Context, private val store: 
         main.postDelayed(afterEdit, EDIT_DELAY_MS)
     }
 
+    /**
+     * [work] on the sync thread, where notebook writes happen, counting as an
+     * edit only when it says it changed the notebook: reading things up after
+     * a round must not set off another one.
+     */
+    internal fun quietly(work: () -> Boolean) = worker.execute { if (runCatching(work).getOrDefault(false)) edit {} }
+
     private val afterEdit = Runnable { if (editPending) now(manual = false) }
 
     // ── History (design §5.3): snapshots of the notebook on this phone ──
@@ -439,7 +446,7 @@ class Sync private constructor(private val context: Context, private val store: 
  * encrypted with a key that never leaves the phone's
  * keystore, so the file alone (in a backup, say) gives nothing away.
  */
-private class TokenBox(private val file: File) {
+internal class TokenBox(private val file: File, private val alias: String = "kdrive-token") {
     fun exists() = file.isFile
 
     fun read(): String? = try {
@@ -465,14 +472,14 @@ private class TokenBox(private val file: File) {
 
     /** Once no sign-in sealed with it is left anywhere, so a stray copy of one can't be opened. */
     fun dropKey() {
-        KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(ALIAS)
+        KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias)
     }
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build())
@@ -481,7 +488,6 @@ private class TokenBox(private val file: File) {
 
     private companion object {
         const val KEYSTORE = "AndroidKeyStore"
-        const val ALIAS = "kdrive-token"
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV = 12
     }

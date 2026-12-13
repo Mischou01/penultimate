@@ -3,6 +3,7 @@ package org.penultimate.app.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,24 @@ import java.time.LocalDate
 
 private const val DAY = 24 * 60
 
+/** Other calendars' events on a day, shaped as the agenda's own and marked read-only (data/OutsideCalendars). */
+internal val LocalOutside = androidx.compose.runtime.staticCompositionLocalOf<(LocalDate) -> List<JsonObject>> { { emptyList() } }
+
+/** From another calendar: shown and opened, never changed here. */
+internal fun readOnly(e: JsonObject) = e["read_only"] != null
+internal fun allDayOf(e: JsonObject) = (e["all_day"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+
+/** An event's colour: its calendar's, or null for the notebook's own (the accent). */
+internal fun colourOf(e: JsonObject): androidx.compose.ui.graphics.Color? =
+    Py.string(e["colour"])?.takeIf { it.length == 7 && it.startsWith("#") }?.let {
+        androidx.compose.ui.graphics.Color(0xFF000000.toInt() or it.substring(1).toInt(16))
+    }
+
+/** The day's timed events, the notebook's own and other calendars', by start. */
+@Composable
+internal fun timedOn(agenda: Agenda, day: LocalDate): List<JsonObject> =
+    (agenda.eventsOn(day) + LocalOutside.current(day).filter { !allDayOf(it) }).sortedBy(::startOf)
+
 internal fun hhmm(minutes: Long): String = minOf(DAY.toLong(), maxOf(0L, minutes)).let { "%02d:%02d".format(it / 60, it % 60) }
 
 internal fun startOf(e: JsonObject) = Py.toInt(e["start"]) ?: 0L
@@ -80,7 +99,7 @@ internal fun ScheduleGlance(events: List<JsonObject>, onOpen: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen).padding(vertical = 4.dp)) {
         for (e in rows) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 5.dp)) {
             val on = startOf(e) <= minute
-            Text(if (on) "Now" else hhmm(startOf(e)), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+            Text(if (on) "Now" else hhmm(startOf(e)), fontWeight = FontWeight.Bold, color = colourOf(e) ?: MaterialTheme.colorScheme.primary,
                 modifier = Modifier.width(56.dp))
             Column(Modifier.weight(1f)) {
                 Text(Py.string(e["title"]) ?: "", fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -218,6 +237,35 @@ internal fun EventSheet(event: JsonObject, day: LocalDate, onEdit: (AgendaEdit) 
             TextButton(onClick = { onEdit { removeEvent(uid) }; deleting = false; onDismiss() }) { Text("Every time") }
         },
     )
+}
+
+/** Another calendar's event: what it says, to read. It can't be changed here. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OutsideSheet(event: JsonObject, day: LocalDate, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val place = Py.string(event["location"]).orEmpty()
+    val notes = Py.string(event["notes"]).orEmpty()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val time = if (allDayOf(event)) "All day" else "${hhmm(startOf(event))}–${hhmm(endOf(event))}"
+            Text("${dayTitle(day, LocalDate.now())}, $time", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Py.string(event["title"]) ?: "", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                    .then(Modifier.background(colourOf(event) ?: MaterialTheme.colorScheme.primary)))
+                Text(Py.string(event["calendar_name"]).orEmpty().ifEmpty { "Other calendar" }, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (place.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(place, modifier = Modifier.weight(1f))
+                TextButton(onClick = { openMaps(context, place) }) { Text("Maps") }
+            }
+            if (notes.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { Text(notes, style = MaterialTheme.typography.bodyMedium) }
+            Text("From another calendar: change it there.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row { Spacer(Modifier.weight(1f)); Button(onClick = onDismiss) { Text("Close") } }
+        }
+    }
 }
 
 /** The phone's maps app, or Google Maps in the browser as the desktop opens it. */

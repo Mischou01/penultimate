@@ -3,6 +3,7 @@ package org.penultimate.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -171,7 +173,8 @@ private fun DayGrid(agenda: Agenda, day: LocalDate, today: LocalDate, onEdit: (A
     val hourPx = with(density) { HOUR.toPx() }
     val padPx = with(density) { PAD.toPx() }
     val labelsPx = with(density) { LABELS.toPx() }
-    val events = agenda.eventsOn(day)
+    val events = timedOn(agenda, day)
+    val allDay = LocalOutside.current(day).filter(::allDayOf)
     val isToday = day == today
     val minute = minuteNow()
     fun yOf(m: Int) = padPx + m / 60f * hourPx
@@ -190,6 +193,8 @@ private fun DayGrid(agenda: Agenda, day: LocalDate, today: LocalDate, onEdit: (A
     val focus = LocalFocusManager.current
     val edit by rememberUpdatedState(onEdit)
 
+    Column(Modifier.fillMaxSize()) {
+    if (allDay.isNotEmpty()) AllDayRow(allDay) { opened = Py.string(it["uid"]) }
     BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged { viewport = it.height }) {
         val widthPx = constraints.maxWidth.toFloat()
         val laneLeft = labelsPx
@@ -268,6 +273,7 @@ private fun DayGrid(agenda: Agenda, day: LocalDate, today: LocalDate, onEdit: (A
                             onDragStart = { at ->
                                 heldTap = true
                                 val hit = placedNow.lastOrNull { it.contains(at) } ?: return@detectDragGesturesAfterLongPress
+                                if (readOnly(hit.item.event)) { opened = hit.item.uid; return@detectDragGesturesAfterLongPress }
                                 val edge = minOf(20.dp.toPx(), hit.h / 3)
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 fingerY = at.y - scroll.value
@@ -316,8 +322,12 @@ private fun DayGrid(agenda: Agenda, day: LocalDate, today: LocalDate, onEdit: (A
         }
     }
 
+    }
     agenda.events.firstOrNull { Py.string(it["uid"]) == opened }?.let { e ->
         androidx.compose.runtime.key(opened) { EventSheet(e, day, onEdit) { opened = null } }
+    }
+    (events + allDay).firstOrNull { readOnly(it) && Py.string(it["uid"]) == opened }?.let { e ->
+        androidx.compose.runtime.key(opened) { OutsideSheet(e, day) { opened = null } }
     }
 }
 
@@ -326,27 +336,55 @@ private fun EventBlock(p: Placed, held: Boolean, past: Boolean) {
     val density = LocalDensity.current
     val shape = RoundedCornerShape(8.dp)
     val e = p.item.event
+    val own = colourOf(e)
+    val bar = own ?: MaterialTheme.colorScheme.primary
+    val fill = own?.copy(alpha = 0.22f)?.compositeOver(MaterialTheme.colorScheme.surface) ?: MaterialTheme.colorScheme.primaryContainer
+    val ink = if (own != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimaryContainer
     with(density) {
         Box(
             Modifier.offset { IntOffset(p.x.roundToInt(), p.y.roundToInt()) }.size(p.w.toDp(), p.h.toDp())
                 .zIndex(if (held) 1f else 0f)
                 .then(if (held) Modifier.shadow(8.dp, shape) else Modifier)
                 .alpha(if (past && !held) 0.55f else 1f)
-                .clip(shape).background(MaterialTheme.colorScheme.primaryContainer),
+                .clip(shape).background(fill),
         ) {
-            Box(Modifier.width(3.dp).height(p.h.toDp()).background(MaterialTheme.colorScheme.primary))
+            Box(Modifier.width(3.dp).height(p.h.toDp()).background(bar))
             Column(Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp)) {
                 val tall = p.h >= 40.dp.toPx()
                 Text(Py.string(e["title"]) ?: "", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = if (p.h >= 60.dp.toPx()) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    color = ink, maxLines = if (p.h >= 60.dp.toPx()) 2 else 1, overflow = TextOverflow.Ellipsis)
                 if (tall || held) {
                     val place = Py.string(e["location"])?.trim().orEmpty()
                     val time = "${hhmm(p.item.start.toLong())}–${hhmm(p.item.end.toLong())}"
                     Text(listOf(time, place).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = ink.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
+    }
+}
+
+/** Other calendars' all-day events, over the hours: three at most, then how many more. */
+@Composable
+private fun AllDayRow(events: List<JsonObject>, onOpen: (JsonObject) -> Unit) {
+    var all by remember { mutableStateOf(false) }
+    val shown = if (all || events.size <= 3) events else events.take(2)
+    Column(Modifier.fillMaxWidth().padding(start = LABELS, end = 12.dp, bottom = 4.dp)) {
+        for (e in shown) {
+            val colour = colourOf(e) ?: MaterialTheme.colorScheme.primary
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(6.dp))
+                    .background(colour.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surface))
+                    .clickable { onOpen(e) },
+            ) {
+                Box(Modifier.width(3.dp).height(26.dp).background(colour))
+                Text(Py.string(e["title"]) ?: "", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp))
+            }
+        }
+        if (shown.size < events.size) Text("+${events.size - shown.size} more", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { all = true }.padding(6.dp))
     }
 }
 

@@ -26,6 +26,9 @@ dependencies = [
     "numpy>=1.26",
     "sympy>=1.12",
     "pyspellchecker>=0.7",
+    # Other calendars' iCal feeds on the Start page (src/io/calendars.py).
+    "icalendar>=6",
+    "recurring-ical-events>=3",
 ]
 
 [project.optional-dependencies]

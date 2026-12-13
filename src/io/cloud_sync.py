@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
-from . import agenda, sync
+from . import agenda, calendars, sync
 from .page_merge import merge_page
 from .history import HISTORY_DIR_NAME
 from .drive import RemoteFile
@@ -220,9 +220,12 @@ def _is_metadata(rel: str) -> bool:
     return rel == _WORKSPACE or (name == _SECTION and "/" in rel)
 
 
+_MERGES = {agenda.FILE_NAME: agenda.merge, calendars.FILE_NAME: calendars.merge}
+
+
 def _is_merged(rel: str) -> bool:
     """The JSON files whose edits on two devices are merged, not picked between."""
-    return _is_metadata(rel) or rel == agenda.FILE_NAME
+    return _is_metadata(rel) or rel in _MERGES
 
 
 def _is_page(rel: str) -> bool:
@@ -446,7 +449,7 @@ class _Round:
                     temp.unlink(missing_ok=True)
                     self.upload(rel)
                 return
-            merge = agenda.merge if rel == agenda.FILE_NAME else sync.merge_metadata
+            merge = _MERGES.get(rel, sync.merge_metadata)
             merged = merge(base, ours, theirs)
             temp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
             self._put_merged(rel, temp)

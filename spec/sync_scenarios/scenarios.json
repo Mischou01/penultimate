@@ -2168,6 +2168,89 @@
   }
  },
  {
+  "name": "calendars: one limited to a notebook here, one added there, one removed there",
+  "base": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 10.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\"\n        }\n      ]\n    },\n    {\n      \"uid\": \"c2\",\n      \"kind\": \"ical\",\n      \"edited\": 10.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c2\",\n          \"name\": \"Team\",\n          \"colour\": \"#d9774b\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {},\n  \"notebooks\": {}\n}"
+  },
+  "local": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 20.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\",\n          \"notebooks\": [\n            \"n1\"\n          ]\n        }\n      ]\n    },\n    {\n      \"uid\": \"c2\",\n      \"kind\": \"ical\",\n      \"edited\": 10.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c2\",\n          \"name\": \"Team\",\n          \"colour\": \"#d9774b\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {},\n  \"notebooks\": {\n    \"n1\": {\n      \"title\": \"Notizen\",\n      \"edited\": 5.0\n    }\n  }\n}"
+  },
+  "remote": {
+   "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}",
+   "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+   "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+   "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+   "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 10.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\"\n        }\n      ]\n    },\n    {\n      \"uid\": \"c3\",\n      \"kind\": \"ical\",\n      \"edited\": 15.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c3\",\n          \"name\": \"Shared\",\n          \"colour\": \"#a066b0\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {\n    \"c2\": 12.0\n  },\n  \"notebooks\": {\n    \"n2\": {\n      \"title\": \"Übungen\",\n      \"edited\": 6.0\n    }\n  }\n}"
+  },
+  "expect": {
+   "report": {
+    "uploaded": 1,
+    "downloaded": 0,
+    "deleted_here": 0,
+    "deleted_there": 0,
+    "conflicts": 0,
+    "merged": 0,
+    "overruled": []
+   },
+   "kept": [],
+   "local": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 20.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\",\n          \"notebooks\": [\n            \"n1\"\n          ]\n        }\n      ]\n    },\n    {\n      \"uid\": \"c3\",\n      \"kind\": \"ical\",\n      \"edited\": 15.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c3\",\n          \"name\": \"Shared\",\n          \"colour\": \"#a066b0\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {\n    \"c2\": 12.0\n  },\n  \"notebooks\": {\n    \"n1\": {\n      \"title\": \"Notizen\",\n      \"edited\": 5.0\n    },\n    \"n2\": {\n      \"title\": \"Übungen\",\n      \"edited\": 6.0\n    }\n  }\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "remote": {
+    "Chemie/a.page": "{\"uid\":\"a\",\"title\":\"Säuren\",\"strokes\":[]}",
+    "Chemie/b.page": "{\"uid\":\"b\",\"title\":\"Basen\",\"strokes\":[]}",
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 20.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\",\n          \"notebooks\": [\n            \"n1\"\n          ]\n        }\n      ]\n    },\n    {\n      \"uid\": \"c3\",\n      \"kind\": \"ical\",\n      \"edited\": 15.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c3\",\n          \"name\": \"Shared\",\n          \"colour\": \"#a066b0\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {\n    \"c2\": 12.0\n  },\n  \"notebooks\": {\n    \"n1\": {\n      \"title\": \"Notizen\",\n      \"edited\": 5.0\n    },\n    \"n2\": {\n      \"title\": \"Übungen\",\n      \"edited\": 6.0\n    }\n  }\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "state": {
+    "Chemie/a.page": {
+     "d": "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012",
+     "r": "h:992014e0fd620605"
+    },
+    "Chemie/b.page": {
+     "d": "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+     "r": "h:915b9b5ea5d89400"
+    },
+    "Chemie/section.json": {
+     "d": "843767873395f9a4c9a4e061f052d3b99347b345b9a50b8646f38353e6a6115b",
+     "r": "h:843767873395f9a4"
+    },
+    "calendars.json": {
+     "d": "a9e692ebd255dcc98efab874954dba6a42e8471870ff39a592b84bb5d3f54f7e",
+     "r": "h:a9e692ebd255dcc9"
+    },
+    "workspace.json": {
+     "d": "ec8e722628142e6ef71d9ee0a9d215a3bf96ff8c5804f2e2f4fd555dddc66be0",
+     "r": "h:ec8e722628142e6e"
+    }
+   },
+   "bases": {
+    "Chemie/section.json": "{\n  \"uid\": \"s1\",\n  \"title\": \"Chemie\",\n  \"hidden\": false,\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}",
+    "calendars.json": "{\n  \"version\": 1,\n  \"accounts\": [\n    {\n      \"uid\": \"c1\",\n      \"kind\": \"ical\",\n      \"edited\": 20.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c1\",\n          \"name\": \"Holidays\",\n          \"colour\": \"#5f9e6e\",\n          \"notebooks\": [\n            \"n1\"\n          ]\n        }\n      ]\n    },\n    {\n      \"uid\": \"c3\",\n      \"kind\": \"ical\",\n      \"edited\": 15.0,\n      \"calendars\": [\n        {\n          \"uid\": \"c3\",\n          \"name\": \"Shared\",\n          \"colour\": \"#a066b0\"\n        }\n      ]\n    }\n  ],\n  \"removed\": {\n    \"c2\": 12.0\n  },\n  \"notebooks\": {\n    \"n1\": {\n      \"title\": \"Notizen\",\n      \"edited\": 5.0\n    },\n    \"n2\": {\n      \"title\": \"Übungen\",\n      \"edited\": 6.0\n    }\n  }\n}",
+    "workspace.json": "{\n  \"version\": 3,\n  \"uid\": \"nb\",\n  \"title\": \"Q13\",\n  \"section_order\": [\n    \"s1\",\n    \"s2\"\n  ]\n}"
+   },
+   "sent": {},
+   "page_bases": [
+    "915b9b5ea5d8940055335e5569ac64a94d356a8cc874d004cc44941d0cca7791",
+    "992014e0fd6206058c6cfcc7b70c7fd916f880bafdfed7d40f4f80d68107e012"
+   ],
+   "then": 0
+  }
+ },
+ {
   "name": "agenda: a first sync merges with no base",
   "base": null,
   "local": {

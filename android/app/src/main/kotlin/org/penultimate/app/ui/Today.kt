@@ -94,7 +94,7 @@ private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Unit, onDay: () -> Unit, addFocus: Int = 0) {
-    val events = agenda.eventsOn(today)
+    val events = timedOn(agenda, today)
     val todos = agenda.visibleTodos(today)
     val byUid = todos.associateBy(::uidOf)
     // What is left to do first, the ticked ones under it, as on the desktop.

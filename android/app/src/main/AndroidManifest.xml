@@ -3,6 +3,8 @@
 
     <!-- Sync with kDrive. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Asked for only when Settings ▸ Calendars shows this phone's own calendars. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
 
     <application
         android:icon="@mipmap/ic_launcher"

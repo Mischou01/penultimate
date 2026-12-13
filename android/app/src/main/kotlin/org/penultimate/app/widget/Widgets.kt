@@ -69,6 +69,8 @@ import org.penultimate.app.data.Settings
 import org.penultimate.app.data.Sync
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.format.json.Py
+import org.penultimate.app.data.OutsideCalendars
+import org.penultimate.app.data.json
 import org.penultimate.format.model.Agenda
 import java.time.LocalDate
 
@@ -86,6 +88,8 @@ object Widgets {
     const val EXTRA_PAGE = "page_uid"
 
     internal val agenda = MutableStateFlow<Agenda?>(null)
+    /** Other calendars' events, once [load] has read which there are. */
+    @Volatile internal var outside: OutsideCalendars? = null
     internal val last = MutableStateFlow<LastPage?>(null)
     internal val recent = MutableStateFlow<List<LastPage>>(emptyList())
     /** The accent chosen in Settings, read on each [load]. */
@@ -153,6 +157,7 @@ object Widgets {
         val store = NotebookStore(context)
         if (!store.exists()) return@withContext
         agenda.value = store.agenda()
+        outside = OutsideCalendars.get(context).also { it.reload(store) }
         val book = store.read()
         val pages = book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
             .sortedByDescending { (ref, _) -> ref.header.modifiedAt }.take(RECENT)
@@ -226,7 +231,7 @@ private val UidKey = ActionParameters.Key<String>("uid")
 private fun Today(agenda: Agenda?) {
     val context = LocalContext.current
     val today = LocalDate.now()
-    val events = agenda?.eventsOn(today).orEmpty()
+    val events = eventsOn(agenda, today)
     // What is left first, the ticked ones under it, as in the app.
     val todos = agenda?.visibleTodos(today).orEmpty().sortedBy { (Py.toFloat(it["done_at"]) ?: 0.0) > 0.0 }
     val left = todos.count { (Py.toFloat(it["done_at"]) ?: 0.0) == 0.0 }
@@ -364,12 +369,17 @@ class NextUpWidget : GlanceAppWidget() {
 
 private fun minuteNow() = java.time.LocalTime.now().let { it.hour * 60 + it.minute }
 
+/** The day's timed events, the notebook's own and other calendars', by start. */
+private fun eventsOn(agenda: Agenda?, day: LocalDate): List<JsonObject> =
+    (agenda?.eventsOn(day).orEmpty() + Widgets.outside?.eventsOn(day).orEmpty().filter { !it.allDay }.map { it.json() })
+        .sortedBy { Py.toInt(it["start"]) ?: 0L }
+
 /** The event on now or next today, with its label; past today's last one, tomorrow's first. */
 private fun next(agenda: Agenda?, now: Int): Pair<JsonObject, String>? {
     val today = LocalDate.now()
-    val todays = agenda?.eventsOn(today).orEmpty().firstOrNull { (Py.toInt(it["end"]) ?: 0L) > now }
+    val todays = eventsOn(agenda, today).firstOrNull { (Py.toInt(it["end"]) ?: 0L) > now }
     if (todays != null) return todays to if ((Py.toInt(todays["start"]) ?: 0L) <= now) "NOW" else "NEXT UP"
-    return agenda?.eventsOn(today.plusDays(1)).orEmpty().firstOrNull()?.let { it to "TOMORROW" }
+    return eventsOn(agenda, today.plusDays(1)).firstOrNull()?.let { it to "TOMORROW" }
 }
 
 class NextUpWidgetReceiver : GlanceAppWidgetReceiver() {
