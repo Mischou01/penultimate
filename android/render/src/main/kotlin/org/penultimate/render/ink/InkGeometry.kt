@@ -43,7 +43,7 @@ object InkGeometry {
     fun effectivePressure(pressure: Double): Double = WIDTH_MIN_FRAC + (1.0 - WIDTH_MIN_FRAC) * pressure
 
     fun dotRadius(baseWidth: Double, pressure: Double): Double =
-        max(max(baseWidth * max(pressure, 0.0), 0.4) / 2.0, 0.6)
+        max(baseWidth * effectivePressure(max(pressure, 0.0)) / 2.0, 0.6)
 
     fun shapeWidth(baseWidth: Double, averagePressure: Double): Double =
         max(baseWidth * effectivePressure(averagePressure), 0.4)

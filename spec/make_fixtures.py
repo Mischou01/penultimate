@@ -389,6 +389,8 @@ def build_notebook(target: Path) -> None:
     ]
     tafel.strokes = [
         stroke("s:tafel:dot", [handwriting("s:tafel:dot", 10.0, 10.0, n=2)[0]], color="#2f8a4c", base_width=4.0),
+        # A quick tap: several samples on one spot, drawn as a dot all the same.
+        stroke("s:tafel:tap", [Point(40.0, 10.0, p, 0.0) for p in (0.2, 0.7, 0.5)], color="#2f8a4c", base_width=4.0),
         stroke(
             "s:tafel:line",
             handwriting("s:tafel:line", 0.0, 500.0, width=300.0, n=2),

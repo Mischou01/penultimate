@@ -1,5 +1,6 @@
 package org.penultimate.render.paper
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -20,9 +21,13 @@ import kotlin.math.floor
 class PaperPainter {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val points = FloatArrayBuilder()
+    private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    /** Paint the [visible] scene rect of [page]; [scale] is device px per scene unit. */
-    fun draw(canvas: Canvas, page: Page, visible: RectF, scale: Float, palette: Palette) {
+    /**
+     * Paint the [visible] scene rect of [page]; [scale] is device px per scene unit.
+     * A custom paper [image] is stretched over [imageRect], as the desktop does.
+     */
+    fun draw(canvas: Canvas, page: Page, visible: RectF, scale: Float, palette: Palette, image: Bitmap? = null, imageRect: RectF? = null) {
         val sheets = PageGeometry.sheetRects(page)
         val clipped: RectF
         if (sheets.isNotEmpty()) {
@@ -68,7 +73,10 @@ class PaperPainter {
             }, palette)
             Background.SQUARES -> squares(canvas, clipped, scale, palette)
             Background.MUSIC_LINES -> music(canvas, clipped, palette)
-            Background.BLANK, Background.CUSTOM -> Unit // custom images: later
+            Background.CUSTOM -> if (image != null && imageRect != null) {
+                canvas.drawBitmap(image, null, imageRect, imagePaint)
+            }
+            Background.BLANK -> Unit
         }
         canvas.restore()
     }

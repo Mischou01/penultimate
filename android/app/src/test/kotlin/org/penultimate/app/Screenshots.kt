@@ -224,6 +224,27 @@ class Screenshots {
         }
     }
 
+    /** A sheet whose paper is a picture from the notebook's assets. */
+    private fun customPaper(night: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val folder = conflicted()
+        val file = File(folder, "Papier").listFiles()!!.first { it.name.endsWith(".page") }
+        val png = File(folder, "assets").list()!!.first { it.endsWith(".png") }
+        val body = Folder.readObject(file)!!
+        file.writeText(PyJson.compact(JsonObject(body + mapOf(
+            "background" to kotlinx.serialization.json.JsonPrimitive("custom"),
+            "background_image_path" to kotlinx.serialization.json.JsonPrimitive("assets/$png"),
+        ))))
+        val scene = PageScene(PageFile.load(file).page, folder, Fonts(context.assets), MediaLoader()) {}
+        shoot("custom-paper", night) {
+            AndroidView(factory = { PageView(it).apply {
+                palette = if (night) Palette.DARK else Palette.LIGHT
+                show(scene, 0f)
+            } }, modifier = Modifier.fillMaxSize())
+        }
+    }
+
+    @Test fun customPaperLight() = customPaper(false)
     @Test fun lassoLight() = lasso(false)
     @Test fun lassoDark() = lasso(true)
 

@@ -1,5 +1,6 @@
 package org.penultimate.render
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -7,7 +8,9 @@ import android.graphics.RectF
 import android.text.TextPaint
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.penultimate.format.json.Py
+import org.penultimate.format.model.Background
 import org.penultimate.format.model.Page
 import org.penultimate.format.model.PageGeometry
 import org.penultimate.format.model.PageGeometry.isColumn
@@ -29,6 +32,8 @@ import java.util.IdentityHashMap
  * (`CanvasScene.load_page`): media cards at the bottom, each carrying the ink
  * and text drawn onto it in its own coordinates; then free ink; then free text.
  */
+private const val PAPER_MAX_PX = 2400f
+
 class PageScene(
     page: Page,
     private val notebook: File,
@@ -52,6 +57,9 @@ class PageScene(
         typeface = fonts.face(600, false)
         textSize = TextDrawable.pt(18.0)
     }
+
+    private var paperFile: File? = null
+    @Volatile private var paperImage: Bitmap? = null
 
     init {
         build(IdentityHashMap(), IdentityHashMap(), emptyMap())
@@ -80,6 +88,38 @@ class PageScene(
         ink = strokesOn[null].orEmpty().map(::ink)
         texts = textsOn[null].orEmpty().map(::text)
         bounds = null
+        loadPaperImage()
+    }
+
+    /** The custom paper picture, read off the GUI thread once per file. */
+    private fun loadPaperImage() {
+        val path = (page.header["background_image_path"] as? JsonPrimitive)
+            ?.takeIf { it.isString }?.content
+        val file = path?.takeIf { page.background == Background.CUSTOM }?.let {
+            if (File(it).isAbsolute) File(it) else File(notebook, it)
+        }
+        if (file == paperFile) return
+        paperFile = file
+        paperImage = null
+        if (file == null) return
+        val (w, h) = paperRect().let { it.width() to it.height() }
+        val fit = minOf(1f, PAPER_MAX_PX / maxOf(w, h, 1f))
+        loader.submit {
+            val bitmap = if (file.isFile) runCatching { loader.decodeImage(file, (w * fit).toInt().coerceAtLeast(1), (h * fit).toInt().coerceAtLeast(1)) }.getOrNull() else null
+            if (bitmap != null && file == paperFile) {
+                paperImage = bitmap
+                onChanged()
+            }
+        }
+    }
+
+    /** Where the custom paper picture goes: the first sheet, or what the page holds. */
+    private fun paperRect(): RectF {
+        PageGeometry.sheetRects(page).firstOrNull()?.let { return RectF(0f, 0f, it.width.toFloat(), it.height.toFloat()) }
+        val held = RectF(contentBounds)
+        if (held.isEmpty) held.set(0f, 0f, 794f, 1123f)
+        if (page.layout.isColumn) PageGeometry.templateSize(page)?.let { held.left = 0f; held.right = it.first.toFloat() }
+        return held
     }
 
     /** Shows [next] (the page after an edit) in place of what is shown. */
@@ -222,7 +262,8 @@ class PageScene(
 
     /** Draw the [visible] scene rect; the canvas already maps scene units to the screen at [scale]. */
     fun draw(canvas: Canvas, visible: RectF, scale: Float, palette: Palette) {
-        paper.draw(canvas, page, visible, scale, palette)
+        val image = paperImage
+        paper.draw(canvas, page, visible, scale, palette, image, image?.let { paperRect() })
         drawTitle(canvas, palette)
         val l = lift
         for (card in cards) {

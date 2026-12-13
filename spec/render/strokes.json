@@ -799,7 +799,12 @@
   {
    "uid": "acc5e5fb1f93",
    "kind": "dot",
-   "radius": 1.5414
+   "radius": 1.88535
+  },
+  {
+   "uid": "8e0dcf0d1d4c",
+   "kind": "dot",
+   "radius": 1.85
   },
   {
    "uid": "ad9af7e59e1a",

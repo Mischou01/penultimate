@@ -484,8 +484,10 @@ class StrokeItem(QGraphicsItem):
             self._center_path = None
             self._rect = QRectF()
             return
-        if len(pts) == 1 and self.stroke.shape is None:
-            self._render_dot(pts[0])
+        # A quick tap often records several samples on one spot; as a line
+        # they make an empty path, and the full stop was never drawn.
+        if self.stroke.shape is None and all(p.x == pts[0].x and p.y == pts[0].y for p in pts):
+            self._render_dot(max(pts, key=lambda p: p.pressure))
             return
 
         self._is_dot = False
@@ -627,7 +629,8 @@ class StrokeItem(QGraphicsItem):
 
     def _render_dot(self, p: Any) -> None:
         """A single-point stroke renders as a filled dot (a pen tap)."""
-        r = max(max(self.stroke.base_width * max(p.pressure, 0.0), 0.4) / 2.0, 0.6)
+        # The pen's own taper: a dot no thinner than the thinnest line it draws.
+        r = max(self.stroke.base_width * _effective_pressure(max(p.pressure, 0.0)) / 2.0, 0.6)
         path = QPainterPath()
         path.addEllipse(QPointF(p.x, p.y), r, r)
         self._is_dot = True

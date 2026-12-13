@@ -62,10 +62,10 @@ def geometry(stroke) -> dict:
     if not pts:
         out["kind"] = "empty"
         return out
-    if len(pts) == 1 and stroke.shape is None:
-        p = pts[0]
+    if stroke.shape is None and all(p.x == pts[0].x and p.y == pts[0].y for p in pts):
+        p = max(pts, key=lambda p: p.pressure)
         out["kind"] = "dot"
-        out["radius"] = max(max(stroke.base_width * max(p.pressure, 0.0), 0.4) / 2.0, 0.6)
+        out["radius"] = max(stroke.base_width * si._effective_pressure(max(p.pressure, 0.0)) / 2.0, 0.6)
         return out
 
     avg = sum(p.pressure for p in pts) / len(pts)

@@ -45,10 +45,11 @@ class StrokeOutline private constructor(
             val base = stroke.baseWidth
             val shape = stroke.shape
             if (n == 0) return StrokeOutline(Kind.EMPTY, emptyList(), emptyList(), emptyList(), 0.0, 0.0)
-            if (n == 1 && shape == null) {
+            // A quick tap often records several samples on one spot: still a dot.
+            if (shape == null && (1 until n).all { xs[it] == xs[0] && ys[it] == ys[0] }) {
                 return StrokeOutline(
                     Kind.DOT, emptyList(), emptyList(), emptyList(), 0.0, 0.0,
-                    xs[0], ys[0], InkGeometry.dotRadius(base, pr[0]),
+                    xs[0], ys[0], InkGeometry.dotRadius(base, pr.max()),
                 )
             }
             val avg = pr.average()

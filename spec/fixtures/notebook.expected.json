@@ -1252,6 +1252,37 @@
        ]
       },
       {
+       "uid": "8e0dcf0d1d4c",
+       "color": "#2f8a4c",
+       "base_width": 4.0,
+       "tool": "pen",
+       "line_style": "solid",
+       "shape": null,
+       "rotation": 0.0,
+       "parent_uid": null,
+       "created_at": 1794999400.0,
+       "points": [
+        [
+         40.0,
+         10.0,
+         0.2,
+         0.0
+        ],
+        [
+         40.0,
+         10.0,
+         0.7,
+         0.0
+        ],
+        [
+         40.0,
+         10.0,
+         0.5,
+         0.0
+        ]
+       ]
+      },
+      {
        "uid": "ad9af7e59e1a",
        "color": "#3d3929",
        "base_width": 2.0,

@@ -39,6 +39,9 @@ the git history and are summaries rather than complete lists.
   the desktop app it syncs with.
 
 ### Fixed
+- The phone now shows the full stops and i-dots a quick pen tap leaves, at
+  the same size as the computer draws them.
+- Pages with a picture as their paper show it on the phone too.
 - The Linux AppImage no longer fails to start on systems such as a fresh
   Ubuntu with "Could not load the Qt platform plugin xcb": it now carries the
   three X11 libraries it was missing, and if the X11 backend still can't load,
