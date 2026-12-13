@@ -61,6 +61,8 @@ internal data class CaptureRequest(
     val page: Pair<String, String>? = null,
     val onPage: Boolean = false,
     val start: Captures.Kind? = null,
+    /** The section (uid, title) it was opened from: its new page goes there, with nothing to choose. */
+    val section: Pair<String, String>? = null,
 )
 
 /**
@@ -79,7 +81,7 @@ internal fun CaptureSheet(book: Notebook, lastSection: String, request: CaptureR
     val sections = remember(book) { book.sections.filter { !it.hidden } }
     var into by rememberSaveable { mutableStateOf(sections.firstOrNull { it.uid == lastSection }?.uid ?: sections.firstOrNull()?.uid ?: "") }
     var toPage by rememberSaveable { mutableStateOf(request.onPage && request.page != null) }
-    val target: Target? = if (toPage && request.page != null) Target.ToPage(request.page.first) else into.takeIf { it.isNotEmpty() }?.let(Target::NewPage)
+    val target: Target? = if (request.section != null) Target.NewPage(request.section.first) else if (toPage && request.page != null) Target.ToPage(request.page.first) else into.takeIf { it.isNotEmpty() }?.let(Target::NewPage)
     // The photo the camera is writing; whether it is a scan; the scan's photos and straightened pages so far.
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
     var scanning by rememberSaveable { mutableStateOf(false) }
@@ -165,7 +167,9 @@ internal fun CaptureSheet(book: Notebook, lastSection: String, request: CaptureR
                 else -> "Add ${request.shared.size} files"
             }
             Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
+            if (request.section != null) Text("On a new page in ${request.section.second}", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp))
+            else Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
                 request.page?.let { (_, title) ->
                     Choice(toPage, { toPage = true }) {
                         Text("At the end of ", color = MaterialTheme.colorScheme.onSurfaceVariant)

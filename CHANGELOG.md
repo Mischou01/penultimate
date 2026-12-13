@@ -10,9 +10,9 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
-- Capture on the phone: the Capture button on Home takes a photo or picks
-  PDFs and pictures, and each lands on a new page in the section you choose
-  (the last one used comes first): a PDF's pages at their true size, pictures
+- Capture on the phone: Capture, beside New page in every section, takes a
+  photo or picks PDFs and pictures, and each lands on a new page in that
+  section: a PDF's pages at their true size, pictures
   the width of the page, and photos the right way up. Pictures and PDFs shared
   from other apps (mail, the browser, a school portal) arrive the same way.
 - Scanning on the phone: Scan takes a photo of a worksheet, you drag four

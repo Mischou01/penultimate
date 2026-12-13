@@ -285,6 +285,12 @@ class Screenshots {
 
     @Test fun scanCornersDark() = scanCorners(true)
 
+    @Test fun captureFromSectionLight() {
+        val book = org.penultimate.format.io.NotebookReader.read(conflicted())
+        val request = org.penultimate.app.ui.CaptureRequest(section = "c809705f1c94" to "Papier")
+        shoot("capture-from-section", false) { org.penultimate.app.ui.CaptureSheet(book, "", request, { _, _, _, _ -> }, {}) }
+    }
+
     @Test fun captureSheetLight() = captureSheet(false)
     @Test fun sectionLight() = section(false)
     @Test fun sectionDark() = section(true)

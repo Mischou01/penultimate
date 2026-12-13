@@ -351,7 +351,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
-                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } }, onCapture = { capturing = CaptureRequest() },
+                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
                                         onDay = { screen = Screen.Day(LocalDate.now().toString()) })
                                     is Screen.Day -> agenda?.let { a ->
@@ -367,7 +367,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
                                             onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
-                                            onPage = { screen = Screen.OfPage(it.uid, target) }, organise = organise)
+                                            onPage = { screen = Screen.OfPage(it.uid, target) }, organise = organise,
+                                            onCapture = { capturing = CaptureRequest(section = s.uid to s.title) })
                                     }
                                     is Screen.OfPage -> pageAndSection(nb, target.uid)?.let { (ref, section) ->
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
@@ -432,7 +433,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onCapture: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -467,9 +468,6 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
     }) {
         HomeBody(book, top, lists, now, onSection, onNewSection)
-        // The way in for a worksheet, the board, a PDF: always in reach.
-        Button(onClick = onCapture, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp)
-            .shadow(8.dp, CircleShape)) { Text("Capture", modifier = Modifier.padding(horizontal = 12.dp)) }
     }
 }
 
@@ -505,8 +503,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
 private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = list,
-        // Clear of the Capture button.
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp + belowContent()),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier.fillMaxSize(),
         content = content,
@@ -530,7 +527,8 @@ private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt(
 
 @Composable
 internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
-                          onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, organise: (Tidy.() -> Screen?) -> Unit) {
+                          onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, organise: (Tidy.() -> Screen?) -> Unit,
+                          onCapture: () -> Unit = {}) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
     val here = Screen.OfSection(section.uid)
     val drag = remember(section.uid) { PageDrag() }
@@ -579,8 +577,12 @@ internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails,
                 }
             }
             item {
-                NewTile("New page", Modifier.fillMaxWidth(), 64.dp) {
-                    organise { Screen.OfPage(newPage(section.uid, LocalDate.now()), here) }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NewTile("New page", Modifier.weight(1f), 64.dp) {
+                        organise { Screen.OfPage(newPage(section.uid, LocalDate.now()), here) }
+                    }
+                    // A scan, photo or file onto a new page here.
+                    NewTile("Capture", Modifier.weight(1f), 64.dp, onCapture)
                 }
             }
             if (section.pages.size > 1) item {
