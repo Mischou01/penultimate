@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import org.penultimate.format.io.Folder
+import org.penultimate.format.io.ScanPdf
 import org.penultimate.format.model.Capture
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -31,10 +32,13 @@ object Captures {
             runCatching { if (isPdf(context, uri)) pdf(context, notebook, uri, newUid) else image(context, notebook, uri, newUid()) }.getOrNull()
         }
 
-    /** One file: its name. A photo: "Photo · 13 Dec". Several: "Capture · 13 Dec". */
-    fun title(context: Context, uris: List<Uri>, photo: Boolean, today: LocalDate = LocalDate.now()): String {
+    enum class Kind { PHOTO, SCAN, FILES }
+
+    /** One file: its name. A photo: "Photo · 13 Dec", a scan "Scan · 13 Dec". Several files: "Capture · 13 Dec". */
+    fun title(context: Context, uris: List<Uri>, kind: Kind, today: LocalDate = LocalDate.now()): String {
         val day = today.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
-        if (photo) return "Photo · $day"
+        if (kind == Kind.PHOTO) return "Photo · $day"
+        if (kind == Kind.SCAN) return "Scan · $day"
         val name = uris.singleOrNull()?.let { displayName(context, it) }?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
         return name ?: "Capture · $day"
     }
@@ -81,6 +85,64 @@ object Captures {
         val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
         val sha = Capture.store(notebook, bytes.inputStream(), ".jpg")
         return Capture.Image(sha, ".jpg", bitmap.width, bitmap.height, uid)
+    }
+
+    /** Scanned pages (made by [straighten]) as one PDF in the notebook. */
+    fun scan(notebook: File, pages: List<File>, newUid: () -> String): Capture.Pdf {
+        val sheets = pages.map { f ->
+            val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(f.path, it) }
+            ScanPdf.Sheet(f.readBytes(), b.outWidth, b.outHeight)
+        }
+        val sha = Capture.store(notebook, ScanPdf.write(sheets).inputStream(), ".pdf")
+        val source = newUid()
+        return Capture.Pdf(sha, sheets.map { ScanPdf.WIDTH_PT to ScanPdf.heightPt(it) }, source, sheets.map { newUid() })
+    }
+
+    /** [photo] upright, its longer side at most [maxPx]. */
+    fun upright(photo: File, maxPx: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(photo.path, it) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(photo.path, BitmapFactory.Options().apply { inSampleSize = sample })!!
+        val turn = runCatching { ExifInterface(photo.path).rotationDegrees() }.getOrDefault(0)
+        val scale = minOf(1f, maxPx.toFloat() / maxOf(bitmap.width, bitmap.height))
+        if (turn == 0 && scale == 1f) return bitmap
+        val m = Matrix().apply { postScale(scale, scale); postRotate(turn.toFloat()) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+    }
+
+    /** A scanned page's longer side: about 250 dpi on A4, sharp enough for small print. */
+    private const val SCAN_PX = 2900
+
+    /**
+     * The sheet inside [corners] of [photo] (top-left, top-right,
+     * bottom-right, bottom-left, as fractions of the upright photo), pulled
+     * flat into a rectangle and written as a JPEG beside the photo.
+     */
+    fun straighten(photo: File, corners: List<Pair<Float, Float>>): File {
+        val src = upright(photo, 4000)
+        val pts = corners.flatMap { (x, y) -> listOf(x * src.width, y * src.height) }.toFloatArray()
+        fun dist(a: Int, b: Int) = Math.hypot((pts[2 * a] - pts[2 * b]).toDouble(), (pts[2 * a + 1] - pts[2 * b + 1]).toDouble())
+        var w = (dist(0, 1) + dist(3, 2)) / 2
+        var h = (dist(0, 3) + dist(1, 2)) / 2
+        val k = minOf(1.0, SCAN_PX / maxOf(w, h))
+        w *= k; h *= k
+        val out = Bitmap.createBitmap(maxOf(1, w.toInt()), maxOf(1, h.toInt()), Bitmap.Config.ARGB_8888)
+        val dst = floatArrayOf(0f, 0f, out.width.toFloat(), 0f, out.width.toFloat(), out.height.toFloat(), 0f, out.height.toFloat())
+        val m = Matrix().apply { setPolyToPoly(pts, 0, dst, 0, 4) }
+        android.graphics.Canvas(out).apply {
+            drawColor(android.graphics.Color.WHITE)
+            drawBitmap(src, m, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG))
+        }
+        val file = File(photo.parentFile, photo.nameWithoutExtension + "-page.jpg")
+        file.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return file
+    }
+
+    /** Our own files in the cache (a photo, scanned pages) once they are in the notebook. */
+    fun forget(context: Context, files: List<File>) {
+        val dir = File(context.cacheDir, "captures").canonicalPath
+        for (f in files) if (f.canonicalPath.startsWith(dir)) f.delete()
     }
 
     private fun ExifInterface.rotationDegrees(): Int = when (getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {

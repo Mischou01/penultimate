@@ -18,6 +18,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
@@ -86,6 +87,8 @@ object Widgets {
     const val EXTRA_ADD_TODO = "add_todo"
     /** Opens the app on this page. */
     const val EXTRA_PAGE = "page_uid"
+    /** Opens the capture sheet; SCAN, PHOTO or FILE goes straight there, anything else shows the sheet. */
+    const val EXTRA_CAPTURE = "capture"
 
     internal val agenda = MutableStateFlow<Agenda?>(null)
     /** Other calendars' events, once [load] has read which there are. */
@@ -133,7 +136,7 @@ object Widgets {
         prefs.edit().putLong("previews_at", now).apply()
         val manager = GlanceAppWidgetManager(app)
         val all = listOf(TodayWidgetReceiver::class, NextUpWidgetReceiver::class, ContinueWidgetReceiver::class,
-            RecentWidgetReceiver::class, NewTodoWidgetReceiver::class).map { receiver ->
+            RecentWidgetReceiver::class, NewTodoWidgetReceiver::class, CaptureWidgetReceiver::class).map { receiver ->
             runCatching { manager.setWidgetPreviews(receiver) }.getOrNull() == GlanceAppWidgetManager.SET_WIDGET_PREVIEWS_RESULT_SUCCESS
         }.all { it }
         prefs.edit().putLong("previews_for", if (all) build else -1).apply()
@@ -188,6 +191,8 @@ private val Accent: androidx.glance.unit.ColorProvider get() = org.penultimate.r
     ColorProvider(day = Color(0xFF000000.toInt() or a.derive(Widgets.accent, false).border),
         night = Color(0xFF000000.toInt() or a.derive(Widgets.accent, true).border))
 }
+/** A quiet fill for the buttons beside the accent one. */
+private val Wash = ColorProvider(day = Color(0xFFEFEBE2), night = Color(0xFF34332F))
 private val OnAccent = ColorProvider(day = Color(0xFFFDFCF8), night = Color(0xFF1F1E1D))
 
 private fun open(context: Context, extra: Pair<String, Any>? = null) = actionStartActivity(
@@ -489,6 +494,68 @@ private fun NewTodo() {
                 Text("+", style = TextStyle(color = OnAccent, fontSize = 24.sp, fontWeight = FontWeight.Bold))
             }
             Text("To-do", style = TextStyle(color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium), modifier = GlanceModifier.padding(top = 4.dp))
+        }
+    }
+}
+
+// ── Capture ──────────────────────────────────────────────────────────
+
+/** One tap to the capture sheet; laid out wide, Scan, Photo, File and To-do each one tap away. */
+class CaptureWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Responsive(setOf(SMALL, WIDE))
+    override val previewSizeMode = SizeMode.Responsive(setOf(SMALL, WIDE))
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        provideContent { CaptureContent() }
+    }
+
+    override suspend fun providePreview(context: Context, widgetCategory: Int) {
+        provideContent { CaptureContent() }
+    }
+
+    companion object {
+        private val SMALL = DpSize(80.dp, 80.dp)
+        private val WIDE = DpSize(250.dp, 80.dp)
+    }
+}
+
+class CaptureWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = CaptureWidget()
+}
+
+private fun capture(context: Context, kind: String) = actionStartActivity(
+    Intent(context, MainActivity::class.java).apply {
+        // Told apart by their data: the system keeps one launch per distinct intent.
+        data = android.net.Uri.parse("penultimate-capture:$kind")
+        putExtra(Widgets.EXTRA_CAPTURE, kind)
+    },
+)
+
+@Composable
+private fun CaptureContent() {
+    val context = LocalContext.current
+    val wide = LocalSize.current.width >= 250.dp
+    if (!wide) {
+        Box(GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).clickable(capture(context, "SHEET")),
+            contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(GlanceModifier.size(40.dp).cornerRadius(20.dp).background(Accent), contentAlignment = Alignment.Center) {
+                    Text("+", style = TextStyle(color = OnAccent, fontSize = 24.sp, fontWeight = FontWeight.Bold))
+                }
+                Text("Capture", style = TextStyle(color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium), modifier = GlanceModifier.padding(top = 4.dp))
+            }
+        }
+        return
+    }
+    Row(GlanceModifier.fillMaxSize().cornerRadius(24.dp).background(Surface).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val actions = listOf("Scan" to capture(context, "SCAN"), "Photo" to capture(context, "PHOTO"), "File" to capture(context, "FILES"),
+            "To-do" to open(context, Widgets.EXTRA_ADD_TODO to true))
+        actions.forEachIndexed { i, (label, action) ->
+            if (i > 0) Spacer(GlanceModifier.width(6.dp))
+            Box(GlanceModifier.defaultWeight().fillMaxHeight().cornerRadius(18.dp).background(if (i == 0) Accent else Wash).clickable(action),
+                contentAlignment = Alignment.Center) {
+                Text(label, style = TextStyle(color = if (i == 0) OnAccent else Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium))
+            }
         }
     }
 }

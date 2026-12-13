@@ -142,6 +142,13 @@ class PageView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Scrolls so page line [y] sits just under the bar (what was just added). */
+    fun reveal(y: Double) {
+        offsetY = topInset - (y.toFloat() - 16f) * scale
+        clamp()
+        invalidate()
+    }
+
     /** Fit the page's width; on paper without edges, fit what is written. */
     private fun fit() {
         val s = scene ?: return

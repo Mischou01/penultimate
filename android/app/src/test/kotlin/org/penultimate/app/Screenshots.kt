@@ -267,8 +267,23 @@ class Screenshots {
 
     private fun captureSheet(night: Boolean) {
         val book = org.penultimate.format.io.NotebookReader.read(conflicted())
-        shoot("capture-sheet", night) { org.penultimate.app.ui.CaptureSheet(book, "c809705f1c94", emptyList(), { _, _, _ -> }, {}) }
+        val request = org.penultimate.app.ui.CaptureRequest(page = "36a954296732" to "Vektoren", onPage = true)
+        shoot("capture-sheet", night) { org.penultimate.app.ui.CaptureSheet(book, "c809705f1c94", request, { _, _, _, _ -> }, {}) }
     }
+
+    private fun scanCorners(night: Boolean) {
+        val photo = File(ApplicationProvider.getApplicationContext<android.content.Context>().cacheDir, "corners.jpg")
+        val bmp = android.graphics.Bitmap.createBitmap(900, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bmp).apply {
+            drawColor(0xFF6B5B4B.toInt())
+            val sheet = android.graphics.Path().apply { moveTo(140f, 160f); lineTo(780f, 120f); lineTo(820f, 1080f); lineTo(100f, 1040f); close() }
+            drawPath(sheet, android.graphics.Paint().apply { color = 0xFFF4F1EA.toInt() })
+        }
+        photo.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        shoot("scan-corners", night) { org.penultimate.app.ui.ScanCorners(photo, 2, false, {}, { _, _ -> }, {}) }
+    }
+
+    @Test fun scanCornersDark() = scanCorners(true)
 
     @Test fun captureSheetLight() = captureSheet(false)
     @Test fun sectionLight() = section(false)

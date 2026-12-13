@@ -48,6 +48,15 @@ object PageGeometry {
         return sizes.map { (w, h) -> Rect((widest - w) * 0.5, y, w, h).also { y += h + SHEET_GAP_PX } }
     }
 
+    /** [page] with one more sheet of its own format at the bottom (`Page.add_sheet()`). */
+    fun addSheet(page: Page): Page {
+        val count = sheetCount(page)
+        val layouts = sheetLayouts(page).toMutableList()
+        while (layouts.size < count - 1) layouts += page.layout
+        layouts += page.layout
+        return page.with("sheet_count" to Py.int(count + 1L), "sheet_layouts" to JsonArray(layouts.map { Py.str(it.value) }))
+    }
+
     /** The sheet size an A4/A5 column, or a fixed layout, is cut to. */
     fun templateSize(page: Page): Pair<Double, Double>? = templateSize(page.layout)
 

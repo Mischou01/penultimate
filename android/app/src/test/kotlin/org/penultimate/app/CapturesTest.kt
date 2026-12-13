@@ -58,7 +58,7 @@ class CapturesTest {
         val png = File(folder, "assets").listFiles()!!.first { it.name.endsWith(".png") }
         val tidy = Tidy(folder, 1795100000.0, null) { uid() }
         val parts = Captures.parts(context, folder, listOf(Uri.fromFile(png)), uid)
-        val page = tidy.capture("c809705f1c94", Captures.title(context, listOf(Uri.fromFile(png)), photo = true), parts)
+        val page = tidy.capture("c809705f1c94", Captures.title(context, listOf(Uri.fromFile(png)), Captures.Kind.PHOTO), parts)
         val papier = NotebookReader.read(folder).sections.first { it.uid == "c809705f1c94" }
         assertEquals(page, papier.pages.last().uid)
         val media = papier.pages.last().load().mediaItems.single()
@@ -66,4 +66,25 @@ class CapturesTest {
         assertTrue(papier.pages.last().header.title.startsWith("Photo · "))
         assertTrue(File(papier.dir, Folder.SECTION).readText().contains(page))
     }
+
+    @Test
+    fun aScanIsPulledFlatAndBecomesAPdfPage() {
+        val photo = File(File(context.cacheDir, "captures").apply { mkdirs() }, "scan.jpg")
+        Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            .let { b -> photo.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) } }
+        // A sheet seen at a slant: wider at the bottom than at the top.
+        val page = Captures.straighten(photo, listOf(0.3f to 0.1f, 0.7f to 0.1f, 0.9f to 0.9f, 0.1f to 0.9f))
+        val b = android.graphics.BitmapFactory.decodeFile(page.path)
+        assertEquals((320 + 640) / 2, b.width, 2)
+        assertTrue(b.height in 480..520)
+        val pdf = Captures.scan(folder, listOf(page), uid)
+        assertEquals(1, pdf.sizesPt.size)
+        assertEquals(595.0, pdf.sizesPt[0].first, 0.0)
+        assertTrue(File(folder, "assets/${pdf.sha256}.pdf").readBytes().decodeToString(0, 8).startsWith("%PDF-1.4"))
+        Captures.forget(context, listOf(photo, page))
+        assertTrue(!photo.exists() && !page.exists())
+    }
+
+    private fun assertEquals(expected: Int, actual: Int, slack: Int) =
+        assertTrue("$actual is not within $slack of $expected", kotlin.math.abs(expected - actual) <= slack)
 }

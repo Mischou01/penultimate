@@ -11,4 +11,6 @@
     <string name="widget_recent_description">The last four pages you worked on</string>
     <string name="widget_new_todo">New to-do</string>
     <string name="widget_new_todo_description">One tap to write a to-do</string>
+    <string name="widget_capture">Capture</string>
+    <string name="widget_capture_description">One tap to scan, take a photo or add a file; made wider, it shows Scan, Photo, File and To-do</string>
 </resources>

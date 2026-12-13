@@ -59,6 +59,8 @@ sealed interface Launch {
     data class OpenPage(val uid: String) : Launch
     /** Pictures or PDFs shared from another app, to become a page. */
     data class Shared(val uris: List<android.net.Uri>) : Launch
+    /** The capture sheet, going straight to [start] (Scan, Photo or File) when a widget names one. */
+    data class Capture(val start: org.penultimate.app.data.Captures.Kind?) : Launch
 
     companion object {
         fun from(intent: Intent?): Launch? = when {
@@ -68,6 +70,8 @@ sealed interface Launch {
             intent.action == Intent.ACTION_SEND_MULTIPLE ->
                 androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
                     ?.takeIf { it.isNotEmpty() }?.let { Shared(it) }
+            intent.hasExtra(Widgets.EXTRA_CAPTURE) -> Capture(
+                org.penultimate.app.data.Captures.Kind.entries.firstOrNull { it.name == intent.getStringExtra(Widgets.EXTRA_CAPTURE) })
             intent.getBooleanExtra(Widgets.EXTRA_ADD_TODO, false) -> AddTodo
             else -> intent.getStringExtra(Widgets.EXTRA_PAGE)?.let(::OpenPage)
         }

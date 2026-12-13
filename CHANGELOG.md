@@ -15,6 +15,14 @@ the git history and are summaries rather than complete lists.
   (the last one used comes first): a PDF's pages at their true size, pictures
   the width of the page, and photos the right way up. Pictures and PDFs shared
   from other apps (mail, the browser, a school portal) arrive the same way.
+- Scanning on the phone: Scan takes a photo of a worksheet, you drag four
+  corners onto the sheet's corners (a loupe shows each one up close), and it
+  is pulled flat; Next page adds another, and the pages arrive as one PDF.
+- Capture can add to the end of a page instead of starting a new one: the ＋
+  beside a page's title adds a scan, photo or file below what it holds (on
+  paper with edges, each on a sheet of its own), and Undo takes it back.
+- A Capture widget: one tap opens Capture; made wider, it shows Scan, Photo,
+  File and To-do.
 - Tidying up on the phone: make a new page (from the section's template, as
   on your computer) or a new section or subsection; hold a page to rename,
   move, duplicate or delete it, or hold and drag it onto another page to put

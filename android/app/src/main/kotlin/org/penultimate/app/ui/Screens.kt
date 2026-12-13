@@ -232,20 +232,42 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         }
     }
 
-    // Something to capture: from Home's button (empty) or shared from another app.
-    var capturing by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    // Something to capture: from Home's button, a page's, a widget, or shared from another app.
+    var capturing by remember { mutableStateOf<CaptureRequest?>(null) }
     val settings = remember { org.penultimate.app.data.Settings.get(context) }
-    val captureInto: (List<android.net.Uri>, java.io.File?, String) -> Unit = { uris, photo, sectionUid ->
-        settings.updateCaptureSection(sectionUid)
-        organise {
-            val parts = Captures.parts(context, store.folder, uris) { uid() }
-            photo?.delete()
+    val openPage = remember { OpenPage() }
+    val main = remember { Handler(Looper.getMainLooper()) }
+    val captureInto: (List<android.net.Uri>, List<java.io.File>, Captures.Kind, Target) -> Unit = { uris, ours, kind, target ->
+        if (target is Target.NewPage) settings.updateCaptureSection(target.section)
+        sync.edit {
+            val now = System.currentTimeMillis() / 1000.0
+            val tidy = Tidy(store.folder, now, ThisDevice.json)
+            val parts = runCatching {
+                if (kind == Captures.Kind.SCAN) listOf(Captures.scan(store.folder, ours.filter { it.name.endsWith("-page.jpg") }, tidy::uid))
+                else Captures.parts(context, store.folder, uris, tidy::uid)
+            }.getOrDefault(emptyList())
+            Captures.forget(context, ours)
             if (parts.isEmpty()) {
-                Handler(Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(context, "That file couldn't be read.", android.widget.Toast.LENGTH_LONG).show()
+                main.post { android.widget.Toast.makeText(context, "That file couldn't be read.", android.widget.Toast.LENGTH_LONG).show() }
+                return@edit
+            }
+            val uid = when (target) {
+                is Target.NewPage -> tidy.capture(target.section, Captures.title(context, uris, kind), parts)
+                is Target.ToPage -> {
+                    // The page open on screen takes it as a step of its own (it can be undone); any other is written here.
+                    if (openPage.uid == target.uid) { main.post { openPage.append?.invoke(parts) }; return@edit }
+                    val ref = store.read().sections.flatMap { it.pages }.firstOrNull { it.uid == target.uid } ?: return@edit
+                    val loaded = org.penultimate.format.io.PageFile.load(ref.file)
+                    val page = org.penultimate.format.model.Capture.appendTo(loaded.page, parts, now).stamped(now, ThisDevice.json)
+                    org.penultimate.format.io.PageFile.save(ref.file, page, loaded.digest)
+                    target.uid
                 }
-                null
-            } else Screen.OfPage(capture(sectionUid, Captures.title(context, uris, photo != null), parts), Screen.Home)
+            }
+            val fresh = store.read()
+            main.post {
+                book = fresh
+                screen = Screen.OfPage(uid, Screen.Home)
+            }
         }
     }
 
@@ -284,7 +306,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         val nb = book ?: return@LaunchedEffect
         when (val r = request ?: return@LaunchedEffect) {
             is Launch.OpenPage -> if (pageAndSection(nb, r.uid) != null) screen = Screen.OfPage(r.uid, Screen.Home)
-            is Launch.Shared -> capturing = r.uris
+            is Launch.Shared -> capturing = CaptureRequest(shared = r.uris, page = openTitle(nb, screen))
+            is Launch.Capture -> capturing = CaptureRequest(start = r.start)
             Launch.AddTodo -> {
                 screen = Screen.Home
                 homeLists[0].scrollToItem(0)
@@ -328,7 +351,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
-                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } }, onCapture = { capturing = emptyList() },
+                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } }, onCapture = { capturing = CaptureRequest() },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
                                         onDay = { screen = Screen.Day(LocalDate.now().toString()) })
                                     is Screen.Day -> agenda?.let { a ->
@@ -350,8 +373,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
                                         if (wide) Row(Modifier.fillMaxSize()) {
                                             PageRail(section, ref, thumbs, open)
-                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, onWritten = { written++ }, onBack = { screen = target.from }) }
-                                        } else PageScreen(store, thumbs, ref, sync, onWritten = { written++ }, onBack = { screen = target.from })
+                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }) }
+                                        } else PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from })
                                     } ?: LaunchedEffect(target) { screen = target.from }
                                 }
                             }
@@ -363,8 +386,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     }
     if (sheet) SyncSheet(sync) { sheet = false }
     val nbNow = book
-    capturing?.let { shared ->
-        if (nbNow != null) CaptureSheet(nbNow, settings.captureSection, shared, captureInto) { capturing = null }
+    capturing?.let { request ->
+        if (nbNow != null) CaptureSheet(nbNow, settings.captureSection, request, captureInto) { capturing = null }
     }
 }
 
@@ -630,7 +653,8 @@ private val RAIL_WIDTH = 280.dp
 // ── Page ─────────────────────────────────────────────────────────────
 
 @Composable
-private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, sync: Sync, onWritten: () -> Unit, onBack: () -> Unit) {
+private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, sync: Sync, openPage: OpenPage, onAdd: () -> Unit,
+                       onWritten: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val palette = if (dark) Palette.DARK else Palette.LIGHT
@@ -690,6 +714,20 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
         if ((editor?.version ?: 0) == 0) return@LaunchedEffect
         delay(AUTOSAVE_MS)
         save()
+    }
+    // What was captured for this page goes in through its editor, as a step back like any other.
+    DisposableEffect(ref.uid, editor) {
+        val e = editor
+        if (e != null) {
+            openPage.uid = ref.uid
+            openPage.append = { parts ->
+                val before = e.page.mediaItems.size
+                edit { p -> org.penultimate.format.model.Capture.appendTo(p, parts, System.currentTimeMillis() / 1000.0) }
+                save()
+                e.page.mediaItems.getOrNull(before)?.let { view?.reveal(it.y) }
+            }
+        }
+        onDispose { if (openPage.uid == ref.uid) { openPage.uid = null; openPage.append = null } }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(ref.uid, lifecycle) {
@@ -763,6 +801,8 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 }
                 if (!marking && editor != null) {
                     Spacer(Modifier.width(8.dp))
+                    AddButton(onAdd)
+                    Spacer(Modifier.width(8.dp))
                     HistoryButton { history = true }
                 }
             }
@@ -834,6 +874,32 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
         }
     })
 }
+
+/** Adds a scan, a photo or a file at the end of the page: a plus, drawn. */
+@Composable
+private fun AddButton(onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
+        modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Add a scan, photo or file" }) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(18.dp)) {
+                val w = 1.8.dp.toPx()
+                drawLine(ink, Offset(center.x, 0f), Offset(center.x, size.height), w, StrokeCap.Round)
+                drawLine(ink, Offset(0f, center.y), Offset(size.width, center.y), w, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+/** The page open on screen, for a capture meant for it to go in through its editor. Main thread only. */
+internal class OpenPage {
+    var uid: String? = null
+    var append: ((List<org.penultimate.format.model.Capture.Part>) -> Unit)? = null
+}
+
+/** The page on screen as (uid, title), offered as a place for what is shared in. */
+private fun openTitle(book: Notebook, screen: Screen): Pair<String, String>? =
+    (screen as? Screen.OfPage)?.let { s -> pageAndSection(book, s.uid)?.let { (ref, _) -> ref.uid to ref.header.title } }
 
 /** A page's history: a clock face, drawn. */
 @Composable
