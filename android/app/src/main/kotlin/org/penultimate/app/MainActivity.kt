@@ -57,10 +57,17 @@ class MainActivity : ComponentActivity() {
 sealed interface Launch {
     data object AddTodo : Launch
     data class OpenPage(val uid: String) : Launch
+    /** Pictures or PDFs shared from another app, to become a page. */
+    data class Shared(val uris: List<android.net.Uri>) : Launch
 
     companion object {
         fun from(intent: Intent?): Launch? = when {
             intent == null -> null
+            intent.action == Intent.ACTION_SEND ->
+                androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)?.let { Shared(listOf(it)) }
+            intent.action == Intent.ACTION_SEND_MULTIPLE ->
+                androidx.core.content.IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                    ?.takeIf { it.isNotEmpty() }?.let { Shared(it) }
             intent.getBooleanExtra(Widgets.EXTRA_ADD_TODO, false) -> AddTodo
             else -> intent.getStringExtra(Widgets.EXTRA_PAGE)?.let(::OpenPage)
         }

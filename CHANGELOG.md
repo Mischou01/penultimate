@@ -10,6 +10,11 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Capture on the phone: the Capture button on Home takes a photo or picks
+  PDFs and pictures, and each lands on a new page in the section you choose
+  (the last one used comes first): a PDF's pages at their true size, pictures
+  the width of the page, and photos the right way up. Pictures and PDFs shared
+  from other apps (mail, the browser, a school portal) arrive the same way.
 - Tidying up on the phone: make a new page (from the section's template, as
   on your computer) or a new section or subsection; hold a page to rename,
   move, duplicate or delete it, or hold and drag it onto another page to put

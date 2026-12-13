@@ -265,6 +265,12 @@ class Screenshots {
         shoot("recently-deleted", night) { org.penultimate.app.ui.RecentlyDeleted(folder, 0, {}, {}, {}) }
     }
 
+    private fun captureSheet(night: Boolean) {
+        val book = org.penultimate.format.io.NotebookReader.read(conflicted())
+        shoot("capture-sheet", night) { org.penultimate.app.ui.CaptureSheet(book, "c809705f1c94", emptyList(), { _, _, _ -> }, {}) }
+    }
+
+    @Test fun captureSheetLight() = captureSheet(false)
     @Test fun sectionLight() = section(false)
     @Test fun sectionDark() = section(true)
     @Test fun deletedLight() = deleted(false)

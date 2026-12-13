@@ -1,0 +1,96 @@
+{
+ "now": 1795100000.5,
+ "device": {
+  "kind": "phone",
+  "name": "Spec phone"
+ },
+ "cases": [
+  {
+   "title": "Arbeitsblatt",
+   "page": "cafe00000001",
+   "parts": [
+    {
+     "file": "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf",
+     "source": "cafe0000aaaa",
+     "uids": [
+      "cafe00000002",
+      "cafe00000003"
+     ],
+     "sizes_pt": [
+      [
+       595.0,
+       842.0
+      ],
+      [
+       595.0,
+       842.0
+      ]
+     ]
+    }
+   ],
+   "written": "{\"uid\":\"cafe00000001\",\"title\":\"Arbeitsblatt\",\"layout\":\"a4_infinite\",\"background\":\"blank\",\"background_image_path\":null,\"ruler_style\":\"off\",\"ruler_angle_deg\":0.0,\"ruler_center_x\":120.0,\"ruler_center_y\":110.0,\"sheet_count\":1,\"sheet_layouts\":[],\"created_at\":1795100000.5,\"modified_at\":1795100000.5,\"tags\":[],\"links\":[],\"edited_on\":{\"kind\":\"phone\",\"name\":\"Spec phone\"},\"strokes\":[],\"text_boxes\":[],\"media_items\":[{\"uid\":\"cafe00000002\",\"kind\":\"pdf\",\"x\":0.0,\"y\":131.0,\"width\":793.3333333333333,\"height\":1122.6666666666665,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf\",\"asset_sha256\":\"0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f\",\"pdf_source_uid\":\"cafe0000aaaa\",\"pdf_page_count\":2,\"page_index\":0,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5},{\"uid\":\"cafe00000003\",\"kind\":\"pdf\",\"x\":0.0,\"y\":1273.6666666666665,\"width\":793.3333333333333,\"height\":1122.6666666666665,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf\",\"asset_sha256\":\"0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f\",\"pdf_source_uid\":\"cafe0000aaaa\",\"pdf_page_count\":2,\"page_index\":1,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5}],\"frames\":[],\"presentation_minutes\":0.0}",
+   "assets": [
+    "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf"
+   ]
+  },
+  {
+   "title": "Photo · 13 Dec",
+   "page": "cafe00000011",
+   "parts": [
+    {
+     "file": "2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png",
+     "uids": [
+      "cafe00000012"
+     ],
+     "size_px": [
+      16,
+      12
+     ]
+    }
+   ],
+   "written": "{\"uid\":\"cafe00000011\",\"title\":\"Photo \\u00b7 13 Dec\",\"layout\":\"a4_infinite\",\"background\":\"blank\",\"background_image_path\":null,\"ruler_style\":\"off\",\"ruler_angle_deg\":0.0,\"ruler_center_x\":120.0,\"ruler_center_y\":110.0,\"sheet_count\":1,\"sheet_layouts\":[],\"created_at\":1795100000.5,\"modified_at\":1795100000.5,\"tags\":[],\"links\":[],\"edited_on\":{\"kind\":\"phone\",\"name\":\"Spec phone\"},\"strokes\":[],\"text_boxes\":[],\"media_items\":[{\"uid\":\"cafe00000012\",\"kind\":\"image\",\"x\":0.0,\"y\":131.0,\"width\":793.700787411,\"height\":595.27559055825,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png\",\"asset_sha256\":\"2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d\",\"pdf_source_uid\":null,\"pdf_page_count\":1,\"page_index\":0,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5}],\"frames\":[],\"presentation_minutes\":0.0}",
+   "assets": [
+    "2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png"
+   ]
+  },
+  {
+   "title": "Shared",
+   "page": "cafe00000021",
+   "parts": [
+    {
+     "file": "2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png",
+     "uids": [
+      "cafe00000022"
+     ],
+     "size_px": [
+      16,
+      12
+     ]
+    },
+    {
+     "file": "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf",
+     "source": "cafe0000bbbb",
+     "uids": [
+      "cafe00000023",
+      "cafe00000024"
+     ],
+     "sizes_pt": [
+      [
+       595.0,
+       842.0
+      ],
+      [
+       595.0,
+       842.0
+      ]
+     ]
+    }
+   ],
+   "written": "{\"uid\":\"cafe00000021\",\"title\":\"Shared\",\"layout\":\"a4_infinite\",\"background\":\"blank\",\"background_image_path\":null,\"ruler_style\":\"off\",\"ruler_angle_deg\":0.0,\"ruler_center_x\":120.0,\"ruler_center_y\":110.0,\"sheet_count\":1,\"sheet_layouts\":[],\"created_at\":1795100000.5,\"modified_at\":1795100000.5,\"tags\":[],\"links\":[],\"edited_on\":{\"kind\":\"phone\",\"name\":\"Spec phone\"},\"strokes\":[],\"text_boxes\":[],\"media_items\":[{\"uid\":\"cafe00000022\",\"kind\":\"image\",\"x\":0.0,\"y\":131.0,\"width\":793.700787411,\"height\":595.27559055825,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png\",\"asset_sha256\":\"2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d\",\"pdf_source_uid\":null,\"pdf_page_count\":1,\"page_index\":0,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5},{\"uid\":\"cafe00000023\",\"kind\":\"pdf\",\"x\":0.0,\"y\":746.27559055825,\"width\":793.3333333333333,\"height\":1122.6666666666665,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf\",\"asset_sha256\":\"0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f\",\"pdf_source_uid\":\"cafe0000bbbb\",\"pdf_page_count\":2,\"page_index\":0,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5},{\"uid\":\"cafe00000024\",\"kind\":\"pdf\",\"x\":0.0,\"y\":1888.9422572249164,\"width\":793.3333333333333,\"height\":1122.6666666666665,\"rotation\":0.0,\"source_path\":null,\"asset_path\":\"assets/0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf\",\"asset_sha256\":\"0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f\",\"pdf_source_uid\":\"cafe0000bbbb\",\"pdf_page_count\":2,\"page_index\":1,\"tikz_source\":null,\"created_at\":1795100000.5,\"modified_at\":1795100000.5}],\"frames\":[],\"presentation_minutes\":0.0}",
+   "assets": [
+    "0d463e2aed5533c1a5e072c9d247e54badba9eada7110ee5a3e0e8041335496f.pdf",
+    "2f279fbb4c2e5c934c2e4ea713fdcbc01a3dd7f228f90040c136cb9fcc94b17d.png"
+   ]
+  }
+ ]
+}

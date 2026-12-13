@@ -101,13 +101,25 @@ class Tidy(
                 this["background"] = Py.str("dot_grid")
             }
         }
-        val page = Page.read(body).with("created_at" to Py.float(now)).stamped(now, device)
+        return addPage(sectionUid, Page.read(body).with("created_at" to Py.float(now)).stamped(now, device))
+    }
+
+    /** A new page holding what was captured ([org.penultimate.format.model.Capture]), last in the section. Returns its uid. */
+    fun capture(sectionUid: String, title: String, parts: List<org.penultimate.format.model.Capture.Part>): String =
+        addPage(sectionUid, org.penultimate.format.model.Capture.page(newUid(), title, now, device, parts))
+
+    /** A fresh uid, as this tidy-up makes them. */
+    fun uid(): String = newUid()
+
+    /** [page], made elsewhere (a [org.penultimate.format.model.Capture]), last in the section. Returns its uid. */
+    fun addPage(sectionUid: String, page: Page): String {
+        val sec = section(sectionUid) ?: error("no section $sectionUid")
         writePage(sec, page)
-        sec.pages += uid
+        sec.pages += page.uid
         sec.touch(now)
         touch()
         checkpoint()
-        return uid
+        return page.uid
     }
 
     /** `Notebook.duplicate_page`: "<title> Copy", last in the same section. Returns its uid. */

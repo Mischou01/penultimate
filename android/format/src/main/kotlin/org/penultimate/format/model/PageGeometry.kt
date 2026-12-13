@@ -49,10 +49,12 @@ object PageGeometry {
     }
 
     /** The sheet size an A4/A5 column, or a fixed layout, is cut to. */
-    fun templateSize(page: Page): Pair<Double, Double>? = when (page.layout) {
+    fun templateSize(page: Page): Pair<Double, Double>? = templateSize(page.layout)
+
+    fun templateSize(layout: PageLayout): Pair<Double, Double>? = when (layout) {
         PageLayout.A4_INFINITE -> sizePx(PageLayout.A4)
         PageLayout.A5_INFINITE -> sizePx(PageLayout.A5)
-        else -> sizePx(page.layout)
+        else -> sizePx(layout)
     }
 
     val PageLayout.isColumn: Boolean get() = this == PageLayout.A4_INFINITE || this == PageLayout.A5_INFINITE

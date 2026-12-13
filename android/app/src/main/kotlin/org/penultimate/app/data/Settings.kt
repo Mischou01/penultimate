@@ -33,6 +33,8 @@ class Settings private constructor(private val context: Context) {
     var fingerDraws by mutableStateOf(prefs.getBoolean(FINGER_DRAWS, true)); private set
     /** Snapshots of the notebook on this phone, for a page's history. */
     var keepHistory by mutableStateOf(prefs.getBoolean(KEEP_HISTORY, true)); private set
+    /** The section captures went into last: the one offered next time. */
+    var captureSection by mutableStateOf(prefs.getString(CAPTURE_SECTION, "")!!); private set
 
     /** Android keeps the app's night mode itself, so the canvas, thumbnails and widgets all follow it. */
     fun updateTheme(value: String) {
@@ -70,6 +72,11 @@ class Settings private constructor(private val context: Context) {
         prefs.edit().putBoolean(KEEP_HISTORY, value).apply()
     }
 
+    fun updateCaptureSection(uid: String) {
+        captureSection = uid
+        prefs.edit().putString(CAPTURE_SECTION, uid).apply()
+    }
+
     fun updateWidth(highlighter: Boolean, value: Double) {
         if (highlighter) markerWidth = value else penWidth = value
         prefs.edit().putFloat(if (highlighter) MARKER_WIDTH else PEN_WIDTH, value.toFloat()).apply()
@@ -100,6 +107,7 @@ class Settings private constructor(private val context: Context) {
         private const val MARKER_WIDTH = "marker_width"
         private const val FINGER_DRAWS = "finger_draws"
         private const val KEEP_HISTORY = "keep_history"
+        private const val CAPTURE_SECTION = "capture_section"
 
         @Volatile private var instance: Settings? = null
 

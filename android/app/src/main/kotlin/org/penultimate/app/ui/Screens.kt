@@ -128,6 +128,7 @@ import org.penultimate.format.io.PageRef
 import org.penultimate.format.io.Section
 import org.penultimate.format.io.Tidy
 import org.penultimate.app.data.ThisDevice
+import org.penultimate.app.data.Captures
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import org.penultimate.format.json.Py
@@ -231,6 +232,23 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         }
     }
 
+    // Something to capture: from Home's button (empty) or shared from another app.
+    var capturing by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    val settings = remember { org.penultimate.app.data.Settings.get(context) }
+    val captureInto: (List<android.net.Uri>, java.io.File?, String) -> Unit = { uris, photo, sectionUid ->
+        settings.updateCaptureSection(sectionUid)
+        organise {
+            val parts = Captures.parts(context, store.folder, uris) { uid() }
+            photo?.delete()
+            if (parts.isEmpty()) {
+                Handler(Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(context, "That file couldn't be read.", android.widget.Toast.LENGTH_LONG).show()
+                }
+                null
+            } else Screen.OfPage(capture(sectionUid, Captures.title(context, uris, photo != null), parts), Screen.Home)
+        }
+    }
+
     // Read again after each round that brought something, after a conflict was decided, and after a page was written.
     LaunchedEffect(sync.generation, decided, written) {
         withContext(Dispatchers.IO) {
@@ -266,6 +284,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         val nb = book ?: return@LaunchedEffect
         when (val r = request ?: return@LaunchedEffect) {
             is Launch.OpenPage -> if (pageAndSection(nb, r.uid) != null) screen = Screen.OfPage(r.uid, Screen.Home)
+            is Launch.Shared -> capturing = r.uris
             Launch.AddTodo -> {
                 screen = Screen.Home
                 homeLists[0].scrollToItem(0)
@@ -309,7 +328,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                             CompositionLocalProvider(LocalShared provides this@SharedTransitionLayout, LocalScreen provides this) {
                                 when (target) {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
-                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } },
+                                        onNewSection = { organise { Screen.OfSection(newSection(null)) } }, onCapture = { capturing = emptyList() },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
                                         onDay = { screen = Screen.Day(LocalDate.now().toString()) })
                                     is Screen.Day -> agenda?.let { a ->
@@ -343,6 +362,10 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         }
     }
     if (sheet) SyncSheet(sync) { sheet = false }
+    val nbNow = book
+    capturing?.let { shared ->
+        if (nbNow != null) CaptureSheet(nbNow, settings.captureSection, shared, captureInto) { capturing = null }
+    }
 }
 
 private fun pageAndSection(book: Notebook, uid: String): Pair<PageRef, Section>? {
@@ -386,7 +409,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onCapture: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -419,7 +442,12 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
     LaunchedEffect(sync.running) { if (!sync.running) pulled = false }
     PullToRefreshBox(isRefreshing = pulled && sync.running, onRefresh = {
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
-    }) { HomeBody(book, top, lists, now, onSection, onNewSection) }
+    }) {
+        HomeBody(book, top, lists, now, onSection, onNewSection)
+        // The way in for a worksheet, the board, a PDF: always in reach.
+        Button(onClick = onCapture, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp)
+            .shadow(8.dp, CircleShape)) { Text("Capture", modifier = Modifier.padding(horizontal = 12.dp)) }
+    }
 }
 
 @Composable
@@ -454,7 +482,8 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
 private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
+        // Clear of the Capture button.
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp + belowContent()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier.fillMaxSize(),
         content = content,
