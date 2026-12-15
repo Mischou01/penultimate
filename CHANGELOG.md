@@ -9,6 +9,14 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+
+- A new to-do on the Start page goes to the top of the list instead of the bottom. To-dos added by an assistant over MCP do too.
+
+### Fixed
+
+- Ticking a to-do no longer piles the whole list on top of itself.
+
 ## [0.34.0] — 2026-12-13
 
 Tested on Fedora 45 only.

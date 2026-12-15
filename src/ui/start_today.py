@@ -695,11 +695,14 @@ class TodayPanel(QWidget):
 
     # ── To-dos ───────────────────────────────────────────────────────
 
-    def _rebuild_rows(self, *, glide: bool = False) -> None:
-        """Rows afresh from the agenda; with *glide*, each slides from where it was."""
+    def _listed_todos(self) -> list[Todo]:
+        """What is left to do first; the ticked ones wait under it for tomorrow."""
+        return sorted(self._agenda.visible_todos(), key=lambda todo: bool(todo.done_at))
+
+    def _rebuild_rows(self) -> None:
+        """Rows afresh from the agenda."""
         self._todo_drag = None  # the row being held goes with the rest
         self._list_edge.stop()
-        was = {w.uid: w.pos() for w in self._row_widgets()} if glide else {}
         while self._rows.count() > 1:
             item = self._rows.takeAt(0)
             if item.widget() is not None:
@@ -707,18 +710,11 @@ class TodayPanel(QWidget):
                 # and until then it would be drawn under the new rows.
                 item.widget().hide()
                 item.widget().deleteLater()
-        todos = self._agenda.visible_todos()
-        # What is left to do first; the ticked ones wait under it for tomorrow.
-        todos.sort(key=lambda todo: bool(todo.done_at))
+        todos = self._listed_todos()
         for todo in todos:
             self._rows.insertWidget(self._rows.count() - 1, _TodoRow(todo, self))
         rows = len(todos)
         self._fit_list()
-        if was:
-            self._rows.activate()
-            for row in self._row_widgets():
-                if row.uid in was and was[row.uid] != row.pos():
-                    _slide(row, was[row.uid])
         left = sum(1 for todo in todos if not todo.done_at)
         self._todo_count.setText(f"{left} left" if left else "All done" if rows else "")
 
@@ -782,7 +778,7 @@ class TodayPanel(QWidget):
         self._add.clear()
         self._save()
         self._rebuild_rows()
-        self._scroll.verticalScrollBar().setValue(self._scroll.verticalScrollBar().maximum())
+        self._scroll.verticalScrollBar().setValue(0)  # where the new one is
 
     def _on_todo_toggled(self, uid: str, done: bool) -> None:
         self._agenda.set_done(uid, done)
@@ -799,7 +795,21 @@ class TodayPanel(QWidget):
         if typing or self._todo_drag is not None:
             self._resort.start()  # not while a to-do is being typed into, or held
             return
-        self._rebuild_rows(glide=True)
+        rows = {row.uid: row for row in self._row_widgets()}
+        order = [todo.uid for todo in self._listed_todos()]
+        if rows.keys() != set(order):
+            self._rebuild_rows()
+            return
+        # The same rows moved, not new ones: a layout gives no place to a widget
+        # until it is shown, so new ones would all glide to the top of the list.
+        before = {row: row.pos() for row in rows.values()}
+        for index, uid in enumerate(order):
+            self._rows.removeWidget(rows[uid])
+            self._rows.insertWidget(index, rows[uid])
+        self._settle_rows()
+        for row, pos in before.items():
+            if row.pos() != pos:
+                _slide(row, pos)
 
     def _on_todo_edited(self, uid: str, text: str) -> None:
         current = next((t for t in self._agenda.todos if t.uid == uid), None)

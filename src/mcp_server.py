@@ -1506,7 +1506,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
 
     @server.tool()
     def add_todo(text: str | list[str]) -> dict:
-        """Add to-dos to the end of the list. Takes one item or a list of them."""
+        """Add to-dos to the top of the list. Takes one item, or several in the order they should read."""
         _check_access(write=True)
         items = [text] if isinstance(text, str) else list(text)
         items = [item.strip() for item in items if item.strip()]
@@ -1514,7 +1514,8 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             raise ValueError("A to-do needs some text.")
 
         def mutate(plan: agenda.Agenda) -> dict:
-            added = [_todo_summary(plan.add_todo(item)) for item in items]
+            # Each goes above the last, so the last one is added first.
+            added = [_todo_summary(plan.add_todo(item)) for item in reversed(items)][::-1]
             return {"added": added, "todos": _todo_list(plan)}
 
         return _edit_agenda(mutate)

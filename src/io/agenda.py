@@ -96,7 +96,8 @@ class Agenda:
     # ── editing ──────────────────────────────────────────────────────
 
     def add_todo(self, text: str) -> Todo:
-        todo = Todo(text=text, rank=max((t.rank for t in self.todos), default=0.0) + 1.0)
+        """A new to-do, at the top of the list."""
+        todo = Todo(text=text, rank=min((t.rank for t in self.todos), default=0.0) - 1.0)
         self.todos.append(todo)
         return todo
 
