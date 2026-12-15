@@ -56,6 +56,8 @@ the git history and are summaries rather than complete lists.
   "penultimate_workspace".
 - The phone speaks of "your computer" rather than "the laptop" when it means
   the desktop app it syncs with.
+- A new to-do on the phone goes to the top of the list instead of the bottom,
+  as on your computer.
 
 ### Fixed
 - The phone now shows the full stops and i-dots a quick pen tap leaves, at

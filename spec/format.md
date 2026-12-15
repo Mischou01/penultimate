@@ -525,7 +525,8 @@ Indent 1.
 
 **Todo:** `text, done_at, uid, edited, rank`.
 - `done_at` is `0.0` while open.
-- `rank` is a float; the list is sorted by it, stably.
+- `rank` is a float; the list is sorted by it, stably. A new to-do goes on top:
+  the lowest rank - 1.
 - A to-do ticked before today is dropped when the file is written.
 
 **Event:** `day, start, end, title, uid, edited, location, notes, repeat, every, skip`.

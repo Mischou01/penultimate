@@ -89,7 +89,7 @@ private fun doneOf(t: JsonObject) = (Py.toFloat(t["done_at"]) ?: 0.0) > 0.0
  * the whole day), then the to-dos. Tick
  * one and it is struck through and sinks under the open ones; tap its text to
  * change it or take it off; hold it to drag it among the open ones; the line
- * at the bottom adds one.
+ * at the bottom adds one, which goes on top.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -105,7 +105,7 @@ internal fun Today(agenda: Agenda, today: LocalDate, onEdit: (AgendaEdit) -> Uni
         if (wanted.toSet() == order.toSet()) delay(450)
         order = wanted
     }
-    val shown = (order.filter { it in byUid } + wanted.filter { it !in order }).map(byUid::getValue)
+    val shown = (if (order.containsAll(wanted)) order.filter { it in byUid } else wanted).map(byUid::getValue)
     val left = todos.count { !doneOf(it) }
 
     // A held to-do follows the finger; the others make room as it passes their

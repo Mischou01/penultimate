@@ -43,9 +43,9 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
     // ── Editing, as the desktop's `Agenda` does it: each edit stamps `edited`,
     // which is what lets the later of two edits win a merge. [now] is seconds.
 
-    /** A new open to-do at the end of the list. */
+    /** A new open to-do at the top of the list. */
     fun addTodo(text: String, uid: String, now: Double): Agenda {
-        val rank = (todos.maxOfOrNull { Py.toFloat(it["rank"]) ?: 0.0 } ?: 0.0) + 1.0
+        val rank = (todos.minOfOrNull { Py.toFloat(it["rank"]) ?: 0.0 } ?: 0.0) - 1.0
         val todo = fields {
             this["text"] = Py.str(text)
             this["done_at"] = Py.float(0.0)

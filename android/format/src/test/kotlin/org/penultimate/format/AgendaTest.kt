@@ -28,14 +28,14 @@ class AgendaTest {
     private fun Agenda.todo(uid: String) = visibleTodos(today, utc).first { Py.string(it["uid"]) == uid }
 
     @Test
-    fun `a new to-do goes last, after the highest rank, open and stamped`() {
+    fun `a new to-do goes on top, under the lowest rank, open and stamped`() {
         val added = base.addTodo("Ölwechsel", "t3", noon)
         val t = added.todo("t3")
-        assertEquals(2.0, Py.toFloat(t["rank"]))
+        assertEquals(-3.5, Py.toFloat(t["rank"]))
         assertEquals(0.0, Py.toFloat(t["done_at"]))
         assertEquals(noon, Py.toFloat(t["edited"]))
         assertEquals(listOf("text", "done_at", "uid", "edited", "rank"), t.keys.toList())
-        assertEquals("t3", Py.string(added.visibleTodos(today, utc).last()["uid"]))
+        assertEquals("t3", Py.string(added.visibleTodos(today, utc).first()["uid"]))
     }
 
     @Test
@@ -68,10 +68,10 @@ class AgendaTest {
         Folder.writeAtomic(file, base.addTodo("Ölwechsel", "t3", 1795000000.5).text(today, utc))
         val text = file.readText()
         assertEquals(
-            "{\n \"version\": 1,\n \"todos\": [\n  {\n   \"text\": \"Referat\",\n   \"done_at\": 0.0,\n   \"uid\": \"t1\",\n" +
+            "{\n \"version\": 1,\n \"todos\": [\n  {\n   \"text\": \"\\u00d6lwechsel\",\n   \"done_at\": 0.0,\n   \"uid\": \"t3\",\n" +
+                "   \"edited\": 1795000000.5,\n   \"rank\": -3.5\n  },\n  {\n   \"text\": \"Referat\",\n   \"done_at\": 0.0,\n   \"uid\": \"t1\",\n" +
                 "   \"edited\": 10.0,\n   \"rank\": -2.5\n  },\n  {\n   \"text\": \"Physik\",\n   \"done_at\": 0.0,\n   \"uid\": \"t2\",\n" +
-                "   \"edited\": 10.0,\n   \"rank\": 1.0\n  },\n  {\n   \"text\": \"\\u00d6lwechsel\",\n   \"done_at\": 0.0,\n   \"uid\": \"t3\",\n" +
-                "   \"edited\": 1795000000.5,\n   \"rank\": 2.0\n  }\n ],\n \"events\": []\n}",
+                "   \"edited\": 10.0,\n   \"rank\": 1.0\n  }\n ],\n \"events\": []\n}",
             text,
         )
         assertEquals(listOf(Folder.AGENDA), tmp.list()!!.toList())
