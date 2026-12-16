@@ -23,11 +23,14 @@ import org.penultimate.format.html.RichText
 import org.penultimate.format.html.Run
 import org.penultimate.format.html.Style
 import org.penultimate.format.html.TableFormat
+import org.penultimate.format.html.isCheck
+import org.penultimate.format.html.length
 import org.penultimate.format.model.TextBox
 import org.penultimate.render.Palette
 import org.penultimate.render.math.InlineMath
 import org.penultimate.render.math.MFont
 import org.penultimate.render.math.MathText
+import java.util.IdentityHashMap
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -37,25 +40,43 @@ import kotlin.math.max
  * Where lines break and how tall they are is decided by a port of Qt's own
  * line layout ([QtLineLayout], [QtBreaks]) from each letter's advance as
  * Android shapes it; Android only draws each piece where it is told.
+ *
+ * While a box is edited, [rich] is its text as it stands and [last] what was
+ * drawn before: the paragraphs an edit left alone are not laid out again.
  */
-class TextDrawable(val box: TextBox, private val fonts: Fonts) {
-    private val rich: RichText = QtHtml.parse(box.html)
+class TextDrawable(val box: TextBox, private val fonts: Fonts, val rich: RichText = QtHtml.parse(box.html), last: TextDrawable? = null) {
     // The desktop wraps every box at its saved width, an auto-width one too
     // (it saves the width it measured, plus a pixel).
     private val width = max(box.width, 1.0).toFloat()
     private var laidOut: List<Placed>? = null
     private var laidOutDark: Boolean? = null
+    /** Paragraphs by identity, as laid out at [width] for [laidOutDark]. */
+    private val made = IdentityHashMap<Block, Placed>()
+    private val unwrapped = IdentityHashMap<Block, Float>()
+
+    init {
+        if (last != null) {
+            unwrapped.putAll(last.unwrapped)
+            if (last.width == width) {
+                made.putAll(last.made)
+                laidOutDark = last.laidOutDark
+            }
+        }
+    }
 
     /** A run of one style on one line, [x] from the line's left. */
     private class Piece(val start: Int, val end: Int, val x: Float, val width: Float, val paint: TextPaint?, val math: MathText?, val background: Int?)
 
     private class Line(val top: Float, val height: Float, val baseline: Float, val left: Float, val pieces: List<Piece>, val start: Int, val end: Int)
 
+    /** Each letter's advance in 1/64 px and where a caret may stand, for hits and the caret. */
+    private class Letters(val advance: IntArray, val stop: BooleanArray)
+
     private sealed interface Placed {
         val top: Float
         val height: Float
 
-        class Text(val text: CharSequence, val lines: List<Line>, override val top: Float, override val height: Float, val marker: String?, val markerSize: Float, val indent: Float) : Placed
+        class Text(val text: CharSequence, val lines: List<Line>, override val top: Float, override val height: Float, val marker: String?, val markerSize: Float, val indent: Float, val letters: Letters, val rule: Float? = null) : Placed
 
         class Table(val cells: List<Cell>, val qt: QtTable, val color: Int, override val top: Float, override val height: Float, val width: Float) : Placed
 
@@ -66,11 +87,162 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
     val bounds: RectF get() = RectF(box.x.toFloat(), box.y.toFloat(), (box.x + max(box.width, 1.0)).toFloat(), (box.y + max(box.height, 1.0)).toFloat())
         .apply { inset(-width * 0.25f, -height() * 0.5f) }
 
-    private fun placed(palette: Palette): List<Placed> =
-        laidOut?.takeIf { laidOutDark == palette.dark } ?: layout(rich.blocks, width, palette).also {
-            laidOut = it
-            laidOutDark = palette.dark
+    private fun placed(palette: Palette): List<Placed> {
+        laidOut?.takeIf { laidOutDark == palette.dark }?.let { return it }
+        if (laidOutDark != palette.dark) made.clear()
+        laidOutDark = palette.dark
+        val now = layout(rich.blocks, width, palette, made)
+        val live = IdentityHashMap<Block, Unit>().apply { rich.blocks.forEach { put(it, Unit) } }
+        made.keys.retainAll(live.keys)
+        unwrapped.keys.retainAll(live.keys)
+        return now.also { laidOut = it }
+    }
+
+    /** As it is laid out already, in whichever theme: they differ in colour only. */
+    private fun placed(): List<Placed> = laidOut ?: placed(Palette.LIGHT)
+
+    // ── Where things are, in the box's own coordinates ───────────────
+    //
+    // Positions count as TextEdit's do: one per UTF-16 unit, one at the end
+    // of each line, a table or a rule as one.
+
+    /** How tall the text is at this width. */
+    val textHeight: Float get() = placed().lastOrNull()?.let { it.top + it.height } ?: 0f
+
+    /** How wide the longest line is when nothing wraps. */
+    fun naturalWidth(): Float = rich.blocks.maxOfOrNull { b -> unwrapped.getOrPut(b) { intrinsic(listOf(b), Palette.LIGHT).second } } ?: 0f
+
+    /** The caret position nearest ([x], [y]). */
+    fun offsetAt(x: Float, y: Float): Int {
+        val blocks = placed()
+        if (blocks.isEmpty()) return 0
+        val i = blocks.indexOfFirst { y < it.top + it.height }.let { if (it < 0) blocks.lastIndex else it }
+        return startOf(i) + when (val b = blocks[i]) {
+            is Placed.Table -> if (x < b.width / 2) 0 else 1
+            is Placed.Text -> {
+                if (b.rule != null) return startOf(i) + 1
+                val n = b.lines.indexOfFirst { y - b.top < it.top + it.height }.let { if (it < 0) b.lines.lastIndex else it }
+                val line = b.lines.getOrNull(n) ?: return startOf(i)
+                var best = line.start
+                var gap = Float.MAX_VALUE
+                // The end of a wrapped line is the start of the next: the last stop on it comes before.
+                val until = if (n < b.lines.lastIndex) line.end - 1 else line.end
+                walk(b, line) { k, at ->
+                    if (k <= until && (k == b.text.length || b.letters.stop[k]) && kotlin.math.abs(at - x) < gap) { best = k; gap = kotlin.math.abs(at - x) }
+                }
+                best
+            }
         }
+    }
+
+    /** The caret at [offset]: its x as left and right, and its line's top and bottom. */
+    fun caretAt(offset: Int): RectF {
+        val (i, at) = blockOf(offset)
+        return when (val b = placed().getOrNull(i)) {
+            null -> {
+                val face = QtFace.SANS
+                val px = pt(rich.bodySizePt)
+                RectF(0f, 0f, 0f, face.ascent(px) + face.descent(px))
+            }
+            is Placed.Table -> (if (at == 0) 0f else b.width).let { RectF(it, b.top, it, b.top + b.height) }
+            is Placed.Text -> {
+                if (b.rule != null) return RectF(if (at == 0) 0f else width, b.top, if (at == 0) 0f else width, b.top + b.height)
+                val line = b.lines.lastOrNull { it.start <= at } ?: return RectF(b.indent, b.top, b.indent, b.top + b.height)
+                var x = line.left
+                walk(b, line) { k, here -> if (k == at) x = here }
+                RectF(x, b.top + line.top, x, b.top + line.top + line.height)
+            }
+        }
+    }
+
+    /** What to colour in for the selection from [from] until [to]. */
+    fun selection(from: Int, to: Int): List<RectF> {
+        val out = ArrayList<RectF>()
+        var base = 0
+        for (b in placed()) {
+            val n = if (b is Placed.Text && b.rule == null) b.text.length else 1
+            val a = from - base
+            val z = to - base
+            base += n + 1
+            if (z <= 0 || a > n) continue
+            if (b !is Placed.Text || b.rule != null) {
+                if (a < 1) out += RectF(0f, b.top, if (b is Placed.Table) b.width else width, b.top + b.height)
+                continue
+            }
+            for ((index, line) in b.lines.withIndex()) {
+                if (a > line.end || z <= line.start && !(line.start == line.end)) continue
+                var left = line.left
+                var right = line.left
+                walk(b, line) { k, at ->
+                    if (k <= maxOf(a, line.start)) left = at
+                    if (k <= z) right = at
+                }
+                // A line end that is selected shows as a little more than its text.
+                if (index == b.lines.lastIndex && z > n) right += LINE_END
+                if (right > left) out += RectF(left, b.top + line.top, right, b.top + line.top + line.height)
+            }
+        }
+        return out
+    }
+
+    /** The line whose checkbox is at ([x], [y]), or -1. */
+    fun checkAt(x: Float, y: Float): Int {
+        val blocks = placed()
+        val i = blocks.indexOfFirst { y >= it.top && y < it.top + it.height }
+        val b = blocks.getOrNull(i) as? Placed.Text ?: return -1
+        if (!rich.blocks[i].isCheck) return -1
+        val line = b.lines.firstOrNull() ?: return -1
+        if (y > b.top + line.top + line.height) return -1
+        val from = line.left
+        val to = from + b.letters.advance[0] / 64f
+        return if (x >= from - CHECK_SLACK && x <= to + CHECK_SLACK) i else -1
+    }
+
+    /** Where the word round [offset] starts and ends; a lone position where there is none. */
+    fun wordAt(offset: Int): IntRange {
+        val (i, at) = blockOf(offset)
+        val text = (placed().getOrNull(i) as? Placed.Text)?.takeIf { it.rule == null }?.text?.toString() ?: return offset..offset
+        val base = offset - at
+        val words = java.text.BreakIterator.getWordInstance().apply { setText(text) }
+        fun word(from: Int, to: Int) = from >= 0 && to <= text.length && from < to && text.substring(from, to).any(Char::isLetterOrDigit)
+        val end = if (at >= text.length) text.length else words.following(at)
+        val start = if (end <= 0) 0 else words.preceding(end)
+        if (word(start, end)) return base + start..base + end
+        // Just after a word counts as on it.
+        val before = if (at > 0) words.preceding(at) else 0
+        return if (word(before, at)) base + before..base + at else offset..offset
+    }
+
+    /** The next place for a caret from [offset] in direction [by] (-1 or 1), whole letters at a time. */
+    fun step(offset: Int, by: Int): Int {
+        val (i, at) = blockOf(offset)
+        val b = placed().getOrNull(i) as? Placed.Text ?: return offset + by
+        if (b.rule != null) return offset + by
+        var k = at + by
+        while (k in 1 until b.text.length && !b.letters.stop[k]) k += by
+        return offset - at + k
+    }
+
+    private fun startOf(block: Int): Int = (0 until block).sumOf { rich.blocks[it].length + 1 }
+
+    private fun blockOf(offset: Int): Pair<Int, Int> {
+        var left = offset
+        rich.blocks.forEachIndexed { i, b ->
+            if (left <= b.length) return i to left
+            left -= b.length + 1
+        }
+        return (rich.blocks.size - 1).coerceAtLeast(0) to (rich.blocks.lastOrNull()?.length ?: 0)
+    }
+
+    /** Each place on [line] from its start to its end, with its x. */
+    private inline fun walk(b: Placed.Text, line: Line, at: (Int, Float) -> Unit) {
+        var x64 = 0
+        for (k in line.start until line.end) {
+            at(k, line.left + x64 / 64f)
+            x64 += if (b.text[k] == '\t') TAB_STOP - x64 % TAB_STOP else if (b.text[k] == QtLineLayout.LINE_SEPARATOR) 0 else b.letters.advance[k]
+        }
+        at(line.end, line.left + x64 / 64f)
+    }
 
     /** A paragraph as measured: its text, its letters' advances and overhangs in 1/64 px. */
     class Measured(val text: String, val advance: IntArray, val overhang: IntArray)
@@ -157,6 +329,11 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
                         }
                     }
                 }
+                b.rule?.let {
+                    gridPaint.color = palette.ink("#000000")
+                    gridPaint.strokeWidth = 1f
+                    canvas.drawLine(0f, b.top + b.height / 2, it, b.top + b.height / 2, gridPaint)
+                }
                 b.marker?.let { marker ->
                     markerPaint.color = palette.ink("#000000")
                     markerPaint.textSize = b.markerSize
@@ -192,7 +369,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
         }
     }
 
-    private fun layout(blocks: List<Block>, width: Float, palette: Palette): List<Placed> {
+    private fun layout(blocks: List<Block>, width: Float, palette: Palette, made: IdentityHashMap<Block, Placed>? = null): List<Placed> {
         val out = ArrayList<Placed>()
         var y = 0f
         // Qt collapses the margins between blocks into the larger one, and
@@ -200,15 +377,16 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
         var below: Float? = null
         for (block in blocks) {
             below?.let { y += max(it, block.marginTop.toFloat()) }
-            if (block.kind == Block.Kind.TABLE) {
-                val table = table(block, width, palette, y)
-                out += table
-                y += table.height
-            } else {
-                val text = paragraph(block, width, palette, y)
-                out += text
-                y += text.height
+            val old = made?.get(block)
+            val placed = when {
+                old is Placed.Text -> if (old.top == y) old else Placed.Text(old.text, old.lines, y, old.height, old.marker, old.markerSize, old.indent, old.letters, old.rule)
+                old is Placed.Table -> if (old.top == y) old else Placed.Table(old.cells, old.qt, old.color, y, old.height, old.width)
+                block.kind == Block.Kind.TABLE -> table(block, width, palette, y)
+                else -> paragraph(block, width, palette, y)
             }
+            made?.put(block, placed)
+            out += placed
+            y += placed.height
             below = block.marginBottom.toFloat()
         }
         return out
@@ -216,7 +394,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
 
     /** A paragraph's text with its styles, measured letter by letter, then cut into lines as Qt cuts them. */
     private fun paragraph(block: Block, width: Float, palette: Palette, top: Float): Placed.Text {
-        val indent = INDENT * block.depth
+        val indent = INDENT * block.depth + block.marginLeft.toFloat()
         val text = spans(block.runs, palette)
         val n = text.length
         val chars = CharArray(n).also { text.getChars(0, n, it, 0) }
@@ -268,7 +446,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
             overhang(p, chars, k, if (Character.isHighSurrogate(chars[k]) && k + 1 < n) 2 else 1)
         }
         if (RECORD) measured += Measured(text.toString(), advance, IntArray(n) { qt.overhang(it) })
-        val avail = max(1f, width - indent)
+        val avail = max(1f, width - indent - block.marginRight.toFloat())
         // Qt holds the width in 1/64 px, cut down rather than rounded: 406.775 is 406.765625.
         val qtLines = QtLineLayout.lines(qt, floor(avail * 64f).toInt(), QtLineLayout.fixed(block.textIndent.toFloat()), TAB_STOP)
         var y = 0f
@@ -285,7 +463,8 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
             Line(y, height, y + l.ascent / 64f, left, pieces(text, l, advance, paintAt, palette), l.start, l.end).also { y += height }
         }
         val marker = if (block.kind == Block.Kind.LIST_ITEM) marker(block) else null
-        return Placed.Text(text, lines, top, y, marker, pt(rich.bodySizePt), indent)
+        return Placed.Text(text, lines, top, y, marker, pt(rich.bodySizePt), indent, Letters(advance, QtBreaks.analyse(text).grapheme),
+            rule = if (block.kind == Block.Kind.RULE) width else null)
     }
 
     /** The line's runs of one style, placed by the advances the layout used; tabs and line breaks draw nothing. */
@@ -402,7 +581,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
                 hi = max(hi, h.sum() + pads + frame)
                 continue
             }
-            val indent = INDENT * block.depth
+            val indent = INDENT * block.depth + block.marginLeft.toFloat()
             val text = spans(block.runs, palette)
             val n = text.length
             val chars = CharArray(n).also { text.getChars(0, n, it, 0) }
@@ -437,6 +616,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
                 style(sb, start, sb.length, run.style, palette)
             }
             is Run.Break -> sb.append(QtLineLayout.LINE_SEPARATOR)
+            is Run.Anchor -> {}
             is Run.Equation -> {
                 val start = sb.length
                 sb.append("\uFFFC")
@@ -479,8 +659,7 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
     private fun marker(block: Block): String = when {
         block.checked == true -> "☒"
         block.checked == false -> "☐"
-        block.ordered -> "${block.number}."
-        else -> when ((block.depth - 1) % 3) { 0 -> "•"; 1 -> "◦"; else -> "▪" }
+        else -> block.list?.marker(block.number) ?: ""
     }
 
     private class FaceSpan(private val face: Typeface, val mono: Boolean = false) : MetricAffectingSpan() {
@@ -505,6 +684,8 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts) {
         private val TAB_STOP = QtLineLayout.fixed(40f)
         private const val QT_DARK_GRAY = 0xFF808080.toInt()
         private const val TAP_SLACK = 6f
+        private const val CHECK_SLACK = 5f
+        private const val LINE_END = 4f
 
         /** Keep each paragraph's measures for [measures]: debug checks against the desktop only. */
         @Volatile var RECORD = false

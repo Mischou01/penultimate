@@ -19,5 +19,6 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     systemProperty("fixtures", rootProject.file("../spec/fixtures").absolutePath)
+    System.getProperty("text_edits")?.let { systemProperty("text_edits", it) }
     inputs.dir(rootProject.file("../spec/fixtures"))
 }

@@ -5,19 +5,35 @@ package org.penultimate.format.html
  * Covers what Qt's `toHtml()` writes, plus the fragments an assistant writes
  * by hand; anything else is read for its text.
  */
-data class RichText(val bodySizePt: Double, val bodyFamilies: List<String>, val blocks: List<Block>)
+data class RichText(
+    val bodySizePt: Double,
+    val bodyFamilies: List<String>,
+    val blocks: List<Block>,
+    val bodyWeight: Int = 400,
+    val bodyItalic: Boolean = false,
+    /**
+     * Everything in the html was understood, so [QtHtmlWriter] can write it
+     * back without losing any of it. A text box that isn't is not edited.
+     */
+    val complete: Boolean = true,
+)
 
 data class Block(
     val runs: List<Run>,
     val kind: Kind = Kind.PARAGRAPH,
-    /** Lists: nesting from 1. Paragraphs: `-qt-block-indent`. */
-    val depth: Int = 0,
-    val ordered: Boolean = false,
-    /** Number within its list, from 1. */
+    /** `-qt-block-indent`, on top of the list's own indent. */
+    val indent: Int = 0,
+    /** The list it is an item of; items share the object. */
+    val list: ListFormat? = null,
+    /** What its list numbers it, from the list's start. */
     val number: Int = 0,
+    /** 1 to 3 (6 in html from elsewhere), 0 for plain text. */
+    val heading: Int = 0,
     val checked: Boolean? = null,
     val marginTop: Double = 0.0,
     val marginBottom: Double = 0.0,
+    val marginLeft: Double = 0.0,
+    val marginRight: Double = 0.0,
     val textIndent: Double = 0.0,
     val align: String? = null,
     /** Table rows of cells, each cell a list of blocks. */
@@ -25,8 +41,63 @@ data class Block(
     val table: TableFormat? = null,
     /** The paragraph's own character style: what an empty line is set in. */
     val style: Style? = null,
+    /** A table's own html, written back as it was read. */
+    val source: String = "",
+    /** The empty line a table hangs on, which takes no room. */
+    val before: Block? = null,
 ) {
-    enum class Kind { PARAGRAPH, LIST_ITEM, TABLE }
+    enum class Kind { PARAGRAPH, LIST_ITEM, TABLE, RULE }
+
+    val ordered: Boolean get() = list?.ordered == true
+
+    /** Indent steps from the box's left: the list's and the paragraph's. */
+    val depth: Int get() = indent + (list?.indent ?: 0)
+
+    /** A table or a rule: no text of its own to put a caret in. */
+    val solid: Boolean get() = kind == Kind.TABLE || kind == Kind.RULE
+}
+
+/** One list, as Qt keeps it: its items point at it, so two lists of the same shape stay two. */
+class ListFormat(val ordered: Boolean, val indent: Int, val type: String? = null, val start: Int = 1) {
+    /** Bullets and numbers of the same kind at the same depth. */
+    fun like(other: ListFormat) = ordered == other.ordered && indent == other.indent && type == other.type
+
+    fun marker(number: Int): String = when {
+        !ordered -> when (type) { "circle" -> "◦"; "square" -> "▪"; else -> "•" }
+        type.equals("a", ignoreCase = true) -> cased(letters(number)) + "."
+        type.equals("i", ignoreCase = true) -> cased(roman(number)) + "."
+        else -> "$number."
+    }
+
+    private fun cased(s: String) = if (type!![0].isUpperCase()) s.uppercase() else s
+
+    private fun letters(n: Int): String {
+        var left = n
+        val out = StringBuilder()
+        while (left > 0) {
+            left--
+            out.insert(0, 'a' + left % 26)
+            left /= 26
+        }
+        return out.toString()
+    }
+
+    private fun roman(n: Int): String {
+        var left = n
+        return buildString {
+            for ((value, letters) in ROMAN) while (left >= value) { append(letters); left -= value }
+        }
+    }
+
+    companion object {
+        private val ROMAN = listOf(1000 to "m", 900 to "cm", 500 to "d", 400 to "cd", 100 to "c", 90 to "xc",
+            50 to "l", 40 to "xl", 10 to "x", 9 to "ix", 5 to "v", 4 to "iv", 1 to "i")
+
+        /** The bullet or number a list at [indent] gets: they change with depth (`list_style_for_depth`). */
+        fun atDepth(ordered: Boolean, indent: Int, start: Int = 1) = ListFormat(
+            ordered, indent, (if (ordered) listOf(null, "a", "i") else listOf(null, "circle", "square"))[maxOf(0, indent - 1) % 3], start,
+        )
+    }
 }
 
 /** A table's frame as Qt reads it from html; Qt's defaults where an attribute is missing. */
@@ -55,7 +126,10 @@ data class Length(val value: Double, val percent: Boolean) {
 sealed interface Run {
     data class Text(val text: String, val style: Style) : Run
     data class Equation(val id: String, val style: Style, val middle: Boolean) : Run
-    data object Break : Run
+    data class Break(val style: Style = Style()) : Run
+
+    /** `<a name>`: a place in the text, with nothing to see. */
+    data class Anchor(val name: String) : Run
 }
 
 data class Style(
@@ -68,6 +142,8 @@ data class Style(
     val background: String? = null,
     val href: String? = null,
     val families: List<String>? = null,
+    /** `super`, `sub`, …: kept, not drawn. */
+    val vertical: String? = null,
 ) {
     val bold: Boolean get() = (weight ?: 400) >= 600
 }
@@ -81,9 +157,19 @@ object QtHtml {
         private var pos = 0
         private var bodySize = 10.0
         private var bodyFamilies = listOf("Adwaita Sans")
+        private var bodySized = false
+        private var bodyWeight = 400
+        private var bodyItalic = false
+        private var complete = true
 
         private val styles = ArrayDeque<Style>().apply { add(Style()) }
-        private val lists = ArrayDeque<Pair<Boolean, IntArray>>() // ordered, [counter, indent]
+
+        /** An open `<ul>` or `<ol>`; hand-written ones have room above and below that Qt puts on the items. */
+        private class OpenList(val format: ListFormat, var top: Double, val bottom: Double) {
+            var count = 0
+            var last = -1
+        }
+        private val lists = ArrayDeque<OpenList>()
         private var runs = mutableListOf<Run>()
         private var block: Block? = null
         private var blocks = mutableListOf<Block>()
@@ -94,7 +180,7 @@ object QtHtml {
         // writes a formatted root frame; it reads back as plain paragraphs.
         private val rootTables = ArrayDeque<Boolean>()
 
-        private class TableState(val outer: MutableList<Block>, val format: TableFormat, val marginTop: Double, val marginBottom: Double) {
+        private class TableState(val outer: MutableList<Block>, val format: TableFormat, val marginTop: Double, val marginBottom: Double, val from: Int, val before: Block?) {
             val rows = mutableListOf<MutableList<List<Block>>>()
             val columns = mutableListOf<Length?>()
         }
@@ -113,11 +199,14 @@ object QtHtml {
                 }
                 val gt = findTagEnd(lt)
                 if (gt < 0) { text(src.substring(lt)); break }
-                tag(parseTag(src.substring(lt + 1, gt)))
+                val t = parseTag(src.substring(lt + 1, gt))
                 pos = gt + 1
+                // A table is written back from its own html, whatever is in it.
+                if (tables.isEmpty() && !known(t)) complete = false
+                tag(t, lt)
             }
             endBlock()
-            return RichText(bodySize, bodyFamilies, blocks)
+            return RichText(bodySize, bodyFamilies, blocks, bodyWeight, bodyItalic, complete)
         }
 
         private fun findTagEnd(from: Int): Int {
@@ -148,39 +237,71 @@ object QtHtml {
             return Tag(name, attrs, closing, selfClosing)
         }
 
-        private fun tag(t: Tag) {
+        /** Whether [t] holds nothing that reading it would lose. */
+        private fun known(t: Tag): Boolean {
+            if (t.closing) return t.name in KNOWN
+            val (attrs, css) = KNOWN[t.name] ?: return false
+            if (t.attrs.keys.any { it != "style" && it !in attrs }) return false
+            if (css(t.attrs["style"]).any { (k, v) -> k !in css && !(k in HARMLESS && v == HARMLESS[k]) }) return false
+            return when (t.name) {
+                "img" -> t.attrs["src"]?.startsWith("eqn:") == true && css(t.attrs["style"])["vertical-align"].let { it == null || it == "middle" }
+                "table" -> css(t.attrs["style"])["-qt-table-type"] != "root"
+                "span", "p", "li" -> css(t.attrs["style"])["font-size"].let { it == null || pt(it) != null }
+                else -> true
+            }
+        }
+
+        private fun tag(t: Tag, at: Int) {
             val css = css(t.attrs["style"])
             when (t.name) {
                 "body" -> if (!t.closing) {
-                    css["font-size"]?.let { pt(it) }?.let { bodySize = it }
+                    css["font-size"]?.let { pt(it) }?.let { bodySize = it; bodySized = true }
                     css["font-family"]?.let { bodyFamilies = families(it) }
+                    css["font-weight"]?.let { bodyWeight = weight(it) }
+                    bodyItalic = css["font-style"] == "italic"
                 }
                 "p", "div", "h1", "h2", "h3", "h4", "h5", "h6" ->
-                    if (t.closing) endBlock() else startBlock(Block(emptyList(), depth = blockIndent(css), marginTop = px(css["margin-top"]),
-                        marginBottom = px(css["margin-bottom"]), textIndent = px(css["text-indent"]), align = t.attrs["align"]),
-                        // An empty heading line is as tall as the body on the desktop: no heading scale.
-                        heading(t.name).takeIf { css["-qt-paragraph-type"] != "empty" }, css)
-                        .also { emptyParagraph = css["-qt-paragraph-type"] == "empty" }
-                "ul", "ol" -> if (t.closing) { endBlock(); lists.removeLastOrNull() } else {
+                    if (t.closing) endBlock() else {
+                        val level = if (t.name[0] == 'h') t.name[1].digitToInt() else 0
+                        startBlock(block(css, if (t.name == "div") 0.0 else HEADING_TOP[level], if (t.name == "div") 0.0 else if (level == 5) 4.0 else 12.0)
+                            .copy(heading = level, align = t.attrs["align"]),
+                            // An empty heading line is as tall as the body on the desktop: no heading scale. Nor
+                            // does one scale in a box that names its size: that size is then the heading's own.
+                            heading(t.name).takeIf { css["-qt-paragraph-type"] != "empty" && !bodySized }, css)
+                        emptyParagraph = css["-qt-paragraph-type"] == "empty"
+                    }
+                "ul", "ol" -> if (t.closing) {
+                    endBlock()
+                    lists.removeLastOrNull()?.let { l ->
+                        if (l.bottom > 0 && l.last >= 0) blocks[l.last] = blocks[l.last].copy(marginBottom = maxOf(blocks[l.last].marginBottom, l.bottom))
+                    }
+                } else {
                     endBlock()
                     // Qt indents a list by its own -qt-list-indent, however it is nested in the html.
                     val indent = css["-qt-list-indent"]?.trim()?.toIntOrNull() ?: (lists.size + 1)
-                    lists.addLast((t.name == "ol") to intArrayOf(0, indent))
+                    val outermost = lists.isEmpty()
+                    fun margin(name: String) = css[name]?.let(::px) ?: if (outermost) 12.0 else 0.0
+                    val ordered = t.name == "ol"
+                    val type = t.attrs["type"]?.takeIf { it in (if (ordered) setOf("a", "A", "i", "I") else setOf("circle", "square")) }
+                    lists.addLast(OpenList(ListFormat(ordered, maxOf(1, indent), type, if (ordered) t.attrs["start"]?.trim()?.toIntOrNull() ?: 1 else 1),
+                        margin("margin-top"), margin("margin-bottom")))
                 }
                 "li" -> if (t.closing) endBlock() else {
-                    val (ordered, counter) = lists.lastOrNull() ?: (false to intArrayOf(0, 1))
-                    counter[0]++
-                    val cls = t.attrs["class"]
-                    startBlock(Block(emptyList(), Block.Kind.LIST_ITEM, depth = maxOf(1, counter[1]), ordered = ordered,
-                        number = counter[0], checked = when (cls) { "checked" -> true; "unchecked" -> false; else -> null },
-                        marginTop = px(css["margin-top"]), marginBottom = px(css["margin-bottom"])), null, css)
+                    endBlock()
+                    val list = lists.lastOrNull() ?: OpenList(ListFormat(false, 1), 0.0, 0.0).also(lists::addLast)
+                    startBlock(block(css, list.top, 0.0).copy(kind = Block.Kind.LIST_ITEM, list = list.format, number = list.format.start + list.count,
+                        align = t.attrs["align"], checked = when (t.attrs["class"]) { "checked" -> true; "unchecked" -> false; else -> null }), null, css)
+                    list.top = 0.0
+                    list.count++
+                    list.last = blocks.size
                     emptyParagraph = css["-qt-paragraph-type"] == "empty"
                 }
+                "hr" -> { endBlock(); blocks += Block(emptyList(), Block.Kind.RULE) }
                 "table" -> if (t.closing) {
                     if (rootTables.removeLastOrNull() == true) { endBlock(); return }
                     val table = tables.removeLastOrNull() ?: return
                     blocks = table.outer
-                    blocks += Block(emptyList(), Block.Kind.TABLE, rows = table.rows, table = table.format.copy(columns = table.columns.toList()),
+                    blocks += Block(emptyList(), Block.Kind.TABLE, source = src.substring(table.from, pos), before = table.before, rows = table.rows, table = table.format.copy(columns = table.columns.toList()),
                         marginTop = table.marginTop, marginBottom = table.marginBottom)
                 } else {
                     endBlock()
@@ -188,7 +309,7 @@ object QtHtml {
                     rootTables.addLast(root)
                     if (root) return
                     // Qt hangs a table on the empty line before it: that line takes no room.
-                    if (blocks.lastOrNull()?.let { it.kind == Block.Kind.PARAGRAPH && it.runs.isEmpty() } == true) blocks.removeAt(blocks.size - 1)
+                    val before = if (blocks.lastOrNull()?.let { it.kind == Block.Kind.PARAGRAPH && it.runs.isEmpty() } == true) blocks.removeAt(blocks.size - 1) else null
                     val format = TableFormat(
                         border = t.attrs["border"]?.toDoubleOrNull() ?: 0.0,
                         cellPadding = t.attrs["cellpadding"]?.toDoubleOrNull() ?: 0.0,
@@ -197,7 +318,7 @@ object QtHtml {
                         width = Length.parse(t.attrs["width"]),
                         borderColor = css["border-color"],
                     )
-                    tables.addLast(TableState(blocks, format, px(css["margin-top"]), px(css["margin-bottom"])))
+                    tables.addLast(TableState(blocks, format, px(css["margin-top"]), px(css["margin-bottom"]), at, before))
                     blocks = mutableListOf()
                 }
                 "tr" -> if (!t.closing && rootTables.lastOrNull() != true) tables.lastOrNull()?.rows?.add(mutableListOf())
@@ -217,13 +338,16 @@ object QtHtml {
                     }
                 }
                 // Qt writes an empty line as a <br /> it doesn't read back.
-                "br" -> if (!emptyParagraph) { ensureBlock(); runs += Run.Break }
+                "br" -> if (!emptyParagraph) { ensureBlock(); runs += Run.Break(styles.last()) }
                 "span" -> if (t.closing) pop() else push(css, null)
                 "b", "strong" -> if (t.closing) pop() else push(mapOf("font-weight" to "700"), null)
                 "i", "em" -> if (t.closing) pop() else push(mapOf("font-style" to "italic"), null)
                 "u" -> if (t.closing) pop() else push(mapOf("text-decoration" to "underline"), null)
                 "s", "strike", "del" -> if (t.closing) pop() else push(mapOf("text-decoration" to "line-through"), null)
-                "a" -> if (t.closing) pop() else push(css, t.attrs["href"])
+                "a" -> if (t.closing) pop() else {
+                    t.attrs["name"]?.let { ensureBlock(); runs += Run.Anchor(it) }
+                    push(css, t.attrs["href"])
+                }
                 "img" -> {
                     val src = t.attrs["src"] ?: return
                     if (src.startsWith("eqn:")) {
@@ -242,7 +366,7 @@ object QtHtml {
         private fun startBlock(b: Block, headingScale: Double?, css: Map<String, String>) {
             endBlock()
             block = b
-            val heading = if (headingScale != null) mapOf("font-weight" to "700") else emptyMap()
+            val heading = if (b.heading > 0) mapOf("font-weight" to "700") else emptyMap()
             push(heading + css, null, sizePt = headingScale?.let { bodySize * it }, mark = true)
             block = b.copy(style = styles.last())
         }
@@ -277,6 +401,7 @@ object QtHtml {
                     background = css["background-color"]?.takeIf { it != "transparent" } ?: base.background,
                     href = href ?: base.href,
                     families = css["font-family"]?.let { families(it) } ?: base.families,
+                    vertical = css["vertical-align"]?.takeIf { it in VERTICAL } ?: base.vertical,
                 ),
             )
             if (mark) headingPushed = true
@@ -296,7 +421,40 @@ object QtHtml {
             runs += Run.Text(t, styles.last())
         }
 
-        private fun blockIndent(css: Map<String, String>) = css["-qt-block-indent"]?.trim()?.toIntOrNull() ?: 0
+        private fun block(css: Map<String, String>, top: Double, bottom: Double) = Block(
+            emptyList(), indent = css["-qt-block-indent"]?.trim()?.toIntOrNull() ?: 0,
+            marginTop = css["margin-top"]?.let(::px) ?: top, marginBottom = css["margin-bottom"]?.let(::px) ?: bottom,
+            marginLeft = px(css["margin-left"]), marginRight = px(css["margin-right"]), textIndent = px(css["text-indent"]),
+        )
+    }
+
+    /** Qt's room above a paragraph and above each heading level that names none. */
+    private val HEADING_TOP = listOf(12.0, 18.0, 16.0, 14.0, 12.0, 12.0, 12.0)
+
+    private val VERTICAL = setOf("super", "sub", "middle", "top", "bottom")
+
+    private val TEXT_CSS = setOf("font-family", "font-size", "font-weight", "font-style", "text-decoration", "color", "background-color", "vertical-align")
+    private val BLOCK_CSS = setOf("margin-top", "margin-bottom", "margin-left", "margin-right", "-qt-block-indent", "text-indent", "-qt-paragraph-type") + TEXT_CSS
+    private val LIST_CSS = setOf("margin-top", "margin-bottom", "margin-left", "margin-right", "-qt-list-indent")
+
+    /** Css that says what is so anyway. */
+    private val HARMLESS = mapOf("white-space" to "pre-wrap")
+
+    /** Per tag, the attributes and css the reader understands whole. */
+    private val KNOWN: Map<String, Pair<Set<String>, Set<String>>> = buildMap {
+        put("html", emptySet<String>() to emptySet())
+        put("body", emptySet<String>() to setOf("font-family", "font-size", "font-weight", "font-style"))
+        for (name in listOf("p", "div", "h1", "h2", "h3", "h4", "h5", "h6")) put(name, setOf("align") to BLOCK_CSS)
+        put("li", setOf("align", "class") to BLOCK_CSS)
+        put("ul", setOf("type") to LIST_CSS)
+        put("ol", setOf("type", "start") to LIST_CSS)
+        for (name in listOf("span", "b", "strong", "i", "em", "u", "s", "strike", "del")) put(name, emptySet<String>() to TEXT_CSS)
+        put("a", setOf("href", "name") to TEXT_CSS)
+        put("br", emptySet<String>() to emptySet())
+        put("hr", emptySet<String>() to emptySet())
+        put("img", setOf("src", "width", "height") to setOf("vertical-align"))
+        put("table", setOf("border", "width", "cellspacing", "cellpadding", "align", "bgcolor") to
+            setOf("margin-top", "margin-bottom", "margin-left", "margin-right", "border-collapse", "border-color", "border-style", "float", "-qt-table-type"))
     }
 
     private val ATTR = Regex("""([\w:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))""")
@@ -337,5 +495,27 @@ object QtHtml {
             e.startsWith("#") -> e.substring(1).toIntOrNull()?.let { String(Character.toChars(it)) }
             else -> NAMED[e]
         } ?: m.value
+    }
+
+    /** Css `rgb()` or `rgba()` as ARGB, read as Qt does: an alpha of 1 or less, or a percentage, is a fraction of 255 (cut, not rounded). */
+    fun rgb(v: String): Int? {
+        val open = v.indexOf('(')
+        val close = v.lastIndexOf(')')
+        if (open < 0 || close < open) return null
+        val parts = v.substring(open + 1, close).split(',').map { it.trim() }
+        if (parts.size !in 3..4) return null
+        fun channel(s: String): Int? = if (s.endsWith('%')) {
+            s.dropLast(1).toDoubleOrNull()?.let { (it * 255 / 100).toInt() }
+        } else s.toDoubleOrNull()?.toInt()
+        val (r, g, b) = parts.take(3).map { channel(it)?.coerceIn(0, 255) ?: return null }
+        val a = parts.getOrNull(3)?.let { s ->
+            val n = s.removeSuffix("%").toDoubleOrNull() ?: return null
+            when {
+                s.endsWith('%') -> (n * 255 / 100).toInt()
+                n <= 1.0 -> (n * 255).toInt()
+                else -> n.toInt()
+            }.coerceIn(0, 255)
+        } ?: 255
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
     }
 }

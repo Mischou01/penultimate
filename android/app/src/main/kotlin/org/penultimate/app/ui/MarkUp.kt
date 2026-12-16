@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -93,45 +94,50 @@ fun dots(recent: List<String>, current: String, themeInkFirst: Boolean): List<St
 }
 
 /**
- * The floating tools while marking up: pen, highlighter, eraser and lasso,
+ * The floating tools while marking up: pen, highlighter, eraser, lasso and text,
  * three colour dots where a colour means something ([showColours]: the pen,
  * the highlighter, and a lasso holding ink or highlights, which they
  * recolour), and done. Tapping the pen or highlighter again opens its options.
  */
 @Composable
 fun ToolIsland(tool: Tool, onTool: (Tool) -> Unit, colours: List<String>, colour: String, onColour: (String) -> Unit, showColours: Boolean, palette: Palette, onDone: () -> Unit, modifier: Modifier = Modifier) {
-    Island(modifier) {
-        ToolButton("Pen", tool == Tool.PEN, { onTool(Tool.PEN) }) { Pencil(it) }
-        ToolButton("Highlighter", tool == Tool.HIGHLIGHTER, { onTool(Tool.HIGHLIGHTER) }) { Marker(it) }
-        ToolButton("Eraser", tool == Tool.ERASER, { onTool(Tool.ERASER) }) { Eraser(it) }
-        ToolButton("Lasso", tool == Tool.LASSO, { onTool(Tool.LASSO) }) { LassoLoop(it) }
-        AnimatedVisibility(showColours, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Divider()
-                for (c in colours) {
-                    val picked = (tool == Tool.PEN || tool == Tool.HIGHLIGHTER) && c.equals(colour, ignoreCase = true)
-                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { onColour(c) }.semantics { contentDescription = "Colour $c" },
-                        contentAlignment = Alignment.Center) { Swatch(c, picked, palette, 22.dp) }
+    BoxWithConstraints(modifier) {
+        // Five tools, three dots and Done side by side, on a narrow phone too.
+        val key = ((maxWidth - 34.dp) / 8.55f).coerceIn(34.dp, 44.dp)
+        Island(Modifier) {
+            ToolButton("Pen", tool == Tool.PEN, { onTool(Tool.PEN) }, key) { Pencil(it) }
+            ToolButton("Highlighter", tool == Tool.HIGHLIGHTER, { onTool(Tool.HIGHLIGHTER) }, key) { Marker(it) }
+            ToolButton("Eraser", tool == Tool.ERASER, { onTool(Tool.ERASER) }, key) { Eraser(it) }
+            ToolButton("Lasso", tool == Tool.LASSO, { onTool(Tool.LASSO) }, key) { LassoLoop(it) }
+            ToolButton("Text", tool == Tool.TEXT, { onTool(Tool.TEXT) }, key) { Letter(it) }
+            AnimatedVisibility(showColours, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Divider()
+                    for (c in colours) {
+                        val picked = (tool == Tool.PEN || tool == Tool.HIGHLIGHTER) && c.equals(colour, ignoreCase = true)
+                        Box(Modifier.size(key * 0.85f).clip(CircleShape).clickable { onColour(c) }.semantics { contentDescription = "Colour $c" },
+                            contentAlignment = Alignment.Center) { Swatch(c, picked, palette, 22.dp) }
+                    }
                 }
             }
+            Divider()
+            ToolButton("Done", selected = false, onClick = onDone, size = key) { Check(it) }
         }
-        Divider()
-        ToolButton("Done", selected = false, onClick = onDone) { Check(it) }
     }
 }
 
 @Composable
-private fun Divider() = Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
+internal fun Divider() = Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
 
 @Composable
-private fun Swatch(c: String, picked: Boolean, palette: Palette, size: Dp) {
+internal fun Swatch(c: String, picked: Boolean, palette: Palette, size: Dp) {
     Box(Modifier.size(if (picked) size + 4.dp else size).clip(CircleShape).background(Color(palette.ink(c)))
         .then(if (picked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier))
 }
 
 /** The desktop's colour choices (toolbar `COLOR_CHOICES`), black as theme ink and without white, which is theme ink too. */
-private val PEN_CHOICES = listOf("#000000", "#ff0000", "#0066ff", "#00aa44", "#ff8800", "#9933cc", "#ffdd00")
-private val MARKER_CHOICES = DEFAULT_MARKERS + listOf("#ff8800", "#0066ff", "#9933cc")
+internal val PEN_CHOICES = listOf("#000000", "#ff0000", "#0066ff", "#00aa44", "#ff8800", "#9933cc", "#ffdd00")
+internal val MARKER_CHOICES = DEFAULT_MARKERS + listOf("#ff8800", "#0066ff", "#9933cc")
 
 /**
  * The pen's or highlighter's options, from tapping it again: width (the
@@ -208,9 +214,9 @@ private fun Island(modifier: Modifier, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ToolButton(label: String, selected: Boolean, onClick: () -> Unit, icon: DrawScope.(Color) -> Unit) {
+internal fun ToolButton(label: String, selected: Boolean, onClick: () -> Unit, size: Dp = 44.dp, icon: DrawScope.(Color) -> Unit) {
     val ink = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-    Box(Modifier.size(44.dp).clip(CircleShape).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+    Box(Modifier.size(size).clip(CircleShape).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
         .clickable(onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(22.dp)) { icon(ink) }
     }
@@ -218,7 +224,7 @@ private fun ToolButton(label: String, selected: Boolean, onClick: () -> Unit, ic
 
 // ── Icons, drawn in a 22 dp box ──────────────────────────────────────
 
-private fun DrawScope.line() = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+internal fun DrawScope.line() = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
 
 private fun DrawScope.Pencil(ink: Color) = rotate(45f) {
     val w = size.width * 0.26f
@@ -268,6 +274,21 @@ private fun DrawScope.LassoLoop(ink: Color) {
     drawPath(tail, ink, style = line())
 }
 
+/** A serif T. */
+private fun DrawScope.Letter(ink: Color) {
+    val p = Path().apply {
+        moveTo(size.width * 0.18f, size.height * 0.3f)
+        lineTo(size.width * 0.18f, size.height * 0.16f)
+        lineTo(size.width * 0.82f, size.height * 0.16f)
+        lineTo(size.width * 0.82f, size.height * 0.3f)
+        moveTo(center.x, size.height * 0.16f)
+        lineTo(center.x, size.height * 0.86f)
+        moveTo(size.width * 0.38f, size.height * 0.86f)
+        lineTo(size.width * 0.62f, size.height * 0.86f)
+    }
+    drawPath(p, ink, style = line())
+}
+
 /** Two sheets, one over the other. */
 private fun DrawScope.Copies(ink: Color) {
     val r = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx())
@@ -288,7 +309,7 @@ private fun DrawScope.Bin(ink: Color) {
     drawPath(body, ink, style = line())
 }
 
-private fun DrawScope.Check(ink: Color) {
+internal fun DrawScope.Check(ink: Color) {
     val p = Path().apply {
         moveTo(size.width * 0.18f, size.height * 0.52f)
         lineTo(size.width * 0.42f, size.height * 0.76f)

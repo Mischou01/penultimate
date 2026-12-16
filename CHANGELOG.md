@@ -10,6 +10,14 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Typing on the phone: in Mark up, T and a tap starts a text box, or opens the
+  one under your finger; while reading, a double tap on text opens it. The page
+  comes close enough to read while you type and goes back after. A row over the
+  keyboard has bold, italic, underline, strikethrough, text colour, highlight,
+  bullets, numbers, checklists, indent and headings, and Markdown (`- `, `1. `,
+  `[] `, `# `, `**bold**`) works as on your computer. Formulas and tables stay as
+  they are: you can type around them and delete them.
+- Checkboxes on the phone are ticked with a tap, while reading too.
 - Capture on the phone: Capture, beside New page in every section, takes a
   photo or picks PDFs and pictures, and each lands on a new page in that
   section: a PDF's pages at their true size, pictures
@@ -60,6 +68,8 @@ the git history and are summaries rather than complete lists.
   as on your computer.
 
 ### Fixed
+- On a tablet with the page list beside the page, what you draw after picking
+  another page from the list goes onto that page.
 - The phone now shows the full stops and i-dots a quick pen tap leaves, at
   the same size as the computer draws them.
 - Pages with a picture as their paper show it on the phone too.

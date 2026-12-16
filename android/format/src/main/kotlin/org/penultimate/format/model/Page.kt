@@ -87,6 +87,14 @@ class Page private constructor(
         Page(header, extras, Content(c.strokes, c.textBoxes, media, c.frames, c.presentationMinutes))
     }
 
+    /** This page with [box] in place of the box of its uid, or on top when there is none. */
+    fun withTextBox(box: TextBox): Page = withItems(
+        strokes, if (textBoxes.any { it.uid == box.uid }) textBoxes.map { if (it.uid == box.uid) box else it } else textBoxes + box, mediaItems,
+    )
+
+    /** This page without text box [uid]. */
+    fun withoutTextBox(uid: String): Page = withItems(strokes, textBoxes.filter { it.uid != uid }, mediaItems)
+
     /** This page holding these items instead. */
     fun withItems(strokes: List<Stroke>, textBoxes: List<TextBox>, media: List<MediaItem>): Page = requireContent().let { c ->
         Page(header, extras, Content(strokes, textBoxes, media, c.frames, c.presentationMinutes))

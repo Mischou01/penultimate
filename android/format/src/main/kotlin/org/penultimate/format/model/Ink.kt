@@ -144,9 +144,33 @@ class TextBox private constructor(val json: JsonObject, val extras: Map<String, 
 
     internal fun withJson(json: JsonObject): TextBox = TextBox(json, extras)
 
+    /** This box at another size, as its text takes it. */
+    fun sized(width: Double, height: Double, autoWidth: Boolean = this.autoWidth): TextBox = withJson(JsonObject(json + mapOf(
+        "width" to Py.float(width), "height" to Py.float(height), "auto_width" to Py.bool(autoWidth),
+    )))
+
+    /** This box holding [html] and [equations], as typed at [now] (seconds). */
+    fun written(html: String, equations: JsonObject, now: Double): TextBox = withJson(fields {
+        putAll(json.filterKeys { it != "equations" })
+        this["html"] = Py.str(html)
+        this["modified_at"] = Py.float(now)
+        if (equations.isNotEmpty()) this["equations"] = equations
+    })
+
     fun toJson(withExtras: Boolean = true): JsonObject = appendExtras(json, extras, withExtras)
 
     companion object {
+        /** An empty box as the desktop makes one: it takes the width of its text. On card [parentUid] x and y are the card's. */
+        fun create(x: Double, y: Double, parentUid: String?, now: Double, uid: String = newUid()): TextBox = read(fields {
+            this["uid"] = Py.str(uid)
+            this["x"] = Py.float(x)
+            this["y"] = Py.float(y)
+            this["parent_uid"] = parentUid?.let(Py::str) ?: JsonNull
+            this["auto_width"] = Py.bool(true)
+            this["created_at"] = Py.float(now)
+            this["modified_at"] = Py.float(now)
+        })
+
         private val KNOWN = setOf(
             "uid", "x", "y", "width", "height", "rotation", "html", "parent_uid", "auto_width",
             "created_at", "modified_at", "equations",

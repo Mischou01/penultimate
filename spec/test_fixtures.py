@@ -86,7 +86,7 @@ def test_text_box_html_is_what_qt_writes_back():
 
 
 # Goldens beside the fixtures that other scripts write (checked in test_phone_goldens.py).
-OTHER_GENERATORS = {Path("agenda_parse.json"), Path("history_snapshot.json"), Path("ink_edits.json"), Path("highlight_edits.json"), Path("selection_edits.json"), Path("calendar_expand.json"), Path("tidy_edits.json"), Path("capture_pages.json")}
+OTHER_GENERATORS = {Path("agenda_parse.json"), Path("history_snapshot.json"), Path("ink_edits.json"), Path("highlight_edits.json"), Path("selection_edits.json"), Path("calendar_expand.json"), Path("tidy_edits.json"), Path("capture_pages.json"), Path("text_edits.json")}
 
 
 @needs_qt

@@ -37,7 +37,7 @@ private const val PAPER_MAX_PX = 2400f
 class PageScene(
     page: Page,
     private val notebook: File,
-    private val fonts: Fonts,
+    val fonts: Fonts,
     val loader: MediaLoader,
     /** See [MediaDrawable]: below 1 only for pictures of the page smaller than life. */
     private val mediaMinScale: Float = 1f,
@@ -131,9 +131,46 @@ class PageScene(
         val boxes = IdentityHashMap<TextBox, TextDrawable>()
         texts.forEach { boxes[it.box] = it }
         cards.forEach { c -> c.texts.forEach { boxes[it.box] = it } }
+        editing?.let { boxes[it.text.box] = it.text }
         val media = cards.associate { it.media.item.uid to it.media }
         page = next
         build(inks, boxes, media)
+    }
+
+    /** A text box as placed: [toBox] takes a scene point into its own coordinates, [toScene] back. */
+    class TextSpot(val text: TextDrawable, val card: String?, val toScene: Matrix) {
+        val toBox = Matrix().also(toScene::invert)
+    }
+
+    /** The box being typed in, drawn over everything else in place of the page's own; it may not be on the page yet. */
+    var editing: TextSpot? = null
+        set(value) { field = value; bounds = null }
+
+    /** [box] placed where it goes, drawn by [text]. */
+    fun spot(text: TextDrawable): TextSpot {
+        val card = cards.firstOrNull { it.media.item.uid == text.box.parentUid }
+        return TextSpot(text, card?.media?.item?.uid, boxMatrix(text.box, card?.transform))
+    }
+
+    /** The smallest text box under scene point ([x], [y]), as the desktop picks one; [slack] scene units round it count. */
+    fun textAt(x: Float, y: Float, slack: Float = 0f): TextSpot? =
+        (cards.flatMap { it.texts } + texts).map { t -> editing?.takeIf { it.text.box.uid == t.box.uid } ?: spot(t) }.filter { s ->
+            pt[0] = x; pt[1] = y
+            s.toBox.mapPoints(pt)
+            pt[0] >= -slack && pt[1] >= -slack && pt[0] <= s.text.box.width + slack && pt[1] <= s.text.box.height + slack
+        }.minByOrNull { it.text.box.width * it.text.box.height }
+
+    /** The topmost card under scene point ([x], [y]): its uid and the matrix from scene to card coordinates. */
+    fun cardAt(x: Float, y: Float): Pair<String, Matrix>? {
+        for (card in cards.asReversed()) {
+            val inverse = Matrix()
+            if (!card.transform.invert(inverse)) continue
+            pt[0] = x; pt[1] = y
+            inverse.mapPoints(pt)
+            val item = card.media.item
+            if (pt[0] in 0f..item.width.toFloat() && pt[1] in 0f..item.height.toFloat()) return item.uid to inverse
+        }
+        return null
     }
 
     /** The stroke being drawn, in scene units, over everything else. */
@@ -223,6 +260,7 @@ class PageScene(
         if (page.layout.isColumn) PageGeometry.templateSize(page)?.let { box.union(0f, 0f, it.first.toFloat(), it.second.toFloat()) }
         ink.forEach { box.union(it.bounds) }
         texts.forEach { box.union(it.bounds) }
+        editing?.takeIf { it.card == null }?.let { box.union(it.text.bounds) }
         cards.forEach { box.union(it.media.bounds) }
         box.also { bounds = it }
     }
@@ -276,7 +314,7 @@ class PageScene(
             if (l == null || lifted) {
                 canvas.concat(card.transform)
                 card.ink.forEach { it.draw(canvas, palette, inkPaint) }
-                card.texts.forEach { it.draw(canvas, palette) }
+                card.texts.forEach { if (it.box.uid != editing?.text?.box?.uid) it.draw(canvas, palette) }
             } else {
                 // Ink or text taken without its card moves by itself.
                 for (s in card.ink) {
@@ -309,12 +347,19 @@ class PageScene(
             } else if (RectF.intersects(stroke.bounds, visible)) stroke.draw(canvas, palette, inkPaint)
         }
         for (text in texts) {
+            if (text.box.uid == editing?.text?.box?.uid) continue
             if (l != null && text.box.uid in l.sel.texts) {
                 canvas.save()
                 canvas.concat(shiftFor(l, text.box.x.toFloat(), text.box.y.toFloat()))
                 text.draw(canvas, palette)
                 canvas.restore()
             } else if (RectF.intersects(text.bounds, visible)) text.draw(canvas, palette)
+        }
+        editing?.let { e ->
+            canvas.save()
+            cards.firstOrNull { it.media.item.uid == e.card }?.let { canvas.concat(it.transform) }
+            e.text.draw(canvas, palette)
+            canvas.restore()
         }
         wet?.draw(canvas, palette, inkPaint)
     }
@@ -367,23 +412,8 @@ class PageScene(
      */
     fun pickAt(x: Float, y: Float, radius: Float): Selection {
         strokeAt(x, y, radius)?.let { return Selection(strokes = setOf(it.uid)) }
-        val inverse = Matrix()
-        fun under(tb: TextBox, parent: Matrix?): Boolean {
-            if (!boxMatrix(tb, parent).invert(inverse)) return false
-            pt[0] = x; pt[1] = y
-            inverse.mapPoints(pt)
-            return pt[0] in 0f..tb.width.toFloat() && pt[1] in 0f..tb.height.toFloat()
-        }
-        val boxes = texts.map { it.box }.filter { under(it, null) } + cards.flatMap { c -> c.texts.map { it.box }.filter { under(it, c.transform) } }
-        boxes.minByOrNull { it.width * it.height }?.let { return Selection(texts = setOf(it.uid)) }
-        for (card in cards.asReversed()) {
-            if (!card.transform.invert(inverse)) continue
-            pt[0] = x; pt[1] = y
-            inverse.mapPoints(pt)
-            val item = card.media.item
-            if (pt[0] in 0f..item.width.toFloat() && pt[1] in 0f..item.height.toFloat()) return Selection(media = setOf(item.uid))
-        }
-        return Selection()
+        textAt(x, y)?.let { return Selection(texts = setOf(it.text.box.uid)) }
+        return cardAt(x, y)?.let { Selection(media = setOf(it.first)) } ?: Selection()
     }
 
     /** Where a tap at scene point ([x], [y]) leads: a link in text or in a PDF, if one is there. */

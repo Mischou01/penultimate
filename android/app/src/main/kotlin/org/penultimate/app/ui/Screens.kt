@@ -1,7 +1,11 @@
 package org.penultimate.app.ui
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.snapshotFlow
+import android.widget.Toast
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -122,6 +126,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.page.PageView
+import org.penultimate.app.page.TextLook
 import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.Conflicts
 import org.penultimate.format.io.PageRef
@@ -374,7 +379,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
                                         if (wide) Row(Modifier.fillMaxSize()) {
                                             PageRail(section, ref, thumbs, open)
-                                            Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }) }
+                                            // A view of its own per page: what is drawn and typed goes to the page it was made for.
+                                            androidx.compose.runtime.key(ref.uid) { Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }) } }
                                         } else PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from })
                                     } ?: LaunchedEffect(target) { screen = target.from }
                                 }
@@ -675,18 +681,32 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
     var colour by remember { mutableStateOf("#000000") }
     var marker by remember { mutableStateOf("#ffdd00") }
     var options by remember { mutableStateOf(false) }
+    var look by remember(ref.uid) { mutableStateOf<TextLook?>(null) }
     var history by remember(ref.uid) { mutableStateOf(false) }
     val settings = Settings.get(context)
     val loader = remember(ref.uid) { MediaLoader() }
     val fonts = remember { Fonts(context.assets) }
     fun build(page: Page) = PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }
-    fun save(done: () -> Unit = {}) = editor?.save({ work -> sync.edit(work = work) }, done)
+    fun save(done: () -> Unit = {}) {
+        view?.commitText()
+        editor?.save({ work -> sync.edit(work = work) }, done)
+    }
     fun changed() {
         editor?.let { e -> scene?.update(e.page) }
+        view?.pageChanged()
         view?.invalidate()
     }
     fun edit(next: (Page) -> Page) {
         editor?.edit(next)
+        changed()
+    }
+
+    /** A step back, or forward; what the lasso held may be gone or back after it, so it is let go. */
+    fun step(redo: Boolean) {
+        val e = editor ?: return
+        view?.commitText()
+        selection = Selection()
+        if (redo) e.redo() else e.undo()
         changed()
     }
 
@@ -706,9 +726,14 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
     LaunchedEffect(ref.digest) {
         val e = editor ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { e.reread() } ?: return@LaunchedEffect
+        view?.commitText()
         if (e.adopt(loaded)) {
             selection = Selection()
-            scene = withContext(Dispatchers.Default) { build(e.page) }
+            val next = withContext(Dispatchers.Default) { build(e.page) }
+            // What was typed or drawn while it was being built belongs on it.
+            view?.commitText()
+            next.update(e.page)
+            scene = next
         }
     }
     // Written a moment after the last change, when the app goes away, and on the way out.
@@ -737,12 +762,13 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            view?.endText(goBack = false)
             save(onWritten)
             loader.close()
         }
     }
     LaunchedEffect(tool) { if (tool != PageView.Tool.LASSO) selection = Selection() }
-    BackHandler(enabled = tool != null) { if (!selection.isEmpty) selection = Selection() else tool = null }
+    BackHandler(enabled = tool != null) { if (look != null) view?.endText() else if (!selection.isEmpty) selection = Selection() else tool = null }
 
     Box(Modifier.fillMaxSize()) {
         val links = LocalUriHandler.current
@@ -758,6 +784,12 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 v.onUnmark = { uid, mark, first -> editor?.unmark(uid, mark, merge = !first); changed() }
                 v.onStylus = { if (tool == null) tool = PageView.Tool.PEN }
                 v.onSelect = { selection = it }
+                v.onText = { box -> edit { p -> p.withTextBox(box) } }
+                v.onTextGone = { uid -> edit { p -> p.withoutTextBox(uid) } }
+                v.onTextLook = { look = it }
+                v.onTextOpen = { tool = PageView.Tool.TEXT }
+                v.onTextUndo = { redo -> step(redo) }
+                v.onTextLocked = { Toast.makeText(context, "This text box can only be edited on the computer", Toast.LENGTH_SHORT).show() }
                 v.onArrange = { sel, sx, sy, tx, ty ->
                     val now = System.currentTimeMillis() / 1000.0
                     edit { p -> Arrange.move(Arrange.scale(p, sel, 0.0, 0.0, sx, sy, now), sel, tx, ty, now) }
@@ -792,8 +824,7 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 Spacer(Modifier.width(8.dp))
                 editor?.takeIf { marking }?.let { e ->
                     e.version // read, so the pill follows each change
-                    // What the lasso held may be gone or back after a step: it is let go.
-                    UndoPill(e.canUndo, e.canRedo, onUndo = { selection = Selection(); e.undo(); changed() }, onRedo = { selection = Selection(); e.redo(); changed() })
+                    UndoPill(e.canUndo, e.canRedo, onUndo = { step(redo = false) }, onRedo = { step(redo = true) })
                     Spacer(Modifier.width(8.dp))
                 }
                 Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
@@ -810,7 +841,18 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
             }
         }
         val e = editor
-        if (e != null) AnimatedContent(
+        val typing = look
+        if (typing != null) {
+            TextTools(typing, palette, { how -> view?.format(how) }, onDone = { view?.endText() }, Modifier.align(Alignment.BottomCenter))
+            // What the keyboard and the row on it cover, for the page to keep the caret above.
+            val density = LocalDensity.current
+            val ime = WindowInsets.ime
+            val navigation = WindowInsets.navigationBars
+            LaunchedEffect(view) {
+                snapshotFlow { maxOf(ime.getBottom(density), navigation.getBottom(density)) + with(density) { TEXT_TOOLS_ROOM.toPx() } }
+                    .collect { view?.footInset = it }
+            }
+        } else if (e != null) AnimatedContent(
             targetState = marking,
             transitionSpec = {
                 (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.85f))

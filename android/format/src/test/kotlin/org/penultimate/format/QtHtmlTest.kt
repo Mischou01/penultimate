@@ -93,7 +93,8 @@ class QtHtmlTest {
         val blocks = QtHtml.parse(html).blocks
         assertEquals(listOf("PARAGRAPH", "PARAGRAPH", "TABLE", "PARAGRAPH", "PARAGRAPH"), blocks.map { it.kind.name })
         assertTrue(blocks[1].runs.isEmpty() && blocks[3].runs.isEmpty())
-        assertEquals(listOf(Run.Text("b", blocks[4].runs.filterIsInstance<Run.Text>().single().style), Run.Break), blocks[4].runs)
+        val style = blocks[4].runs.filterIsInstance<Run.Text>().single().style
+        assertEquals(listOf(Run.Text("b", style), Run.Break(style)), blocks[4].runs)
     }
 
     @Test

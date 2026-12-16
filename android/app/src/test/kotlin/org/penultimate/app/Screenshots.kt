@@ -86,12 +86,17 @@ class Screenshots {
              "notes": "", "repeat": "", "every": 1, "skip": []}]}""",
     ) as JsonObject)
 
-    private fun shoot(name: String, night: Boolean, content: @Composable () -> Unit) {
+    private fun shoot(name: String, night: Boolean, before: (() -> Unit)? = null, content: @Composable () -> Unit) {
         if (night) RuntimeEnvironment.setQualifiers("+night")
         compose.setContent {
             PenultimateTheme {
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { content() }
             }
+        }
+        before?.let {
+            compose.waitForIdle()
+            captureScreenRoboImage(File(shots, "$name-before.png").path) // draws once, so touches land
+            compose.runOnUiThread(it)
         }
         // Page pictures are drawn off the main thread: give them a moment.
         repeat(15) {
@@ -224,6 +229,41 @@ class Screenshots {
         }
     }
 
+    /** A new text box on a fixture page being typed in, with the row that sits on the keyboard. */
+    private fun typing(night: Boolean, selecting: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File(System.getProperty("fixtures"), "notebook/Papier/36a954296732.page").takeIf { it.isFile }
+            ?: File(System.getProperty("fixtures"), "notebook/Papier").listFiles()!!.first { it.name.endsWith(".page") }
+        var page = PageFile.load(file).page
+        val scene = PageScene(page, file.parentFile!!.parentFile!!, Fonts(context.assets), MediaLoader()) {}
+        val look = androidx.compose.runtime.mutableStateOf<org.penultimate.app.page.TextLook?>(null)
+        lateinit var view: PageView
+        shoot(if (selecting) "typing-selected" else "typing", night, before = {
+            val at = android.os.SystemClock.uptimeMillis()
+            for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                view.dispatchTouchEvent(android.view.MotionEvent.obtain(at, at + 20, action, 260f, 1500f, 0))
+            }
+            val text = "# Ableitungen\nDie Regel gilt **immer**, auch *rückwärts* und in `code`.\n- Produktregel\n- Kettenregel\n\n[] Blatt 7 rechnen\n[x] Formelsammlung"
+            for (c in text) view.onCreateInputConnection(android.view.inputmethod.EditorInfo())!!.commitText(c.toString(), 1)
+            if (selecting) view.onCreateInputConnection(android.view.inputmethod.EditorInfo())!!.setSelection(18, 45)
+        }) {
+            val accent = MaterialTheme.colorScheme.primary.toArgb()
+            AndroidView(factory = { PageView(it).apply {
+                view = this
+                palette = if (night) Palette.DARK else Palette.LIGHT
+                show(scene, 300f)
+                tool = PageView.Tool.TEXT
+                footInset = 400f
+                onText = { box -> page = page.withTextBox(box); scene.update(page); pageChanged() }
+                onTextLook = { look.value = it }
+                this.accent = accent
+            } }, modifier = Modifier.fillMaxSize())
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                look.value?.let { org.penultimate.app.ui.TextTools(it, if (night) Palette.DARK else Palette.LIGHT, {}, {}, Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) }
+            }
+        }
+    }
+
     /** A sheet whose paper is a picture from the notebook's assets. */
     private fun customPaper(night: Boolean) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
@@ -298,6 +338,8 @@ class Screenshots {
     @Test fun customPaperLight() = customPaper(false)
     @Test fun lassoLight() = lasso(false)
     @Test fun lassoDark() = lasso(true)
+    @Test fun typingLight() = typing(false, selecting = false)
+    @Test fun typingDark() = typing(true, selecting = true)
 
     @Test fun toolsLight() = tools(false)
     @Test fun toolsDark() = tools(true)

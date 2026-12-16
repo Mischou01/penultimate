@@ -427,10 +427,25 @@ equation span below). The file is the full document.
 
 **Writing it back:**
 - A box the phone did not edit keeps its `html` **byte-identical**.
-- An edited box is written in the same dialect, as Qt would write it.
-- Two html strings are compared in their canonical form (desktop:
-  `text_box_item.canonical_html`). The Kotlin side needs an equivalent, so that
-  reading a file never counts as an edit.
+- An edited box is written in the same dialect, as Qt would write it
+  (`QTextHtmlExporter`, Qt 6.11): attributes, css properties and their order,
+  lists opened at their first item and closed at their last, a span only where
+  the text departs from the body's font. `QtHtmlWriter.kt` is the port.
+- **A table is written back from its own source**, whole, with the empty line it
+  hangs on. It can be deleted, not changed.
+- **Only html that is understood whole is edited.** The reader says so
+  (`RichText.complete`); a box with a tag, attribute or property it does not
+  know (an ordinary picture, a `-qt-table-type: root` frame) stays read-only
+  rather than lose it.
+- Equations are dropped from `equations` when the edit removed their marker. An
+  entry no marker pointed at before the edit is kept.
+- The size is the desktop's: with `auto_width`, the longest unwrapped line + 1,
+  from 60 to 520 and no further than 3 short of the paper's right edge; over 40
+  lines or with a table, `auto_width` goes false. Height is the text's, at least 24.
+- What typing, Return, Backspace, Tab, Markdown marks and the formatting commands
+  do is recorded from the desktop's own text box in `fixtures/text_edits.json`
+  (`spec/make_text_edit_golden.py`); with `--notebook` it records every box of a
+  notebook of yours, for `./gradlew :format:test -Dtext_edits=<file>`.
 
 ---
 

@@ -38,12 +38,21 @@ import kotlin.math.min
  * Finished strokes and erased ones go to [onStroke] and [onErase]; the page
  * itself is changed by whoever holds it.
  *
+ * With the text tool one finger pans as in reading, and a tap opens the text
+ * box under it, or starts one ([TextEditing]). In reading a double tap on a
+ * text box opens it, and a tap ticks a checkbox.
+ *
  * The controls over the page get out of the way while it moves and come back
  * once it rests ([onRest]); a tap hides or shows them for good ([onChrome]).
  * A tap on a link goes to [onLink] instead. On a long page a thumb on the right edge
  * shows where you are and can be dragged to fly through it.
  */
 class PageView(context: Context) : View(context) {
+    init {
+        // A pen draws here; it is not for writing into text boxes.
+        if (android.os.Build.VERSION.SDK_INT >= 33) isAutoHandwritingEnabled = false
+    }
+
     var palette: Palette = Palette.LIGHT
         set(value) { field = value; invalidate() }
 
@@ -83,11 +92,15 @@ class PageView(context: Context) : View(context) {
     private val thumbRect = RectF()
     private var chromeShown = true
 
-    enum class Tool { PEN, HIGHLIGHTER, ERASER, LASSO }
+    enum class Tool { PEN, HIGHLIGHTER, ERASER, LASSO, TEXT }
 
     /** Null while reading. */
     var tool: Tool? = null
-        set(value) { field = value; scaleDetector.isQuickScaleEnabled = value == null }
+        set(value) {
+            if (field == Tool.TEXT && value != Tool.TEXT) endText()
+            field = value
+            scaleDetector.isQuickScaleEnabled = value == null
+        }
     var penColor = "#000000"
     var penWidth = 2.5
     var markerColor = "#ffdd00"
@@ -123,6 +136,19 @@ class PageView(context: Context) : View(context) {
         var y = 0f
     }
 
+    /** A text box holds something new: it takes the place of the page's box of its uid, or joins the page. */
+    var onText: ((org.penultimate.format.model.TextBox) -> Unit)? = null
+    /** A text box was left empty. */
+    var onTextGone: ((uid: String) -> Unit)? = null
+    /** What the caret stands in, as it moves; null once typing is over. */
+    var onTextLook: ((TextLook?) -> Unit)? = null
+    /** A text box is opened while reading: the text tool is in use from now on. */
+    var onTextOpen: (() -> Unit)? = null
+    /** A text box holds something that can't be written back from here. */
+    var onTextLocked: (() -> Unit)? = null
+    /** Ctrl+Z on a real keyboard, or Ctrl+Shift+Z. */
+    var onTextUndo: ((redo: Boolean) -> Unit)? = null
+
     private var inking: Inking? = null
     /** From the press that started ink to the last finger up: no panning, no taps. */
     private var inkGesture = false
@@ -136,8 +162,10 @@ class PageView(context: Context) : View(context) {
     /** Shows [scene]; another version of the page already shown keeps its place on screen. */
     fun show(scene: PageScene, topInsetPx: Float) {
         val samePage = this.scene?.page?.uid == scene.page.uid
+        this.scene?.takeIf { it !== scene }?.editing = null
         this.scene = scene
         topInset = topInsetPx
+        pageChanged()
         if (!samePage) if (width > 0) fit() else post { fit() }
         invalidate()
     }
@@ -194,6 +222,7 @@ class PageView(context: Context) : View(context) {
         s.draw(canvas, visible, scale, palette)
         canvas.restore()
         drawLasso(canvas, s)
+        text?.draw(canvas)
         inking?.takeIf { it.tool == Tool.ERASER }?.let {
             eraserPaint.color = palette.text
             eraserPaint.alpha = 140
@@ -212,6 +241,161 @@ class PageView(context: Context) : View(context) {
         removeCallbacks(rest)
         postDelayed(rest, REST_MS)
     }
+
+    // ── Text ─────────────────────────────────────────────────────────
+
+    private var text: TextEditing? = null
+    val editingText: Boolean get() = text != null
+    internal val toScreen: Matrix get() = matrix
+    internal val toScene: Matrix get() = inverse
+
+    /** Screen px at the foot of the page that the keyboard and what sits on it cover. */
+    var footInset = 0f
+        set(value) {
+            if (field == value) return
+            field = value
+            if (text != null) keepCaret()
+        }
+
+    /** Where the page was before typing began, to go back to. */
+    private var before: FloatArray? = null
+    private var strayed = false
+    private var glide: android.animation.ValueAnimator? = null
+    /** Scale and offsets the page is gliding to, or is at. */
+    private var goal = FloatArray(3)
+
+    private fun glide(ms: Long = GLIDE_MS) {
+        val from = floatArrayOf(scale, offsetX, offsetY)
+        glide?.cancel()
+        glide = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = ms
+            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                scale = from[0] + (goal[0] - from[0]) * t
+                offsetX = from[1] + (goal[1] - from[1]) * t
+                offsetY = from[2] + (goal[2] - from[2]) * t
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    /** Opens the text box [box], or the new one in font [body], with the caret at screen point ([x], [y]). */
+    private fun openText(s: PageScene, box: org.penultimate.format.model.TextBox, body: org.penultimate.format.html.RichText?, x: Float, y: Float) {
+        scroller.forceFinished(true)
+        endText(goBack = false)
+        isFocusable = true
+        isFocusableInTouchMode = true
+        val t = if (body != null) TextEditing(this, s, box, body) else TextEditing(this, s, box)
+        if (before == null) before = floatArrayOf(scale, offsetX, offsetY)
+        val p = floatArrayOf(x, y).also(inverse::mapPoints)
+        val at = s.editing!!.let { e -> e.toBox.mapPoints(p); e.text.offsetAt(p[0], p[1]) }
+        text = t
+        // Close enough to read: the box's width if that does it.
+        val sp = resources.displayMetrics.scaledDensity
+        val fitting = (width - 2 * MARGIN_DP * dp) / t.reach.toFloat()
+        val readable = fitting.coerceIn(MIN_TEXT_SP * sp / t.letter, MAX_TEXT_SP * sp / t.letter)
+        val next = max(scale, readable).coerceIn(MIN_SCALE, MAX_SCALE)
+        val edge = t.boxInScene()
+        goal = floatArrayOf(next, x - (x - offsetX) * next / scale, y - (y - offsetY) * next / scale)
+        val leftmost = MARGIN_DP * dp - edge.left * next
+        val rightmost = width - MARGIN_DP * dp - edge.right * next
+        // All of the box on screen where it fits; a box that fits to the pixel has no room between the two.
+        if (leftmost <= rightmost + 1f) goal[1] = max(leftmost, min(goal[1], rightmost))
+        glide()
+        t.begin(at)
+    }
+
+    /** Typing is over; the page goes back to where it was unless [goBack] is false. */
+    fun endText(goBack: Boolean = true) {
+        val t = text ?: return
+        text = null
+        t.end()
+        onTextLook?.invoke(null)
+        if (!goBack) return
+        clearFocus()
+        isFocusable = false
+        before?.let { b ->
+            val k = b[0] / scale
+            // Moved by hand meanwhile: back to the size it was, where it is now.
+            goal = if (strayed) floatArrayOf(b[0], width / 2f - (width / 2f - offsetX) * k, topInset - (topInset - offsetY) * k) else b
+            glide()
+        }
+        before = null
+        strayed = false
+    }
+
+    /** What was typed goes to the page now: before it is saved, and before a step back. */
+    fun commitText() = text?.commit()
+
+    /** Does [how] to the text being edited, as one step back. */
+    fun format(how: org.penultimate.format.html.TextEdit.() -> Unit) = text?.act(how)
+
+    /** The page is another than the text box was opened on: the box as it is there is shown, if it still is. */
+    fun pageChanged() {
+        val t = text ?: return
+        if (!t.follow(scene ?: return)) {
+            text = null
+            t.end()
+            onTextLook?.invoke(null)
+        }
+    }
+
+    /** Moves the page as little as it takes to have the caret between the bar and the keyboard. */
+    internal fun keepCaret() {
+        val c = text?.caretInScene() ?: return
+        val gliding = glide?.isRunning == true
+        if (!gliding) goal = floatArrayOf(scale, offsetX, offsetY)
+        val (k, x, y) = goal
+        val margin = MARGIN_DP * dp
+        val top = topInset + margin
+        val bottom = max(top + c.height() * k, height - footInset - margin)
+        val left = c.left * k + x
+        goal[1] += if (left < margin) margin - left else if (left > width - margin) width - margin - left else 0f
+        goal[2] += if (c.bottom * k + y > bottom) bottom - (c.bottom * k + y) else if (c.top * k + y < top) top - (c.top * k + y) else 0f
+        if (gliding || goal[1] == x && goal[2] == y) return
+        offsetX = goal[1]
+        offsetY = goal[2]
+        invalidate()
+    }
+
+    /** A tap with the text tool, or a double tap in reading ([create] false: only on text that is there). */
+    private fun textTap(x: Float, y: Float, create: Boolean): Boolean {
+        val s = scene ?: return false
+        val p = toScene(x, y)
+        val spot = s.textAt(p[0], p[1], 4f * dp / scale)
+        if (spot == null) {
+            if (!create) return false
+            if (!PageGeometry.onPaper(s.page, p[0].toDouble(), p[1].toDouble())) return true
+            val body = TextBoxes.body(s.page)
+            openText(s, TextBoxes.new(s.page, p[0], p[1], s.cardAt(p[0], p[1]), body), body, x, y)
+            return true
+        }
+        if (!spot.text.rich.complete) {
+            onTextLocked?.invoke()
+            return true
+        }
+        if (tool != Tool.TEXT) onTextOpen?.invoke()
+        openText(s, spot.text.box, null, x, y)
+        return true
+    }
+
+    /** Ticks the checkbox under screen point ([x], [y]), if there is one. */
+    private fun tick(x: Float, y: Float): Boolean {
+        val s = scene ?: return false
+        val p = toScene(x, y)
+        val spot = s.textAt(p[0], p[1], 4f * dp / scale)?.takeIf { it.text.rich.complete } ?: return false
+        spot.toBox.mapPoints(p)
+        val line = spot.text.checkAt(p[0], p[1]).takeIf { it >= 0 } ?: return false
+        performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+        onText?.invoke(TextBoxes.ticked(spot.text.box, line))
+        return true
+    }
+
+    override fun onCheckIsTextEditor() = text != null
+    override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo) = text?.connect(outAttrs)
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent) = text?.key(keyCode, event) == true || super.onKeyDown(keyCode, event)
 
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
@@ -244,6 +428,7 @@ class PageView(context: Context) : View(context) {
             }
             focusX = d.focusX
             focusY = d.focusY
+            strayed = text != null
             zoomBy(d.scaleFactor, d.focusX, d.focusY)
             return true
         }
@@ -262,6 +447,7 @@ class PageView(context: Context) : View(context) {
             val dy = if (axis == Axis.HORIZONTAL) 0f else distanceY
             offsetX -= dx
             offsetY -= dy
+            strayed = text != null
             clamp()
             moved()
             showScrubber()
@@ -279,7 +465,23 @@ class PageView(context: Context) : View(context) {
             return true
         }
 
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            val t = text
+            when {
+                t != null && t.holds(e.x, e.y) -> t.tap(e.x, e.y)
+                tool != Tool.TEXT -> return false
+                tick(e.x, e.y) || textTap(e.x, e.y, create = t == null) -> {}
+                else -> endText()
+            }
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            text?.takeIf { it.holds(e.x, e.y) }?.pick(e.x, e.y, hold = true)
+        }
+
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (tool == Tool.TEXT || tick(e.x, e.y)) return true
             val link = scene?.let { s ->
                 val p = floatArrayOf(e.x, e.y)
                 inverse.mapPoints(p)
@@ -290,6 +492,11 @@ class PageView(context: Context) : View(context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            text?.let { t ->
+                if (t.holds(e.x, e.y)) t.pick(e.x, e.y)
+                return true
+            }
+            if (tool == null && textTap(e.x, e.y, create = false)) return true
             val target = if (scale > fitScale * 1.2f) fitScale else fitScale * 2.5f
             zoomBy(target / scale, e.x, e.y)
             return true
@@ -298,6 +505,8 @@ class PageView(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+        if (text?.touch(event) == true) return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) glide?.end()
         if (scrub(event)) return true
         if (!lasso(event)) ink(event)
         twoFingerPan(event)
@@ -350,7 +559,7 @@ class PageView(context: Context) : View(context) {
                     stylus -> tool ?: Tool.PEN.also { onStylus?.invoke() }
                     fingersNavigate -> null
                     else -> tool
-                } ?: return
+                }?.takeIf { it != Tool.TEXT } ?: return
                 scroller.forceFinished(true)
                 inkGesture = true
                 val ink = Inking(e.getPointerId(0), e.eventTime, System.currentTimeMillis() / 1000.0, use, !stylus)
@@ -871,7 +1080,7 @@ class PageView(context: Context) : View(context) {
         val slack = width * 0.25f
         val minX = if (w + 2 * slack < width) (width - w) / 2f - b.left * scale else width - slack - b.right * scale
         val maxX = if (w + 2 * slack < width) minX else slack - b.left * scale
-        val minY = min(topInset - b.top * scale, height - h - b.top * scale - height * 0.4f)
+        val minY = min(topInset - b.top * scale, height - h - b.top * scale - max(height * 0.4f, if (text != null) footInset + 2 * MARGIN_DP * dp else 0f))
         val maxY = topInset - min(b.top, frameTop) * scale + height * 0.1f
         return floatArrayOf(minX, maxX, minY, max(minY, maxY))
     }
@@ -898,6 +1107,11 @@ class PageView(context: Context) : View(context) {
         private const val SELECTION_PAD_DP = 8f
         private const val HANDLE_DP = 28f
         private const val TAP_DP = 10f
+        private const val MARGIN_DP = 20f
+        private const val GLIDE_MS = 320L
+        /** Text is brought at least this close to type in, and no closer than it takes to see it well. */
+        private const val MIN_TEXT_SP = 11f
+        private const val MAX_TEXT_SP = 16f
         private const val MIN_SELECTION_SCALE = 0.1f
         private const val MAX_SELECTION_SCALE = 20f
     }
