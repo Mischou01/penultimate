@@ -1,6 +1,7 @@
 package org.penultimate.app.ui
 
 import android.graphics.RectF
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -43,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.penultimate.app.data.SearchIndex
 import org.penultimate.app.data.Thumbnails
@@ -85,6 +84,14 @@ class Searching(val index: SearchIndex) {
     /** Null before anything is typed. */
     var hits by mutableStateOf<List<SearchHit>?>(null)
     val list = LazyListState()
+    /** The list was moved by hand since the search last changed: results still arriving leave it where it is. */
+    internal var browsing = false
+
+    /** Another search: its results are read from the top. */
+    internal fun anew() {
+        browsing = false
+        list.requestScrollToItem(0)
+    }
 }
 
 /** Where to look. */
@@ -109,7 +116,9 @@ class Find(val hit: SearchHit, private val query: String) {
 /** Over the foot of Home, where the thumb is. */
 @Composable
 internal fun SearchPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), shadowElevation = 6.dp,
+    // Its own shade and an edge: over a card in the dark, a shadow alone doesn't set it apart.
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier.clip(CircleShape).clickable(onClick = onClick)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Lens(Modifier.size(18.dp))
@@ -137,16 +146,22 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
     val index = searching.index
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
     val refs = remember(book) { book.sections.flatMap { it.pages }.associateBy { it.uid } }
 
     LaunchedEffect(book) { index.load(book) }
     LaunchedEffect(book, searching.query, searching.looking, index.version) {
         searching.hits = if (searching.query.isBlank()) null else index.search(book, searching.query, searching.looking.sources)
+        // A list keeps its first row in place when others arrive above it, which would hide them.
+        if (!searching.browsing) searching.list.requestScrollToItem(0)
     }
     // Coming back from a result, the list matters more than the keyboard.
     LaunchedEffect(Unit) { if (searching.query.isEmpty()) focus.requestFocus() }
-    LaunchedEffect(searching.list.isScrollInProgress) { if (searching.list.isScrollInProgress) keyboard?.hide() }
+    LaunchedEffect(searching.list.isScrollInProgress) {
+        if (searching.list.isScrollInProgress) {
+            searching.browsing = true
+            keyboard?.hide()
+        }
+    }
 
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -155,7 +170,7 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 18.dp)) {
                     BasicTextField(
-                        searching.query, { searching.query = it; scope.launch { searching.list.scrollToItem(0) } },
+                        searching.query, { searching.query = it; searching.anew() },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -180,7 +195,7 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             for (choice in Looking.entries) if (choice != Looking.PDF || index.readsPdfs) FilterChip(
                 selected = choice == searching.looking,
-                onClick = { searching.looking = choice; scope.launch { searching.list.scrollToItem(0) } },
+                onClick = { searching.looking = choice; searching.anew() },
                 label = { Text(choice.label) },
             )
         }

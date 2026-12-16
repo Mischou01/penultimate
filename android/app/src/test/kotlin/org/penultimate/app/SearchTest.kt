@@ -62,6 +62,13 @@ class SearchTest {
     private fun SearchIndex.find(query: String, sources: Set<Source> = everywhere): List<SearchHit> =
         runBlocking { NotebookReader.read(folder).let { load(it); search(it, query, sources) } }
 
+    /** Robolectric's graphics abort the JVM when first used off the test thread, as page pictures are: each kind is drawn here once. */
+    private fun warmUp() {
+        val fonts = Fonts(context.assets)
+        for (ref in NotebookReader.read(folder).sections.flatMap { it.pages }) for (palette in listOf(Palette.LIGHT, Palette.DARK))
+            PageThumbnail.render(ref.load(), folder, fonts, 64, palette).compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 85, java.io.ByteArrayOutputStream())
+    }
+
     private fun pageFile(uid: String) = folder.walk().first { it.name == "$uid.page" }
 
     @Test
@@ -137,6 +144,50 @@ class SearchTest {
     }
 
     @Test
+    fun aTapAfterScrollingAwayFromAMatchLeavesThePageThere() {
+        val scene = scene("36a954296732")
+        val view = PageView(context)
+        compose.activity.setContentView(view)
+        view.measure(View.MeasureSpec.makeMeasureSpec(1233, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2673, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, 1233, 2673)
+        view.show(scene, 200f)
+        fun settle() = ShadowLooper.idleMainLooper(5000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        fun place(): List<Float> {
+            view.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(1233, 2673, android.graphics.Bitmap.Config.ARGB_8888)))
+            return floatArrayOf(0f, 0f).also(view.toScreen::mapPoints).toList()
+        }
+        fun touch(action: Int, x: Float, y: Float, t: Long) = view.dispatchTouchEvent(android.view.MotionEvent.obtain(1000, 1000 + t, action, x, y, 0))
+        view.seek(scene.textMatch(NotebookReader.read(folder).sections.flatMap { it.pages }.first { it.uid == "36a954296732" }.load().textBoxes.first { "Ableitung" in it.html }.uid, "ableitung")!!)
+        settle()
+        val found = place()
+        touch(android.view.MotionEvent.ACTION_DOWN, 900f, 1500f, 0)
+        // Slow at the end, so that nothing flies on.
+        for (i in 1..20) touch(android.view.MotionEvent.ACTION_MOVE, 900f - 30f * minOf(i, 10), 1500f, i * 50L)
+        touch(android.view.MotionEvent.ACTION_UP, 600f, 1500f, 1100)
+        settle()
+        val scrolled = place()
+        assertTrue("$found to $scrolled", scrolled[0] < found[0] - 100)
+        touch(android.view.MotionEvent.ACTION_DOWN, 600f, 2200f, 5000)
+        touch(android.view.MotionEvent.ACTION_UP, 600f, 2200f, 5050)
+        settle()
+        assertEquals(scrolled, place())
+
+        // Zoomed out (a double tap goes back to the page's width), it stays out.
+        val close = view.zoom
+        for (t in listOf(9000L, 9150L)) {
+            touch(android.view.MotionEvent.ACTION_DOWN, 1100f, 2400f, t)
+            touch(android.view.MotionEvent.ACTION_UP, 1100f, 2400f, t + 40)
+        }
+        settle()
+        val out = view.zoom
+        assertTrue("$close to $out", out < close * 0.7f)
+        touch(android.view.MotionEvent.ACTION_DOWN, 600f, 2200f, 15000)
+        touch(android.view.MotionEvent.ACTION_UP, 600f, 2200f, 15050)
+        settle()
+        assertEquals(out, view.zoom)
+    }
+
+    @Test
     fun wordsInATableOrGoneFallBackToTheTableOrTheBox() {
         val ref = NotebookReader.read(folder).sections.flatMap { it.pages }.first { it.uid == "36a954296732" }
         val scene = scene(ref.uid)
@@ -149,8 +200,7 @@ class SearchTest {
     @Test
     fun typingShowsResultsAndATapOpensOne() {
         val book = NotebookReader.read(folder)
-        // Robolectric's graphics must first be used from the test thread.
-        PageThumbnail.render(book.sections.flatMap { it.pages }.first().load(), folder, Fonts(context.assets), 64, Palette.LIGHT)
+        warmUp()
         val searching = Searching(index())
         var opened: SearchHit? = null
         compose.setContent { PenultimateTheme { SearchScreen(book, searching, Thumbnails(context, folder), {}, { opened = it }) } }
@@ -159,6 +209,23 @@ class SearchTest {
         compose.onNodeWithText("Integralrechnung").assertIsDisplayed().performClick()
         compose.waitForIdle()
         assertEquals("36a954296732", opened?.pageUid)
+    }
+
+    @Test
+    fun resultsThatArriveLaterShowAtTheTop() {
+        val book = NotebookReader.read(folder)
+        warmUp()
+        // Only the PDFs say it, and they are read after everything else.
+        val searching = Searching(index()).apply { query = "a" }
+        compose.setContent { PenultimateTheme { SearchScreen(book, searching, Thumbnails(context, folder), {}, {}) } }
+        compose.waitUntil(10_000) { (searching.hits?.size ?: 0) > 1 }
+        val hits = searching.hits!!
+        compose.runOnIdle { searching.hits = hits.drop(1) }
+        compose.waitForIdle()
+        compose.runOnIdle { searching.query = "a " }
+        compose.waitUntil(10_000) { searching.hits == hits }
+        compose.waitForIdle()
+        assertEquals(0, searching.list.firstVisibleItemIndex)
     }
 
     /** The page view on screen, if a page is open. */
@@ -173,7 +240,7 @@ class SearchTest {
         val store = org.penultimate.app.data.NotebookStore(context)
         store.folder.deleteRecursively()
         folder.copyRecursively(store.folder)
-        PageThumbnail.render(store.read().sections.flatMap { it.pages }.first().load(), store.folder, Fonts(context.assets), 64, Palette.LIGHT)
+        warmUp()
         compose.setContent { PenultimateTheme { org.penultimate.app.ui.App(store) } }
         fun shown(text: String) = compose.waitUntil(15_000) { compose.onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().isNotEmpty() }
         shown("Search")

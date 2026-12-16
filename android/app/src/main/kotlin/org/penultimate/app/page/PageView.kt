@@ -559,7 +559,8 @@ class PageView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
         if (text?.touch(event) == true) return true
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) glide?.end()
+        // Only one still under way: end() plays a finished one again, which threw the page back to where it had led.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) glide?.takeIf { it.isRunning }?.end()
         if (scrub(event)) return true
         if (!lasso(event)) ink(event)
         twoFingerPan(event)
