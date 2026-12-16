@@ -9,13 +9,28 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-16
+
+The computer app was tested on Fedora 45 only, the Android app on a Pixel 7 only.
+
+### Added
+
+- Android app: search. Tap the magnifying glass on Home, or hold the app's icon. It looks through titles, typed text, PDFs and, once Handwriting search is on, on your computer, your handwriting. Tapping a result opens the page at the match.
+- Android app: typing. In Mark up, T and a tap starts a text box or opens the one under your finger; while reading, a double tap on text opens it. Bold, italic, colours, lists, checklists and headings are in a row over the keyboard, and Markdown works as on your computer. Formulas and tables can be typed around and deleted, not changed.
+- Android app: checkboxes are ticked with a tap, while reading too.
+- Android app: capture. Capture, beside New page in every section, puts a photo, PDFs or pictures on a new page, and so does sharing them from another app. Scan pulls a photographed worksheet flat, and several sheets become one PDF. The ＋ beside a page's title adds to the end of that page instead.
+- Android app: a Capture widget. One tap opens Capture; made wider, it shows Scan, Photo, File and To-do.
+- Android app: make pages, sections and subsections. Hold a page to rename, move, duplicate or delete it, and rename or delete a section from its ⋯ menu. What you delete goes to Recently deleted, under Settings, and can be restored.
+
 ### Changed
 
-- A new to-do on the Start page goes to the top of the list instead of the bottom. To-dos added by an assistant over MCP do too.
+- A new to-do on the Start page goes to the top of the list instead of the bottom. To-dos added by an assistant over MCP and on the phone do too.
 
 ### Fixed
 
 - Ticking a to-do no longer piles the whole list on top of itself.
+- Android app: the full stops and i-dots a quick pen tap leaves show, and so do pages with a picture as their paper.
+- Android app: on a tablet, what you draw after picking another page from the list goes onto that page.
 
 ## [0.34.0] — 2026-12-13
 
