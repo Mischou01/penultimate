@@ -188,6 +188,58 @@ class PageView(context: Context) : View(context) {
         offsetY = topInset - window.top * scale
         clamp()
         invalidate()
+        sought?.let(::seek)
+    }
+
+    /** What [seek] was asked for before there was a page to show it on. */
+    private var sought: List<RectF>? = null
+    private var lit: List<RectF> = emptyList()
+    private var litAt = 0L
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    /**
+     * Brings [rects] (a search match, in scene units, a rect per line) into
+     * view, at about printed size where the match fits the screen at that, and
+     * lights them up for a moment.
+     */
+    fun seek(rects: List<RectF>) {
+        if (rects.isEmpty()) return
+        if (scene == null || width == 0) {
+            sought = rects
+            return
+        }
+        sought = null
+        scroller.forceFinished(true)
+        val box = RectF(rects[0]).apply { rects.forEach(::union) }
+        val margin = MARGIN_DP * dp
+        val fitting = (width - 2 * margin) / max(1f, box.width())
+        val next = max(fitScale, min(fitting, max(fitScale, SEEK_DP * dp))).coerceIn(MIN_SCALE, MAX_SCALE)
+        val span = scene!!.paperSpan ?: scene!!.contentBounds.let { it.left to it.right }
+        // Centred, but with no more than a margin beside the paper's edges.
+        val left = margin - span.first * next
+        val right = width - margin - span.second * next
+        val x = (width / 2f - box.centerX() * next).let { if (right < left) max(right, min(it, left)) else (left + right) / 2f }
+        val y = topInset + (height - topInset) * SEEK_AT - box.centerY() * next
+        val (minX, maxX, minY, maxY) = limits(next)
+        goal = floatArrayOf(next, max(minX, min(x, maxX)), max(minY, min(y, maxY)))
+        glide(SEEK_MS)
+        lit = rects
+        litAt = SystemClock.uptimeMillis() + SEEK_MS / 2
+        invalidate()
+    }
+
+    /** By the clock rather than an animator, so it shows with Android's animations turned off too. */
+    private fun drawGlow(canvas: Canvas) {
+        val t = SystemClock.uptimeMillis() - litAt
+        if (t >= GLOW_MS) {
+            lit = emptyList()
+            return
+        }
+        postInvalidateOnAnimation()
+        glowPaint.color = accent
+        glowPaint.alpha = (90 * min(1f, min(t / 200f, (GLOW_MS - t) / 700f)).coerceAtLeast(0f)).toInt()
+        val pad = 3f * dp / scale
+        for (r in lit) canvas.drawRoundRect(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad, 2 * pad, 2 * pad, glowPaint)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -220,6 +272,7 @@ class PageView(context: Context) : View(context) {
         canvas.concat(matrix)
         if (wetDirty) rebuildWet(s)
         s.draw(canvas, visible, scale, palette)
+        if (lit.isNotEmpty()) drawGlow(canvas)
         canvas.restore()
         drawLasso(canvas, s)
         text?.draw(canvas)
@@ -1073,7 +1126,7 @@ class PageView(context: Context) : View(context) {
     }
 
     /** How far the page may move: its content stays at least partly on screen. */
-    private fun limits(): FloatArray {
+    private fun limits(scale: Float = this.scale): FloatArray {
         val b = scene?.contentBounds ?: return floatArrayOf(0f, 0f, 0f, 0f)
         val w = b.width() * scale
         val h = b.height() * scale
@@ -1109,6 +1162,11 @@ class PageView(context: Context) : View(context) {
         private const val TAP_DP = 10f
         private const val MARGIN_DP = 20f
         private const val GLIDE_MS = 320L
+        /** A match is shown at this many dp to the page unit (10 pt text as large as a caption), this far down the screen. */
+        private const val SEEK_DP = 1.1f
+        private const val SEEK_AT = 0.38f
+        private const val SEEK_MS = 480L
+        private const val GLOW_MS = 2200L
         /** Text is brought at least this close to type in, and no closer than it takes to see it well. */
         private const val MIN_TEXT_SP = 11f
         private const val MAX_TEXT_SP = 16f

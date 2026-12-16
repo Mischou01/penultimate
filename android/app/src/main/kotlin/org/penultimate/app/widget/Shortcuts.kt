@@ -8,7 +8,7 @@ import android.graphics.drawable.Icon
 import org.penultimate.app.MainActivity
 import org.penultimate.app.R
 
-/** The app icon's long-press menu: "New to-do" is fixed (res/xml/shortcuts.xml), "Continue" follows the last page. */
+/** The app icon's long-press menu: "New to-do" and "Search" are fixed (res/xml/shortcuts.xml), "Continue" follows the last page. */
 internal object Shortcuts {
     private const val CONTINUE = "continue"
 

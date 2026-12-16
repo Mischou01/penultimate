@@ -10,6 +10,12 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Search on the phone: tap Search at the foot of Home, or hold the app's icon.
+  It looks through titles, typed text and the text in your PDFs, and through your
+  handwriting once Handwriting search is on, on your computer. Results show as
+  you type, a line of handwriting as it looks on the page, and can be narrowed
+  to typed text, handwriting or PDFs. Tapping one opens the page at the match
+  and lights it up for a moment.
 - Typing on the phone: in Mark up, T and a tap starts a text box, or opens the
   one under your finger; while reading, a double tap on text opens it. The page
   comes close enough to read while you type and goes back after. A row over the

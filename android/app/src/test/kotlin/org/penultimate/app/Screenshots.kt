@@ -323,6 +323,56 @@ class Screenshots {
         shoot("scan-corners", night) { org.penultimate.app.ui.ScanCorners(photo, 2, false, {}, { _, _ -> }, {}) }
     }
 
+    /** Results for [query], the handwriting cut out of its page. */
+    private fun search(name: String, query: String, night: Boolean) {
+        val folder = conflicted()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val book = org.penultimate.format.io.NotebookReader.read(folder)
+        PageThumbnail.render(book.sections.flatMap { it.pages }.first().load(), folder, Fonts(context.assets), 64, Palette.LIGHT)
+        val index = org.penultimate.app.data.SearchIndex(context, folder) { List(3) { "Arbeitsblatt zur Ableitung: Bestimme die Steigung der Tangente im Punkt P und zeichne sie ein." } }
+        val searching = org.penultimate.app.ui.Searching(index).apply { this.query = query }
+        shoot(name, night) { org.penultimate.app.ui.SearchScreen(book, searching, Thumbnails(context, folder), {}, {}) }
+    }
+
+    /** A page opened on a match, while it is still lit. */
+    private fun searchMatch(night: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val folder = conflicted()
+        val file = folder.walk().first { it.name == "36a954296732.page" }
+        val page = PageFile.load(file).page
+        val scene = PageScene(page, folder, Fonts(context.assets), MediaLoader()) {}
+        val box = page.textBoxes.first { "Ableitung" in it.html }
+        lateinit var view: PageView
+        if (night) RuntimeEnvironment.setQualifiers("+night")
+        compose.setContent { PenultimateTheme(dark = night) {
+            val accent = MaterialTheme.colorScheme.primary.toArgb()
+            AndroidView(factory = { PageView(it).apply { view = this; palette = if (night) Palette.DARK else Palette.LIGHT; this.accent = accent; show(scene, 300f) } }, modifier = Modifier.fillMaxSize())
+        } }
+        compose.waitForIdle()
+        captureScreenRoboImage(File(shots, "search-match-before.png").path)
+        compose.runOnUiThread { view.seek(scene.textMatch(box.uid, "ableitung")!!) }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+        captureScreenRoboImage(File(shots, "search-match${if (night) "-dark" else ""}.png").path)
+    }
+
+    /** Home with the way into search over its foot. */
+    private fun searchPill(night: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = NotebookStore(context)
+        store.folder.deleteRecursively()
+        conflicted().copyRecursively(store.folder)
+        PageThumbnail.render(store.read().sections.flatMap { it.pages }.first().load(), store.folder, Fonts(context.assets), 64, Palette.LIGHT)
+        shoot("home", night) { org.penultimate.app.ui.App(store) }
+    }
+
+    @Test fun searchLight() = search("search", "ableitung", false)
+    @Test fun searchDark() = search("search", "ableitung", true)
+    @Test fun searchInkLight() = search("search-ink", "v(t) = 5t", false)
+    @Test fun searchMatchLight() = searchMatch(false)
+    @Test fun searchMatchDark() = searchMatch(true)
+    @Test fun homeWholeLight() = searchPill(false)
+    @Test fun homeWholeDark() = searchPill(true)
+
     @Test fun scanCornersDark() = scanCorners(true)
 
     @Test fun captureFromSectionLight() {

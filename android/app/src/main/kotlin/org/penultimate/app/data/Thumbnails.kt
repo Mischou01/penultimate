@@ -3,6 +3,7 @@ package org.penultimate.app.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.util.Log
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,21 @@ class Thumbnails(context: Context, private val notebook: File, folder: String = 
         return gate.withPermit {
             withContext(Dispatchers.Default) {
                 memory.get(key) ?: (fromDisk(key) ?: draw(ref, widthPx, dark, key))?.also { memory.put(key, it) }
+            }
+        }
+    }
+
+    /** The piece of [ref] at [rect] (page units: x, y, width, height), [widthPx] wide, see-through where nothing is drawn. */
+    suspend fun piece(ref: PageRef, rect: List<Double>, widthPx: Int, dark: Boolean): Bitmap? {
+        val key = key(ref, widthPx, dark) + rect
+        memory.get(key)?.let { return it }
+        return gate.withPermit {
+            withContext(Dispatchers.Default) {
+                memory.get(key) ?: runCatching {
+                    PageThumbnail.draw(ref.load(), notebook, fonts, if (dark) Palette.DARK else Palette.LIGHT, widthPx, 0) {
+                        RectF(rect[0].toFloat(), rect[1].toFloat(), (rect[0] + rect[2]).toFloat(), (rect[1] + rect[3]).toFloat())
+                    }
+                }.onFailure { Log.w("Penultimate", "piece of ${ref.uid}", it) }.getOrNull()?.also { memory.put(key, it) }
             }
         }
     }

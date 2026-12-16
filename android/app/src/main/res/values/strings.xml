@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Penultimate</string>
+    <string name="shortcut_search">Search</string>
     <string name="widget_today">Today</string>
     <string name="widget_today_description">Today\'s schedule and to-dos; tick them right here</string>
     <string name="widget_continue">Continue</string>

@@ -277,6 +277,15 @@ class MediaLoader {
         }
     }
 
+    /** The text of [file]'s pages in order, without where it sits; null as [pdfText]. Loader thread only. */
+    fun pdfWords(file: File): List<String>? {
+        if (!READS_PDF_TEXT || !file.isFile) return null
+        val renderer = runCatching { renderer(file) }.getOrNull() ?: return null
+        return List(renderer.pageCount) { i ->
+            runCatching { renderer.openPage(i).use { page -> page.textContents.joinToString("") { it.text } } }.getOrDefault("")
+        }
+    }
+
     private val texts = HashMap<String, PdfText?>()
 
     /**
@@ -286,7 +295,7 @@ class MediaLoader {
     fun pdfText(file: File, index: Int): PdfText? = texts.getOrPut("${file.path}#$index") { readText(file, index) }
 
     private fun readText(file: File, index: Int): PdfText? {
-        if (SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) < 13 || !file.isFile) return null
+        if (!READS_PDF_TEXT || !file.isFile) return null
         val renderer = runCatching { renderer(file) }.getOrNull() ?: return null
         if (index !in 0 until renderer.pageCount) return null
         return renderer.openPage(index).use { page ->
@@ -326,6 +335,11 @@ class MediaLoader {
         }
     } catch (e: Exception) {
         emptyList() // the patches stand in
+    }
+
+    companion object {
+        /** Whether this Android's PDF renderer hands out text (Android 15, or 12 and up with Play system updates). */
+        val READS_PDF_TEXT: Boolean get() = SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13
     }
 
     fun close() {

@@ -94,8 +94,26 @@ object PageHeader {
         }
     }
 
-    private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
-        outer@ for (i in 0..haystack.size - needle.size) {
+    private val TEXT_KEY = ",\"text_boxes\":".toByteArray()
+
+    /**
+     * What a page holds besides its ink, the bulk of the file, which is skipped
+     * unparsed. Null as [cut]. A quote inside a string is written `\"`, so the
+     * key can't turn up in one.
+     */
+    fun afterInk(raw: ByteArray): JsonObject? {
+        val ink = indexOf(raw, BODY_KEY)
+        val at = if (ink < 0) -1 else indexOf(raw, TEXT_KEY, ink)
+        if (at < 0) return null
+        return try {
+            PyJson.parse("{" + String(raw, at + 1, raw.size - at - 1, Charsets.UTF_8)) as? JsonObject
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun indexOf(haystack: ByteArray, needle: ByteArray, from: Int = 0): Int {
+        outer@ for (i in from..haystack.size - needle.size) {
             for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
             return i
         }

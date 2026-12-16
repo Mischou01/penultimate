@@ -567,7 +567,8 @@ Indent 1.
 ### `.index/<page uid>.json` (compact)
 
 The desktop's handwriting recognition result. The phone reads it for search and
-never writes it.
+never writes it. What a search finds, in it and in typed text, is the same on
+both: `fixtures/search.json` (`spec/make_search_golden.py`).
 
 ```json
 {"version":1,"page_uid":"…","model":"ppocrv6-…","disk_digest":"<sha256 of the page file>",

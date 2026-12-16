@@ -25,7 +25,9 @@ import org.penultimate.format.html.Style
 import org.penultimate.format.html.TableFormat
 import org.penultimate.format.html.isCheck
 import org.penultimate.format.html.length
+import org.penultimate.format.html.text
 import org.penultimate.format.model.TextBox
+import org.penultimate.format.search.Search
 import org.penultimate.render.Palette
 import org.penultimate.render.math.InlineMath
 import org.penultimate.render.math.MFont
@@ -183,6 +185,15 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts, val rich: RichTex
             }
         }
         return out
+    }
+
+    /** Where [query] first is, a rect per line it runs over (a table whole), or null. */
+    fun match(query: String): List<RectF>? {
+        placed() // laid out, so [selection] has something to go by
+        val at = Search.locate(rich.blocks.joinToString("\n") { it.text }, query)
+        if (at != null) return selection(at.first, at.last + 1).ifEmpty { null }
+        val table = rich.blocks.indexOfFirst { b -> b.rows.any { row -> row.any { cell -> Search.locate(cell.joinToString("\n") { it.text }, query) != null } } }
+        return if (table < 0) null else selection(startOf(table), startOf(table) + 1).ifEmpty { null }
     }
 
     /** The line whose checkbox is at ([x], [y]), or -1. */

@@ -11,6 +11,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import org.penultimate.app.data.SearchIndex
 import org.penultimate.app.page.PageEditor
 import org.penultimate.format.io.PageFile
 import org.penultimate.format.model.Page
@@ -151,6 +153,7 @@ internal sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
     data object Deleted : Screen
+    data object Search : Screen
     data class Day(val day: String) : Screen
     data class OfSection(val uid: String) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
@@ -166,6 +169,7 @@ private fun encode(screen: Screen): String = when (screen) {
     Screen.Home -> "h"
     Screen.Settings -> "g"
     Screen.Deleted -> "x"
+    Screen.Search -> "f"
     is Screen.Day -> "d:${screen.day}"
     is Screen.OfSection -> "s:${screen.uid}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
@@ -174,6 +178,7 @@ private fun encode(screen: Screen): String = when (screen) {
 private fun decode(text: String): Screen = when {
     text == "g" -> Screen.Settings
     text == "x" -> Screen.Deleted
+    text == "f" -> Screen.Search
     text.startsWith("d:") -> Screen.Day(text.substring(2))
     text.startsWith("s:") -> Screen.OfSection(text.substring(2))
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
@@ -305,6 +310,10 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     // Kept here so a list is where it was when you come back to it.
     val homeLists = remember { List(2) { LazyListState() } }
 
+    val searching = remember(store) { Searching(SearchIndex(context, store.folder)) }
+    // The match a page was opened on, until the page has shown it.
+    var find by remember { mutableStateOf<Find?>(null) }
+
     // A widget opened the app: on a page, or ready for a new to-do.
     var addFocus by remember { mutableIntStateOf(0) }
     LaunchedEffect(request, book) {
@@ -313,6 +322,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
             is Launch.OpenPage -> if (pageAndSection(nb, r.uid) != null) screen = Screen.OfPage(r.uid, Screen.Home)
             is Launch.Shared -> capturing = CaptureRequest(shared = r.uris, page = openTitle(nb, screen))
             is Launch.Capture -> capturing = CaptureRequest(start = r.start)
+            Launch.Search -> screen = Screen.Search
             Launch.AddTodo -> {
                 screen = Screen.Home
                 homeLists[0].scrollToItem(0)
@@ -358,7 +368,9 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
                                         onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
-                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) })
+                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search })
+                                    is Screen.Search -> SearchScreen(nb, searching, thumbs, onBack = { screen = Screen.Home },
+                                        onOpen = { hit -> find = Find(hit, searching.query); screen = Screen.OfPage(hit.pageUid, Screen.Search) })
                                     is Screen.Day -> agenda?.let { a ->
                                         val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
                                         DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
@@ -380,8 +392,8 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         if (wide) Row(Modifier.fillMaxSize()) {
                                             PageRail(section, ref, thumbs, open)
                                             // A view of its own per page: what is drawn and typed goes to the page it was made for.
-                                            androidx.compose.runtime.key(ref.uid) { Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }) } }
-                                        } else PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from })
+                                            androidx.compose.runtime.key(ref.uid) { Box(Modifier.weight(1f)) { PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }, find = find, onFound = { find = null }) } }
+                                        } else PageScreen(store, thumbs, ref, sync, openPage, onAdd = { capturing = CaptureRequest(page = ref.uid to ref.header.title, onPage = true) }, onWritten = { written++ }, onBack = { screen = target.from }, find = find, onFound = { find = null })
                                     } ?: LaunchedEffect(target) { screen = target.from }
                                 }
                             }
@@ -439,7 +451,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit, onSearch: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -474,6 +486,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
     }) {
         HomeBody(book, top, lists, now, onSection, onNewSection)
+        SearchPill(onSearch, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
     }
 }
 
@@ -505,11 +518,12 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
     }
 }
 
+/** Ends clear of the search pill over its foot. */
 @Composable
 private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp + belowContent()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier.fillMaxSize(),
         content = content,
@@ -662,7 +676,7 @@ private val RAIL_WIDTH = 280.dp
 
 @Composable
 private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, sync: Sync, openPage: OpenPage, onAdd: () -> Unit,
-                       onWritten: () -> Unit, onBack: () -> Unit) {
+                       onWritten: () -> Unit, onBack: () -> Unit, find: Find? = null, onFound: () -> Unit = {}) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val palette = if (dark) Palette.DARK else Palette.LIGHT
@@ -766,6 +780,15 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
             save(onWritten)
             loader.close()
         }
+    }
+    // Opened from a search: once the page has settled in, it goes to the match.
+    val arriving = LocalScreen.current?.transition
+    LaunchedEffect(scene, find) {
+        val s = scene ?: return@LaunchedEffect
+        val f = find?.takeIf { it.hit.pageUid == ref.uid } ?: return@LaunchedEffect
+        if (arriving != null) snapshotFlow { arriving.currentState }.first { it == EnterExitState.Visible }
+        f.on(s)?.let { view?.seek(it) }
+        onFound()
     }
     LaunchedEffect(tool) { if (tool != PageView.Tool.LASSO) selection = Selection() }
     BackHandler(enabled = tool != null) { if (look != null) view?.endText() else if (!selection.isEmpty) selection = Selection() else tool = null }

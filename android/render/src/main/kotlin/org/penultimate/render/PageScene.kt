@@ -18,6 +18,7 @@ import org.penultimate.format.model.Lasso
 import org.penultimate.format.model.Selection
 import org.penultimate.format.model.Stroke
 import org.penultimate.format.model.TextBox
+import org.penultimate.format.search.Search
 import org.penultimate.render.ink.InkDrawable
 import org.penultimate.render.media.MediaDrawable
 import org.penultimate.render.media.MediaLoader
@@ -159,6 +160,34 @@ class PageScene(
             s.toBox.mapPoints(pt)
             pt[0] >= -slack && pt[1] >= -slack && pt[0] <= s.text.box.width + slack && pt[1] <= s.text.box.height + slack
         }.minByOrNull { it.text.box.width * it.text.box.height }
+
+    /**
+     * Where [query] first is in text box [uid], in scene units: a rect per line
+     * it runs over, or the whole box when the words can't be told apart in it.
+     * Null when the box is gone.
+     */
+    fun textMatch(uid: String, query: String): List<RectF>? {
+        val text = (texts + cards.flatMap { it.texts }).firstOrNull { it.box.uid == uid } ?: return null
+        val toScene = spot(text).toScene
+        return (text.match(query) ?: listOf(RectF(0f, 0f, text.box.width.toFloat(), text.box.height.toFloat()))).map { r -> RectF(r).also(toScene::mapRect) }
+    }
+
+    /** As [textMatch] for PDF card [uid]; [found] hears it on the loader's thread, once the PDF's text is read. */
+    fun pdfMatch(uid: String, query: String, found: (List<RectF>?) -> Unit) {
+        val card = cards.firstOrNull { it.media.item.uid == uid }
+        val file = card?.media?.pdfFile ?: return found(null)
+        val item = card.media.item
+        loader.submit {
+            val text = runCatching { loader.pdfText(file, item.pageIndex) }.getOrNull()
+            val at = text?.let { Search.locate(it.text, query) }
+            val lines = if (at == null) emptyList() else text.lineBoxes(at.first, at.last)
+            val sx = item.width.toFloat() / (text?.width ?: 1f)
+            val sy = item.height.toFloat() / (text?.height ?: 1f)
+            val rects = lines.map { (l, t, r, b) -> RectF(l * sx, t * sy, r * sx, b * sy) }
+                .ifEmpty { listOf(RectF(0f, 0f, item.width.toFloat(), item.height.toFloat())) }
+            found(rects.map { r -> r.also(card.transform::mapRect) })
+        }
+    }
 
     /** The topmost card under scene point ([x], [y]): its uid and the matrix from scene to card coordinates. */
     fun cardAt(x: Float, y: Float): Pair<String, Matrix>? {

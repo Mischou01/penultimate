@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
 /** Where a widget sends the app. */
 sealed interface Launch {
     data object AddTodo : Launch
+    data object Search : Launch
     data class OpenPage(val uid: String) : Launch
     /** Pictures or PDFs shared from another app, to become a page. */
     data class Shared(val uris: List<android.net.Uri>) : Launch
@@ -63,6 +64,9 @@ sealed interface Launch {
     data class Capture(val start: org.penultimate.app.data.Captures.Kind?) : Launch
 
     companion object {
+        /** The app icon's Search shortcut (res/xml/shortcuts.xml). */
+        private const val EXTRA_SEARCH = "search"
+
         fun from(intent: Intent?): Launch? = when {
             intent == null -> null
             intent.action == Intent.ACTION_SEND ->
@@ -73,6 +77,7 @@ sealed interface Launch {
             intent.hasExtra(Widgets.EXTRA_CAPTURE) -> Capture(
                 org.penultimate.app.data.Captures.Kind.entries.firstOrNull { it.name == intent.getStringExtra(Widgets.EXTRA_CAPTURE) })
             intent.getBooleanExtra(Widgets.EXTRA_ADD_TODO, false) -> AddTodo
+            intent.getBooleanExtra(EXTRA_SEARCH, false) -> Search
             else -> intent.getStringExtra(Widgets.EXTRA_PAGE)?.let(::OpenPage)
         }
     }

@@ -13,4 +13,16 @@
             <extra android:name="add_todo" android:value="true" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_search">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="org.penultimate.notes"
+            android:targetClass="org.penultimate.app.MainActivity">
+            <extra android:name="search" android:value="true" />
+        </intent>
+    </shortcut>
 </shortcuts>

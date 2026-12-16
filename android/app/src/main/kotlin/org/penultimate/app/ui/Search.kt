@@ -1,0 +1,260 @@
+package org.penultimate.app.ui
+
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.penultimate.app.data.SearchIndex
+import org.penultimate.app.data.Thumbnails
+import org.penultimate.format.io.Notebook
+import org.penultimate.format.io.PageRef
+import org.penultimate.format.search.SearchHit
+import org.penultimate.render.PageScene
+import kotlin.coroutines.resume
+
+/** The search as it stands, kept while a result is looked at so that going back finds it as it was. */
+class Searching(val index: SearchIndex) {
+    var query by mutableStateOf("")
+    internal var looking by mutableStateOf(Looking.ALL)
+    /** Null before anything is typed. */
+    var hits by mutableStateOf<List<SearchHit>?>(null)
+    val list = LazyListState()
+}
+
+/** Where to look. */
+internal enum class Looking(val label: String, val sources: Set<SearchHit.Source>) {
+    ALL("All", SearchHit.Source.entries.toSet()),
+    TYPED("Typed", setOf(SearchHit.Source.TYPED, SearchHit.Source.TITLE)),
+    INK("Handwriting", setOf(SearchHit.Source.INK)),
+    PDF("PDFs", setOf(SearchHit.Source.PDF)),
+}
+
+/** A match to go to on the page it is on. */
+class Find(val hit: SearchHit, private val query: String) {
+    /** Where it is on [scene], in page units; null when there is no one place, or it has gone. */
+    suspend fun on(scene: PageScene): List<RectF>? = when (hit.source) {
+        SearchHit.Source.TYPED -> scene.textMatch(hit.uid, query)
+        SearchHit.Source.INK -> hit.rect?.let { (x, y, w, h) -> listOf(RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat())) }
+        SearchHit.Source.PDF -> suspendCancellableCoroutine { wait -> scene.pdfMatch(hit.uid, query) { wait.resume(it) } }
+        SearchHit.Source.TITLE -> null
+    }
+}
+
+/** Over the foot of Home, where the thumb is. */
+@Composable
+internal fun SearchPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f), shadowElevation = 6.dp,
+        modifier = modifier.clip(CircleShape).clickable(onClick = onClick)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Lens(Modifier.size(18.dp))
+            Text("Search", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
+        }
+    }
+}
+
+/** A magnifying glass, drawn, as the app carries no icon set. */
+@Composable
+private fun Lens(modifier: Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier) {
+        val w = 1.8.dp.toPx()
+        val r = size.minDimension * 0.36f
+        val c = Offset(r + w / 2, r + w / 2)
+        drawCircle(ink, r, c, style = Stroke(w))
+        val rim = c + Offset(r, r) * 0.7071f
+        drawLine(ink, rim, Offset(size.width - w / 2, size.height - w / 2), w, StrokeCap.Round)
+    }
+}
+
+@Composable
+internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnails, onBack: () -> Unit, onOpen: (SearchHit) -> Unit) {
+    val index = searching.index
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val refs = remember(book) { book.sections.flatMap { it.pages }.associateBy { it.uid } }
+
+    LaunchedEffect(book) { index.load(book) }
+    LaunchedEffect(book, searching.query, searching.looking, index.version) {
+        searching.hits = if (searching.query.isBlank()) null else index.search(book, searching.query, searching.looking.sources)
+    }
+    // Coming back from a result, the list matters more than the keyboard.
+    LaunchedEffect(Unit) { if (searching.query.isEmpty()) focus.requestFocus() }
+    LaunchedEffect(searching.list.isScrollInProgress) { if (searching.list.isScrollInProgress) keyboard?.hide() }
+
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+            BackButton(onBack)
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 18.dp)) {
+                    BasicTextField(
+                        searching.query, { searching.query = it; scope.launch { searching.list.scrollToItem(0) } },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search" },
+                        decorationBox = { field ->
+                            Box(Modifier.padding(vertical = 13.dp)) {
+                                if (searching.query.isEmpty()) Text("Search", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                field()
+                            }
+                        },
+                    )
+                    if (searching.query.isNotEmpty()) Box(
+                        Modifier.size(48.dp).clip(CircleShape).clickable { searching.query = ""; focus.requestFocus(); keyboard?.show() }
+                            .semantics { contentDescription = "Clear" },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("×", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            for (choice in Looking.entries) if (choice != Looking.PDF || index.readsPdfs) FilterChip(
+                selected = choice == searching.looking,
+                onClick = { searching.looking = choice; scope.launch { searching.list.scrollToItem(0) } },
+                label = { Text(choice.label) },
+            )
+        }
+        val hits = searching.hits
+        val reading = index.progress
+        LazyColumn(
+            state = searching.list,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp + WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(hits.orEmpty(), key = { it.pageUid }) { hit ->
+                refs[hit.pageUid]?.let { ref -> Result(hit, ref, thumbs) { keyboard?.hide(); onOpen(hit) } }
+            }
+            val note = when {
+                reading != null && searching.query.isNotBlank() -> "Still reading · ${reading.first} of ${reading.second}"
+                hits == null -> null
+                searching.looking == Looking.INK && !index.hasInk && reading == null ->
+                    "Handwriting is read on your computer. Turn on Handwriting search there, in Settings under Features, and it can be found here too."
+                hits.isEmpty() -> "Nothing found"
+                hits.size >= org.penultimate.format.search.Search.LIMIT -> "More pages match. Type more to narrow it down."
+                else -> null
+            }
+            if (note != null) item(key = "note") {
+                Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+            }
+        }
+    }
+}
+
+/** A page that matches: its picture, and the words found or, for handwriting, the line itself cut out of the page. */
+@Composable
+private fun Result(hit: SearchHit, ref: PageRef, thumbs: Thumbnails, onClick: () -> Unit) {
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onClick)) {
+        Row(Modifier.padding(12.dp)) {
+            PageThumb(ref, thumbs, Modifier.width(60.dp), corner = 10.dp, shared = true)
+            Column(Modifier.padding(start = 14.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val accent = MaterialTheme.colorScheme.primary
+                fun marked(text: String) = buildAnnotatedString {
+                    append(text.substring(0, hit.matchStart))
+                    withStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold)) { append(text.substring(hit.matchStart, hit.matchStart + hit.matchLength)) }
+                    append(text.substring(hit.matchStart + hit.matchLength))
+                }
+                val title = hit.source == SearchHit.Source.TITLE
+                Text(if (title) marked(hit.pageTitle) else buildAnnotatedString { append(hit.pageTitle) }, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val kind = when (hit.source) {
+                    SearchHit.Source.INK -> if (hit.approximate) "handwriting, roughly" else "handwriting"
+                    SearchHit.Source.PDF -> "PDF"
+                    else -> null
+                }
+                Text(listOfNotNull(hit.sectionTitle, kind, "${hit.count} matches".takeIf { hit.count > 1 }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (hit.source == SearchHit.Source.INK && hit.rect != null) InkPiece(hit.rect!!, ref, thumbs)
+                else if (!title) Text(marked(hit.snippet), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** The line of handwriting at [rect], as it is on the page. */
+@Composable
+private fun InkPiece(rect: List<Double>, ref: PageRef, thumbs: Thumbnails) = BoxWithConstraints(Modifier.padding(top = 4.dp)) {
+    val dark = isSystemInDarkTheme()
+    val area = remember(rect) { rect.let { (x, y, w, h) -> listOf(x - PIECE_PAD, y - PIECE_PAD, w + 2 * PIECE_PAD, h + 2 * PIECE_PAD) } }
+    val scale = minOf(maxWidth / area[2].toFloat(), PIECE_HEIGHT / area[3].toFloat(), 1.2.dp)
+    val width: Dp = scale * area[2].toFloat()
+    val px = with(LocalDensity.current) { width.roundToPx() }.coerceAtLeast(1)
+    val picture by produceState<android.graphics.Bitmap?>(null, ref.digest, area, px, dark) { value = thumbs.piece(ref, area, px, dark) }
+    Box(Modifier.size(width, scale * area[3].toFloat()).clip(RoundedCornerShape(6.dp))) {
+        picture?.let { Image(it.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+private const val PIECE_PAD = 8.0
+private val PIECE_HEIGHT = 56.dp
