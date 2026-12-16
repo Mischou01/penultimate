@@ -85,10 +85,17 @@ def build() -> dict:
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtWidgets import QApplication
 
+    from src.core import note_font
     from src.core.canvas_scene import CanvasScene
     from src.core.tools import SelectionOverlayItem
 
-    app = QApplication.instance() or QApplication([])  # noqa: F841
+    app = QApplication.instance() or QApplication([])
+    # The boxes name no font, and their height is part of what is recorded: the
+    # app's own face, not whichever one the machine that runs this has.
+    note_font.register()
+    font = app.font()
+    font.setFamily("Adwaita Sans")
+    app.setFont(font)
     real_time = time.time
     time.time = lambda: NOW
     try:
