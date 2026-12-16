@@ -25,6 +25,7 @@ jobs:
       # Qt writes the text box html the fixtures hold, offscreen.
       - name: Install
         run: |
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libfontconfig1
           pip install -r requirements.lock pytest
 
