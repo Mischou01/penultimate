@@ -328,7 +328,7 @@ class Screenshots {
         val folder = conflicted()
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val book = org.penultimate.format.io.NotebookReader.read(folder)
-        PageThumbnail.render(book.sections.flatMap { it.pages }.first().load(), folder, Fonts(context.assets), 64, Palette.LIGHT)
+        warmUp(context, folder)
         val index = org.penultimate.app.data.SearchIndex(context, folder) { List(3) { "Arbeitsblatt zur Ableitung: Bestimme die Steigung der Tangente im Punkt P und zeichne sie ein." } }
         val searching = org.penultimate.app.ui.Searching(index).apply { this.query = query }
         shoot(name, night) { org.penultimate.app.ui.SearchScreen(book, searching, Thumbnails(context, folder), {}, {}) }
@@ -355,13 +355,13 @@ class Screenshots {
         captureScreenRoboImage(File(shots, "search-match${if (night) "-dark" else ""}.png").path)
     }
 
-    /** Home with the way into search over its foot. */
-    private fun searchPill(night: Boolean) {
+    /** Home, with search and settings in its header. */
+    private fun wholeHome(night: Boolean) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val store = NotebookStore(context)
         store.folder.deleteRecursively()
         conflicted().copyRecursively(store.folder)
-        PageThumbnail.render(store.read().sections.flatMap { it.pages }.first().load(), store.folder, Fonts(context.assets), 64, Palette.LIGHT)
+        warmUp(context, store.folder)
         shoot("home", night) { org.penultimate.app.ui.App(store) }
     }
 
@@ -370,8 +370,8 @@ class Screenshots {
     @Test fun searchInkLight() = search("search-ink", "v(t) = 5t", false)
     @Test fun searchMatchLight() = searchMatch(false)
     @Test fun searchMatchDark() = searchMatch(true)
-    @Test fun homeWholeLight() = searchPill(false)
-    @Test fun homeWholeDark() = searchPill(true)
+    @Test fun homeWholeLight() = wholeHome(false)
+    @Test fun homeWholeDark() = wholeHome(true)
 
     @Test fun scanCornersDark() = scanCorners(true)
 

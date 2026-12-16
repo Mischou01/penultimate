@@ -10,7 +10,7 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
-- Search on the phone: tap Search at the foot of Home, or hold the app's icon.
+- Search on the phone: tap the magnifying glass on Home, or hold the app's icon.
   It looks through titles, typed text and the text in your PDFs, and through your
   handwriting once Handwriting search is on, on your computer. Results show as
   you type, a line of handwriting as it looks on the page, and can be narrowed

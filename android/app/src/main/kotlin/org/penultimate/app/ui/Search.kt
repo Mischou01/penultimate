@@ -1,7 +1,6 @@
 package org.penultimate.app.ui
 
 import android.graphics.RectF
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -113,18 +112,11 @@ class Find(val hit: SearchHit, private val query: String) {
     }
 }
 
-/** Over the foot of Home, where the thumb is. */
+/** The way to search from Home, beside Settings' gear. */
 @Composable
-internal fun SearchPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    // Its own shade and an edge: over a card in the dark, a shadow alone doesn't set it apart.
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.clip(CircleShape).clickable(onClick = onClick)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-            Lens(Modifier.size(18.dp))
-            Text("Search", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
-        }
-    }
+internal fun SearchButton(onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Search" },
+        contentAlignment = Alignment.Center) { Lens(Modifier.size(21.dp)) }
 }
 
 /** A magnifying glass, drawn, as the app carries no icon set. */

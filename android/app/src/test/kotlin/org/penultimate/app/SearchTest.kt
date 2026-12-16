@@ -62,13 +62,6 @@ class SearchTest {
     private fun SearchIndex.find(query: String, sources: Set<Source> = everywhere): List<SearchHit> =
         runBlocking { NotebookReader.read(folder).let { load(it); search(it, query, sources) } }
 
-    /** Robolectric's graphics abort the JVM when first used off the test thread, as page pictures are: each kind is drawn here once. */
-    private fun warmUp() {
-        val fonts = Fonts(context.assets)
-        for (ref in NotebookReader.read(folder).sections.flatMap { it.pages }) for (palette in listOf(Palette.LIGHT, Palette.DARK))
-            PageThumbnail.render(ref.load(), folder, fonts, 64, palette).compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 85, java.io.ByteArrayOutputStream())
-    }
-
     private fun pageFile(uid: String) = folder.walk().first { it.name == "$uid.page" }
 
     @Test
@@ -200,7 +193,7 @@ class SearchTest {
     @Test
     fun typingShowsResultsAndATapOpensOne() {
         val book = NotebookReader.read(folder)
-        warmUp()
+        warmUp(context, folder)
         val searching = Searching(index())
         var opened: SearchHit? = null
         compose.setContent { PenultimateTheme { SearchScreen(book, searching, Thumbnails(context, folder), {}, { opened = it }) } }
@@ -214,7 +207,7 @@ class SearchTest {
     @Test
     fun resultsThatArriveLaterShowAtTheTop() {
         val book = NotebookReader.read(folder)
-        warmUp()
+        warmUp(context, folder)
         // Only the PDFs say it, and they are read after everything else.
         val searching = Searching(index()).apply { query = "a" }
         compose.setContent { PenultimateTheme { SearchScreen(book, searching, Thumbnails(context, folder), {}, {}) } }
@@ -240,11 +233,12 @@ class SearchTest {
         val store = org.penultimate.app.data.NotebookStore(context)
         store.folder.deleteRecursively()
         folder.copyRecursively(store.folder)
-        warmUp()
+        warmUp(context, folder)
         compose.setContent { PenultimateTheme { org.penultimate.app.ui.App(store) } }
         fun shown(text: String) = compose.waitUntil(15_000) { compose.onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().isNotEmpty() }
-        shown("Search")
-        compose.onNodeWithText("Search").performClick()
+        val button = androidx.compose.ui.test.hasContentDescription("Search")
+        compose.waitUntil(15_000) { compose.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(button).performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextInput("v(t)=5t")
         shown("Mathe · handwriting")
@@ -260,4 +254,11 @@ class SearchTest {
         compose.activity.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         shown("Mathe · handwriting")
     }
+}
+
+/** Robolectric's graphics abort the JVM when first used off the test thread, as page pictures are: each kind is drawn here once. */
+internal fun warmUp(context: android.content.Context, notebook: File) {
+    val fonts = Fonts(context.assets)
+    for (ref in NotebookReader.read(notebook).sections.flatMap { it.pages }) for (palette in listOf(Palette.LIGHT, Palette.DARK))
+        PageThumbnail.render(ref.load(), notebook, fonts, 64, palette).compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 85, java.io.ByteArrayOutputStream())
 }

@@ -465,6 +465,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
                     Text(book.title, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                     SyncStatus(sync, onSync)
                 }
+                SearchButton(onSearch)
                 Gear(onSettings)
             }
         }
@@ -486,7 +487,6 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
     }) {
         HomeBody(book, top, lists, now, onSection, onNewSection)
-        SearchPill(onSearch, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
     }
 }
 
@@ -518,12 +518,11 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
     }
 }
 
-/** Ends clear of the search pill over its foot. */
 @Composable
 private fun HomeColumn(list: LazyListState, modifier: Modifier, content: LazyListScope.() -> Unit) {
     LazyColumn(
         state = list,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 96.dp + belowContent()),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier.fillMaxSize(),
         content = content,
