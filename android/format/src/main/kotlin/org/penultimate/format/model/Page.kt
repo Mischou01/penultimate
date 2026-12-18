@@ -70,6 +70,9 @@ class Page private constructor(
     val background: Background get() = Background.parse(header["background"])
     val modifiedAt: Double get() = Py.toFloat(header["modified_at"]) ?: 0.0
     val tags: List<String> get() = (header["tags"] as JsonArray).mapNotNull { Py.string(it) }
+    /** What the page is connected to: `page` or `section`, and its uid. */
+    val links: List<Pair<String, String>> get() = (header["links"] as JsonArray).map { it as JsonObject }
+        .map { Py.string(it["kind"])!! to Py.string(it["uid"])!! }
 
     val strokes: List<Stroke> get() = requireContent().strokes
     val textBoxes: List<TextBox> get() = requireContent().textBoxes

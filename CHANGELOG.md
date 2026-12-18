@@ -10,6 +10,10 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- The graph on the phone: the button beside the magnifying glass on Home shows
+  your sections, pages, tags and the links between them, as on your computer.
+  Tap a dot to light up what it is connected to and open it, drag one to move
+  it, pinch to zoom, and choose what shows with Sections, Links and Tags.
 - The phone draws every arm of the 2D and 3D axes your computer's Figure menu
   places.
 - Search on the phone: tap the magnifying glass on Home, or hold the app's icon.

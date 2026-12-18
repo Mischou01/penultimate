@@ -154,8 +154,9 @@ internal sealed interface Screen {
     data object Settings : Screen
     data object Deleted : Screen
     data object Search : Screen
+    data object Graph : Screen
     data class Day(val day: String) : Screen
-    data class OfSection(val uid: String) : Screen
+    data class OfSection(val uid: String, val from: Screen = Home) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
 }
 
@@ -170,8 +171,9 @@ private fun encode(screen: Screen): String = when (screen) {
     Screen.Settings -> "g"
     Screen.Deleted -> "x"
     Screen.Search -> "f"
+    Screen.Graph -> "n"
     is Screen.Day -> "d:${screen.day}"
-    is Screen.OfSection -> "s:${screen.uid}"
+    is Screen.OfSection -> "s:${screen.uid}/${encode(screen.from)}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
 }
 
@@ -179,8 +181,9 @@ private fun decode(text: String): Screen = when {
     text == "g" -> Screen.Settings
     text == "x" -> Screen.Deleted
     text == "f" -> Screen.Search
+    text == "n" -> Screen.Graph
     text.startsWith("d:") -> Screen.Day(text.substring(2))
-    text.startsWith("s:") -> Screen.OfSection(text.substring(2))
+    text.startsWith("s:") -> text.substring(2).split('/', limit = 2).let { Screen.OfSection(it[0], decode(it.getOrElse(1) { "h" })) }
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
     else -> Screen.Home
 }
@@ -311,6 +314,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     val homeLists = remember { List(2) { LazyListState() } }
 
     val searching = remember(store) { Searching(SearchIndex(context, store.folder)) }
+    val graphing = remember(store) { Graphing() }
     // The match a page was opened on, until the page has shown it.
     var find by remember { mutableStateOf<Find?>(null) }
 
@@ -336,6 +340,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     BackHandler(enabled = current != Screen.Home) {
         screen = when (current) {
             is Screen.OfPage -> current.from
+            is Screen.OfSection -> current.from
             Screen.Deleted -> Screen.Settings
             else -> Screen.Home
         }
@@ -368,9 +373,11 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
                                         onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
-                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search })
+                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search }, onGraph = { screen = Screen.Graph })
                                     is Screen.Search -> SearchScreen(nb, searching, thumbs, onBack = { screen = Screen.Home },
                                         onOpen = { hit -> find = Find(hit, searching.query); screen = Screen.OfPage(hit.pageUid, Screen.Search) })
+                                    is Screen.Graph -> GraphScreen(nb, graphing, thumbs, onBack = { screen = Screen.Home },
+                                        onPage = { screen = Screen.OfPage(it.uid, Screen.Graph) }, onSection = { screen = Screen.OfSection(it, Screen.Graph) })
                                     is Screen.Day -> agenda?.let { a ->
                                         val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
                                         DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
@@ -383,7 +390,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         onBack = { screen = Screen.Settings })
                                     is Screen.OfSection -> nb.sections.firstOrNull { it.uid == target.uid }?.let { s ->
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
-                                            onBack = { screen = Screen.Home }, onSection = { screen = Screen.OfSection(it) },
+                                            onBack = { screen = target.from }, onSection = { screen = Screen.OfSection(it) },
                                             onPage = { screen = Screen.OfPage(it.uid, target) }, organise = organise,
                                             onCapture = { capturing = CaptureRequest(section = s.uid to s.title) })
                                     }
@@ -451,7 +458,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit, onSearch: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit, onSearch: () -> Unit, onGraph: () -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -466,6 +473,7 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
                     SyncStatus(sync, onSync)
                 }
                 SearchButton(onSearch)
+                GraphButton(onGraph)
                 Gear(onSettings)
             }
         }
@@ -1170,7 +1178,7 @@ private fun ago(seconds: Double): String? = seconds.takeIf { it > 0 }?.let {
 }
 
 /** "3 pages · 1 subsection"; a section that only holds sections doesn't say "0 pages". */
-private fun contents(pages: Int, sections: Int) =
+internal fun contents(pages: Int, sections: Int) =
     listOfNotNull(count(pages, "page").takeIf { pages > 0 || sections == 0 }, count(sections, "subsection").takeIf { sections > 0 }).joinToString(" · ")
 
 private fun count(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"

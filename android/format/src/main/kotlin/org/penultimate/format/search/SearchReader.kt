@@ -19,8 +19,7 @@ object SearchReader {
 
     /** The text boxes and PDF cards of a page [file], its ink left unread; null when it can't be read. */
     fun content(file: File): Content? {
-        val raw = try { file.readBytes() } catch (e: java.io.IOException) { return null }
-        val page = PageHeader.afterInk(raw) ?: try { PyJson.parse(String(raw, Charsets.UTF_8)) as? JsonObject } catch (e: Exception) { null } ?: return null
+        val page = afterInk(file) ?: return null
         fun items(key: String) = (page[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
         return Content(
             items("text_boxes").map { Words(Py.string(it["uid"]) ?: "", Search.plain(Py.string(it["html"]) ?: "")) }.filter { it.text.isNotEmpty() },
@@ -28,6 +27,15 @@ object SearchReader {
                 Py.string(m["asset_path"])?.let { PdfCard(Py.string(m["uid"]) ?: "", it, (Py.toInt(m["page_index"]) ?: 0L).toInt()) }
             },
         )
+    }
+
+    /** The text boxes of a page [file] as they are stored. */
+    fun html(file: File): List<String> =
+        (afterInk(file)?.get("text_boxes") as? JsonArray).orEmpty().mapNotNull { Py.string((it as? JsonObject)?.get("html")) }
+
+    private fun afterInk(file: File): JsonObject? {
+        val raw = try { file.readBytes() } catch (e: java.io.IOException) { return null }
+        return PageHeader.afterInk(raw) ?: try { PyJson.parse(String(raw, Charsets.UTF_8)) as? JsonObject } catch (e: Exception) { null }
     }
 
     fun inkFile(notebook: File, page: String) = File(notebook, "$INDEX/$page.json")

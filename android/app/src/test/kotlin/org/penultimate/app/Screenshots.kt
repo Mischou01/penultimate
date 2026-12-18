@@ -202,6 +202,29 @@ class Screenshots {
         shoot("page-history", night) { PageHistorySheet(ref, folder, keeping = true, onRestore = {}, onDismiss = {}) }
     }
 
+    /** The fixture notebook with a page picked, and a bigger notebook as it opens. */
+    private fun graph(night: Boolean, big: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val folder = conflicted()
+        if (big) {
+            val tidy = org.penultimate.format.io.Tidy(folder, 1764150000.0, JsonObject(emptyMap()))
+            for (name in listOf("Physik", "Deutsch", "Englisch", "Geschichte", "Chemie", "Biologie", "Kunst", "Informatik")) {
+                val section = tidy.newSection(null)
+                tidy.renameSection(section, name)
+                repeat(12) { tidy.newPage(section, today) }
+            }
+        }
+        val book = org.penultimate.format.io.NotebookReader.read(folder)
+        val graphing = org.penultimate.app.ui.Graphing()
+        kotlinx.coroutines.runBlocking { graphing.load(book) }
+        if (!big) {
+            val page = book.sections.flatMap { it.pages }.first { it.uid == "36a954296732" }
+            PageThumbnail.render(page.load(), folder, Fonts(context.assets), 64, Palette.LIGHT) // once on this thread, as for history
+            graphing.picked = graphing.graph!!.nodes.indexOfFirst { it.uid == page.uid }
+        }
+        shoot(if (big) "graph-big" else "graph", night) { org.penultimate.app.ui.GraphScreen(book, graphing, Thumbnails(context, folder), {}, {}, {}) }
+    }
+
     private fun toolOptions(night: Boolean) = shoot("tool-options", night) {
         ToolOptions(false, 2.5, {}, listOf("#000000", "#c0392b", "#1f5fa8"), "#c0392b", {},
             if (night) Palette.DARK else Palette.LIGHT, zoom = 1.4f, onDismiss = {})
@@ -393,6 +416,9 @@ class Screenshots {
 
     @Test fun toolsLight() = tools(false)
     @Test fun toolsDark() = tools(true)
+    @Test fun graphLight() = graph(false, big = false)
+    @Test fun graphDark() = graph(true, big = false)
+    @Test fun graphBigLight() = graph(false, big = true)
     @Test fun toolOptionsLight() = toolOptions(false)
     @Test fun historyLight() = history(false)
     @Test fun historyDark() = history(true)
