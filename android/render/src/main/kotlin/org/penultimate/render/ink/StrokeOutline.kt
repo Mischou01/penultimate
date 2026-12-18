@@ -70,7 +70,7 @@ class StrokeOutline private constructor(
                     shape == "line" -> listOf(PathOp.Move(xs[0], ys[0]), PathOp.Line(xs[n - 1], ys[n - 1]))
                     shape == "arrow" || shape == "double_arrow" ->
                         InkGeometry.arrowPath(xs[0], ys[0], xs[n - 1], ys[n - 1], width, shape == "double_arrow")
-                    shape == "axes" && n >= 3 -> InkGeometry.axesPath(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], width)
+                    shape == "axes" && n >= 3 -> InkGeometry.axesPath(xs, ys, width)
                     else -> InkGeometry.polygon(xs, ys)
                 }
                 return StrokeOutline(Kind.SHAPE, emptyList(), center, emptyList(), width, styled)

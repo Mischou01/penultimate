@@ -173,14 +173,24 @@ object InkGeometry {
         return out
     }
 
-    /** `_build_axes_path`: two arms from the origin, each with a head at its tip. */
-    fun axesPath(ax: Double, ay: Double, ox: Double, oy: Double, bx: Double, by: Double, width: Double): List<PathOp> {
+    /**
+     * `_build_axes_path`: arms from the origin, the second point, to every other
+     * point. Each has a head at its tip, but for one that carries an earlier arm
+     * on past the origin: that is the axis's negative end.
+     */
+    fun axesPath(xs: DoubleArray, ys: DoubleArray, width: Double): List<PathOp> {
         val out = mutableListOf<PathOp>()
-        for ((x, y) in listOf(ax to ay, bx to by)) {
-            val len = hypot(x - ox, y - oy)
-            out += PathOp.Move(ox, oy)
-            out += PathOp.Line(x, y)
-            if (len > 1e-6) arrowhead(out, x, y, (x - ox) / len, (y - oy) / len, width, len)
+        val drawn = mutableListOf<Pair<Double, Double>>()
+        for (i in xs.indices) {
+            if (i == 1) continue
+            val len = hypot(xs[i] - xs[1], ys[i] - ys[1])
+            out += PathOp.Move(xs[1], ys[1])
+            out += PathOp.Line(xs[i], ys[i])
+            if (len <= 1e-6) continue
+            val ux = (xs[i] - xs[1]) / len
+            val uy = (ys[i] - ys[1]) / len
+            if (drawn.all { (vx, vy) -> ux * vx + uy * vy > -0.9999 }) arrowhead(out, xs[i], ys[i], ux, uy, width, len)
+            drawn += ux to uy
         }
         return out
     }

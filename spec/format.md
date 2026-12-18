@@ -354,7 +354,10 @@ for every sample stroke are in `spec/render/strokes.json`, written by
   - `arrow` / `double_arrow`: first to last point, with an open V head at the end
     (and the start). Head length `min(max(0.24 × length, 2.4 × width + 6), 0.55 × length, 44)`,
     barbs at 27°.
-  - `axes`: points are arm A's tip, the origin, arm B's tip; each arm gets a head.
+  - `axes`: points are arm A's tip, the origin, arm B's tip, then the tips of any
+    further arms (2D axes have four, 3D axes three). Each arm gets a head, except
+    one that carries an earlier arm on past the origin (the dot product of their
+    directions is at most -0.9999): that is the axis's negative end.
   - `triangle`, `rectangle`, `ellipse`: a closed polygon through the points.
   - `curve` / `curved_arrow`: a smooth spline at constant width; `curved_arrow`
     adds a head along the last stretch of the curve.

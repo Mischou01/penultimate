@@ -94,7 +94,7 @@ def geometry(stroke) -> dict:
                 centers[0], centers[-1], width, double=stroke.shape == "double_arrow"
             )
         elif stroke.shape == "axes" and len(centers) >= 3:
-            center = si.StrokeItem._build_axes_path(centers[0], centers[1], centers[2], width)
+            center = si.StrokeItem._build_axes_path(centers, width)
         else:
             center.moveTo(centers[0])
             for c in centers[1:]:

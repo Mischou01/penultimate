@@ -10,6 +10,8 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- The phone draws every arm of the 2D and 3D axes your computer's Figure menu
+  places.
 - Search on the phone: tap the magnifying glass on Home, or hold the app's icon.
   It looks through titles, typed text and the text in your PDFs, and through your
   handwriting once Handwriting search is on, on your computer. Results show as

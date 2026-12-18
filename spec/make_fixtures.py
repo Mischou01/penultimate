@@ -156,6 +156,10 @@ def shape_strokes():
     return [
         stroke("s:shape:double_arrow", pts((300, 500), (420, 540)), color="#3d3929", shape="double_arrow"),
         stroke("s:shape:axes", pts((300, 560), (300, 680), (440, 680)), color="#3d3929", shape="axes", base_width=1.5),
+        stroke("s:shape:axes_2d", pts((200, 560), (200, 620), (260, 620), (200, 680), (140, 620)), color="#3d3929",
+               shape="axes", base_width=1.5),
+        stroke("s:shape:axes_3d", pts((78, 560), (78, 662), (180, 662), (60, 680)), color="#3d3929", shape="axes",
+               base_width=1.5),
         stroke("s:shape:triangle", pts((480, 680), (540, 580), (600, 680)), color="#c96442", shape="triangle"),
         stroke("s:shape:rectangle", pts((620, 580), (720, 580), (720, 660), (620, 660)), color="#c96442",
                shape="rectangle", filled=True),
