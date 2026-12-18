@@ -54,6 +54,11 @@ CASES = [
     {"op": "delete_page", "page": "c0d99a70cf43"},
     {"op": "new_section", "parent": None},
     {"op": "new_section", "parent": MATHE},
+    {"op": "move_section", "section": PAPIER, "parent": None, "before": MATHE},
+    {"op": "move_section", "section": MATHE, "parent": None, "before": None},
+    {"op": "move_section", "section": MATHE, "parent": PAPIER, "before": None},
+    {"op": "move_section", "section": ANALYSIS, "parent": None, "before": PAPIER},
+    {"op": "move_section", "section": MATHE, "parent": ANALYSIS, "before": None},
     {"op": "delete_section", "section": MATHE},
     {"op": "restore", "entry": "6bea882351f5"},
     {"op": "delete_then_restore", "page": "9e04e9a6e223"},
@@ -144,6 +149,8 @@ def _run(case: dict, path: Path) -> None:
                                          created_at=time.time(), modified_at=time.time()))
         if case["parent"] is not None:
             nb.set_section_parent(section.uid, case["parent"])
+    elif op == "move_section":
+        nb.move_section(case["section"], case["parent"], case["before"])
     elif op in ("delete_section", "delete_section_then_restore"):
         doomed = nb.section_subtree(case["section"])
         nb.remove_section_tree(case["section"])

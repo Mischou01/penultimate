@@ -8,8 +8,10 @@ import androidx.compose.runtime.setValue
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.format.io.Folder
 import org.penultimate.format.io.PageFile
+import org.penultimate.format.json.PyJson
 import org.penultimate.format.model.Page
 import org.penultimate.format.model.Stroke
+import org.penultimate.sync.Merge
 import java.io.File
 import java.util.IdentityHashMap
 
@@ -17,11 +19,14 @@ import java.util.IdentityHashMap
  * A page open to be marked up: what it holds now, the steps back and
  * forward, and getting it to disk. Used on the main thread; the writes run
  * where [save] is told to run them (the sync thread), one after another,
- * and only they touch [digest] once the page is open.
+ * and only they touch [digest] and [base] once the page is open. [keep] is
+ * handed a version of the page whose edits lost to the other device's.
  */
-class PageEditor(val file: File, loaded: PageFile.Loaded) {
+class PageEditor(val file: File, loaded: PageFile.Loaded, private val keep: (ByteArray) -> Unit = {}) {
     var page: Page = loaded.page; private set
     @Volatile private var digest: String = loaded.digest
+    /** The page as last read or written here: what a version synced in meanwhile is merged over. */
+    @Volatile private var base: Page = loaded.page
     private val back = ArrayList<Page>()
     private val forward = ArrayList<Page>()
     private var unsaved = false
@@ -30,6 +35,8 @@ class PageEditor(val file: File, loaded: PageFile.Loaded) {
 
     /** Bumped on every change, for Compose to follow. */
     var version by mutableIntStateOf(0); private set
+    /** Bumped when a save took in another device's edits: the file holds more than [page] until it is [reread]. */
+    var merged by mutableIntStateOf(0); private set
     val canUndo: Boolean get() = back.isNotEmpty()
     val canRedo: Boolean get() = forward.isNotEmpty()
 
@@ -98,24 +105,38 @@ class PageEditor(val file: File, loaded: PageFile.Loaded) {
         unsaved = false
         writing++
         run {
+            var took = false
             val ok = runCatching {
-                val saved = PageFile.save(file, toWrite, digest)
-                digest = saved.digest
+                val saved = PageFile.save(file, toWrite, digest) { theirs -> merge(toWrite, theirs) }
+                took = saved.merged
+                // Merged, the file isn't what is open here: the next save merges over it, or [reread] brings it in.
+                digest = if (took) "" else saved.digest
+                base = toWrite
                 saved.conflict?.let { android.util.Log.i("Penultimate", "page ${toWrite.uid}: another version parked as ${it.name}") }
             }.onFailure { android.util.Log.w("Penultimate", "page ${toWrite.uid} not saved", it) }.isSuccess
             main.post {
                 writing--
                 if (!ok) unsaved = true
+                if (took) merged++
                 done()
             }
         }
     }
 
+    /** [ours] and the version in the file, [raw], as one page; null when they can't be lined up. */
+    private fun merge(ours: Page, raw: ByteArray): JsonObject? {
+        val theirs = Page.read(PyJson.parse(String(raw, Charsets.UTF_8)) as JsonObject)
+        val mine = ours.toJson()
+        val both = Merge.page(base.toJson(), mine, theirs.toJson()) ?: return null
+        if ("theirs" in both.overruled) keep(raw)
+        if ("ours" in both.overruled) keep(PyJson.compact(mine).toByteArray(Charsets.UTF_8))
+        return both.page
+    }
+
     /**
-     * The file was changed by a sync while open: read it again, unless there
-     * is something of ours still to write (that then wins, and theirs is
-     * parked as a conflict copy). Blocks: call off the main thread, then
-     * [adopt] the result on it.
+     * The file was changed by a sync while open: read it again. Blocks: call
+     * off the main thread, then [adopt] the result on it, which leaves it to
+     * the next [save] to merge when something of ours is still to be written.
      */
     fun reread(): PageFile.Loaded? {
         if (!file.isFile || Folder.sha256(file.readBytes()) == digest) return null
@@ -127,6 +148,7 @@ class PageEditor(val file: File, loaded: PageFile.Loaded) {
         if (unsaved || writing > 0) return false
         page = loaded.page
         digest = loaded.digest
+        base = loaded.page
         back.clear()
         forward.clear()
         version++

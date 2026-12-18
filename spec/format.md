@@ -643,7 +643,10 @@ they are offered to the user as conflicts instead.
   sha256 of the bytes it last read or wrote.
 - **Check before writing:** if the file on disk no longer matches (same bytes
   with new metadata is not a change), another device wrote it.
-- **Park it:** move that copy aside as
+- **Merge it** (the phone; the desktop doesn't yet): as a page changed on both
+  sides, below, over the page last read or written. The version that lost a
+  clash goes to the device's history.
+- **Park it**, where it isn't or can't be merged: move that copy aside as
   `<uid>.penultimate-conflict-YYYYmmdd-HHMMSS[-n].page`, then write ours under
   the real name.
 - **Pages only:** metadata files are never parked; they merge.

@@ -108,12 +108,24 @@ object Search {
      * Where [query] first is in [raw], the text as it is laid out (line breaks,
      * tabs and all): the characters from the first matching to the last.
      */
-    fun locate(raw: String, query: String): IntRange? {
+    fun locate(raw: String, query: String): IntRange? = places(raw, query).firstOrNull()
+
+    /** As [locate], every place one after another. */
+    fun places(raw: String, query: String): Sequence<IntRange> {
         val needle = needle(query)
-        if (needle.isEmpty()) return null
+        if (needle.isEmpty()) return emptySequence()
         val (text, from) = flat(raw)
-        val at = lower(text).indexOf(needle)
-        return if (at < 0) null else from[at]..from[at + needle.length - 1]
+        val low = lower(text)
+        return generateSequence(low.indexOf(needle)) { low.indexOf(needle, it + needle.length) }.takeWhile { it >= 0 }
+            .map { from[it]..from[it + needle.length - 1] }
+    }
+
+    /** The handwritten lines [query] is in, two where it runs on to the next; with [near], a few letters off as well. */
+    fun inkLines(lines: List<InkLine>, query: String, near: Boolean): List<List<InkLine>> {
+        val folded = fold(needle(query)).text
+        val budget = if (near) errorBudget(folded) else 0
+        if (folded.isEmpty() || near && budget == 0) return emptyList()
+        return searchInk(lines, folded, budget).map { listOfNotNull(it.line, it.next) }.distinct()
     }
 
     private fun needle(query: String) = lower(query.trim { it.isSpace() })
@@ -208,30 +220,27 @@ object Search {
         return if (distances[end] > maxErrors) null else starts[end] to end
     }
 
-    /** The first line that matches, what of it does, and how many matches the page has. */
-    private class InkMatch(val line: InkLine, val start: Int, val length: Int)
+    /** A line that matches, what of it does, and the line it runs on to. */
+    private class InkMatch(val line: InkLine, val start: Int, val length: Int, val next: InkLine?)
 
-    private fun searchInk(lines: List<InkLine>, needle: String, maxErrors: Int): Pair<InkMatch?, Int> {
-        var first: InkMatch? = null
-        var total = 0
-        fun found(line: InkLine, start: Int, end: Int) {
+    private fun searchInk(lines: List<InkLine>, needle: String, maxErrors: Int): List<InkMatch> {
+        val all = mutableListOf<InkMatch>()
+        fun found(line: InkLine, start: Int, end: Int, next: InkLine? = null) {
             val from = line.folded.from
             val a = from[start]
-            if (first == null) first = InkMatch(line, a, from[minOf(end, from.size) - 1] - a + 1)
+            all += InkMatch(line, a, from[minOf(end, from.size) - 1] - a + 1, next)
         }
         val entries = lines.filter { it.text.isNotEmpty() }
         for (line in entries) {
             val text = line.folded.text
             if (maxErrors > 0) {
                 val (a, b) = approximateFind(text, needle, maxErrors) ?: continue
-                total++
-                if (b > a) found(line, a, b)
+                found(line, a, b)
                 continue
             }
             var at = text.indexOf(needle)
-            if (at >= 0) found(line, at, at + needle.length)
             while (at >= 0) {
-                total++
+                found(line, at, at + needle.length)
                 at = text.indexOf(needle, at + needle.length)
             }
         }
@@ -242,10 +251,9 @@ object Search {
             val (a, b) = (if (maxErrors > 0) approximateFind(joined, needle, maxErrors)
                 else joined.indexOf(needle, maxOf(0, text.length - needle.length + 1)).takeIf { it >= 0 }?.let { it to it + needle.length }) ?: continue
             if (!(a < text.length && text.length < b)) continue
-            total++
-            found(line, a, text.length)
+            found(line, a, text.length, after)
         }
-        return first to total
+        return all
     }
 
     private const val RADIUS = 36
@@ -289,14 +297,15 @@ object Search {
         val (box, boxes) = if (typed) exact(page.boxes, needle) else null to 0
         val (pdf, pdfs) = if (SearchHit.Source.PDF in sources) exact(page.pdfs, needle) else null to 0
         val folded = if (SearchHit.Source.INK in sources && page.ink.isNotEmpty()) fold(needle).text else ""
-        val (ink, lines) = if (folded.isNotEmpty()) searchInk(page.ink, folded, 0) else null to 0
+        val (ink, lines) = if (folded.isNotEmpty()) searchInk(page.ink, folded, 0).let { it.firstOrNull() to it.size } else null to 0
         val total = boxes + lines + pdfs
         if (box != null) return hit(SearchHit.Source.TYPED, box.first.uid, box.first.text, box.second, needle.length, total)
         if (ink != null) return hit(SearchHit.Source.INK, "", ink.line.text, ink.start, ink.length, total, ink.line.rect)
         if (pdf != null) return hit(SearchHit.Source.PDF, pdf.first.uid, pdf.first.text, pdf.second, needle.length, total)
         if (folded.isNotEmpty() && errorBudget(folded) > 0) {
-            val (near, n) = searchInk(page.ink, folded, errorBudget(folded))
-            if (near != null) return hit(SearchHit.Source.INK, "", near.line.text, near.start, near.length, n, near.line.rect, approximate = true)
+            val close = searchInk(page.ink, folded, errorBudget(folded))
+            val near = close.firstOrNull()
+            if (near != null) return hit(SearchHit.Source.INK, "", near.line.text, near.start, near.length, close.size, near.line.rect, approximate = true)
         }
         if (!typed) return null
         val at = lower(page.title).indexOf(needle)

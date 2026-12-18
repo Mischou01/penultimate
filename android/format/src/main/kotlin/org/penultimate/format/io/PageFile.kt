@@ -15,8 +15,8 @@ import java.time.format.DateTimeFormatter
 object PageFile {
     class Loaded(val page: Page, val digest: String)
 
-    /** [digest] is what is on disk now; [conflict] where another device's copy was parked, if one was. */
-    class Saved(val digest: String, val conflict: File?)
+    /** [digest] is what is on disk now; [conflict] where another device's copy was parked, if one was; [merged] when it went in with ours instead. */
+    class Saved(val digest: String, val conflict: File?, val merged: Boolean = false)
 
     fun load(file: File): Loaded {
         val raw = file.readBytes()
@@ -26,14 +26,18 @@ object PageFile {
     /**
      * Writes [page] to [file]. When the file is no longer the one read or last
      * written ([known] digest), a sync brought another device's version in
-     * meanwhile: that one is parked beside it as a conflict copy first, and
-     * ours keeps the name (`_guard_page_file`).
+     * meanwhile: [merge] makes one page of it and ours, given its bytes. Where
+     * it can't (null), that version is parked beside the page as a conflict
+     * copy first, and ours keeps the name (`_guard_page_file`).
      */
-    fun save(file: File, page: Page, known: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Saved {
-        val conflict = if (file.isFile && Folder.sha256(file.readBytes()) != known) stash(file, now, zone) else null
-        val raw = PyJson.compact(page.toJson()).toByteArray(Charsets.UTF_8)
-        Folder.writeAtomic(file, String(raw, Charsets.UTF_8))
-        return Saved(Folder.sha256(raw), conflict)
+    fun save(file: File, page: Page, known: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault(),
+             merge: (ByteArray) -> JsonObject? = { null }): Saved {
+        val theirs = if (file.isFile) file.readBytes().takeIf { Folder.sha256(it) != known } else null
+        val merged = theirs?.let { runCatching { merge(it) }.getOrNull() }
+        val conflict = if (theirs != null && merged == null) stash(file, now, zone) else null
+        val text = PyJson.compact(merged ?: page.toJson())
+        Folder.writeAtomic(file, text)
+        return Saved(Folder.sha256(text.toByteArray(Charsets.UTF_8)), conflict, merged != null)
     }
 
     private val STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")

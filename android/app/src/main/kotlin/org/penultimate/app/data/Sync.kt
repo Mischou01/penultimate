@@ -195,7 +195,7 @@ class Sync private constructor(private val context: Context, private val store: 
      * A page a merge settled a clash against. Kept even with history off: it may
      * be the only copy of that edit left anywhere.
      */
-    private fun keepOverruled(raw: ByteArray) {
+    internal fun keepOverruled(raw: ByteArray) {
         if (!store.exists()) return
         runCatching { History.keepPageVersion(store.folder, raw, History.OVERRULED, System.currentTimeMillis() / 1000.0) }
     }

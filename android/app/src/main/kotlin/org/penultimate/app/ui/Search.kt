@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -32,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +75,7 @@ import org.penultimate.app.data.SearchIndex
 import org.penultimate.app.data.Thumbnails
 import org.penultimate.format.io.Notebook
 import org.penultimate.format.io.PageRef
+import org.penultimate.format.io.Section
 import org.penultimate.format.search.SearchHit
 import org.penultimate.render.PageScene
 import kotlin.coroutines.resume
@@ -80,6 +84,8 @@ import kotlin.coroutines.resume
 class Searching(val index: SearchIndex) {
     var query by mutableStateOf("")
     internal var looking by mutableStateOf(Looking.ALL)
+    /** The one section looked in, with those inside it; null for the whole notebook. */
+    internal var section by mutableStateOf<String?>(null)
     /** Null before anything is typed. */
     var hits by mutableStateOf<List<SearchHit>?>(null)
     val list = LazyListState()
@@ -140,9 +146,11 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
     val focus = remember { FocusRequester() }
     val refs = remember(book) { book.sections.flatMap { it.pages }.associateBy { it.uid } }
 
+    val section = book.sections.firstOrNull { it.uid == searching.section }
+
     LaunchedEffect(book) { index.load(book) }
-    LaunchedEffect(book, searching.query, searching.looking, index.version) {
-        searching.hits = if (searching.query.isBlank()) null else index.search(book, searching.query, searching.looking.sources)
+    LaunchedEffect(book, searching.query, searching.looking, section?.uid, index.version) {
+        searching.hits = if (searching.query.isBlank()) null else index.search(book, searching.query, searching.looking.sources, section?.uid)
         // A list keeps its first row in place when others arrive above it, which would hide them.
         if (!searching.browsing) searching.list.requestScrollToItem(0)
     }
@@ -185,6 +193,7 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            SectionChip(book, section) { searching.section = it; searching.anew() }
             for (choice in Looking.entries) if (choice != Looking.PDF || index.readsPdfs) FilterChip(
                 selected = choice == searching.looking,
                 onClick = { searching.looking = choice; searching.anew() },
@@ -207,7 +216,7 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
                 hits == null -> null
                 searching.looking == Looking.INK && !index.hasInk && reading == null ->
                     "Handwriting is read on your computer. Turn on Handwriting search there, in Settings under Features, and it can be found here too."
-                hits.isEmpty() -> "Nothing found"
+                hits.isEmpty() -> if (section == null) "Nothing found" else "Nothing found in ${section.title}"
                 hits.size >= org.penultimate.format.search.Search.LIMIT -> "More pages match. Type more to narrow it down."
                 else -> null
             }
@@ -215,6 +224,71 @@ internal fun SearchScreen(book: Notebook, searching: Searching, thumbs: Thumbnai
                 Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
             }
         }
+    }
+}
+
+/** Which section to look in: the whole notebook until one is picked. */
+@Composable
+private fun SectionChip(book: Notebook, section: Section?, onPick: (String?) -> Unit) = Box {
+    var open by remember { mutableStateOf(false) }
+    FilterChip(section != null, { open = true }, label = { Text((section?.title ?: "All sections") + "  ▾", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp)) })
+    DropdownMenu(open, { open = false }) {
+        DropdownMenuItem({ Text("All sections") }, { open = false; onPick(null) })
+        for ((s, depth) in remember(book) { nested(book) })
+            DropdownMenuItem({ Text(s.title, modifier = Modifier.padding(start = 16.dp * depth)) }, { open = false; onPick(s.uid) })
+    }
+}
+
+/**
+ * Looking for words on the open page, in place of its title: the field, which
+ * match is shown out of how many ([at] and [count], null while looking), and
+ * the way to the one before and after.
+ */
+@Composable
+internal fun FindBar(query: String, onQuery: (String) -> Unit, at: Int, count: Int?, onStep: (Int) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 18.dp, end = 4.dp)) {
+            BasicTextField(
+                query, onQuery, singleLine = true,
+                textStyle = LocalTextStyle.current.merge(MaterialTheme.typography.bodyLarge).copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); onStep(1) }),
+                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Find in page" },
+                decorationBox = { field ->
+                    Box(Modifier.padding(vertical = 11.dp)) {
+                        if (query.isEmpty()) Text("Find in page", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        field()
+                    }
+                },
+            )
+            if (count != null) {
+                Text(if (count == 0) "None" else "${at + 1} of $count", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 6.dp))
+                if (count > 1) {
+                    BarButton("Previous", { keyboard?.hide(); onStep(-1) }) { Chevron(up = true) }
+                    BarButton("Next", { keyboard?.hide(); onStep(1) }) { Chevron(up = false) }
+                }
+            }
+            BarButton("Close", onClose) { Text("×", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+@Composable
+private fun BarButton(label: String, onClick: () -> Unit, content: @Composable () -> Unit) =
+    Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) { content() }
+
+@Composable
+private fun Chevron(up: Boolean) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size(14.dp, 8.dp)) {
+        val tip = if (up) 1.dp.toPx() else size.height - 1.dp.toPx()
+        val foot = size.height - tip
+        for (x in listOf(0f, size.width)) drawLine(ink, Offset(x, foot), Offset(center.x, tip), 1.8.dp.toPx(), StrokeCap.Round)
     }
 }
 

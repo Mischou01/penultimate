@@ -12,6 +12,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -407,6 +410,17 @@ class Screenshots {
     @Test fun captureSheetLight() = captureSheet(false)
     @Test fun sectionLight() = section(false)
     @Test fun sectionDark() = section(true)
+    @Test fun pickingLight() {
+        section(false)
+        fun node(text: String) = compose.onNode(androidx.compose.ui.test.hasText(text))
+        node("A5 · Squares").performTouchInput { longClick() }
+        compose.waitForIdle()
+        captureScreenRoboImage(File(shots, "page-options.png").path)
+        node("Select").performClick()
+        node("Letter · Music").performClick()
+        compose.waitForIdle()
+        captureScreenRoboImage(File(shots, "picking.png").path)
+    }
     @Test fun deletedLight() = deleted(false)
     @Test fun customPaperLight() = customPaper(false)
     @Test fun lassoLight() = lasso(false)

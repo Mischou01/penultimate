@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Where the camera writes a photo before it goes into the notebook (data/Captures.kt). -->
+<!-- Where the camera writes a photo before it goes into the notebook (data/Captures.kt),
+     and PDFs made to be shared (ui/SharePdf.kt). -->
 <paths>
     <cache-path name="captures" path="captures/" />
+    <cache-path name="shared" path="shared/" />
 </paths>

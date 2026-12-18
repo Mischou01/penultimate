@@ -278,13 +278,15 @@ class MediaLoader {
     }
 
     /** The text of [file]'s pages in order, without where it sits; null as [pdfText]. Loader thread only. */
-    fun pdfWords(file: File): List<String>? {
+    fun pdfWords(file: File): List<String>? = words[file.path] ?: run {
         if (!READS_PDF_TEXT || !file.isFile) return null
         val renderer = runCatching { renderer(file) }.getOrNull() ?: return null
-        return List(renderer.pageCount) { i ->
+        List(renderer.pageCount) { i ->
             runCatching { renderer.openPage(i).use { page -> page.textContents.joinToString("") { it.text } } }.getOrDefault("")
-        }
+        }.also { words[file.path] = it }
     }
+
+    private val words = HashMap<String, List<String>>()
 
     private val texts = HashMap<String, PdfText?>()
 

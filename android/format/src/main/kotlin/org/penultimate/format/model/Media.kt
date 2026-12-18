@@ -23,6 +23,8 @@ class MediaItem private constructor(val json: JsonObject, val extras: Map<String
 
     /** `assets/<sha256>.<ext>`, relative to the notebook folder. */
     val assetPath: String? get() = Py.string(json["asset_path"])
+    /** Shared by the cards of one inserted PDF. */
+    val pdfSourceUid: String? get() = Py.string(json["pdf_source_uid"])
     val pageIndex: Int get() = Py.toInt(json["page_index"])!!.toInt()
     val pdfPageCount: Int get() = Py.toInt(json["pdf_page_count"])!!.toInt()
     val highlights: List<JsonObject>

@@ -2,6 +2,8 @@ package org.penultimate.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -17,6 +19,7 @@ import org.penultimate.app.data.Thumbnails
 import org.penultimate.app.ui.PenultimateTheme
 import org.penultimate.app.ui.Screen
 import org.penultimate.app.ui.SectionScreen
+import org.penultimate.app.ui.sectionGrid
 import org.penultimate.format.io.NotebookReader
 import org.penultimate.format.io.Tidy
 import org.robolectric.RobolectricTestRunner
@@ -62,6 +65,101 @@ class OrganiseTest {
         compose.waitForIdle()
         compose.onNodeWithText("Move to…").assertIsDisplayed()
         assertNull(opened)
+    }
+
+    private fun hold(text: String) {
+        compose.onNodeWithText(text).performTouchInput { longClick() }
+        compose.waitForIdle()
+    }
+
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun severalPagesArePickedAndMoved() {
+        show()
+        hold("A5 · Squares")
+        tap("Select")
+        compose.onNodeWithText("1 selected").assertIsDisplayed()
+        tap("Letter · Music")
+        compose.onNodeWithText("2 selected").assertIsDisplayed()
+        // A hold picks as well, rather than offering the menu.
+        hold("A5 Infinite · Cornell")
+        compose.onNodeWithText("3 selected").assertIsDisplayed()
+        tap("A5 Infinite · Cornell")
+        tap("Move to…")
+        tap("Mathe")
+        assertNull(opened)
+        Tidy(folder, 1795100000.0, null).apply { asked.single()() }
+        val after = NotebookReader.read(folder).sections.associate { s -> s.title to s.pages.map { it.uid } }
+        assertEquals(listOf("b82d2b24364e", "3fb97adfd831"), after["Papier"])
+        assertEquals(setOf("c0d99a70cf43", "cb499372aed3"), after.getValue("Mathe").toSet() - book.sections.first { it.title == "Mathe" }.pages.map { it.uid }.toSet())
+        // Nothing is picked any more: a tap opens again.
+        tap("Letter · Music")
+        assertEquals("cb499372aed3", opened)
+    }
+
+    @Test
+    fun theLastOneLetGoEndsPicking() {
+        show()
+        hold("A5 · Squares")
+        tap("Select")
+        tap("A5 · Squares")
+        compose.onNodeWithText("1 selected").assertDoesNotExist()
+        tap("A5 · Squares")
+        assertEquals("c0d99a70cf43", opened)
+    }
+
+    /** The notebook's top sections, as Home lays them out. */
+    private fun showSections() {
+        val top = book.sections.filter { it.parentUid == null && !it.hidden }
+        compose.setContent {
+            PenultimateTheme {
+                var held by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<org.penultimate.format.io.Section?>(null) }
+                val drag = androidx.compose.runtime.remember { org.penultimate.app.ui.CardDrag() }
+                org.penultimate.app.ui.SectionMenu(book, held, { asked += it }) { held = null }
+                androidx.compose.foundation.lazy.LazyColumn { sectionGrid(top, book, 2, drag, { opened = it }, { held = it }) { asked += it } }
+            }
+        }
+    }
+
+    private fun order() = NotebookReader.read(folder).sections.filter { it.parentUid == null && !it.hidden }.map { it.title }
+
+    @Test
+    fun aSectionIsDraggedToAnotherPlace() {
+        showSections()
+        val before = order()
+        assertEquals(2, before.take(2).size)
+        val (first, second) = before
+        val from = compose.onNodeWithText(first).fetchSemanticsNode().boundsInRoot
+        val onto = compose.onNodeWithText(second).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText(first).performTouchInput {
+            down(center)
+            advanceEventTime(1000)
+            for (i in 1..10) moveBy(Offset(onto.center.x - from.center.x, onto.center.y - from.center.y) / 10f)
+            up()
+        }
+        compose.waitForIdle()
+        assertNull(opened)
+        Tidy(folder, 1795100000.0, null).apply { asked.single()() }
+        assertEquals(listOf(second, first) + before.drop(2), order())
+    }
+
+    @Test
+    fun aHeldSectionMovesIntoAnother() {
+        showSections()
+        tap("Papier")
+        assertEquals(papier.uid, opened)
+        hold("Papier")
+        tap("Move to…")
+        compose.onNodeWithText("Top level").assertDoesNotExist()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Mathe"))[1].performClick()
+        compose.waitForIdle()
+        Tidy(folder, 1795100000.0, null).apply { asked.single()() }
+        val sections = NotebookReader.read(folder).sections
+        assertEquals(sections.first { it.title == "Mathe" }.uid, sections.first { it.title == "Papier" }.parentUid)
     }
 
     @Test

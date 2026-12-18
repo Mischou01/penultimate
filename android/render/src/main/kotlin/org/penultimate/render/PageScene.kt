@@ -18,6 +18,7 @@ import org.penultimate.format.model.Lasso
 import org.penultimate.format.model.Selection
 import org.penultimate.format.model.Stroke
 import org.penultimate.format.model.TextBox
+import org.penultimate.format.search.InkLine
 import org.penultimate.format.search.Search
 import org.penultimate.render.ink.InkDrawable
 import org.penultimate.render.media.MediaDrawable
@@ -169,17 +170,45 @@ class PageScene(
     fun textMatch(uid: String, query: String): List<RectF>? {
         val text = (texts + cards.flatMap { it.texts }).firstOrNull { it.box.uid == uid } ?: return null
         val toScene = spot(text).toScene
-        return (text.match(query) ?: listOf(RectF(0f, 0f, text.box.width.toFloat(), text.box.height.toFloat()))).map { r -> RectF(r).also(toScene::mapRect) }
+        return (text.matches(query).firstOrNull() ?: listOf(RectF(0f, 0f, text.box.width.toFloat(), text.box.height.toFloat()))).map { r -> RectF(r).also(toScene::mapRect) }
     }
 
-    /** As [textMatch] for PDF card [uid]; [found] hears it on the loader's thread, once the PDF's text is read. */
-    fun pdfMatch(uid: String, query: String, found: (List<RectF>?) -> Unit) {
+    /** One place words are on the page, its top left corner at ([x], [y]). A PDF's [rects] are null: [pdfMatch] works them out. */
+    class Match(val x: Float, val y: Float, val rects: List<RectF>?, val card: String = "", val nth: Int = 0)
+
+    /**
+     * Everywhere [query] is on the page, from the top down, [ink] being its
+     * handwriting as the computer read it. [found] hears it on the loader's
+     * thread, once the PDFs on the page are read.
+     */
+    fun matches(query: String, ink: List<InkLine>, found: (List<Match>) -> Unit) {
+        fun at(rects: List<RectF>) = Match(rects[0].left, rects[0].top, rects)
+        fun lines(near: Boolean) = Search.inkLines(ink, query, near).map { lines -> lines.mapNotNull { it.rect } }.filter { it.isNotEmpty() }
+            .map { r -> at(r.map { (x, y, w, h) -> RectF(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat()) }) }
+        val typed = (texts + cards.flatMap { it.texts }).flatMap { text ->
+            val toScene = spot(text).toScene
+            text.matches(query).map { m -> at(m.map { r -> RectF(r).also(toScene::mapRect) }) }
+        }
+        val written = lines(near = false)
+        val pdfs = cards.mapNotNull { c -> c.media.pdfFile?.let { c.media.item to it } }
+        loader.submit {
+            val printed = pdfs.flatMap { (item, file) ->
+                val words = runCatching { loader.pdfWords(file) }.getOrNull()?.getOrNull(item.pageIndex).orEmpty()
+                List(Search.places(words, query).count()) { n -> Match(item.x.toFloat(), item.y.toFloat(), null, item.uid, n) }
+            }
+            val exact = typed + written + printed
+            found(exact.ifEmpty { lines(near = true) }.sortedWith(compareBy({ it.y }, { it.x }, { it.nth })))
+        }
+    }
+
+    /** As [textMatch] for PDF card [uid], the [nth] place in it; [found] hears it on the loader's thread, once the PDF's text is read. */
+    fun pdfMatch(uid: String, query: String, nth: Int = 0, found: (List<RectF>?) -> Unit) {
         val card = cards.firstOrNull { it.media.item.uid == uid }
         val file = card?.media?.pdfFile ?: return found(null)
         val item = card.media.item
         loader.submit {
             val text = runCatching { loader.pdfText(file, item.pageIndex) }.getOrNull()
-            val at = text?.let { Search.locate(it.text, query) }
+            val at = text?.let { Search.places(it.text, query).elementAtOrNull(nth) }
             val lines = if (at == null) emptyList() else text.lineBoxes(at.first, at.last)
             val sx = item.width.toFloat() / (text?.width ?: 1f)
             val sy = item.height.toFloat() / (text?.height ?: 1f)
@@ -292,6 +321,11 @@ class PageScene(
         editing?.takeIf { it.card == null }?.let { box.union(it.text.bounds) }
         cards.forEach { box.union(it.media.bounds) }
         box.also { bounds = it }
+    }
+
+    /** The box round the title and every item, the paper left out. */
+    val extent: RectF get() = RectF(titleBox()).also { box ->
+        boundsOf(Selection(page.strokes.mapTo(HashSet()) { it.uid }, page.textBoxes.mapTo(HashSet()) { it.uid }, page.mediaItems.mapTo(HashSet()) { it.uid }))?.let(box::union)
     }
 
     /** The page's sheets top to bottom, where its paper has them. */

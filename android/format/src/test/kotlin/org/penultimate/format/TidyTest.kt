@@ -44,6 +44,7 @@ class TidyTest {
                 "move_page" -> tidy().movePage(s("page"), s("section"), Py.toInt(case["index"])!!.toInt())
                 "delete_page" -> tidy().deletePage(s("page"))
                 "new_section" -> tidy().newSection((case["parent"] as? JsonPrimitive)?.let { Py.string(it) })
+                "move_section" -> tidy().moveSection(s("section"), (case["parent"] as? JsonPrimitive)?.let { Py.string(it) }, (case["before"] as? JsonPrimitive)?.let { Py.string(it) })
                 "delete_section" -> tidy().deleteSection(s("section"))
                 "restore" -> assertTrue(tidy().restore(s("entry")))
                 "delete_then_restore" -> { tidy().deletePage(s("page")); assertTrue(tidy().restore(s("page"))) }
@@ -64,6 +65,23 @@ class TidyTest {
             assertEquals(removed.sorted(), before.keys.filter { it !in after }.sorted(), "$label: files removed")
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun severalPagesMoveAndGoInOneGo() {
+        val dir = Files.createTempDirectory("several").toFile()
+        File(fixtures, "notebook").copyRecursively(dir)
+        fun pages(uid: String) = org.penultimate.format.io.NotebookReader.read(dir).sections.first { it.uid == uid }.pages.map { it.uid }
+        val (mathe, papier) = "ead4ba21caf4" to "c809705f1c94"
+        val (there, moving) = pages(papier) to pages(mathe)
+        assertEquals(2, moving.size)
+        Tidy(dir, 1795100000.0, device).apply { for (p in moving) movePage(p, papier, -1) }
+        assertEquals(emptyList(), pages(mathe))
+        assertEquals(there + moving, pages(papier))
+        Tidy(dir, 1795100001.0, device).apply { for (p in moving) deletePage(p) }
+        assertEquals(there, pages(papier))
+        assertTrue(Trash.list(dir).map { it.uid }.containsAll(moving))
+        dir.deleteRecursively()
     }
 
     @Test

@@ -212,24 +212,38 @@ class Tidy(
         )
         sections += sec
         touch()
-        if (parentUid != null) moveSection(sec, parentUid)
+        if (parentUid != null) place(sec, parentUid, null)
         checkpoint()
         return uid
     }
 
-    /** `Notebook.move_section` without a sibling to go before: last inside [parentUid]. */
-    private fun moveSection(sec: Sec, parentUid: String) {
+    /** A section, with all inside it, put into [parentUid] (null: the top level) ahead of [beforeUid], or last there. */
+    fun moveSection(sectionUid: String, parentUid: String?, beforeUid: String?) {
+        val sec = section(sectionUid) ?: return
+        if (parentUid != null && (section(parentUid) == null || subtree(sectionUid).any { it.uid == parentUid })) return
+        place(sec, parentUid, beforeUid)
+        checkpoint()
+    }
+
+    /** `Notebook.move_section`. */
+    private fun place(sec: Sec, parentUid: String?, beforeUid: String?) {
         val moving = subtree(sec.uid)
         val rest = sections.filter { it !in moving }
-        var index = rest.indexOfFirst { it.uid == parentUid }.takeIf { it >= 0 } ?: (rest.size - 1)
-        val inside = mutableSetOf(parentUid)
-        while (index + 1 < rest.size && rest[index + 1].parentUid in inside) {
+        var index = rest.indexOfFirst { it.uid == beforeUid && it.parentUid == parentUid }
+        if (index < 0 && parentUid == null) index = rest.size
+        else if (index < 0) {
+            index = rest.indexOfFirst { it.uid == parentUid }.takeIf { it >= 0 } ?: (rest.size - 1)
+            val inside = mutableSetOf(parentUid)
+            while (index + 1 < rest.size && rest[index + 1].parentUid in inside) {
+                index += 1
+                inside += rest[index].uid
+            }
             index += 1
-            inside += rest[index].uid
         }
-        index += 1
+        val placed = rest.subList(0, index) + moving + rest.subList(index, rest.size)
+        if (sec.parentUid == parentUid && placed == sections) return
         sections.clear()
-        sections += rest.subList(0, index) + moving + rest.subList(index, rest.size)
+        sections += placed
         sec.parentUid = parentUid
         sec.touch(now)
         touch()

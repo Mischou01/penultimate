@@ -135,6 +135,58 @@
    "removed": []
   },
   {
+   "op": "move_section",
+   "section": "c809705f1c94",
+   "parent": null,
+   "before": "ead4ba21caf4",
+   "written": {
+    "Papier/section.json": "{\n  \"uid\": \"c809705f1c94\",\n  \"title\": \"Papier\",\n  \"created_at\": 1794136000.0,\n  \"modified_at\": 1795100000.25,\n  \"hidden\": false,\n  \"parent_uid\": null,\n  \"default_template\": \"\",\n  \"page_order\": [\n    \"b82d2b24364e\",\n    \"c0d99a70cf43\",\n    \"cb499372aed3\",\n    \"3fb97adfd831\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 4,\n  \"uid\": \"b53bcf919f24\",\n  \"title\": \"Fixture\",\n  \"created_at\": 1786360000.0,\n  \"modified_at\": 1795100000.25,\n  \"section_order\": [\n    \"c809705f1c94\",\n    \"ead4ba21caf4\",\n    \"661763841790\",\n    \"e4d6bb41560f\",\n    \"0b0a973f1810\"\n  ]\n}"
+   },
+   "removed": []
+  },
+  {
+   "op": "move_section",
+   "section": "ead4ba21caf4",
+   "parent": null,
+   "before": null,
+   "written": {
+    "Mathe/section.json": "{\n  \"uid\": \"ead4ba21caf4\",\n  \"title\": \"Mathe\",\n  \"created_at\": 1794136000.0,\n  \"modified_at\": 1795100000.25,\n  \"hidden\": false,\n  \"parent_uid\": null,\n  \"default_template\": \"e615126c3c36\",\n  \"page_order\": [\n    \"36a954296732\",\n    \"59d7882b7cec\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 4,\n  \"uid\": \"b53bcf919f24\",\n  \"title\": \"Fixture\",\n  \"created_at\": 1786360000.0,\n  \"modified_at\": 1795100000.25,\n  \"section_order\": [\n    \"e4d6bb41560f\",\n    \"c809705f1c94\",\n    \"0b0a973f1810\",\n    \"ead4ba21caf4\",\n    \"661763841790\"\n  ]\n}"
+   },
+   "removed": []
+  },
+  {
+   "op": "move_section",
+   "section": "ead4ba21caf4",
+   "parent": "c809705f1c94",
+   "before": null,
+   "written": {
+    "Mathe/section.json": "{\n  \"uid\": \"ead4ba21caf4\",\n  \"title\": \"Mathe\",\n  \"created_at\": 1794136000.0,\n  \"modified_at\": 1795100000.25,\n  \"hidden\": false,\n  \"parent_uid\": \"c809705f1c94\",\n  \"default_template\": \"e615126c3c36\",\n  \"page_order\": [\n    \"36a954296732\",\n    \"59d7882b7cec\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 4,\n  \"uid\": \"b53bcf919f24\",\n  \"title\": \"Fixture\",\n  \"created_at\": 1786360000.0,\n  \"modified_at\": 1795100000.25,\n  \"section_order\": [\n    \"e4d6bb41560f\",\n    \"c809705f1c94\",\n    \"ead4ba21caf4\",\n    \"661763841790\",\n    \"0b0a973f1810\"\n  ]\n}"
+   },
+   "removed": []
+  },
+  {
+   "op": "move_section",
+   "section": "661763841790",
+   "parent": null,
+   "before": "c809705f1c94",
+   "written": {
+    "Analysis/section.json": "{\n  \"uid\": \"661763841790\",\n  \"title\": \"Analysis\",\n  \"created_at\": 1794136000.0,\n  \"modified_at\": 1795100000.25,\n  \"hidden\": false,\n  \"parent_uid\": null,\n  \"default_template\": \"\",\n  \"page_order\": [\n    \"a8ff2d6d0365\"\n  ]\n}",
+    "workspace.json": "{\n  \"version\": 4,\n  \"uid\": \"b53bcf919f24\",\n  \"title\": \"Fixture\",\n  \"created_at\": 1786360000.0,\n  \"modified_at\": 1795100000.25,\n  \"section_order\": [\n    \"ead4ba21caf4\",\n    \"e4d6bb41560f\",\n    \"661763841790\",\n    \"c809705f1c94\",\n    \"0b0a973f1810\"\n  ]\n}"
+   },
+   "removed": []
+  },
+  {
+   "op": "move_section",
+   "section": "ead4ba21caf4",
+   "parent": "661763841790",
+   "before": null,
+   "written": {},
+   "removed": []
+  },
+  {
    "op": "delete_section",
    "section": "ead4ba21caf4",
    "written": {

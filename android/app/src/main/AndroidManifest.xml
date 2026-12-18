@@ -40,6 +40,17 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/capture_paths" />
         </provider>
+        <!-- Scan in Quick Settings (widget/ScanTile.kt). -->
+        <service
+            android:name=".widget.ScanTile"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_scan"
+            android:label="@string/tile_scan"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <!-- Home-screen widgets (widget/Widgets.kt). -->
         <receiver
             android:name="org.penultimate.app.widget.TodayWidgetReceiver"

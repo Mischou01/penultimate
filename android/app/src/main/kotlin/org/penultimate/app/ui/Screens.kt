@@ -116,6 +116,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.penultimate.app.Launch
@@ -233,6 +235,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
     // Pages and sections made, moved or deleted: written on the sync thread, read
     // back there too, so a new page is in the notebook before it is opened.
     var trashVersion by remember { mutableIntStateOf(0) }
+    val share = rememberPdfShare(store.folder)
     val organise: (Tidy.() -> Screen?) -> Unit = { op ->
         sync.edit {
             val next = Tidy(store.folder, System.currentTimeMillis() / 1000.0, ThisDevice.json).op()
@@ -373,7 +376,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
                                         onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
-                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search }, onGraph = { screen = Screen.Graph })
+                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search }, onGraph = { screen = Screen.Graph }, organise = organise)
                                     is Screen.Search -> SearchScreen(nb, searching, thumbs, onBack = { screen = Screen.Home },
                                         onOpen = { hit -> find = Find(hit, searching.query); screen = Screen.OfPage(hit.pageUid, Screen.Search) })
                                     is Screen.Graph -> GraphScreen(nb, graphing, thumbs, onBack = { screen = Screen.Home },
@@ -392,7 +395,7 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                         SectionScreen(nb, s, thumbs, sectionLists.getOrPut(s.uid) { LazyListState() },
                                             onBack = { screen = target.from }, onSection = { screen = Screen.OfSection(it) },
                                             onPage = { screen = Screen.OfPage(it.uid, target) }, organise = organise,
-                                            onCapture = { capturing = CaptureRequest(section = s.uid to s.title) })
+                                            onCapture = { capturing = CaptureRequest(section = s.uid to s.title) }, onShare = { ref -> share { ref.load() } })
                                     }
                                     is Screen.OfPage -> pageAndSection(nb, target.uid)?.let { (ref, section) ->
                                         val open: (PageRef) -> Unit = { screen = Screen.OfPage(it.uid, target.from) }
@@ -458,7 +461,7 @@ private fun NoNotebook(sync: Sync, onConnect: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: List<LazyListState>, sync: Sync, onSync: () -> Unit,
-                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit, onSearch: () -> Unit, onGraph: () -> Unit) {
+                 onAgenda: (AgendaEdit) -> Unit, addFocus: Int, conflicts: List<Waiting>, onDecide: (Conflicts.Copy, Boolean) -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, onPage: (PageRef) -> Unit, onSettings: () -> Unit, onDay: () -> Unit, onSearch: () -> Unit, onGraph: () -> Unit, organise: (Tidy.() -> Screen?) -> Unit) {
     val today = LocalDate.now()
     val recent = remember(book) {
         book.sections.filter { !it.hidden }.flatMap { s -> s.pages.map { it to s } }
@@ -494,13 +497,16 @@ private fun Home(book: Notebook, agenda: Agenda?, thumbs: Thumbnails, lists: Lis
     PullToRefreshBox(isRefreshing = pulled && sync.running, onRefresh = {
         if (sync.source == null) onSync() else { pulled = true; sync.now() }
     }) {
-        HomeBody(book, top, lists, now, onSection, onNewSection)
+        HomeBody(book, top, lists, now, onSection, onNewSection, organise)
     }
 }
 
 @Composable
 private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListState>,
-                     now: LazyListScope.() -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit) {
+                     now: LazyListScope.() -> Unit, onSection: (String) -> Unit, onNewSection: () -> Unit, organise: (Tidy.() -> Screen?) -> Unit) {
+    val drag = remember { CardDrag() }
+    var held by remember { mutableStateOf<Section?>(null) }
+    SectionMenu(book, held, organise) { held = null }
     if (LocalWide.current) {
         // What is on today and what was open last | the library.
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(ABOVE_AND_BESIDE)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -510,7 +516,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
                 HomeColumn(lists[1], Modifier) {
                     item { Spacer(Modifier.padding(top = 60.dp)) }
                     item { Label("Sections") }
-                    sectionGrid(top, book, columns, onSection)
+                    sectionGrid(top, book, columns, drag, onSection, onMenu = { held = it }, organise)
                     item { NewTile("New section", Modifier.fillMaxWidth(), 64.dp, onNewSection) }
                 }
             }
@@ -520,7 +526,7 @@ private fun HomeBody(book: Notebook, top: List<Section>, lists: List<LazyListSta
         HomeColumn(lists[0], Modifier) {
             now()
             item { Label("Sections") }
-            sectionGrid(top, book, columns, onSection)
+            sectionGrid(top, book, columns, drag, onSection, onMenu = { held = it }, organise)
             item { NewTile("New section", Modifier.fillMaxWidth(), 64.dp, onNewSection) }
         }
     }
@@ -555,10 +561,19 @@ private fun columnsFor(width: Dp, min: Dp): Int = ((width - 40.dp) / min).toInt(
 @Composable
 internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails, list: LazyListState,
                           onBack: () -> Unit, onSection: (String) -> Unit, onPage: (PageRef) -> Unit, organise: (Tidy.() -> Screen?) -> Unit,
-                          onCapture: () -> Unit = {}) {
+                          onCapture: () -> Unit = {}, onShare: (PageRef) -> Unit = {}) {
     val children = book.sections.filter { it.parentUid == section.uid && !it.hidden }
     val here = Screen.OfSection(section.uid)
-    val drag = remember(section.uid) { PageDrag() }
+    val drag = remember(section.uid) { CardDrag() }
+    val sectionDrag = remember(section.uid) { CardDrag() }
+    var heldSection by remember { mutableStateOf<Section?>(null) }
+    /** The pages picked to be moved or deleted together; null when picking isn't on. */
+    var picking by remember(section.uid) { mutableStateOf<Set<String>?>(null) }
+    val picked = picking?.let { p -> section.pages.filter { it.uid in p } }?.ifEmpty { null }
+    fun pick(uid: String) { picking = picking.orEmpty().let { if (uid in it) it - uid else it + uid }.ifEmpty { null } }
+    var movingPicked by remember { mutableStateOf(false) }
+    var deletingPicked by remember { mutableStateOf(false) }
+    BackHandler(enabled = picked != null) { picking = null }
     var menuFor by remember { mutableStateOf<PageRef?>(null) }
     var renaming by remember { mutableStateOf<PageRef?>(null) }
     var moving by remember { mutableStateOf<PageRef?>(null) }
@@ -572,7 +587,7 @@ internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails,
         val cards = columnsFor(maxWidth, 160.dp)
         LazyColumn(
             state = list,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + belowContent()),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp + (if (picked != null) 72.dp else 0.dp) + belowContent()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -596,9 +611,10 @@ internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            sectionGrid(children, book, tiles, onSection)
+            sectionGrid(children, book, tiles, sectionDrag, onSection, onMenu = { heldSection = it }, organise)
             gridRows(section.pages, cards, key = { it.uid }) { ref, m ->
-                HoldablePage(ref.uid, drag, onOpen = { onPage(ref) }, onMenu = { menuFor = ref },
+                HoldableCard(ref.uid, drag, onOpen = { if (picked != null) pick(ref.uid) else onPage(ref) }, onMenu = { menuFor = ref },
+                    picked = picked?.let { p -> ref in p },
                     onDrop = { onto -> organise { movePage(ref.uid, section.uid, dropIndex(section.pages, ref.uid, onto)); null } }, modifier = m) {
                     PageCard(ref, thumbs, Modifier.fillMaxWidth(), onClick = null)
                 }
@@ -617,21 +633,29 @@ internal fun SectionScreen(book: Notebook, section: Section, thumbs: Thumbnails,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
             }
         }
+        if (picked != null) PickedBar(picked.size, onMove = { movingPicked = true }, onDelete = { deletingPicked = true }, onClose = { picking = null },
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp))
     }
     menuFor?.let { ref ->
-        PageActions(ref, onRename = { renaming = ref }, onMove = { moving = ref },
-            onDuplicate = { organise { duplicatePage(ref.uid); null } }, onDelete = { deleting = ref }, onDismiss = { menuFor = null })
+        PageActions(ref, onSelect = { pick(ref.uid) }, onRename = { renaming = ref }, onMove = { moving = ref },
+            onDuplicate = { organise { duplicatePage(ref.uid); null } }, onShare = { onShare(ref) }, onDelete = { deleting = ref }, onDismiss = { menuFor = null })
     }
     renaming?.let { ref ->
         NameDialog("Rename page", ref.header.title, "Rename", onDone = { t -> organise { renamePage(ref.uid, t); null } }, onDismiss = { renaming = null })
     }
     moving?.let { ref ->
-        MoveSheet(book, section, onPick = { to -> organise { movePage(ref.uid, to.uid, -1); null } }, onDismiss = { moving = null })
+        MoveSheet(book, section.uid, onPick = { to -> organise { movePage(ref.uid, to.uid, -1); null } }, onDismiss = { moving = null })
     }
     deleting?.let { ref ->
         ConfirmDialog("Delete “${ref.header.title}”?", "It waits in Recently deleted, under Settings, on every device.", "Delete",
             onConfirm = { organise { deletePage(ref.uid); null } }, onDismiss = { deleting = null })
     }
+    if (movingPicked && picked != null) MoveSheet(book, section.uid, onDismiss = { movingPicked = false },
+        onPick = { to -> picking = null; organise { for (ref in picked) movePage(ref.uid, to.uid, -1); null } })
+    if (deletingPicked && picked != null) ConfirmDialog(if (picked.size == 1) "Delete “${picked[0].header.title}”?" else "Delete ${picked.size} pages?",
+        if (picked.size == 1) "It waits in Recently deleted, under Settings, on every device." else "They wait in Recently deleted, under Settings, on every device.",
+        "Delete", onConfirm = { picking = null; organise { for (ref in picked) deletePage(ref.uid); null } }, onDismiss = { deletingPicked = false })
+    SectionMenu(book, heldSection, organise) { heldSection = null }
     if (renamingSection) NameDialog("Rename section", section.title, "Rename",
         onDone = { t -> organise { renameSection(section.uid, t); null } }, onDismiss = { renamingSection = false })
     if (deletingSection) ConfirmDialog("Delete “${section.title}”?", deleteSectionText(book, section), "Delete",
@@ -704,9 +728,14 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
     var options by remember { mutableStateOf(false) }
     var look by remember(ref.uid) { mutableStateOf<TextLook?>(null) }
     var history by remember(ref.uid) { mutableStateOf(false) }
+    /** What is looked for on this page; null when nothing is. */
+    var finding by remember(ref.uid) { mutableStateOf<String?>(null) }
+    var matches by remember(ref.uid) { mutableStateOf<List<PageScene.Match>?>(null) }
+    var matchAt by remember(ref.uid) { mutableIntStateOf(0) }
     val settings = Settings.get(context)
     val loader = remember(ref.uid) { MediaLoader() }
     val fonts = remember { Fonts(context.assets) }
+    val share = rememberPdfShare(store.folder)
     fun build(page: Page) = PageScene(page, store.folder, fonts, loader) { view?.postInvalidate() }
     fun save(done: () -> Unit = {}) {
         view?.commitText()
@@ -736,15 +765,15 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
             val t0 = System.nanoTime()
             val loaded = PageFile.load(ref.file)
             val t1 = System.nanoTime()
-            PageEditor(ref.file, loaded) to build(loaded.page).also {
+            PageEditor(ref.file, loaded, sync::keepOverruled) to build(loaded.page).also {
                 android.util.Log.d("Penultimate", "page ${ref.uid}: read ${(t1 - t0) / 1_000_000} ms, scene ${(System.nanoTime() - t1) / 1_000_000} ms")
             }
         }
         editor = e
         scene = s
     }
-    // A sync brought another version of the open page: shown, unless ours is still to be written.
-    LaunchedEffect(ref.digest) {
+    // A sync brought another version of the open page: shown, at once or when ours is saved and merged with it.
+    LaunchedEffect(ref.digest, editor?.merged) {
         val e = editor ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { e.reread() } ?: return@LaunchedEffect
         view?.commitText()
@@ -797,7 +826,24 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
         f.on(s)?.let { view?.seek(it) }
         onFound()
     }
+    LaunchedEffect(scene, finding) {
+        val query = finding
+        matches = null
+        matchAt = 0
+        val s = scene ?: return@LaunchedEffect
+        if (query.isNullOrBlank()) { view?.unlight(); return@LaunchedEffect }
+        delay(FIND_DELAY_MS) // the next letter is often on its way
+        val ink = withContext(Dispatchers.IO) { org.penultimate.format.search.SearchReader.ink(store.folder, ref.uid) }
+        matches = suspendCancellableCoroutine { wait -> s.matches(query, ink) { wait.resume(it) } }
+    }
+    LaunchedEffect(matches, matchAt) {
+        val m = matches?.let { it.getOrNull(matchAt) ?: run { view?.unlight(); null } } ?: return@LaunchedEffect
+        val rects = m.rects ?: suspendCancellableCoroutine<List<android.graphics.RectF>?> { wait -> scene?.pdfMatch(m.card, finding.orEmpty(), m.nth) { wait.resume(it) } ?: wait.resume(null) }
+        rects?.let { view?.seek(it, hold = true) }
+    }
+    LaunchedEffect(tool) { if (tool != null) finding = null }
     LaunchedEffect(tool) { if (tool != PageView.Tool.LASSO) selection = Selection() }
+    BackHandler(enabled = finding != null) { finding = null }
     BackHandler(enabled = tool != null) { if (look != null) view?.endText() else if (!selection.isEmpty) selection = Selection() else tool = null }
 
     Box(Modifier.fillMaxSize()) {
@@ -840,7 +886,7 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
         PageCover(ref, thumbs, scene != null, topInset)
         val marking = tool != null
         AnimatedVisibility(
-            visible = marking || chrome && resting,
+            visible = marking || finding != null || chrome && resting,
             enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
                 slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { -it },
             exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
@@ -850,6 +896,12 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.statusBarsPadding().padding(12.dp),
             ) {
+                val query = finding
+                if (query != null) {
+                    FindBar(query, { finding = it }, matchAt, matches?.size, { by -> matches?.size?.takeIf { it > 0 }?.let { matchAt = (matchAt + by).mod(it) } },
+                        onClose = { finding = null }, modifier = Modifier.weight(1f))
+                    return@Row
+                }
                 BackButton(onBack)
                 Spacer(Modifier.width(8.dp))
                 editor?.takeIf { marking }?.let { e ->
@@ -866,7 +918,7 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                     Spacer(Modifier.width(8.dp))
                     AddButton(onAdd)
                     Spacer(Modifier.width(8.dp))
-                    HistoryButton { history = true }
+                    MoreButton(onFind = { finding = "" }, onShare = { view?.commitText(); editor?.let { e -> e.page.let { p -> share { p } } } }, onHistory = { history = true })
                 }
             }
         }
@@ -931,7 +983,7 @@ private fun PageScreen(store: NotebookStore, thumbs: Thumbnails, ref: PageRef, s
                         palette, view?.zoom ?: 1f, onDismiss = { options = false },
                     )
                 }
-            } else AnimatedVisibility(chrome && resting, enter = fadeIn(), exit = fadeOut()) {
+            } else AnimatedVisibility(chrome && resting && finding == null, enter = fadeIn(), exit = fadeOut()) {
                 MarkUpButton({ tool = PageView.Tool.PEN }, Modifier.padding(SHADOW_ROOM))
             }
         }
@@ -975,19 +1027,26 @@ internal class OpenPage {
 private fun openTitle(book: Notebook, screen: Screen): Pair<String, String>? =
     (screen as? Screen.OfPage)?.let { s -> pageAndSection(book, s.uid)?.let { (ref, _) -> ref.uid to ref.header.title } }
 
-/** A page's history: a clock face, drawn. */
+private const val FIND_DELAY_MS = 150L
+
+/** What else can be done with the open page. */
 @Composable
-private fun HistoryButton(onClick: () -> Unit) {
+private fun MoreButton(onFind: () -> Unit, onShare: () -> Unit, onHistory: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
     val ink = MaterialTheme.colorScheme.onSurface
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
-        modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = "Page history" }) {
-        Box(contentAlignment = Alignment.Center) {
-            Canvas(Modifier.size(20.dp)) {
-                val w = 1.8.dp.toPx()
-                drawCircle(ink, size.minDimension / 2 - w / 2, center, style = Stroke(w))
-                drawLine(ink, center, Offset(center.x, size.height * 0.24f), w, StrokeCap.Round)
-                drawLine(ink, center, Offset(size.width * 0.7f, center.y + size.height * 0.1f), w, StrokeCap.Round)
+    Box {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f), shadowElevation = 4.dp,
+            modifier = Modifier.size(44.dp).clip(CircleShape).clickable { open = true }.semantics { contentDescription = "Page options" }) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(18.dp)) {
+                    for (i in -1..1) drawCircle(ink, 1.7.dp.toPx(), center + Offset(i * 6.5.dp.toPx(), 0f))
+                }
             }
+        }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("Find in page") }, { open = false; onFind() })
+            DropdownMenuItem({ Text("Share as PDF") }, { open = false; onShare() })
+            DropdownMenuItem({ Text("Page history") }, { open = false; onHistory() })
         }
     }
 }
@@ -1117,12 +1176,8 @@ private fun ContinueCard(ref: PageRef, sectionTitle: String, thumbs: Thumbnails,
     }
 }
 
-/** Sections as tiles, [columns] abreast. */
-private fun LazyListScope.sectionGrid(sections: List<Section>, book: Notebook, columns: Int, onSection: (String) -> Unit) =
-    gridRows(sections, columns, key = { it.uid }) { s, m -> SectionTile(s, book, m) { onSection(s.uid) } }
-
 /** [items] as rows of [columns] equal cells; the last row keeps the cells' width. */
-private fun <T> LazyListScope.gridRows(items: List<T>, columns: Int, key: (T) -> Any, cell: @Composable (T, Modifier) -> Unit) {
+internal fun <T> LazyListScope.gridRows(items: List<T>, columns: Int, key: (T) -> Any, cell: @Composable (T, Modifier) -> Unit) {
     items(items.chunked(columns), key = { row -> key(row.first()) }) { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             for (item in row) cell(item, Modifier.weight(1f))
@@ -1137,14 +1192,14 @@ private fun <T> LazyListScope.gridRows(items: List<T>, columns: Int, key: (T) ->
  * its title, and how much is in it and when it last changed.
  */
 @Composable
-private fun SectionTile(section: Section, book: Notebook, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun SectionTile(section: Section, book: Notebook, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val dark = isSystemInDarkTheme()
     val hue = remember(section.uid, dark) { sectionHue(section.uid, dark) }
     val subsections = remember(book, section) { book.sections.count { it.parentUid == section.uid && !it.hidden } }
     val lastEdit = remember(book, section) { descendants(book, section).flatMap { it.pages }.maxOfOrNull { it.header.modifiedAt } ?: 0.0 }
     val initial = remember(section.title) { section.title.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "·" }
     val shape = RoundedCornerShape(22.dp)
-    Surface(shape = shape, color = MaterialTheme.colorScheme.surface, modifier = modifier.height(128.dp).clip(shape).clickable(onClick = onClick)) {
+    Surface(shape = shape, color = MaterialTheme.colorScheme.surface, modifier = modifier.fillMaxWidth().height(128.dp).clip(shape).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)) {
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(hue.copy(alpha = if (dark) 0.22f else 0.16f), hue.copy(alpha = 0f)),
             start = Offset.Zero, end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)))) {
             Text(initial, fontSize = 112.sp, fontWeight = FontWeight.Black, color = hue.copy(alpha = if (dark) 0.20f else 0.14f),

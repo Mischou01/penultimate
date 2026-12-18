@@ -187,13 +187,12 @@ class TextDrawable(val box: TextBox, private val fonts: Fonts, val rich: RichTex
         return out
     }
 
-    /** Where [query] first is, a rect per line it runs over (a table whole), or null. */
-    fun match(query: String): List<RectF>? {
+    /** Everywhere [query] is, each a rect per line it runs over; a table with it in comes whole, after the rest. */
+    fun matches(query: String): List<List<RectF>> {
         placed() // laid out, so [selection] has something to go by
-        val at = Search.locate(rich.blocks.joinToString("\n") { it.text }, query)
-        if (at != null) return selection(at.first, at.last + 1).ifEmpty { null }
-        val table = rich.blocks.indexOfFirst { b -> b.rows.any { row -> row.any { cell -> Search.locate(cell.joinToString("\n") { it.text }, query) != null } } }
-        return if (table < 0) null else selection(startOf(table), startOf(table) + 1).ifEmpty { null }
+        val text = Search.places(rich.blocks.joinToString("\n") { it.text }, query).map { selection(it.first, it.last + 1) }.toList()
+        val tables = rich.blocks.indices.filter { i -> rich.blocks[i].rows.any { row -> row.any { cell -> Search.locate(cell.joinToString("\n") { it.text }, query) != null } } }
+        return (text + tables.map { selection(startOf(it), startOf(it) + 1) }).filter { it.isNotEmpty() }
     }
 
     /** The line whose checkbox is at ([x], [y]), or -1. */

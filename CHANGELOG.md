@@ -10,6 +10,20 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Sections can be put in order on the phone: hold one and drag it onto
+  another. Holding it still offers renaming, moving it into another section and
+  deleting it.
+- Several pages can be moved or deleted at once on the phone: hold a page,
+  choose Select, and tap the others.
+- A Scan tile for Android's Quick Settings opens the camera from any app.
+- Find in page on the phone, under ⋯ on an open page: it goes through every
+  place the words are, typed, handwritten or in a PDF. Search can look in one
+  section only.
+- Share a page from the phone as a PDF: under ⋯ on an open page, or by
+  holding a page in its section. A page of several sheets, or with a PDF
+  inserted, comes out as that many pages. Page history is under ⋯ now too.
+- On the phone, changes that sync in while you write on the same page go in
+  beside yours, instead of leaving two versions to pick from.
 - The graph on the phone: the button beside the magnifying glass on Home shows
   your sections, pages, tags and the links between them, as on your computer.
   Tap a dot to light up what it is connected to and open it, drag one to move

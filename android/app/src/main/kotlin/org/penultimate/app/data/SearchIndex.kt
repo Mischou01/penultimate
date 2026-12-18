@@ -103,9 +103,9 @@ class SearchIndex(context: Context, private val notebook: File, private val read
         return !text.isNullOrEmpty()
     }
 
-    /** The pages of [book] that match, as far as they are read. */
-    suspend fun search(book: Notebook, query: String, sources: Set<SearchHit.Source>): List<SearchHit> = withContext(Dispatchers.Default) {
-        Search.pages(searchable(book).asSequence().flatMap { s -> s.pages.asSequence().map { s to it } }.map { (section, ref) ->
+    /** The pages of [book] that match, as far as they are read; only in [section] and the ones in it, when given. */
+    suspend fun search(book: Notebook, query: String, sources: Set<SearchHit.Source>, section: String? = null): List<SearchHit> = withContext(Dispatchers.Default) {
+        Search.pages(searchable(book, section).asSequence().flatMap { s -> s.pages.asSequence().map { s to it } }.map { (section, ref) ->
             ensureActive()
             val entry = pages[ref.uid]
             SearchPage(section.uid, section.title, ref.uid, ref.header.title, entry?.content?.boxes.orEmpty(), entry?.ink.orEmpty(),
@@ -116,10 +116,13 @@ class SearchIndex(context: Context, private val notebook: File, private val read
     companion object {
         private const val TELL_NS = 150_000_000L
 
-        /** The sections the phone shows: a hidden one is left out with all that is in it. */
-        fun searchable(book: Notebook): List<Section> {
+        /** The sections the phone shows, or those of them [within] one: a hidden one is left out with all that is in it. */
+        fun searchable(book: Notebook, within: String? = null): List<Section> {
             val byUid = book.sections.associateBy { it.uid }
-            return book.sections.filter { s -> generateSequence(s) { byUid[it.parentUid] }.none { it.hidden } }
+            return book.sections.filter { s ->
+                val up = generateSequence(s) { byUid[it.parentUid] }
+                up.none { it.hidden } && (within == null || up.any { it.uid == within })
+            }
         }
     }
 }

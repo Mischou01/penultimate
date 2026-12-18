@@ -195,15 +195,17 @@ class PageView(context: Context) : View(context) {
     private var sought: List<RectF>? = null
     private var lit: List<RectF> = emptyList()
     private var litAt = 0L
+    private var held = false
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /**
      * Brings [rects] (a search match, in scene units, a rect per line) into
      * view, at about printed size where the match fits the screen at that, and
-     * lights them up for a moment.
+     * lights them up for a moment, or with [hold] until [unlight].
      */
-    fun seek(rects: List<RectF>) {
+    fun seek(rects: List<RectF>, hold: Boolean = false) {
         if (rects.isEmpty()) return
+        held = hold
         if (scene == null || width == 0) {
             sought = rects
             return
@@ -228,16 +230,22 @@ class PageView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun unlight() {
+        held = false
+        lit = emptyList()
+        invalidate()
+    }
+
     /** By the clock rather than an animator, so it shows with Android's animations turned off too. */
     private fun drawGlow(canvas: Canvas) {
         val t = SystemClock.uptimeMillis() - litAt
-        if (t >= GLOW_MS) {
+        if (!held && t >= GLOW_MS) {
             lit = emptyList()
             return
         }
-        postInvalidateOnAnimation()
+        if (!held || t < 200) postInvalidateOnAnimation()
         glowPaint.color = accent
-        glowPaint.alpha = (90 * min(1f, min(t / 200f, (GLOW_MS - t) / 700f)).coerceAtLeast(0f)).toInt()
+        glowPaint.alpha = (90 * min(t / 200f, if (held) 1f else (GLOW_MS - t) / 700f).coerceIn(0f, 1f)).toInt()
         val pad = 3f * dp / scale
         for (r in lit) canvas.drawRoundRect(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad, 2 * pad, 2 * pad, glowPaint)
     }

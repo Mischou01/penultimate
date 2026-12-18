@@ -77,6 +77,79 @@ class SearchTest {
     }
 
     @Test
+    fun oneSectionIsSearchedWithThoseInsideIt() {
+        val index = index()
+        val book = NotebookReader.read(folder)
+        index.find("a")
+        fun within(section: String?) = runBlocking { index.search(book, "a", everywhere, section) }.map { it.sectionUid }.toSet()
+        val (inner, outer) = book.sections.filter { !it.hidden }.firstNotNullOf { s -> book.sections.firstOrNull { it.uid == s.parentUid }?.let { s.uid to it.uid } }
+        assertTrue(within(null).size > within(outer).size)
+        assertTrue(within(outer).contains(inner))
+        assertEquals(setOf(inner), within(inner))
+    }
+
+    @Test
+    fun everyPlaceOnAPageIsFoundFromTheTopDown() {
+        val scene = scene("36a954296732")
+        fun places(query: String, ink: List<org.penultimate.format.search.InkLine> = emptyList()): List<PageScene.Match> {
+            var found: List<PageScene.Match>? = null
+            scene.matches(query, ink) { found = it }
+            val until = System.currentTimeMillis() + 10_000
+            while (found == null && System.currentTimeMillis() < until) Thread.sleep(5)
+            return found!!
+        }
+        val e = places("e")
+        assertTrue("${e.size}", e.size > 3)
+        assertEquals(e.map { it.y }.sorted(), e.map { it.y })
+        assertEquals(e.size, e.distinctBy { m -> m.rects.toString() }.size)
+        assertEquals(0, places("not in there").size)
+        // Handwriting counts too, and a near miss only where nothing matches as it is.
+        val ink = org.penultimate.format.search.SearchReader.ink(folder, "36a954296732")
+        assertTrue(places("ableitung", ink).size > places("ableitung").size)
+        assertEquals(places("ableitung", ink).size, places("ABLEITUNG ", ink).size)
+    }
+
+    @Test
+    fun findInPageGoesFromMatchToMatch() {
+        val store = org.penultimate.app.data.NotebookStore(context)
+        store.folder.deleteRecursively()
+        folder.copyRecursively(store.folder)
+        warmUp(context, folder)
+        compose.setContent { PenultimateTheme { org.penultimate.app.ui.App(store) } }
+        fun click(matcher: androidx.compose.ui.test.SemanticsMatcher) {
+            compose.waitUntil(15_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodes(matcher)[0].performClick()
+        }
+        fun named(text: String) = androidx.compose.ui.test.hasContentDescription(text)
+        fun text(text: String) = androidx.compose.ui.test.hasText(text)
+        click(named("Search"))
+        compose.waitUntil(15_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasSetTextAction()).performTextInput("v(t)=5t")
+        click(text("Mathe · handwriting"))
+        click(named("Page options"))
+        click(text("Find in page"))
+        compose.waitUntil(15_000) { compose.onAllNodes(named("Find in page")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(named("Find in page")).performTextInput("e")
+        fun counted(at: Int) = compose.waitUntil(15_000) { compose.onAllNodes(androidx.compose.ui.test.hasText("$at of ", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        counted(1)
+        click(named("Next"))
+        counted(2)
+        captureFind()
+        click(named("Previous"))
+        counted(1)
+        click(named("Close"))
+        compose.waitUntil(15_000) { compose.onAllNodes(named("Page options")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun captureFind() {
+        val v = compose.activity.window.decorView
+        val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        ShadowLooper.idleMainLooper(1000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        v.draw(android.graphics.Canvas(b))
+        File("build/find-in-page.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
     fun aPdfIsReadOnceForGood() {
         index().find("x")
         val first = pdfsRead
@@ -216,6 +289,7 @@ class SearchTest {
         compose.runOnIdle { searching.hits = hits.drop(1) }
         compose.waitForIdle()
         compose.runOnIdle { searching.query = "a " }
+        compose.waitForIdle() // passes the change on, which waitUntil alone does not
         compose.waitUntil(10_000) { searching.hits == hits }
         compose.waitForIdle()
         assertEquals(0, searching.list.firstVisibleItemIndex)
