@@ -36,9 +36,7 @@ from ..core.theme import Theme, build
 from ..core.text_search import SearchHit
 
 # Item-data roles for the result list.
-# (section_uid, page_uid, text_box_uid, ink_rect) — ink_rect is None unless the
-# match came from recognised handwriting, which has no text box to scroll to.
-_ROLE_PAYLOAD = Qt.ItemDataRole.UserRole
+_ROLE_HIT = Qt.ItemDataRole.UserRole  # the SearchHit itself
 _ROLE_LABEL = Qt.ItemDataRole.UserRole + 1
 _ROLE_SNIPPET = Qt.ItemDataRole.UserRole + 2
 _ROLE_MSTART = Qt.ItemDataRole.UserRole + 3
@@ -103,11 +101,14 @@ class _ResultDelegate(QStyledItemDelegate):
         # A row whose match came from handwriting says so: the snippet is what
         # a model read, not what anybody typed, and a word it got slightly
         # wrong is a lot less baffling when the row admits where it came from.
-        if index.data(_ROLE_KIND) == "ink":
+        # One from a PDF says so too: it is not in the user's own words.
+        mark = {"ink": "ink", "pdf": "PDF"}.get(index.data(_ROLE_KIND))
+        if mark:
             # "≈ ink" for a row found by letting the recogniser be a little
             # wrong: the query is not on the page as typed, and a row that
             # doesn't say so reads as the search having lost its mind.
-            mark = "≈ ink" if index.data(_ROLE_APPROX) else "ink"
+            if index.data(_ROLE_APPROX):
+                mark = f"≈ {mark}"
             mark_w = fm_snip.horizontalAdvance(mark)
             painter.setFont(snip_font)
             painter.setPen(QColor(self._theme.faint))
@@ -200,8 +201,7 @@ class NotebookSearchPanel(OverlayPanel):
     """
 
     query_changed = Signal(str)
-    # section_uid, page_uid, text_box_uid
-    activated = Signal(str, str, str, object)
+    activated = Signal(object)  # a SearchHit
 
     CARD_W = 520
     TINT_ALPHA = (208, 202)
@@ -278,6 +278,10 @@ class NotebookSearchPanel(OverlayPanel):
         query = self.query()
         if query == self._shown_query and hits == self._shown_hits:
             return
+        # More pages and PDFs are read while the panel is open: what that adds
+        # must not take the selection off the row it is on.
+        current = self._list.currentItem() if query == self._shown_query else None
+        selected = current.data(_ROLE_HIT).page_uid if current is not None else None
         self._shown_query, self._shown_hits = query, list(hits)
 
         self._list.drop_pill()
@@ -290,10 +294,7 @@ class NotebookSearchPanel(OverlayPanel):
 
         for hit in hits:
             item = QListWidgetItem()
-            item.setData(
-                _ROLE_PAYLOAD,
-                (hit.section_uid, hit.page_uid, hit.text_box_uid, hit.ink_rect),
-            )
+            item.setData(_ROLE_HIT, hit)
             item.setData(_ROLE_KIND, hit.kind)
             item.setData(_ROLE_APPROX, hit.approximate)
             item.setData(_ROLE_LABEL, f"{hit.section_title}  ·  {hit.page_title}")
@@ -306,7 +307,9 @@ class NotebookSearchPanel(OverlayPanel):
         if hits:
             self._count.setText(f"{len(hits)} page{'s' if len(hits) != 1 else ''}")
             self._list.show()
-            self._list.setCurrentRow(0)
+            self._list.setCurrentRow(
+                next((i for i, hit in enumerate(hits) if hit.page_uid == selected), 0)
+            )
             self._list.sync_pill(animate=False)
         else:
             self._count.setText("No results")
@@ -372,8 +375,7 @@ class NotebookSearchPanel(OverlayPanel):
         item = self._list.currentItem()
         if item is None:
             return
-        section_uid, page_uid, text_box_uid, ink_rect = item.data(_ROLE_PAYLOAD)
-        self.activated.emit(section_uid, page_uid, text_box_uid, ink_rect)
+        self.activated.emit(item.data(_ROLE_HIT))
 
     def _request_close(self) -> None:
         self.close_animated()

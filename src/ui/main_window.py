@@ -46,6 +46,7 @@ from ..core.glass_popup import (
 )
 from ..core import crash_guard, feature_use, glass_lens, motion
 from ..core.media_item_graphics import set_dark_pdfs
+from ..core.pdf_words import PdfWords
 from ..core.paper_background import set_ruling_strength
 from ..core.preferences import get_pref, has_pref, set_pref
 from ..core.morph_overlay import finish_running, snapshot
@@ -75,6 +76,7 @@ from .window.activity import ActivityMixin
 from .window.assistant import AssistantAccessMixin
 from .window.calendars import CalendarsMixin
 from .window.cloud_sync import CloudSyncMixin
+from .window.contents import ContentsMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
 from .window.folder_sync import FolderSyncMixin
@@ -116,6 +118,7 @@ from ..ui.toolbar import ToolBar
 from ..ui.window_style import window_sheet
 
 if TYPE_CHECKING:
+    from ..ui.contents_panel import ContentsPanel
     from ..ui.graph_plotter import GraphPlotterWindow
     from ..ui.history_panel import HistoryPanel
     from ..ui.graph_view import GraphWindow
@@ -284,6 +287,7 @@ class MainWindow(
     ToolPagesMixin,
     PresentationMixin,
     PageMapMixin,
+    ContentsMixin,
     ExportMixin,
     SettingsMixin,
     RemoveAppMixin,
@@ -386,6 +390,7 @@ class MainWindow(
         self._quick_ask = None  # ui/studio/quick_ask.QuickAsk, beside a selection
         self._studio_expanded = False  # filling the window in place of the canvas
         self._trash_panel: TrashPanel | None = None
+        self._contents_panel: ContentsPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
         self._history_thumb_queue: list[str] = []
@@ -485,6 +490,18 @@ class MainWindow(
         self._search_loader = QTimer(self)
         self._search_loader.setInterval(0)
         self._search_loader.timeout.connect(self._load_search_slice)
+        self._pdf_words = PdfWords()
+        self._pdf_words.found.connect(self._on_pdf_words_found)
+
+        # ── Files & links of the current page ────────────────────────
+        self._contents_loader = QTimer(self)
+        self._contents_loader.setInterval(0)
+        self._contents_loader.timeout.connect(self._load_contents_slice)
+        # Longer than a text box takes to write itself back to the model.
+        self._contents_timer = QTimer(self)
+        self._contents_timer.setSingleShot(True)
+        self._contents_timer.setInterval(600)
+        self._contents_timer.timeout.connect(self._refresh_contents)
 
         # ── Presentation (Ctrl+Shift+P / F5) ─────────────────────────
         self._presentation = PresentationController(self._view, self._scene, self)
@@ -555,6 +572,7 @@ class MainWindow(
         )
         self._toolbar.image_insert_requested.connect(self._on_insert_image_requested)
         self._toolbar.pdf_insert_requested.connect(self._on_insert_pdf_requested)
+        self._toolbar.figure_insert_requested.connect(self._on_insert_figure_requested)
         self._toolbar.paste_requested.connect(self._on_paste_pill)
         QApplication.clipboard().dataChanged.connect(self._sync_paste_pill)
         self._sync_paste_pill()
@@ -756,7 +774,6 @@ class MainWindow(
         self._refresh_canvas_settings()
 
         self._build_page_map()
-        self._sidebar.set_animated(self._motion_mode != "off")
         self._apply_style()
 
         # Start clean: attach the dirty callback only after startup mutations
@@ -893,6 +910,10 @@ class MainWindow(
         scene.set_connection_resolver(self._navigation.connection_title)
         scene.connection_add_requested.connect(self._open_connections_picker)
         scene.history_requested.connect(self._open_page_history)
+        scene.contents_requested.connect(self._open_contents_panel)
+        scene.page_loaded.connect(lambda p=pane: self._on_contents_page_loaded(p))
+        scene.media_changed.connect(lambda: self._contents_timer.start())
+        scene.content_changed.connect(lambda: self._contents_timer.start())
         scene.plot_table_requested.connect(self._plot_table)
         # Save-status: any stroke, media or text edit flags unsaved changes —
         # on the pane it happened in, which is the pane autosave will write.
@@ -1033,6 +1054,7 @@ class MainWindow(
             self._shortcuts_panel,
             self._trash_panel,
             self._history_panel,
+            self._contents_panel,
         ):
             # A panel outlives its viewport only if something deleted the pane
             # it was sitting on without moving it off first — a bug, but one
@@ -1256,6 +1278,7 @@ class MainWindow(
         self._position_voice_setup()
         self._position_trash_panel()
         self._position_history_panel()
+        self._position_contents_panel()
         self._position_settings_window()
         self._position_presentation_panel()
         self._position_pacing_bar()
@@ -1430,6 +1453,7 @@ class MainWindow(
             self._shortcuts_panel,
             self._trash_panel,
             self._history_panel,
+            self._contents_panel,
             self._presentation_panel,
             self._presentation_minimap,
             self._save_panel,
@@ -1455,6 +1479,7 @@ class MainWindow(
                 self._guide_panel,
                 self._trash_panel,
                 self._history_panel,
+                self._contents_panel,
                 self._presentation_minimap,
                 self._save_panel,
                 self._rehearsal_panel,
@@ -1945,6 +1970,7 @@ class MainWindow(
                 self._voice_setup,
                 self._trash_panel,
                 self._history_panel,
+                self._contents_panel,
                 self._recap,
                 self._recap_offer,
                 self._presentation_panel,

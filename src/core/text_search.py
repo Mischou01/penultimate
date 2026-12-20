@@ -15,6 +15,11 @@ page matches exactly, ink is tried again allowing a few edits, because the
 recogniser is wrong sometimes and a word it half-read should not take the page
 out of the results. Typed text is matched exactly as it always was — it is not
 a guess, and loosening it would change results nobody asked to have changed.
+
+PDFs are searched the same way ink is, through a *pdf* lookup (``media item ->
+its page's words``, see ``core/pdf_words.py``), and matched exactly like typed
+text. Lines and hyphens broken at their end are put back together first. The
+Android app matches by the same rules (``format/search/Search.kt``).
 """
 
 from __future__ import annotations
@@ -23,6 +28,8 @@ import html as _html
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import partial
+from typing import Iterable
 
 # Qt's toHtml() prefixes a <head><style>…</style></head> block; its CSS text
 # would otherwise survive tag-stripping and pollute both snippets and counts.
@@ -169,6 +176,52 @@ def approximate_find(
     return starts[end], end, distances[end]
 
 
+_PDF_HYPHEN = "\ufffe"  # what pdfium has where a line's end broke a word
+
+
+def _flat_pdf(raw: str) -> tuple[str, list[int]]:
+    """A PDF page's characters on one line, and where each came from."""
+    out: list[str] = []
+    origins: list[int] = []
+    gap = -1
+    joining = False
+    for at, char in enumerate(raw):
+        if char == _PDF_HYPHEN:
+            joining, gap = True, -1
+        elif char.isspace():
+            if not joining and gap < 0:
+                gap = at
+        elif char != "\ufffc":
+            if gap >= 0 and out:
+                out.append(" ")
+                origins.append(gap)
+            gap, joining = -1, False
+            out.append(char)
+            origins.append(at)
+    return "".join(out), origins
+
+
+def pdf_to_text(raw: str) -> str:
+    """The text of a PDF page as it is searched and shown in a result."""
+    return _flat_pdf(raw)[0]
+
+
+def find_in_pdf(raw: str, query: str) -> tuple[int, int] | None:
+    """Where *query* first is in a page's own characters, as (start, end)."""
+    needle = query.strip().lower()
+    text, origins = _flat_pdf(raw)
+    at = _lower(text).find(needle) if needle else -1
+    return None if at == -1 else (origins[at], origins[at + len(needle) - 1] + 1)
+
+
+def _lower(text: str) -> str:
+    """Lower case without changing the length: places in it are places in *text*."""
+    low = text.lower()
+    if len(low) == len(text):
+        return low
+    return "".join(c.lower() if len(c.lower()) == 1 else c for c in text)
+
+
 @dataclass(frozen=True)
 class SearchHit:
     """One page that matches the query (first occurrence, with a count)."""
@@ -177,17 +230,20 @@ class SearchHit:
     section_title: str
     page_uid: str
     page_title: str
-    text_box_uid: str  # "" when the match is only in the page title
+    text_box_uid: str  # "" when the match is not in a text box
     snippet: str
     snippet_match_start: int
     snippet_match_len: int
     match_count: int
-    #: "text" for a text box or a page title, "ink" for recognised handwriting.
+    #: "text" for a text box or a page title, "ink" for recognised handwriting,
+    #: "pdf" for the text of a PDF.
     kind: str = "text"
     #: Where the handwriting sits on the page, for an ink hit. Scene units.
     ink_rect: tuple[float, float, float, float] | None = None
     #: True when this page was only found by letting the recogniser be wrong.
     approximate: bool = False
+    #: The PDF card the match is on.
+    media_uid: str = ""
 
 
 def _make_snippet(text: str, start: int, length: int, radius: int = 36) -> tuple[str, int]:
@@ -269,97 +325,110 @@ def _ink_rect(line) -> tuple[float, float, float, float] | None:
         return None
 
 
-def _search_page(section, page, needle: str, lines=()) -> SearchHit | None:
-    first: tuple[str, str, int, int] | None = None  # text, tb_uid, start, len
+def _search_exact(
+    texts: Iterable[tuple[str, str]], needle: str
+) -> tuple[tuple[str, str, int] | None, int]:
+    """The first of *texts*, ``(uid, text)`` pairs, with *needle* in it, as
+    ``(uid, text, start)``, and how often it is in all of them."""
+    first = None
     total = 0
-    for tb in page.text_boxes:
-        text = tb.plain_text()
-        low = text.lower()
+    for uid, text in texts:
+        low = _lower(text)
         idx = low.find(needle)
-        if idx == -1:
-            continue
-        if first is None:
-            first = (text, tb.uid, idx, len(needle))
+        if idx != -1 and first is None:
+            first = (uid, text, idx)
         while idx != -1:
             total += 1
             idx = low.find(needle, idx + len(needle))
+    return first, total
+
+
+def _search_page(section, page, needle: str, lines=(), pdf=None) -> SearchHit | None:
+    box, total = _search_exact(
+        ((tb.uid, tb.plain_text()) for tb in page.text_boxes), needle
+    )
+    card = None
+    if pdf is not None:
+        card, in_pdfs = _search_exact(
+            ((m.uid, pdf(m)) for m in page.media_items if m.kind == "pdf"), needle
+        )
+        total += in_pdfs
 
     ink_line = None
     ink_start = ink_len = 0
     approximate = False
-    if lines:
-        folded_needle, _origins = fold(needle)
-        if folded_needle:
+    folded_needle = fold(needle)[0] if lines else ""
+    if folded_needle:
+        ink_line, ink_start, ink_len, ink_total = _search_ink(lines, folded_needle)
+        total += ink_total
+        # Only once the page has nothing certain to offer: a page that
+        # matches exactly is not improved by also listing what it nearly
+        # says, and the counts stay honest that way.
+        if box is None and card is None and ink_line is None:
             ink_line, ink_start, ink_len, ink_total = _search_ink(
-                lines, folded_needle
+                lines, folded_needle, error_budget(folded_needle)
             )
             total += ink_total
-            # Only once the page has nothing certain to offer: a page that
-            # matches exactly is not improved by also listing what it nearly
-            # says, and the counts stay honest that way.
-            if first is None and ink_line is None:
-                ink_line, ink_start, ink_len, ink_total = _search_ink(
-                    lines, folded_needle, error_budget(folded_needle)
-                )
-                total += ink_total
-                approximate = ink_line is not None
+            approximate = ink_line is not None
 
-    if first is not None:
-        text, tb_uid, start, length = first
-        snippet, m_start = _make_snippet(text, start, length)
-        return SearchHit(
-            section_uid=section.uid,
-            section_title=section.title,
-            page_uid=page.uid,
-            page_title=page.title,
-            text_box_uid=tb_uid,
+    hit = partial(
+        SearchHit,
+        section_uid=section.uid,
+        section_title=section.title,
+        page_uid=page.uid,
+        page_title=page.title,
+        match_count=total,
+    )
+    # Typed text wins the *location* when a page has several: it is what the
+    # user wrote, word for word. Then their handwriting, then what a PDF says.
+    # The count holds them all.
+    if box is not None:
+        uid, text, start = box
+        snippet, m_start = _make_snippet(text, start, len(needle))
+        return hit(
+            text_box_uid=uid,
             snippet=snippet,
             snippet_match_start=m_start,
-            snippet_match_len=length,
-            match_count=total,
+            snippet_match_len=len(needle),
         )
-
     if ink_line is not None:
-        # Typed text wins the *location* when a page has both: it is an exact
-        # match, and scrolling to a guess when there is a certainty on the same
-        # page would be the wrong answer. The count above still holds both.
         text = str(ink_line.get("text") or "")
         snippet, m_start = _make_snippet(text, ink_start, ink_len)
-        return SearchHit(
-            section_uid=section.uid,
-            section_title=section.title,
-            page_uid=page.uid,
-            page_title=page.title,
+        return hit(
             text_box_uid="",
             snippet=snippet,
             snippet_match_start=m_start,
             snippet_match_len=ink_len,
-            match_count=total,
             kind="ink",
             ink_rect=_ink_rect(ink_line),
             approximate=approximate,
         )
+    if card is not None:
+        uid, text, start = card
+        snippet, m_start = _make_snippet(text, start, len(needle))
+        return hit(
+            text_box_uid="",
+            snippet=snippet,
+            snippet_match_start=m_start,
+            snippet_match_len=len(needle),
+            kind="pdf",
+            media_uid=uid,
+        )
 
     # Title-only match: still worth surfacing, just nothing to scroll to.
-    title_low = page.title.lower()
-    t_idx = title_low.find(needle)
-    if t_idx != -1:
-        return SearchHit(
-            section_uid=section.uid,
-            section_title=section.title,
-            page_uid=page.uid,
-            page_title=page.title,
-            text_box_uid="",
-            snippet=page.title,
-            snippet_match_start=t_idx,
-            snippet_match_len=len(needle),
-            match_count=0,
-        )
-    return None
+    t_idx = page.title.lower().find(needle)
+    if t_idx == -1:
+        return None
+    return hit(
+        text_box_uid="",
+        snippet=page.title,
+        snippet_match_start=t_idx,
+        snippet_match_len=len(needle),
+    )
 
 
 def search_notebook(
-    sections, query: str, *, limit: int = 60, ink=None
+    sections, query: str, *, limit: int = 60, ink=None, pdf=None
 ) -> list[SearchHit]:
     """Return at most *limit* page hits for *query*, in notebook order.
 
@@ -367,6 +436,8 @@ def search_notebook(
     recognised handwriting — the line dictionaries ``io.ink_index`` stores. It
     is a callable rather than a path so this module keeps knowing nothing about
     the disk, and so a caller with no index (the MCP server) simply omits it.
+    *pdf* is the same for PDFs: called with a media item, it returns the words of
+    the PDF page that shows.
     """
     needle = query.strip().lower()
     if not needle:
@@ -380,7 +451,7 @@ def search_notebook(
                     lines = ink(page.uid) or ()
                 except Exception:
                     lines = ()
-            hit = _search_page(section, page, needle, lines)
+            hit = _search_page(section, page, needle, lines, pdf)
             if hit is not None:
                 hits.append(hit)
                 if len(hits) >= limit:

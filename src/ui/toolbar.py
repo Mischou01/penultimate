@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QRectF,
     QSignalBlocker,
     QSize,
+    QSizeF,
     Qt,
     QTimer,
     Signal,
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from ..core import feature_use, glass_tooltip
 from ..core.accent import accent
+from ..core.figures import FIGURES, paint_figure
 from ..core.island import paint_island
 from ..core.glass_color import glass_color
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
@@ -281,6 +283,20 @@ def _insert_icon(size: int = 22, *, dark: bool = False) -> QIcon:
     c = size / 2.0
     painter.drawLine(QPointF(c, c - 6.0), QPointF(c, c + 6.0))
     painter.drawLine(QPointF(c - 6.0, c), QPointF(c + 6.0, c))
+    painter.end()
+    return QIcon(pix)
+
+
+def _figure_icon(kind: str, size: int = 18, *, dark: bool = False) -> QIcon:
+    pix = blank_pixmap(size)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    box = QSizeF(FIGURES[kind][1]).scaled(
+        size - 3.0, size - 3.0, Qt.AspectRatioMode.KeepAspectRatio
+    )
+    rect = QRectF(QPointF(), box)
+    rect.moveCenter(QPointF(size / 2.0, size / 2.0))
+    paint_figure(painter, kind, rect, color=_ink(dark).name(), base_width=1.3)
     painter.end()
     return QIcon(pix)
 
@@ -867,6 +883,7 @@ class ToolBar(QWidget):
     custom_background_requested = Signal()
     image_insert_requested = Signal()
     pdf_insert_requested = Signal()
+    figure_insert_requested = Signal(str)
     paste_requested = Signal()
     settings_requested = Signal()
     # The background activity pill was clicked: the activity's key.
@@ -1220,7 +1237,7 @@ class ToolBar(QWidget):
         page_group.addWidget(self._layout_btn)
 
         self._insert_btn = self._icon_menu_button(
-            _insert_icon(dark=self._icons_dark), "Insert an image or a PDF"
+            _insert_icon(dark=self._icons_dark), "Insert an image, a PDF or a figure"
         )
         insert_menu = GlassMenu(self._insert_btn)
         self._add_insert_actions(insert_menu)
@@ -1430,6 +1447,21 @@ class ToolBar(QWidget):
         pdf = QAction("PDF…", menu)
         pdf.triggered.connect(self.pdf_insert_requested.emit)
         menu.addAction(pdf)
+        figures = add_glass_submenu(menu, "Figure")
+        for kind, (name, _size) in FIGURES.items():
+            action = QAction(name, figures)
+            action.setData(kind)
+            action.triggered.connect(
+                lambda _checked, k=kind: self.figure_insert_requested.emit(k)
+            )
+            figures.addAction(action)
+        # Drawn on opening, so they follow the theme.
+        figures.aboutToShow.connect(
+            lambda: [
+                a.setIcon(_figure_icon(a.data(), dark=self._icons_dark))
+                for a in figures.actions()
+            ]
+        )
 
     def set_paste_available(self, what: str) -> None:
         """Show the Paste pill for *what* is on the clipboard, or hide it ("")."""

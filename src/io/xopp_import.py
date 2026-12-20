@@ -470,6 +470,7 @@ def _parse_image_media(image_node: ET.Element) -> MediaItem | None:
     filename = (image_node.get("filename") or "").strip()
     if filename:
         media.source_path = filename
+        media.note_source_name()
     return media
 
 

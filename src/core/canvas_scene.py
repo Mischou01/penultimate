@@ -250,6 +250,7 @@ class CanvasScene(QGraphicsScene):
     navigation_requested = Signal(str, str)  # "page"|"tag"|"*_uid"|"url", target
     connection_add_requested = Signal(QPointF)  # scene anchor for the picker
     history_requested = Signal(str)  # page uid
+    contents_requested = Signal()  # the files and links of the current page
     plot_table_requested = Signal(object)  # a table_series.TableData
     content_changed = Signal()  # text edited/formatted — for save-status
     undo_availability_changed = Signal()  # undo/redo buttons enable state
@@ -681,6 +682,14 @@ class CanvasScene(QGraphicsScene):
         """The chips under the page title, where this scene shows a title."""
         return self._page_metadata_item
 
+    def set_contents_count(self, count: int) -> None:
+        """Show how many files and links the page has, on the chip row."""
+        page, item = self.current_page, self._page_metadata_item
+        if page is None or item is None or not item.set_contents_count(count):
+            return
+        item.set_connections(page.tags, page.links)
+        self._position_page_header_item()
+
     def refresh_page_connections(self) -> None:
         page = self.current_page
         item = self._page_metadata_item
@@ -1002,6 +1011,42 @@ class CanvasScene(QGraphicsScene):
                 [Entry(MEDIA, media_item, index)], text=f"Insert {media_item.kind}"
             )
         )
+
+    def card_under(self, rect: QRectF) -> MediaGraphicsItem | None:
+        """The card ink covering *rect* belongs to: one under over half of it."""
+        best, most = None, rect.width() * rect.height() * 0.5
+        for item in self.items(rect):
+            if isinstance(item, MediaGraphicsItem):
+                shared = item.sceneBoundingRect().intersected(rect)
+                area = shared.width() * shared.height()
+                if area > most:
+                    best, most = item, area
+        return best
+
+    def add_figure(self, stroke: Stroke) -> None:
+        """Put a ready-made *stroke* on the page, selected, as one undo step."""
+        page = self.current_page
+        if page is None:
+            return
+        rect = QRectF(*stroke.bounding_rect())
+        if page.size_px is None:
+            self.ensure_scene_rect_covers_rect(rect)
+        shift = self.page_bounds_correction(rect, anchor_oversized=True)
+        card = self.card_under(rect.translated(shift))
+        for point in stroke.points:
+            at = QPointF(point.x, point.y) + shift
+            if card is not None:
+                at = card.mapFromScene(at)
+            point.x, point.y = at.x(), at.y()
+        if card is not None:
+            stroke.parent_uid = card.media_item.uid
+        index = len(page.strokes)
+        self.insert_model(page, STROKE, stroke, index)
+        self.clearSelection()
+        item = self.item_for(STROKE, stroke)
+        if item is not None:
+            item.setSelected(True)
+        self.push_command(AddItems([Entry(STROKE, stroke, index)], text="Insert figure"))
 
     def notify_media_changed(self) -> None:
         self.media_changed.emit()

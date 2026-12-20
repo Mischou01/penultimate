@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QGraphicsObject
 from . import pdf_highlights
 from .accent import accent
 from .spell_checker import normalize_url
+from .text_search import find_in_pdf
 
 if typing.TYPE_CHECKING:
     from PySide6.QtWidgets import QStyleOptionGraphicsItem, QWidget
@@ -188,10 +189,26 @@ class PdfTextOverlayItem(QGraphicsObject):
         painter.setBrush(colour)
         painter.drawPath(band.simplified())
 
+    def match_rect(self, query: str) -> QRectF | None:
+        """Where *query* first is, in item coordinates; its first line if it
+        runs over several."""
+        span = find_in_pdf(self._full_text, query)
+        if span is None:
+            return None
+        # pdfium counts in UTF-16, where some characters (an 𝑥 in a formula)
+        # take two places.
+        start, end = (len(self._full_text[:at].encode("utf-16-le")) // 2 for at in span)
+        lines = self._rects_between(start, end - 1)
+        return lines[0] if lines else None
+
     def _band_rects(self) -> list[QRectF]:
         """The selection's lines, in item coordinates."""
         start = min(self._selection_start, self._selection_end)
         end = max(self._selection_start, self._selection_end)
+        return self._rects_between(start, end)
+
+    def _rects_between(self, start: int, end: int) -> list[QRectF]:
+        """One rect per line of the characters from *start* to *end*."""
         if start < 0 or end >= self.char_count:
             return []
         scale_x, scale_y = self._get_scale_factors()

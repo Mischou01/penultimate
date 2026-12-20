@@ -575,6 +575,38 @@ def _copy(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(5.4, 5.4, 8.4, 8.4), 1.3, 1.3)
 
 
+def _contents(path: QPainterPath) -> None:
+    """A paperclip: what is attached to the page."""
+    path.moveTo(12.6, 7.4)
+    path.lineTo(7.9, 12.1)
+    path.cubicTo(5.2, 14.6, 1.6, 11.0, 4.2, 8.4)
+    path.lineTo(9.2, 3.4)
+    path.cubicTo(11.0, 1.8, 13.4, 4.2, 11.7, 6.0)
+    path.lineTo(7.0, 10.7)
+    path.cubicTo(6.0, 11.5, 4.9, 10.4, 5.7, 9.4)
+    path.lineTo(9.8, 5.3)
+
+
+def _open_outside(path: QPainterPath) -> None:
+    """An arrow leaving its box: opens in another app."""
+    path.moveTo(7.0, 3.4)
+    path.lineTo(3.0, 3.4)
+    path.lineTo(3.0, 13.0)
+    path.lineTo(12.6, 13.0)
+    path.lineTo(12.6, 9.0)
+    path.moveTo(9.2, 2.6)
+    path.lineTo(13.4, 2.6)
+    path.lineTo(13.4, 6.8)
+    path.moveTo(13.4, 2.6)
+    path.lineTo(7.6, 8.4)
+
+
+def _done(path: QPainterPath) -> None:
+    path.moveTo(3.2, 8.4)
+    path.lineTo(6.6, 11.8)
+    path.lineTo(12.8, 4.6)
+
+
 def _guide(path: QPainterPath) -> None:
     """A flag: where to start."""
     path.moveTo(3.8, 2.2)
@@ -729,12 +761,20 @@ GLYPHS: dict[str, Glyph] = {
     "shortcuts": _keyboard,
     "trash": _trash,
     "history": _history,
+    "contents": _contents,
     "snapshot": _snapshot,
     "publish": _publish,
     "export_copy": _copy,
     "import": _import,
     "year_in_ink": _year_in_ink,
     "guide": _guide,
+    # the Files & links rows
+    "open_outside": _open_outside,
+    "save_copy": _import,
+    "web": _publish,
+    "page": _sheet,
+    "section": _book,
+    "done": _done,
     # settings pages
     "appearance": _appearance,
     "writing": _pen,

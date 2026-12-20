@@ -47,6 +47,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core import motion
+from ..core.glass_popup import css_radius
 from ..core.island import paint_shadow
 from ..core.recap import (
     INK,
@@ -1765,7 +1766,7 @@ class RecapOffer(QWidget):
             QLabel {{ background: transparent; color: {CREAM}; }}
             QLabel#offerEyebrow {{ color: {MUSTARD}; font-size: 13px; font-weight: 600; }}
             QLabel#offerBody {{ color: #D6E0D8; font-size: 14px; }}
-            QPushButton {{ border: none; border-radius: 20px; padding: 0 18px; font-size: 14px; font-weight: 600; }}
+            QPushButton {{ border: none; border-radius: {css_radius(20)}px; padding: 0 18px; font-size: 14px; font-weight: 600; }}
             QPushButton#offerLook {{ background: {MUSTARD}; color: {CHARCOAL}; }}
             QPushButton#offerLook:hover {{ background: #EDC067; }}
             QPushButton#offerLater {{ background: rgba(244,239,230,30); color: {CREAM}; }}

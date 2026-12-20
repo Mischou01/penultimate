@@ -38,6 +38,10 @@ FEATURES: tuple[Feature, ...] = (
     Feature("shape_snap", "ink", "Shape snapping",
             "Keep the pen still at the end of a stroke to replace it with a clean "
             "shape. Drag before lifting to resize it.", "Hold still", "◻"),
+    Feature("figures", "ink", "Figures",
+            "+ ▸ Figure has 2D and 3D axes, a trapezoid, a parallelogram, a "
+            "pentagon and a hexagon. Tap the page to place one, or drag to set "
+            "its size.", "+ menu", "⬡", "0.36.0"),
     Feature("partial_eraser", "ink", "Erase part of a stroke",
             "Choose Partial in the eraser's menu to erase only the part of a "
             "stroke you touch.", "Eraser menu", "⌫", "0.24.0"),
@@ -61,6 +65,11 @@ FEATURES: tuple[Feature, ...] = (
     Feature("equations", "text", "Equations",
             "Type \\ and a name in a text box: \\frac, \\sqrt, \\sum, \\lim and "
             "many more. Tab moves to the next field.", "\\", "\\frac"),
+    Feature("matrices", "text", "Matrices and vectors",
+            "Type \\matrix or \\vector in an equation. Enter goes to the next row "
+            "and & to the next column. The + bars beside and under it add more. "
+            "Click a bracket to change the brackets or delete a row or column.",
+            "Enter  &", "(▦)", "0.36.0"),
     Feature("calculations", "text", "Calculations",
             "End a calculation with = and the result is shown in grey. Tab "
             "inserts it.", "=  Tab", "2·π ="),
@@ -91,6 +100,11 @@ FEATURES: tuple[Feature, ...] = (
     Feature("links_tags", "pages", "Links and tags",
             "[[Page title]] in a text box links to a page; #word tags it. The + "
             "under a page title adds either.", "[[ ]]  #", "[[ ]]"),
+    Feature("files_links", "pages", "Files and links",
+            "The paperclip under a page title lists the page's PDFs, images and "
+            "links, and the pages that link to it. Click a file or web link to "
+            "go to it on the page. The buttons beside a file open the original "
+            "or save a copy.", "Under the title", "↗", "0.36.0"),
     Feature("graph_view", "pages", "Graph view",
             "Shows all pages and the links between them.", "Ctrl+G", "⁂"),
     Feature("nest_sections", "pages", "Sections inside sections",
@@ -111,8 +125,9 @@ FEATURES: tuple[Feature, ...] = (
             "Assistants connected over MCP can read and change it too.",
             "Ctrl+D", "☑"),
     Feature("search", "pages", "Search",
-            "Ctrl+F searches all pages. With handwriting search turned on in "
-            "Settings ▸ Features, it finds handwriting too.", "Ctrl+F", "⌕"),
+            "Ctrl+F searches all pages and the text in their PDFs. With "
+            "handwriting search turned on in Settings ▸ Features, it finds "
+            "handwriting too.", "Ctrl+F", "⌕"),
     # PDFs and images
     Feature("paste_image", "pdf", "Pasting images",
             "Ctrl+V pastes a screenshot or a copied file at the pointer. Files "
@@ -299,8 +314,8 @@ HINTS: tuple[Hint, ...] = (
          "most.",
          "Because you switch tools often.", THRESHOLD, "toolbar.tools"),
     Hint("search", "search", "Search",
-         "Ctrl+F searches all pages in the notebook. With handwriting search "
-         "turned on, it finds handwriting too.",
+         "Ctrl+F searches all pages in the notebook and the text in their "
+         "PDFs. With handwriting search turned on, it finds handwriting too.",
          "Because your notebook has grown to several pages.", THRESHOLD),
     Hint("graph_view", "graph_view", "Graph view",
          "Ctrl+G shows all pages and the links between them.",

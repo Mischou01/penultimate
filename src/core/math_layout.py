@@ -19,7 +19,7 @@ style levels, so an equation scales with the surrounding font.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterator
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -95,6 +95,11 @@ _FENCE_STEP = 1.3
 # A tall bracket widens by only this share of how much it grew, or a bracket
 # around a fraction turns into a thick crescent.
 _FENCE_WIDEN = 0.4
+
+# The slim + bars of a table or matrix, and the gap before them.
+GRID_BAR = 9.0
+GRID_BAR_GAP = 3.0
+_BRACKET_REACH = 3.0  # how far outside its bracket a press still counts
 
 # Characters that form a single number (so "12" / "2.5" stay tight, not "1 2").
 _NUMERIC = set("0123456789.")
@@ -182,6 +187,8 @@ class LBox:
     # and — on the first box of a highlighted run — the band behind the run,
     # relative to this box's origin and baseline.
     mark: tuple[str | None, str | None, QRectF | None] | None = None
+    # A matrix in the open formula: where its controls go, see grid_controls.
+    controls: tuple[QRectF, ...] | None = None
 
     @property
     def height(self) -> float:
@@ -1290,7 +1297,27 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
         )
         painter.restore()
 
-    return LBox(width, ascent, descent, draw_delims, placements, node=node)
+    if not _editing:
+        return LBox(width, ascent, descent, draw_delims, placements, node=node)
+    height = ascent + descent
+    controls = (
+        QRectF(0.0, descent + GRID_BAR_GAP, width, GRID_BAR),
+        QRectF(width + GRID_BAR_GAP, -ascent, GRID_BAR, height),
+        QRectF(-_BRACKET_REACH, -ascent, left_pad + _BRACKET_REACH, height),
+        QRectF(width - right_pad, -ascent, right_pad + GRID_BAR_GAP, height),
+    )
+    # Every matrix of the open formula, not just the caret's: nothing moves
+    # under the pointer as the caret goes from one to the next.
+    room = GRID_BAR_GAP + GRID_BAR
+    return LBox(
+        width + room,
+        ascent,
+        descent + (room if _room_below else 0.0),
+        draw_delims,
+        placements,
+        node=node,
+        controls=controls,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1298,6 +1325,7 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
 # --------------------------------------------------------------------------- #
 
 _editing = False
+_room_below = False
 
 
 def layout_formula(
@@ -1308,12 +1336,36 @@ def layout_formula(
     ``editing`` is for the formula open in the editor, which shows the empty
     optional slots a finished one leaves out.
     """
-    global _editing
+    global _editing, _room_below
     _editing = editing
     try:
-        return _layout_node(root, base_font, _em(base_font), style)
+        box = _layout_node(root, base_font, _em(base_font), style)
+        if any(b.controls for b, _x, _y in _walk(box)):
+            # Inside a fraction or another matrix the row bar needs room of its
+            # own. Under the formula it hangs instead: a line can only be made
+            # deeper by as much above, which would move the formula down.
+            _room_below = True
+            roomy = _layout_node(root, base_font, _em(base_font), style)
+            roomy.descent = max(box.descent, roomy.descent - GRID_BAR_GAP - GRID_BAR)
+            box = roomy
+        return box
     finally:
-        _editing = False
+        _editing = _room_below = False
+
+
+def _walk(box: LBox, x: float = 0.0, y: float = 0.0) -> Iterator[tuple[LBox, float, float]]:
+    yield box, x, y
+    for child, dx, dy in box.placements:
+        yield from _walk(child, x + dx, y + dy)
+
+
+def grid_controls(box: LBox, matrix: Matrix) -> tuple[QRectF, ...] | None:
+    """*matrix*'s + bar below, + bar beside, left bracket and right bracket, in
+    equation-local coordinates. Only in a formula laid out for editing."""
+    for found, x, y in _walk(box):
+        if found.node is matrix and found.controls is not None:
+            return tuple(rect.translated(x, y) for rect in found.controls)
+    return None
 
 
 def slot_map(box: LBox) -> dict[int, SlotGeometry]:

@@ -17,8 +17,9 @@ import ctypes
 import queue
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
-from typing import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable, Iterator
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor, QImage
@@ -99,6 +100,17 @@ class _Job:
     night: Night | None = None
 
 
+def document_key(media) -> str:
+    """What the document a media item shows is cached under."""
+    return (
+        media.asset_sha256
+        or media.pdf_source_uid
+        or media.asset_path
+        or media.source_path
+        or media.uid
+    )
+
+
 def _document(key: str, source_bytes: bytes | None, source_path: str | None):
     """Open (or fetch from the LRU) the document for *key*. Lock must be held."""
     doc = _DOCS.get(key)
@@ -175,24 +187,62 @@ def _render_locked(
                 None, page_count, (pt_w, pt_h), None, error="null image"
             )
 
-        text_data = None
-        if extract_text:
-            textpage = page.get_textpage()
-            try:
-                n = textpage.count_chars()
-                boxes = [textpage.get_charbox(i, loose=True) for i in range(n)]
-                text = textpage.get_text_range(0, n) if n > 0 else ""
-                links = _page_links(doc, page, textpage)
-            finally:
-                textpage.close()
-            text_data = PdfTextData(boxes, text or "", pt_w, pt_h, links)
-
+        text_data = _text_data(doc, page, pt_w, pt_h) if extract_text else None
         pictures = _pictures(page, scale) if find_pictures else None
         if pictures is not None and pictures.shape != (image.height(), image.width()):
             pictures = None
         return RenderResult(image, page_count, (pt_w, pt_h), text_data, pictures=pictures)
     finally:
         page.close()
+
+
+def _text_data(doc, page, pt_w: float, pt_h: float) -> PdfTextData:
+    """Lock must be held."""
+    textpage = page.get_textpage()
+    try:
+        n = textpage.count_chars()
+        boxes = [textpage.get_charbox(i, loose=True) for i in range(n)]
+        text = textpage.get_text_range(0, n) if n > 0 else ""
+        links = _page_links(doc, page, textpage)
+    finally:
+        textpage.close()
+    placed = _as_shown(page, pt_w, pt_h)
+    if placed is not None:
+        boxes = [placed(box) for box in boxes]
+        links = [replace(link, rects=tuple(map(placed, link.rects))) for link in links]
+    return PdfTextData(boxes, text or "", pt_w, pt_h, links)
+
+
+def _as_shown(page, pt_w: float, pt_h: float) -> Callable[[Box], Box] | None:
+    """Moves a box from where the file has it to where the page shows it, in
+    points up from the bottom left; None when those are the same.
+
+    pdfium gives text boxes as they were before the page was rotated or cropped.
+    """
+    import pypdfium2.raw as raw
+
+    fine = 1000  # it answers in whole pixels, so ask about a very large page
+
+    def shown(x: float, y: float) -> tuple[float, float]:
+        dx, dy = ctypes.c_int(), ctypes.c_int()
+        raw.FPDF_PageToDevice(
+            page.raw, 0, 0, round(pt_w * fine), round(pt_h * fine), 0, x, y,
+            ctypes.byref(dx), ctypes.byref(dy),
+        )
+        return dx.value / fine, pt_h - dy.value / fine
+
+    ox, oy = shown(0, 0)
+    (ax, ay), (bx, by) = shown(fine, 0), shown(0, fine)
+    ax, ay, bx, by = ((v - o) / fine for v, o in ((ax, ox), (ay, oy), (bx, ox), (by, oy)))
+    if max(abs(v) for v in (ox, oy, ax - 1, ay, bx, by - 1)) < 0.01:
+        return None
+
+    def placed(box: Box) -> Box:
+        xs = [ox + ax * x + bx * y for x, y in ((box[0], box[1]), (box[2], box[3]))]
+        ys = [oy + ay * x + by * y for x, y in ((box[0], box[1]), (box[2], box[3]))]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    return placed
 
 
 # How much of an image has to be as light as paper for it to be a scan or a
@@ -472,6 +522,64 @@ def page_text_sync(
                 page.close()
     except Exception:
         return ""
+
+
+def page_text_data(
+    key: str,
+    source_bytes: bytes | None,
+    source_path: str | None,
+    page_index: int,
+) -> PdfTextData | None:
+    """A page's text layer without drawing the page, or None if it has none."""
+    try:
+        with _LOCK:
+            doc = _document(key, source_bytes, source_path)
+            page = doc[min(max(page_index, 0), len(doc) - 1)]
+            try:
+                width, height = page.get_size()
+                return _text_data(doc, page, max(1.0, width), max(1.0, height))
+            finally:
+                page.close()
+    except Exception:
+        return None
+
+
+def read_texts(
+    source_bytes: bytes | None, source_path: str | None, indexes: list[int]
+) -> Iterator[tuple[int, str]]:
+    """Each of those pages' text as pdfium gives it, for a thread going through
+    many files; nothing at all while the file is not on this device.
+
+    The document is its own and not :func:`_document`'s: a pass over the whole
+    notebook would push the ones on screen out of that cache. The lock is let go
+    between pages, so a page waiting to be drawn gets its turn.
+    """
+    pdfium = _get_pypdfium2()
+    if pdfium is None or not (
+        source_bytes or (source_path and Path(source_path).is_file())
+    ):
+        return
+    doc = None
+    try:
+        for index in indexes:
+            text = ""
+            with contextlib.suppress(Exception), _LOCK:
+                if doc is None:
+                    doc = pdfium.PdfDocument(source_bytes or source_path)
+                page = doc[min(max(index, 0), len(doc) - 1)]
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        text = textpage.get_text_range()
+                    finally:
+                        textpage.close()
+                finally:
+                    page.close()
+            yield index, text
+    finally:
+        if doc is not None:
+            with _LOCK:
+                doc.close()
 
 
 class _Dispatcher(QObject):

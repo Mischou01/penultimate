@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEasingCurve,
     QElapsedTimer,
     QEvent,
     QMimeData,
@@ -29,6 +30,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -84,6 +86,7 @@ _DRAG_MIME = "application/x-penultimate-sidebar-row"
 _EDGE_ZONE_PX = 44  # how near the tree's top or bottom a drag starts scrolling
 _EDGE_MAX_PX_S = 900.0
 _SPRING_MS = 650  # how long a drag rests on a folded section before it opens
+_FOLD_MS = 240  # a section's pages sliding in or out
 _FLASH_MS = 900  # the glow on a row that a drop just landed on
 
 
@@ -239,15 +242,29 @@ class _PillTreeWidget(QTreeWidget):
         self._anim.setEasingCurve(spring_curve())
         self._anim.valueChanged.connect(self._on_anim_tick)
         self.itemSelectionChanged.connect(lambda: self.sync_pill())
-        # The rows slide open (setAnimated), so the pill slides with them.
-        self.setAnimated(True)
-        self.itemExpanded.connect(lambda _: self.sync_pill())
-        self.itemCollapsed.connect(lambda _: self.sync_pill())
+        # Our own slide rather than setAnimated(): Qt's measures its snapshot
+        # in device pixels, so on a scaled display the pages are drawn over the
+        # rows below them, and near the end of the list it finishes in a jump.
+        self._fold = QVariantAnimation(self)
+        motion.timed(self._fold, _FOLD_MS)
+        self._fold.setStartValue(0.0)
+        self._fold.setEndValue(1.0)
+        self._fold.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fold.valueChanged.connect(lambda _: self.viewport().update())
+        self._fold.finished.connect(self._end_fold)
+        self._fold_item: QTreeWidgetItem | None = None
+        self._fold_pages: QPixmap | None = None  # what is sliding away, if closing
+        self._fold_full = 0  # height of the pages
+        self._fold_shown = 0  # as much of it as could be on screen
+        self._fold_scrolled = 0  # how far the shorter list scrolled itself back
+        self.itemExpanded.connect(lambda item: self._on_folded(item, opened=True))
+        self.itemCollapsed.connect(lambda item: self._on_folded(item, opened=False))
         self.verticalScrollBar().valueChanged.connect(
             lambda _: self.sync_pill(animate=False)
         )
 
     def clear(self) -> None:
+        self._end_fold()
         self._hover.clear()
         self._spring.stop()
         self._spring_item = None
@@ -317,6 +334,113 @@ class _PillTreeWidget(QTreeWidget):
         else:
             self._pill = rect
             self.viewport().update()
+
+    # ── Folding ───────────────────────────────────────────────────────
+    def _on_folded(self, item: QTreeWidgetItem, opened: bool) -> None:
+        stood_in = self._pill_proxy
+        sliding = self._start_fold(item, opened)
+        self._selected_row_rect()  # settles _pill_proxy for the new layout
+        # The pill springs between a page and the section standing in for it;
+        # on a row that merely moves, it is carried along by the slide.
+        self.sync_pill(animate=not sliding or self._pill_proxy != stood_in)
+
+    def _start_fold(self, item: QTreeWidgetItem, opened: bool) -> bool:
+        self._end_fold()
+        row = self.visualItemRect(item)
+        if (
+            not self.isVisible()
+            or self._fold.duration() == 0
+            or not self.viewport().rect().intersects(row)
+        ):
+            return False
+        scroll = self.verticalScrollBar().value()
+        blocker = QSignalBlocker(self)
+        if not opened:
+            item.setExpanded(True)  # a moment longer, to take their picture
+        last = item
+        while last.isExpanded() and last.childCount() > 0:
+            last = last.child(last.childCount() - 1)
+        self._fold_full = self.visualItemRect(last).bottom() - row.bottom()
+        self._fold_shown = min(self._fold_full, self.viewport().height())
+        if not opened:
+            if self._fold_shown > 0:
+                self._fold_pages = self._picture_below(row, self._fold_shown)
+            item.setExpanded(False)
+        del blocker
+        if self._fold_shown <= 0:
+            return False
+        self._fold_scrolled = scroll - self.verticalScrollBar().value()
+        self._fold_item = item
+        self._fold.start()
+        return True
+
+    def _end_fold(self) -> None:
+        self._fold.stop()
+        self._fold_item = None
+        self._fold_pages = None
+        self.viewport().update()
+
+    def _picture_below(self, row: QRect, height: int) -> QPixmap:
+        top, width = row.bottom() + 1, self.viewport().width()
+        ratio = self.devicePixelRatioF()
+        picture = QPixmap(round(width * ratio), round(height * ratio))
+        picture.setDevicePixelRatio(ratio)
+        picture.fill(Qt.GlobalColor.transparent)
+        p = QPainter(picture)
+        p.setFont(self.font())
+        p.translate(0, -top)
+        self.drawTree(p, QRegion(0, top, width, height))
+        p.end()
+        return picture
+
+    def _fold_frame(self) -> tuple[int, int, int]:
+        """``(top, lead, gap)``: where the pages start once settled, how far
+        the rows above still are from their place, and how far it is open."""
+        assert self._fold_item is not None
+        done = float(self._fold.currentValue())
+        openness = done if self._fold_pages is None else 1.0 - done
+        top = self.visualItemRect(self._fold_item).bottom() + 1
+        lead = round(-self._fold_scrolled * (1.0 - done))
+        return top, lead, round(self._fold_shown * openness)
+
+    def _fold_shift(self, y: float) -> int:
+        """How far from its settled place the row at *y* is drawn right now."""
+        if self._fold_item is None:
+            return 0
+        top, lead, gap = self._fold_frame()
+        if y < top:
+            return lead
+        if self._fold_pages is not None:
+            return lead + gap
+        if y < top + self._fold_full:
+            return lead + gap - self._fold_shown
+        return lead + gap - self._fold_full
+
+    def _paint_fold(self, p: QPainter) -> None:
+        top, lead, gap = self._fold_frame()
+        width, height = self.viewport().width(), self.viewport().height()
+        seam = top + lead
+
+        def rows(y: int, tall: int, shift: int) -> None:
+            if tall <= 0:
+                return
+            p.save()
+            p.setClipRect(0, y, width, tall)
+            p.translate(0, shift)
+            self.drawTree(p, QRegion(0, y - shift, width, tall))
+            p.restore()
+
+        rows(0, seam, lead)
+        if self._fold_pages is None:
+            rows(seam, gap, self._fold_shift(top))
+            below = self._fold_shift(top + self._fold_full)
+        else:
+            p.save()
+            p.setClipRect(0, seam, width, gap)
+            p.drawPixmap(0, seam + gap - self._fold_shown, self._fold_pages)
+            p.restore()
+            below = self._fold_shift(top)
+        rows(seam + gap, height - seam - gap, below)
 
     @staticmethod
     def _is_descendant(item: QTreeWidgetItem, of: QTreeWidgetItem) -> bool:
@@ -704,26 +828,12 @@ class _PillTreeWidget(QTreeWidget):
             # open its first page, and a press meant for the arrow that lands
             # a few pixels over on the name swapped the page out from under you.
             if item is not None and item.data(0, _ROLE_KIND) == _KIND_SECTION:
-                was_expanded = item.isExpanded()
-                current = self.currentItem()
-                blocker = QSignalBlocker(self)
-                super().mousePressEvent(e)  # still arms a drag of the row
-                self.setAutoScroll(False)
-                self.setCurrentItem(current)
-                self.setAutoScroll(True)
-                del blocker
+                self._press_keeping_selection(e)  # still arms a drag of the row
                 self.sync_pill(animate=False)
-                if item.isExpanded() == was_expanded:  # Qt already did it for the arrow
-                    self._fold_on_release = item
+                self._fold_on_release = item
                 return
         if e.button() == Qt.MouseButton.RightButton:
-            current = self.currentItem()
-            blocker = QSignalBlocker(self)
-            super().mousePressEvent(e)
-            self.setAutoScroll(False)
-            self.setCurrentItem(current)
-            self.setAutoScroll(True)
-            del blocker
+            self._press_keeping_selection(e)
             return
         # Middle-click means "over there" — the second half of a split, opened
         # without first losing the page you are reading. The press never
@@ -736,6 +846,20 @@ class _PillTreeWidget(QTreeWidget):
                 e.accept()
                 return
         super().mousePressEvent(e)
+
+    def _press_keeping_selection(self, e) -> None:
+        """Let Qt have the press, then put the selection back unannounced."""
+        current = self.currentItem()
+        blocker = QSignalBlocker(self)
+        # Folding by the arrow is left to the release, like the rest of the
+        # row: done in here, nobody would hear of it and it was forgotten.
+        self.setItemsExpandable(False)
+        super().mousePressEvent(e)
+        self.setItemsExpandable(True)
+        self.setAutoScroll(False)
+        self.setCurrentItem(current)
+        self.setAutoScroll(True)
+        del blocker
 
     def mouseReleaseEvent(self, e) -> None:  # noqa: N802 (Qt override)
         item, self._fold_on_release = self._fold_on_release, None
@@ -787,24 +911,36 @@ class _PillTreeWidget(QTreeWidget):
         p = QPainter(self.viewport())
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         hover = self._menu_row if self._menu_row is not None else self._hover.rect
+
+        def placed(rect: QRectF) -> QRectF:
+            shift = self._fold_shift(rect.center().y())
+            return rect.adjusted(0.5, 0.5 + shift, -0.5, -0.5 + shift)
+
         # A row already wearing the selection pill needs no second lozenge —
         # unless the pill is only standing in for a page folded away inside it,
         # which says nothing about the row itself.
         if hover is not None and (hover != self._pill or self._pill_proxy):
             paint_pill(
                 p,
-                hover.adjusted(0.5, 0.5, -0.5, -0.5),
+                placed(hover),
                 _ROW_RADIUS,
                 self._hover_fill,
                 self._hover_edge,
             )
         if self._pill is not None:
             fill, edge = self._fill, self._edge
+            # Springing between a page and its section, it makes its own way.
+            springing = self._anim.state() == QVariantAnimation.State.Running
+            pill = (
+                self._pill.adjusted(0.5, 0.5, -0.5, -0.5)
+                if springing
+                else placed(self._pill)
+            )
             if self._pill_proxy:
                 fill, edge = _faded(fill), _faded(edge)
             paint_pill(
                 p,
-                self._pill.adjusted(0.5, 0.5, -0.5, -0.5),
+                pill,
                 _ROW_RADIUS,
                 fill,
                 edge,
@@ -816,11 +952,13 @@ class _PillTreeWidget(QTreeWidget):
                 edge = QColor(glow)
                 glow.setAlphaF(0.30 * self._flash_level)
                 edge.setAlphaF(0.85 * self._flash_level)
-                paint_pill(
-                    p, rect.adjusted(0.5, 0.5, -0.5, -0.5), _ROW_RADIUS, glow, edge
-                )
+                paint_pill(p, placed(rect), _ROW_RADIUS, glow, edge)
+        if self._fold_item is not None:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            self._paint_fold(p)
         p.end()
-        super().paintEvent(e)
+        if self._fold_item is None:
+            super().paintEvent(e)
         if self._drop_hint is not None:
             p = QPainter(self.viewport())
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -977,6 +1115,9 @@ class Sidebar(QWidget):
         # Open "tabs" — pages the user has opened this session (session tabs).
         self._open_pages: list[tuple[str, str]] = []  # (section_uid, page_uid)
         self._active_open: tuple[str, str] | None = None
+        # Closed sections standing open only to show a row inside them.
+        self._peeked: set[str] = set()
+        self._revealing = False
         self._build_ui()
 
         settings = QSettings("Penultimate", "NoteTaking")
@@ -1164,10 +1305,6 @@ class Sidebar(QWidget):
         self._conflicts_btn.clicked.connect(self.open_conflicts_requested.emit)
         self._conflicts_btn.hide()
         tree_view_layout.addWidget(self._conflicts_btn)
-
-    def set_animated(self, animated: bool) -> None:
-        """Whether sections slide open (off with the Motion setting)."""
-        self._tree.setAnimated(animated)
 
     def set_page_map(self, widget: QWidget) -> None:
         widget.setFixedHeight(_MAP_HEIGHT)
@@ -1509,6 +1646,7 @@ class Sidebar(QWidget):
         self._title.setText(notebook.title)
         self._open_pages = []
         self._active_open = None
+        self._peeked.clear()
         self.refresh()
 
     # ── Notebook switcher ────────────────────────────────────────────
@@ -1633,6 +1771,10 @@ class Sidebar(QWidget):
         uid = item.data(0, _ROLE_SECTION_UID)
         if not uid:
             return
+        if self._revealing:
+            self._peeked.add(uid)
+            return
+        self._peeked.discard(uid)
         collapsed = self._collapsed_section_uids()
         if expanded:
             collapsed.discard(uid)
@@ -1650,7 +1792,7 @@ class Sidebar(QWidget):
             # Read here and not only on load: another device may have renamed
             # the notebook, and a refresh is what follows that arriving.
             self._title.setText(self._notebook.title)
-            collapsed_uids = self._collapsed_section_uids()
+            collapsed_uids = self._collapsed_section_uids() - self._peeked
             # Two passes: a section's parent may be listed after it (a merge
             # from another device settles order later than it settles nesting),
             # so every row exists before any of them is hung off another.
@@ -1713,18 +1855,51 @@ class Sidebar(QWidget):
                 item.data(0, _ROLE_SECTION_UID) == section_uid
                 and item.data(0, _ROLE_PAGE_UID) == page_uid
             ):
+                redrawn = (
+                    self._tree.currentItem() is None
+                    and self._active_open == (section_uid, page_uid)
+                )
+                if redrawn:
+                    # refresh() dropped the selection and this puts it back:
+                    # no reason to open a section folded over the open page.
+                    # Auto-scroll would, so it sits this one out.
+                    self._tree.setAutoScroll(False)
+                    self._tree.setCurrentItem(item)
+                    self._tree.setAutoScroll(True)
+                    return
                 self._reveal(item)
                 self._tree.setCurrentItem(item)
+                self._close_peeked(item)
                 return
 
-    @staticmethod
-    def _reveal(item: QTreeWidgetItem) -> None:
-        """Open every section between *item* and the top so it can be seen."""
-        parent = item.parent()
+    def _reveal(self, item: QTreeWidgetItem) -> None:
+        """Open every section between *item* and the top so it can be seen.
+
+        Only for now: the sections you closed are still remembered as closed.
+        """
+        self._revealing = True
+        try:
+            parent = item.parent()
+            while parent is not None:
+                if not parent.isExpanded():
+                    parent.setExpanded(True)
+                parent = parent.parent()
+        finally:
+            self._revealing = False
+
+    def _close_peeked(self, shown: QTreeWidgetItem) -> None:
+        """Fold back what earlier reveals opened, except the way to *shown*."""
+        keep = set()
+        parent = shown.parent()
         while parent is not None:
-            if not parent.isExpanded():
-                parent.setExpanded(True)
+            keep.add(parent.data(0, _ROLE_SECTION_UID))
             parent = parent.parent()
+        for item in self._iter_items():
+            if (
+                item.data(0, _ROLE_KIND) == _KIND_SECTION
+                and item.data(0, _ROLE_SECTION_UID) in self._peeked - keep
+            ):
+                item.setExpanded(False)
 
     def select_section(self, section_uid: str) -> None:
         for item in self._iter_items():
@@ -1793,6 +1968,7 @@ class Sidebar(QWidget):
         if item.data(0, _ROLE_KIND) == _KIND_SECTION and item.childCount() > 0:
             first_page = item.child(0)
             if first_page is not None and first_page.data(0, _ROLE_KIND) == _KIND_PAGE:
+                self._reveal(first_page)  # or Qt's own scroll opens it for good
                 self._tree.setCurrentItem(first_page)
                 return
 

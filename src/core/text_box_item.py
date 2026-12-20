@@ -54,6 +54,7 @@ from .preferences import get_pref
 from .math_edit import CARET_MARK, MathEditController, iter_slots
 from .math_model import (
     ExtArrow,
+    MATRIX_DELIMS,
     MathNode,
     PALETTE,
     Row,
@@ -73,7 +74,14 @@ from .math_model import (
 )
 from .hidpi import blank_pixmap
 from .glass_popup import GlassPopup, blur_pixmap, css_radius, is_plain
-from .math_layout import LBox, layout_formula, slot_map
+from .math_layout import (
+    GRID_BAR,
+    GRID_BAR_GAP,
+    LBox,
+    grid_controls,
+    layout_formula,
+    slot_map,
+)
 from .math_object import (
     MathPainter,
     alignment_for,
@@ -302,9 +310,10 @@ class TextBoxItem(QGraphicsTextItem):
         self._table_btn_pressed = False
         # The add-row and add-column bars of the caret's or hovered table, and
         # that table's first position; see _sync_table_handle.
-        self._table_bars: tuple[QRectF, QRectF] | None = None
+        # With a matrix open it is the matrix's, its brackets after them.
+        self._grid_bars: tuple[QRectF, ...] | None = None
         self._table_bars_at = -1
-        self._table_bar_hovered = -1  # 0 = row bar, 1 = column bar
+        self._grid_bar_hovered = -1  # 0 = row bar, 1 = column bar, 2, 3 = brackets
         self._table_hover_at = -1  # first position of the table under the pointer
         # Where the empty line after a closing table is drawn while the caret
         # is on it; see _table_tail_for_caret.
@@ -1343,6 +1352,7 @@ class TextBoxItem(QGraphicsTextItem):
             editor.detach()
             self._math_editor = None
             self._forget_equation_layout(editor.equation_id)
+            self._sync_table_handle()
         if self._math_edit_pos is not None:
             self._reserve_equation_space(at=self._math_edit_pos)
             self._math_edit_pos = None
@@ -1412,7 +1422,10 @@ class TextBoxItem(QGraphicsTextItem):
         if not line.isValid():
             return None
         top = doc.documentLayout().blockBoundingRect(block).top()
-        local = QPointF(where[0], top + line.y() + line.height())
+        bottom = top + line.y() + line.height()
+        if self._grid_bars is not None:
+            bottom = max(bottom, self._grid_bars[0].bottom())
+        local = QPointF(where[0], bottom)
         return view.mapFromScene(self.mapToScene(local))
 
     @staticmethod
@@ -1425,6 +1438,7 @@ class TextBoxItem(QGraphicsTextItem):
 
     def _update_math_source(self) -> None:
         editor = self._math_editor
+        self._sync_table_handle()
         if editor is None or not self._math_source_enabled:
             self._hide_math_source()
             return
@@ -1441,7 +1455,9 @@ class TextBoxItem(QGraphicsTextItem):
         strip = self._math_source
         self._show_source_line()
         m = GlassPopup.MARGIN
-        self._seat_glass(view, strip.glass, QPoint(anchor.x() - m - 4, anchor.y() + 2))
+        room = view.viewport().width() - strip.glass.width()
+        left = max(0, min(anchor.x() - m - 4, room))
+        self._seat_glass(view, strip.glass, QPoint(left, anchor.y() + 2))
         self._refresh_glass_backdrop(view, strip.glass)
         if not strip.glass.isVisible():
             strip.glass.show()
@@ -1719,9 +1735,10 @@ class TextBoxItem(QGraphicsTextItem):
             self._end_math_edit()
             return True
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
-            # Inside a matrix, Enter grows the grid (new row below) — like a
-            # table. Shift+Enter still exits to the document.
-            if not shift and editor.add_matrix_row(below=True):
+            # Inside a matrix, Enter is the next row. Shift+Enter still exits
+            # to the document.
+            if not shift and editor.next_matrix_row():
+                feature_use.mark("matrices")
                 return True
             self._exit_math_to_doc(after=True)
             return True
@@ -1910,13 +1927,18 @@ class TextBoxItem(QGraphicsTextItem):
         where = placement(doc, pos)
         if editor is None or where is None:
             return None
-        cursor = QTextCursor(doc)
-        cursor.setPosition(pos + 1)
-        box = self.equation_box(editor.equation_id, equation_font(cursor.charFormat()))
+        box = self._open_formula_box(doc, pos)
         geo = slot_map(box).get(id(editor.cursor_row)) if box is not None else None
         if geo is None or not geo.cursor_xs:
             return None
         return where[0] + geo.cursor_xs[min(editor.cursor_index, len(geo.cursor_xs) - 1)]
+
+    def _open_formula_box(self, doc: QTextDocument, pos: int) -> LBox | None:
+        cursor = QTextCursor(doc)
+        cursor.setPosition(pos + 1)
+        return self.equation_box(
+            self._math_editor.equation_id, equation_font(cursor.charFormat())
+        )
 
     def _refresh_glass_backdrop(self, view, glass: GlassPopup) -> None:
         """Snapshot the canvas region behind the glass, blur it, hand it over."""
@@ -2018,18 +2040,14 @@ class TextBoxItem(QGraphicsTextItem):
             accents.addAction(label).triggered.connect(
                 lambda _checked=False, k=kind: self._insert_equation_node(new_accent(k))
             )
-        matrices = add_glass_submenu(menu, "Matrix")
-        for label, r, c, delim in (
-            ("2×2  ( )", 2, 2, "pmatrix"),
-            ("3×3  ( )", 3, 3, "pmatrix"),
-            ("2×2  [ ]", 2, 2, "bmatrix"),
-            ("Column vector  ( )", 2, 1, "pmatrix"),
-            ("Determinant  | |", 2, 2, "vmatrix"),
-            ("Piecewise  {", 2, 2, "cases"),
+        for label, cols, delim in (
+            ("Matrix   (▦)", 2, "pmatrix"),
+            ("Column vector   (⁝)", 1, "pmatrix"),
+            ("Piecewise   {▦", 2, "cases"),
         ):
-            matrices.addAction(label).triggered.connect(
-                lambda _checked=False, r=r, c=c, d=delim: self._insert_equation_node(
-                    new_matrix(r, c, d)
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, c=cols, d=delim: self._insert_equation_node(
+                    new_matrix(2, c, d)
                 )
             )
         for title, entries in (
@@ -2081,30 +2099,66 @@ class TextBoxItem(QGraphicsTextItem):
                 )
         return menu
 
+    def _edit_matrix(
+        self, change: Callable[[MathEditController], object], label: str
+    ) -> None:
+        """Run *change* on the open formula, as an undo step named *label*."""
+        editor = self._math_editor
+        if editor is None:
+            return
+        if editor.command_active and not editor.commit_command():
+            editor.cancel_command()
+        self._hide_math_suggestions()
+        self.close_typing_run()
+        change(editor)
+        canvas = canvas_of(self)
+        if canvas is not None:
+            canvas.checkpoint_text_edit(self, label=label)
+        feature_use.mark("matrices")
+
+    def _add_matrix_actions(self, menu: QMenu) -> None:
+        """The brackets and the removals, for the matrix the caret is in."""
+        ctx = self._math_editor.matrix_context() if self._math_editor else None
+        if ctx is None:
+            return
+        matrix = ctx[0]
+        for env, (left, right) in MATRIX_DELIMS.items():
+            action = menu.addAction(f"{left}  {right}" if left else "No Brackets")
+            action.setCheckable(True)
+            action.setChecked(env == matrix.delim)
+            action.triggered.connect(
+                lambda _checked=False, env=env: self._edit_matrix(
+                    lambda editor: editor.set_matrix_brackets(env), "Change brackets"
+                )
+            )
+        menu.addSeparator()
+        for text, change, enabled in (
+            ("Delete Row", MathEditController.remove_matrix_row, matrix.n_rows > 1),
+            ("Delete Column", MathEditController.remove_matrix_column, matrix.n_cols > 1),
+        ):
+            action = menu.addAction(text)
+            action.setEnabled(enabled)
+            action.triggered.connect(
+                lambda _checked=False, c=change, t=text: self._edit_matrix(c, t.capitalize())
+            )
+
     def _add_matrix_edit_menu(self, parent: QMenu) -> None:
         """Row/column controls, only while the caret is inside a matrix cell."""
         editor = self._math_editor
         if editor is None or not editor.in_matrix:
             return
         sub = add_glass_submenu(parent, "Edit matrix")
-
-        def run(fn):
-            return lambda _checked=False: (fn(), self._on_math_changed())
-
-        for label, fn in (
-            ("+ Row above", lambda: editor.add_matrix_row(below=False)),
-            ("+ Row below", lambda: editor.add_matrix_row(below=True)),
+        for text, change in (
+            ("Insert Row Above", lambda e: e.add_matrix_row(below=False)),
+            ("Insert Row Below", lambda e: e.add_matrix_row(below=True)),
+            ("Insert Column Left", lambda e: e.add_matrix_column(after=False)),
+            ("Insert Column Right", lambda e: e.add_matrix_column(after=True)),
         ):
-            sub.addAction(label).triggered.connect(run(fn))
+            sub.addAction(text).triggered.connect(
+                lambda _checked=False, c=change, t=text: self._edit_matrix(c, t.capitalize())
+            )
         sub.addSeparator()
-        for label, fn in (
-            ("+ Column left", lambda: editor.add_matrix_column(after=False)),
-            ("+ Column right", lambda: editor.add_matrix_column(after=True)),
-        ):
-            sub.addAction(label).triggered.connect(run(fn))
-        sub.addSeparator()
-        sub.addAction("− Row").triggered.connect(run(editor.remove_matrix_row))
-        sub.addAction("− Column").triggered.connect(run(editor.remove_matrix_column))
+        self._add_matrix_actions(sub)
 
     # ── Context menus ────────────────────────────────────────────────
     def _make_menu(self) -> QMenu:
@@ -2517,19 +2571,21 @@ class TextBoxItem(QGraphicsTextItem):
         self._sync_table_cell()
         rect = self._table_handle_for_caret()
         bars_at, bars = self._table_bars_for(self._active_table())
+        if self._math_editor is not None:
+            bars = self._matrix_bars()
         tail = self._table_tail_for_caret()
         old = self._table_handle
-        if bars != self._table_bars or tail != self._table_tail:
+        if bars != self._grid_bars or tail != self._table_tail:
             # Named, or an edited box's repaint ledger only redraws the edges
             # the bounds moved, and a bar inside them stays on screen.
-            for gone in self._table_chrome_rects():
+            for gone in self._grid_chrome_rects():
                 self.update(gone)
             self.prepareGeometryChange()
-            self._table_bars, self._table_bars_at, self._table_tail = bars, bars_at, tail
+            self._grid_bars, self._table_bars_at, self._table_tail = bars, bars_at, tail
             if bars is None:
-                self._table_bar_hovered = -1
+                self._grid_bar_hovered = -1
             self._place_table_tail()
-            for shown in self._table_chrome_rects():
+            for shown in self._grid_chrome_rects():
                 self.update(shown)
         if rect == old:
             return
@@ -2547,8 +2603,8 @@ class TextBoxItem(QGraphicsTextItem):
     #
     # A slim + bar under the table and another right of it, shown while the
     # caret is in the table or the pointer is over it.
-    _TABLE_BAR = 9.0
-    _TABLE_BAR_GAP = 3.0
+    _TABLE_BAR = GRID_BAR
+    _TABLE_BAR_GAP = GRID_BAR_GAP
 
     def _table_starting_at(self, first: int) -> QTextTable | None:
         if first < 0:
@@ -2574,16 +2630,36 @@ class TextBoxItem(QGraphicsTextItem):
         bar, gap = self._TABLE_BAR, self._TABLE_BAR_GAP
         row = QRectF(box.left(), box.bottom() + gap, box.width(), bar)
         column = QRectF(box.right() + gap, box.top(), bar, box.height())
-        # Clear of the box's outline rather than across it.
+        return table.firstPosition(), self._clear_of_outline(row, column)
+
+    def _clear_of_outline(self, row: QRectF, column: QRectF) -> tuple[QRectF, QRectF]:
+        """The two bars, moved past the box's outline rather than across it."""
+        gap = self._TABLE_BAR_GAP
         outline = QGraphicsTextItem.boundingRect(self).adjusted(-2.0, -2.0, 2.0, 2.0)
         if row.top() - gap < outline.bottom() < row.bottom() + gap:
             row.moveTop(outline.bottom() + gap)
         if column.left() - gap < outline.right() < column.right() + gap:
             column.moveLeft(outline.right() + gap)
-        return table.firstPosition(), (row, column)
+        return row, column
 
-    def _table_bar_at(self, pos: QPointF) -> int:
-        bars = self._table_bars
+    def _matrix_bars(self) -> tuple[QRectF, ...] | None:
+        """The bars and brackets of the matrix the caret is in."""
+        editor, pos = self._math_editor, self._math_edit_pos
+        # While the LaTeX is typed in, the caret they work at isn't in the matrix.
+        if editor is None or pos is None or self._source is not None:
+            return None
+        ctx = editor.matrix_context()
+        doc = cast(QTextDocument, self.document())
+        where = placement(doc, pos) if ctx is not None else None
+        box = self._open_formula_box(doc, pos) if where is not None else None
+        rects = grid_controls(box, ctx[0]) if box is not None else None
+        if rects is None:
+            return None
+        row, column, *brackets = (rect.translated(*where) for rect in rects)
+        return *self._clear_of_outline(row, column), *brackets
+
+    def _grid_bar_at(self, pos: QPointF) -> int:
+        bars = self._grid_bars
         if bars is None:
             return -1
         return next((i for i, bar in enumerate(bars) if bar.contains(pos)), -1)
@@ -2591,7 +2667,7 @@ class TextBoxItem(QGraphicsTextItem):
     def _sync_table_hover(self, pos: QPointF | None) -> None:
         """Show the bars of the table under *pos*, or of none when it is None."""
         at = -1
-        bars = self._table_bars
+        bars = self._grid_bars
         if pos is not None and self.is_editing():
             # The table and its bars together, so the gap between them keeps
             # the bars up on the way over.
@@ -2606,15 +2682,15 @@ class TextBoxItem(QGraphicsTextItem):
                     table = cursor.currentTable()
                     if table is not None and text_commands.table_outline(table).contains(pos):
                         at = table.firstPosition()
-        bar = self._table_bar_at(pos) if pos is not None else -1
+        bar = self._grid_bar_at(pos) if pos is not None else -1
         if at != self._table_hover_at:
             self._table_hover_at = at
             self._sync_table_handle()
-            bar = self._table_bar_at(pos) if pos is not None else -1
-        if bar != self._table_bar_hovered:
-            self._table_bar_hovered = bar
-            if self._table_bars is not None:
-                for each in self._table_bars:
+            bar = self._grid_bar_at(pos) if pos is not None else -1
+        if bar != self._grid_bar_hovered:
+            self._grid_bar_hovered = bar
+            if self._grid_bars is not None:
+                for each in self._grid_bars:
                     self.update(each)
 
     def _append_to_table(self, column: bool) -> None:
@@ -2628,20 +2704,63 @@ class TextBoxItem(QGraphicsTextItem):
         else:
             self._change_table(text_commands.append_table_row, "Add row")
 
-    def _paint_table_bars(self, painter: QPainter) -> None:
-        bars = self._table_bars
+    _TABLE_HANDLE_AT = 4  # after the bars and brackets
+
+    def chrome_at(self, pos: QPointF) -> int:
+        """Which control of the open table or matrix is under *pos*, or -1."""
+        if self._table_handle is not None and self._table_handle.contains(pos):
+            return self._TABLE_HANDLE_AT
+        return self._grid_bar_at(pos)
+
+    def press_chrome(self, pos: QPointF, global_pos: QPoint) -> bool:
+        """Press the control under *pos*; False when there is none."""
+        at = self.chrome_at(pos)
+        if at < 0:
+            return False
+        if at == self._TABLE_HANDLE_AT:
+            self._table_btn_pressed = True
+            self.update(self._table_handle)
+            menu = self._make_menu()
+            self._add_table_actions(menu)
+            menu.aboutToHide.connect(self._on_table_menu_hidden)
+            self._exec_menu(menu, global_pos)
+        elif at >= 2:
+            menu = self._make_menu()
+            self._add_matrix_actions(menu)
+            self._exec_menu(menu, global_pos)
+        elif self._math_editor is None:
+            self._append_to_table(column=at == 1)
+        elif at == 1:
+            self._edit_matrix(MathEditController.add_matrix_column, "Add column")
+        else:
+            self._edit_matrix(MathEditController.add_matrix_row, "Add row")
+        # It has moved from under the pointer, or gone.
+        self._sync_table_hover(pos)
+        return True
+
+    def _paint_grid_bars(self, painter: QPainter) -> None:
+        bars = self._grid_bars
         if bars is None:
             return
         ink = QColor("#e8e5dc") if self._dark else QColor("#3d3929")
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for i, bar in enumerate(bars):
-            hovered = i == self._table_bar_hovered
+            hovered = i == self._grid_bar_hovered
+            if i >= 2 and not hovered:
+                continue  # a bracket is there already; only the hover is ours
+            if i == 0 and self._math_editor is not None:
+                # It can lie over the line below, which would show through.
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#2f2e2a") if self._dark else QColor("#f5f3ec"))
+                painter.drawRoundedRect(bar, 3.0, 3.0)
             wash = QColor(ink)
             wash.setAlphaF(0.16 if hovered else 0.06)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(wash)
             painter.drawRoundedRect(bar, 3.0, 3.0)
+            if i >= 2:
+                continue
             plus = QColor(ink)
             plus.setAlphaF(0.8 if hovered else 0.4)
             pen = QPen(plus, 1.3)
@@ -2888,8 +3007,7 @@ class TextBoxItem(QGraphicsTextItem):
         """The cursor the table controls want at *pos*, if they want one."""
         if self._column_drag is not None or self._column_line_at(pos) is not None:
             return Qt.CursorShape.SplitHCursor
-        handle = self._table_handle
-        if handle is not None and handle.contains(pos) or self._table_bar_at(pos) >= 0:
+        if self.chrome_at(pos) >= 0:
             return Qt.CursorShape.PointingHandCursor
         return None
 
@@ -2974,7 +3092,7 @@ class TextBoxItem(QGraphicsTextItem):
         chrome = self.chrome_cursor(event.pos())
         if chrome == Qt.CursorShape.SplitHCursor:
             self.setCursor(chrome)
-        elif self._table_bar_hovered >= 0:
+        elif self._grid_bar_hovered >= 0:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif rect is not None and rect.contains(event.pos()):
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -3027,23 +3145,6 @@ class TextBoxItem(QGraphicsTextItem):
                 self._column_drag = (
                     table, line, text_commands.table_column_edges(table)
                 )
-                event.accept()
-                return
-
-            bar = self._table_bar_at(event.pos())
-            if bar >= 0:
-                self._append_to_table(column=bar == 1)
-                event.accept()
-                return
-
-            rect = self._table_handle
-            if rect is not None and rect.contains(event.pos()):
-                self._table_btn_pressed = True
-                self.update(rect)
-                menu = self._make_menu()
-                self._add_table_actions(menu)
-                menu.aboutToHide.connect(self._on_table_menu_hidden)
-                self._exec_menu(menu, event.screenPos())
                 event.accept()
                 return
 
@@ -3147,6 +3248,8 @@ class TextBoxItem(QGraphicsTextItem):
 
     def setTextWidth(self, width: float) -> None:  # type: ignore[override]
         super().setTextWidth(width)
+        if self._grid_bars is not None:
+            self._sync_table_handle()  # the table or matrix has moved
         # A width someone set is an edit; an auto-width box re-measuring itself
         # (on every load) is not. sync_to_model leaves width out of its compare.
         if width != self.text_box.width and not self.text_box.auto_width:
@@ -3349,14 +3452,14 @@ class TextBoxItem(QGraphicsTextItem):
         if self._table_cell is not None:
             g = self._CELL_GLOW + 1.0
             rect.adjust(-g, -g, g, g)
-        for extra in self._table_chrome_rects():
+        for extra in self._grid_chrome_rects():
             rect = rect.united(extra.adjusted(-1.0, -1.0, 1.0, 1.0))
         for ghost in self._ghost_rects():
             rect = rect.united(ghost)
         return rect
 
-    def _table_chrome_rects(self) -> list[QRectF]:
-        rects = [] if self._table_bars is None else list(self._table_bars)
+    def _grid_chrome_rects(self) -> list[QRectF]:
+        rects = [] if self._grid_bars is None else list(self._grid_bars)
         if self._table_tail is not None:
             pad = self._INDICATOR_PAD + cast(QTextDocument, self.document()).documentMargin()
             rects.append(self._table_tail.adjusted(0.0, 0.0, 0.0, pad))
@@ -3372,7 +3475,7 @@ class TextBoxItem(QGraphicsTextItem):
     # so without these the handle is painted but no click or hover finds it.
     def shape(self) -> QPainterPath:
         path = super().shape()
-        for extra in (self._table_handle, *self._table_chrome_rects(), *self._ghost_rects()):
+        for extra in (self._table_handle, *self._grid_chrome_rects(), *self._ghost_rects()):
             if extra is not None:
                 path.addRect(extra)
         return path
@@ -3380,7 +3483,7 @@ class TextBoxItem(QGraphicsTextItem):
     def contains(self, point: QPointF) -> bool:
         return super().contains(point) or any(
             extra is not None and extra.contains(point)
-            for extra in (self._table_handle, *self._table_chrome_rects(), *self._ghost_rects())
+            for extra in (self._table_handle, *self._grid_chrome_rects(), *self._ghost_rects())
         )
 
     def placement_rect(self) -> QRectF:
@@ -3793,7 +3896,7 @@ class TextBoxItem(QGraphicsTextItem):
             self._paint_active_indicator(painter)
 
         self._paint_table_handle(painter)
-        self._paint_table_bars(painter)
+        self._paint_grid_bars(painter)
 
     def _paint_equations(self, painter: QPainter, option) -> None:
         """Draw the inline formulae over the text Qt has just laid out.

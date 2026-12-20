@@ -324,6 +324,9 @@ class ToolsMixin:
             return
         self._notebook.touch()
 
+    def _pen_ink(self) -> str:
+        return self._pen_color if self._pen_color_auto else picked_ink(self._pen_color)
+
     def _make_tool(self, tt: ToolType, scene: CanvasScene | None = None):
         """Build a live tool from the window's settings, bound to *scene*.
 
@@ -338,11 +341,7 @@ class ToolsMixin:
         if tt == ToolType.PEN:
             return PenTool(
                 scene,
-                (
-                    self._pen_color
-                    if self._pen_color_auto
-                    else picked_ink(self._pen_color)
-                ),
+                self._pen_ink(),
                 self._pen_width,
                 line_style=self._pen_style,
                 shape_recognition_mode=self._stroke_recognition_mode,

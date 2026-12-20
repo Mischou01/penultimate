@@ -25,6 +25,7 @@ _ON_A_PAGE = frozenset({
     "write", "shape_snap", "partial_eraser", "fill", "equations", "calculations",
     "tables", "table_numbers", "equation_colour", "spellcheck", "pdf_text",
     "pdf_highlight", "split_view", "frames", "present", "rehearse", "ruler",
+    "files_links",
 })
 CORNER = 16
 
@@ -84,6 +85,7 @@ class GuideMixin:
             "split_view": self._toggle_split_view,
             "graph_view": self._open_graph_view,
             "page_history": self._open_current_page_history,
+            "files_links": self._open_contents_panel,
             "start_page": self._go_to_start_page,
             "todos": self._go_to_start_page,
             "search": self._open_search,

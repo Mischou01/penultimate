@@ -897,12 +897,12 @@ class Accent(MathNode):
 # matrix environment name -> (open delimiter, close delimiter).
 # "cases" is the piecewise environment: a lone left brace, left-aligned cells.
 MATRIX_DELIMS: dict[str, tuple[str, str]] = {
-    "matrix": ("", ""),
     "pmatrix": ("(", ")"),
     "bmatrix": ("[", "]"),
     "vmatrix": ("|", "|"),
     "Bmatrix": ("{", "}"),
     "cases": ("{", ""),
+    "matrix": ("", ""),
 }
 
 
@@ -1053,51 +1053,29 @@ _DELIMITERS = {
 }
 
 
-def _split_matrix_rows(body: str) -> list[str]:
-    """Split a matrix body on top-level ``\\\\`` row separators."""
-    rows: list[str] = []
-    depth = 0
-    last = 0
-    i = 0
-    n = len(body)
-    while i < n:
-        ch = body[i]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-        elif ch == "\\" and depth == 0 and i + 1 < n and body[i + 1] == "\\":
-            rows.append(body[last:i])
-            i += 2
-            last = i
+def _split_matrix(body: str, separator: str) -> list[str]:
+    """Split a matrix body at *separator* (``\\\\`` for rows, ``&`` for cells),
+    leaving alone what is inside braces or a matrix of its own."""
+    parts: list[str] = []
+    depth = last = i = 0
+    while i < len(body):
+        if depth == 0 and body.startswith(separator, i):
+            parts.append(body[last:i])
+            i = last = i + len(separator)
             continue
-        elif ch == "\\":
-            i += 1  # an escaped brace or & is not structure
-        i += 1
-    rows.append(body[last:])
-    return rows
-
-
-def _split_matrix_cells(row: str) -> list[str]:
-    """Split a matrix row on top-level ``&`` column separators."""
-    cells: list[str] = []
-    depth = 0
-    last = 0
-    i = 0
-    while i < len(row):
-        ch = row[i]
-        if ch == "\\":
-            i += 1
-        elif ch == "{":
+        if body.startswith(r"\begin", i):
             depth += 1
-        elif ch == "}":
+        elif body.startswith(r"\end", i):
             depth -= 1
-        elif ch == "&" and depth == 0:
-            cells.append(row[last:i])
-            last = i + 1
+        if body[i] == "\\":
+            i += 1  # an escaped brace or & is not structure
+        elif body[i] == "{":
+            depth += 1
+        elif body[i] == "}":
+            depth -= 1
         i += 1
-    cells.append(row[last:])
-    return cells
+    parts.append(body[last:])
+    return parts
 
 
 def _limit_from(op: str, under: Row) -> Limit:
@@ -1309,9 +1287,9 @@ class _Parser:
                 self.i += 1
         body = self.s[start:body_end]
         delim = env if env in MATRIX_DELIMS else "matrix"
-        raw_rows = _split_matrix_rows(body)
+        raw_rows = _split_matrix(body, r"\\")
         rows = [
-            [_Parser(cell).parse_row() for cell in _split_matrix_cells(raw)]
+            [_Parser(cell).parse_row() for cell in _split_matrix(raw, "&")]
             for raw in raw_rows
         ]
         # Drop the empty row a final ``\\`` leaves; ``a & \\ & `` is a real row.

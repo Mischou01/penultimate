@@ -14,7 +14,6 @@ from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 from ...model.stroke import Point, Stroke
 from .. import feature_use
 from ..hidpi import pixmap_cursor
-from ..media_item_graphics import MediaGraphicsItem
 from ..shape_recognition import (
     DIRECTIONAL_SHAPES,
     principal_angle,
@@ -1262,21 +1261,8 @@ class PenTool(CanvasTool):
 
         page = self.scene.current_page
         if page is not None and not self._current_stroke.is_empty():
-            stroke_rect = item.sceneBoundingRect()
-            best_media = None
-            max_area = 0.0
-            for media_item in self.scene.items(stroke_rect):
-                if isinstance(media_item, MediaGraphicsItem):
-                    intersect = media_item.sceneBoundingRect().intersected(
-                        stroke_rect
-                    )
-                    area = intersect.width() * intersect.height()
-                    if area > max_area:
-                        max_area = area
-                        best_media = media_item
-
-            stroke_area = stroke_rect.width() * stroke_rect.height()
-            if best_media is not None and max_area > stroke_area * 0.5:
+            best_media = self.scene.card_under(item.sceneBoundingRect())
+            if best_media is not None:
                 for pt in self._current_stroke.points:
                     local_pt = best_media.mapFromScene(QPointF(pt.x, pt.y))
                     pt.x = local_pt.x()

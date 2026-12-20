@@ -32,18 +32,20 @@ _CLOSE_W = 14.0  # always reserved, so revealing the × cannot reflow the row
 _CLOSE_HIT = 16.0
 _MAX_LABEL = 150.0
 _FONT_PT = 10.5
+# Chips that do something rather than name a connection; never exported.
+_ACTIONS = ("add", "history", "contents")
 
 
 @dataclass
 class _Chip:
-    kind: str  # "tag" | "page" | "section" | "add" | "history"
+    kind: str  # "tag" | "page" | "section" | "add" | "history" | "contents"
     key: str  # tag name, target uid, or "" for the add chip
     label: str
     rect: QRectF = field(default_factory=QRectF)
 
     @property
     def removable(self) -> bool:
-        return self.kind not in ("add", "history")
+        return self.kind not in _ACTIONS
 
 
 class PageMetadataItem(QGraphicsObject):
@@ -57,6 +59,7 @@ class PageMetadataItem(QGraphicsObject):
     ):
         super().__init__(parent)
         self._chips: list[_Chip] = []
+        self._contents_count = 0
         self._width = 0.0
         self._hover_index = -1
         self._hover_close = False
@@ -76,7 +79,8 @@ class PageMetadataItem(QGraphicsObject):
             "Connections\n"
             "Click ＋ to link a page or section, or add a tag.\n"
             "Click a chip to follow it; click its × to remove it.\n"
-            "The clock opens this page's history."
+            "The clock opens this page's history.\n"
+            "The paperclip lists this page's files and links."
         )
         self.set_connections(tags or [], links or [])
 
@@ -89,11 +93,21 @@ class PageMetadataItem(QGraphicsObject):
                 chips.append(_Chip(link.kind, link.uid, title))
         chips.append(_Chip("add", "", ""))
         chips.append(_Chip("history", "", ""))
+        if self._contents_count:
+            chips.append(_Chip("contents", "", str(self._contents_count)))
         self.prepareGeometryChange()
         self._chips = chips
         self._layout_chips()
         self._hover_index = -1
         self.update()
+
+    def set_contents_count(self, count: int) -> bool:
+        """How many files and links the page has; 0 leaves the paperclip out.
+        True when that changed the row."""
+        if count == self._contents_count:
+            return False
+        self._contents_count = count
+        return True
 
     def _resolve(self, kind: str, uid: str) -> str:
         canvas = canvas_of(self)
@@ -105,6 +119,10 @@ class PageMetadataItem(QGraphicsObject):
         for chip in self._chips:
             if chip.kind in ("add", "history"):
                 width = _PAD_X * 2 + _GLYPH_W
+            elif chip.kind == "contents":
+                width = (
+                    _PAD_X * 2 + _GLYPH_W + _GLYPH_GAP + metrics.horizontalAdvance(chip.label)
+                )
             else:
                 label = metrics.elidedText(
                     chip.label, Qt.TextElideMode.ElideRight, int(_MAX_LABEL)
@@ -164,13 +182,13 @@ class PageMetadataItem(QGraphicsObject):
         exporting = canvas is not None and canvas._suppress_ui_affordances
         for index, chip in enumerate(self._chips):
             hovered = index == self._hover_index
-            if chip.kind in ("add", "history"):
+            if chip.kind in _ACTIONS:
                 if not exporting:
-                    self._paint_add(painter, chip, colors, hovered)
+                    self._paint_action(painter, chip, colors, hovered)
             else:
                 self._paint_chip(painter, chip, colors, hovered)
 
-    def _paint_add(
+    def _paint_action(
         self, painter: QPainter, chip: _Chip, colors: dict, hovered: bool
     ) -> None:
         rect = chip.rect.adjusted(0.5, 0.5, -0.5, -0.5)
@@ -186,6 +204,24 @@ class PageMetadataItem(QGraphicsObject):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        if chip.kind == "contents":  # a paperclip and the count
+            painter.drawText(
+                chip.rect.adjusted(_PAD_X + _GLYPH_W + _GLYPH_GAP, 0.0, 0.0, 0.0),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                chip.label,
+            )
+            painter.save()
+            painter.translate(chip.rect.left() + _PAD_X + _GLYPH_W / 2.0, centre.y())
+            painter.rotate(40.0)
+            clip = QPainterPath(QPointF(-2.9, -2.4))
+            clip.lineTo(-2.9, 2.6)
+            clip.arcTo(QRectF(-2.9, -0.3, 5.8, 5.8), 180.0, 180.0)
+            clip.lineTo(2.9, -3.4)
+            clip.arcTo(QRectF(-1.1, -5.4, 4.0, 4.0), 0.0, 180.0)
+            clip.lineTo(-1.1, 2.2)
+            painter.drawPath(clip)
+            painter.restore()
+            return
         if chip.kind == "history":  # a clock
             painter.drawEllipse(centre, 4.6, 4.6)
             painter.drawLine(centre, QPointF(centre.x(), centre.y() - 2.8))
@@ -395,6 +431,8 @@ class PageMetadataItem(QGraphicsObject):
             canvas.request_connection_picker(anchor)
         elif chip.kind == "history":
             canvas.request_page_history()
+        elif chip.kind == "contents":
+            canvas.contents_requested.emit()
         elif self._hover_close:
             canvas.remove_page_connection(chip.kind, chip.key)
         else:

@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Set
 import numpy as np
 from PySide6.QtCore import (
     QEasingCurve,
+    QLineF,
     QPointF,
     QRect,
     QRectF,
@@ -70,6 +71,7 @@ from ..core.emoji_font import with_emoji
 from ..core.glass_popup import css_color, css_radius
 from ..core.hidpi import blank_pixmap
 from ..core.island import paint_island
+from ..core.qt_compat import is_deleted
 from ..core.theme import Theme, build
 from ..model.notebook import Notebook
 from ..model.section import Section
@@ -88,6 +90,7 @@ ALPHA_DECAY = 0.021
 ALPHA_MIN = 0.006
 REHEAT_ALPHA = 0.55
 RECENTER_ABOVE = 0.30  # only re-centre the cloud while it's still unfolding
+HOVER_ALPHA = 0.20  # above this, dots still slide past a resting pointer
 
 # Rest length and stiffness per relation. Hierarchy is short and firm so a
 # section visibly owns its pages; the semantic links are longer and slacker.
@@ -190,6 +193,16 @@ def build_theme(theme: Theme) -> GraphTheme:
 
 # ── graph items ──────────────────────────────────────────────────────
 
+# Dots as drawn at the zoom in use, see GraphNode._disc.
+_discs: Dict[tuple, QPixmap] = {}
+
+
+def _blank(width: int, height: int, dpr: float) -> QPixmap:
+    pixmap = QPixmap(math.ceil(width * dpr), math.ceil(height * dpr))
+    pixmap.setDevicePixelRatio(dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    return pixmap
+
 
 class GraphNode(QGraphicsItem):
     """A disc with a label underneath, sized by how connected it is.
@@ -214,6 +227,8 @@ class GraphNode(QGraphicsItem):
         self._theme = theme
         self._hovered = False
         self._display = _elided_label(title, node_type == "section")
+        self._label_key: Optional[tuple] = None
+        self._label_picture = QPixmap()
 
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setAcceptHoverEvents(True)
@@ -275,9 +290,44 @@ class GraphNode(QGraphicsItem):
             painter.setBrush(QBrush(glow))
             painter.drawEllipse(QPointF(0.0, 0.0), r * 2.9, r * 2.9)
 
-        body = QRectF(-r, -r, 2 * r, 2 * r)
-        fill = base.lighter(114) if lit else base
+        # From here on one unit is one logical pixel, so pictures land 1:1.
+        painter.scale(1.0 / scale, 1.0 / scale)
+        dpr = painter.device().devicePixelRatioF()
+        disc = self._disc(scale, dpr, lit)
+        half = disc.deviceIndependentSize().width() / 2.0
+        painter.drawPixmap(QPointF(-half, -half), disc)
+        if scale >= LABEL_MIN_SCALE or lit:
+            # Names hold a constant *screen* size, so the graph stays legible at
+            # any zoom instead of turning into either ants or billboards.
+            # In steps: redrawing every name as the zoom creeps is slow.
+            k = round(_clamp(1.0 / scale, 0.30, _LABEL_MAX_UPSCALE) * scale * 20) / 20
+            label = self._label(k, dpr, lit)
+            painter.drawPixmap(
+                QPointF(-label.deviceIndependentSize().width() / 2.0, (r + 5.0) * scale), label
+            )
+        painter.restore()
 
+    def _disc(self, scale: float, dpr: float, lit: bool) -> QPixmap:
+        """The dot at this zoom. Most dots share a handful of sizes, so it is
+        drawn once for all of them."""
+        ringed = self.node_type == "section" and self.depth == 0
+        t = self._theme
+        r = self.radius
+        base = t.node.get(self.node_type, t.accent)
+        key = (self.node_type, r, ringed, lit, scale, dpr, t.dark, base.rgba(), t.bg.rgba())
+        if (disc := _discs.get(key)) is not None:
+            return disc
+        if len(_discs) >= 256:
+            _discs.clear()
+
+        fill = base.lighter(114) if lit else base
+        half = math.ceil((r + 5.0) * scale)
+        disc = _blank(2 * half, 2 * half, dpr)
+        painter = QPainter(disc)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(half, half)
+        painter.scale(scale, scale)
+        body = QRectF(-r, -r, 2 * r, 2 * r)
         if self.node_type == "tag":
             painter.setBrush(QBrush(t.bg))
             painter.setPen(QPen(fill, 2.2))
@@ -294,31 +344,32 @@ class GraphNode(QGraphicsItem):
                 QPen(_alpha(fill.lighter(150) if t.dark else fill.darker(122), 150), 1.0)
             )
             painter.drawEllipse(body)
-
-        if self.node_type == "section" and self.depth == 0:
+        if ringed:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(_alpha(fill, 110 if lit else 70), 1.2))
             painter.drawEllipse(QPointF(0.0, 0.0), r + 3.5, r + 3.5)
+        painter.end()
+        _discs[key] = disc
+        return disc
 
-        if scale >= LABEL_MIN_SCALE or lit:
-            self._paint_label(painter, scale, lit)
-        painter.restore()
-
-    def _paint_label(self, painter: QPainter, scale: float, lit: bool) -> None:
-        """Labels hold a constant *screen* size, so the graph stays legible at
-        any zoom instead of turning into either ants or billboards."""
-        k = _clamp(1.0 / scale, 0.30, _LABEL_MAX_UPSCALE)
-        painter.save()
-        painter.translate(0.0, self.radius + 5.0)
-        painter.scale(k, k)
-        painter.setFont(_label_font(self.node_type == "section"))
-        painter.setPen(self._theme.ink if lit else self._theme.muted)
-        painter.drawText(
-            QRectF(-_LABEL_HALF, 0.0, 2 * _LABEL_HALF, 16.0),
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-            self._display,
-        )
-        painter.restore()
+    def _label(self, k: float, dpr: float, lit: bool) -> QPixmap:
+        ink = self._theme.ink if lit else self._theme.muted
+        key = (k, dpr, ink.rgba())
+        if self._label_key != key:
+            label = _blank(math.ceil(2 * _LABEL_HALF * k), math.ceil(16.0 * k), dpr)
+            painter = QPainter(label)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.scale(k, k)
+            painter.setFont(_label_font(self.node_type == "section"))
+            painter.setPen(ink)
+            painter.drawText(
+                QRectF(0.0, 0.0, 2 * _LABEL_HALF, 16.0),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                self._display,
+            )
+            painter.end()
+            self._label_key, self._label_picture = key, label
+        return self._label_picture
 
     # ── interaction ──────────────────────────────────────────────
     def hoverEnterEvent(self, event) -> None:  # noqa: N802 (Qt override)
@@ -398,8 +449,8 @@ class EdgeLayer(QGraphicsItem):
 
         # Two buckets per relation: the edges that actually touch the focused
         # node, and everything else faded behind them.
-        near: Dict[str, QPainterPath] = {}
-        far: Dict[str, QPainterPath] = {}
+        near: Dict[str, List[QLineF]] = {}
+        far: Dict[str, List[QLineF]] = {}
         for edge in self.edges:
             if not edge.active():
                 continue
@@ -407,29 +458,27 @@ class EdgeLayer(QGraphicsItem):
             if segment is None:
                 continue
             hot = root is None or root in (edge.src.uid, edge.dst.uid)
-            bucket = near if hot else far
-            path = bucket.get(edge.kind)
-            if path is None:
-                path = QPainterPath()
-                bucket[edge.kind] = path
-            path.moveTo(segment[0])
-            path.lineTo(segment[1])
+            (near if hot else far).setdefault(edge.kind, []).append(segment)
 
         painter.setBrush(Qt.BrushStyle.NoBrush)
         width = _clamp(1.4 / max(scale, 0.35), 0.9, 3.2)
-        for kind, path in far.items():
+        # One by one: Qt strokes a path or a drawLines() batch as a single shape
+        # as big as the graph, which took most of every frame.
+        for kind, lines in far.items():
             painter.setPen(self._pen(theme, kind, width, 1.0 - dim * DIM_STRENGTH))
-            painter.drawPath(path)
-        for kind, path in near.items():
+            for line in lines:
+                painter.drawLine(line)
+        for kind, lines in near.items():
             boost = 1.0 + 0.6 * dim
             painter.setPen(self._pen(theme, kind, width * (1.0 + 0.25 * dim), boost))
-            painter.drawPath(path)
+            for line in lines:
+                painter.drawLine(line)
 
     def _pen(self, theme: GraphTheme, kind: str, width: float, gain: float) -> QPen:
         color = QColor(theme.edge.get(kind, theme.edge["hierarchy"]))
         color.setAlpha(int(_clamp(color.alpha() * gain, 0, 255)))
         pen = QPen(color, width)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)  # round ones double the cost
         if kind == "tag-link":
             pen.setStyle(Qt.PenStyle.DotLine)
         elif kind == "wikilink":
@@ -437,7 +486,7 @@ class EdgeLayer(QGraphicsItem):
         return pen
 
     @staticmethod
-    def _segment(edge: GraphEdge) -> Optional[tuple[QPointF, QPointF]]:
+    def _segment(edge: GraphEdge) -> Optional[QLineF]:
         """Trim the line back to each disc's rim so nodes sit *on* their edges
         rather than being underlined by them."""
         a, b = edge.src.pos(), edge.dst.pos()
@@ -448,9 +497,9 @@ class EdgeLayer(QGraphicsItem):
         if dist <= trim_a + trim_b + 2.0:
             return None
         ux, uy = dx / dist, dy / dist
-        return (
-            QPointF(a.x() + ux * trim_a, a.y() + uy * trim_a),
-            QPointF(b.x() - ux * trim_b, b.y() - uy * trim_b),
+        return QLineF(
+            a.x() + ux * trim_a, a.y() + uy * trim_a,
+            b.x() - ux * trim_b, b.y() - uy * trim_b,
         )
 
 
@@ -468,6 +517,8 @@ class GraphScene(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSceneRect(-self.EXTENT, -self.EXTENT, 2 * self.EXTENT, 2 * self.EXTENT)
+        # Every dot moves on every step: an index would only be rebuilt.
+        self.setItemIndexMethod(QGraphicsScene.ItemIndexMethod.NoIndex)
 
         self.nodes: List[GraphNode] = []
         self.edges: List[GraphEdge] = []  # the currently *shown* subset
@@ -626,7 +677,7 @@ class GraphScene(QGraphicsScene):
     def hover_node(self, node: Optional[GraphNode]) -> None:
         # While the cloud is still unfolding, nodes slide out from under the
         # cursor constantly — hover focus would strobe.
-        if self._locked or self._alpha > 0.20:
+        if self._locked or self._alpha > HOVER_ALPHA:
             return
         self._set_focus(node.uid if node is not None else None)
 
@@ -1242,6 +1293,7 @@ class GraphWindow(QWidget):
         self._auto_fit = True
         self._thumbs: Dict[str, Optional[QPixmap]] = {}
         self._thumb_scene = None
+        self._rendering = False  # the preview scene holds one page at a time
         self._previewed: Optional[GraphNode] = None
 
         layout = QVBoxLayout(self)
@@ -1300,7 +1352,7 @@ class GraphWindow(QWidget):
     def build_graph(self, notebook: Notebook, workspace: str = "") -> None:
         self._notebook = notebook
         self._workspace = workspace or ""
-        self._thumbs.clear()
+        self._thumbs = {}
         self._hide_preview()
         self.scene.clear_graph()
 
@@ -1462,8 +1514,13 @@ class GraphWindow(QWidget):
         node = self._previewed
         if node is None or node.scene() is not self.scene:
             return
+        if self.scene.alpha() > HOVER_ALPHA:
+            self._preview_timer.start()
+            return
         if node.uid not in self._thumbs:
-            self._thumbs[node.uid] = self._render_thumb(node)
+            if not self._rendering:
+                self._render_thumb(node)
+            return  # shown once it is drawn
         self._card.set_page(node.title, self._thumbs[node.uid], self._theme)
         self._place_preview()
         self._card.show()
@@ -1482,24 +1539,36 @@ class GraphWindow(QWidget):
             y = centre.y() + reach + 22
         self._card.move(int(x), int(min(y, self.height() - card.height() - 8)))
 
-    def _render_thumb(self, node: GraphNode) -> Optional[QPixmap]:
+    def _render_thumb(self, node: GraphNode) -> None:
         from ..core.page_export import build_export_scene, page_thumbnail
+
+        thumbs = self._thumbs  # a rebuilt graph starts another
+
+        def done(pixmap: Optional[QPixmap]) -> None:
+            if is_deleted(self):
+                return
+            self._rendering = False
+            thumbs[node.uid] = pixmap
+            if not self._preview_timer.isActive():
+                self._show_preview()
 
         page = None
         if self._notebook is not None and node.section_uid:
             page = self._notebook.find_page(node.section_uid, node.uid)
         if page is None or not page.file_path or not self._workspace:
-            return None
+            done(None)
+            return
         if self._thumb_scene is None:
             self._thumb_scene = build_export_scene(dark=self._theme.dark, include_header=False)
+        self._rendering = True
         try:
-            return page_thumbnail(
+            page_thumbnail(
                 self._thumb_scene, str(page.file_path), self._workspace,
-                _PreviewCard.THUMB, self._theme.dark, self.devicePixelRatioF(),
+                _PreviewCard.THUMB, self._theme.dark, self.devicePixelRatioF(), then=done,
             )
         except Exception as exc:  # noqa: BLE001 - a preview is never worth a crash
             print(f"Graph preview failed: {exc}")
-            return None
+            done(None)
 
     def _on_settled(self) -> None:
         if self._auto_fit:

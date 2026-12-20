@@ -46,13 +46,13 @@ class SearchController:
         self._tried: set[str] = set()
 
     def search(
-        self, query: str, *, limit: int = 60, ink=None, load: bool = True
+        self, query: str, *, limit: int = 60, ink=None, pdf=None, load: bool = True
     ) -> list[SearchHit]:
         """Every page matching *query*, in notebook order.
 
         An empty query is not "match everything" — it is the state the panel
-        is in before anything is typed, and it matches nothing. *ink* is the
-        handwriting lookup :func:`~.text_search.search_notebook` takes.
+        is in before anything is typed, and it matches nothing. *ink* and *pdf*
+        are the lookups :func:`~.text_search.search_notebook` takes.
 
         ``load=False`` searches only what is already in memory: the panel
         loads stubs a slice at a time with :meth:`load_some` instead, because
@@ -65,7 +65,7 @@ class SearchController:
         self._before_search()
         if load:
             self.load_every_page()
-        return search_notebook(notebook.sections, query, limit=limit, ink=ink)
+        return search_notebook(notebook.sections, query, limit=limit, ink=ink, pdf=pdf)
 
     def load_every_page(self) -> int:
         """Pull lazily-stored pages into memory. Returns how many were read.
@@ -103,6 +103,15 @@ class SearchController:
             page.load_content(path)
             out_of_time = time.perf_counter() >= deadline
         return False
+
+    def pdf_cards(self) -> list:
+        """Every PDF page placed on a page that is in memory."""
+        return [
+            media
+            for _, page in self._workspace.pages()
+            for media in page.media_items
+            if media.kind == "pdf"
+        ]
 
     @staticmethod
     def match_span(text: str, query: str) -> tuple[int, int] | None:

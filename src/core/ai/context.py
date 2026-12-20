@@ -97,16 +97,11 @@ def handwriting_text(workspace: str | Path | None, page: Page) -> str:
     return "\n".join(str(line.get("text") or "").strip() for line in lines).strip()
 
 
-def _pdf_key(m: MediaItem) -> str:
-    # The key MediaGraphicsItem uses, so the document is the one already open.
-    return m.asset_sha256 or m.pdf_source_uid or m.asset_path or m.source_path or m.uid
-
-
 def pdf_text(media: MediaItem, page_index: int | None = None) -> str:
     from .. import pdf_render
 
     return pdf_render.page_text_sync(
-        _pdf_key(media),
+        pdf_render.document_key(media),
         media.asset_bytes,
         media.source_path,
         media.page_index if page_index is None else page_index,
@@ -114,7 +109,7 @@ def pdf_text(media: MediaItem, page_index: int | None = None) -> str:
 
 
 def _pdf_name(media: MediaItem) -> str:
-    name = Path(media.source_path or media.asset_path or "").stem
+    name = Path(media.source_name or media.source_path or media.asset_path or "").stem
     # Assets are stored under their digest; that is no name for a person.
     return "PDF" if not name or re.fullmatch(r"[0-9a-f]{16,}", name) else name
 

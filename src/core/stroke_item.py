@@ -353,7 +353,7 @@ def _path_length(pts: list[QPointF]) -> float:
 # points (see _rebuild). "arrow"/"double_arrow" store the two shaft endpoints and
 # synthesise the head; "curve"/"curved_arrow" store spline control points (head
 # synthesised at the last point for "curved_arrow"); "axes" stores
-# [armA_tip, origin, armB_tip].
+# [armA_tip, origin, armB_tip, *further arm tips].
 _SHAPE_KINDS = {
     "line",
     "rectangle",
@@ -536,10 +536,7 @@ class StrokeItem(QGraphicsItem):
                 )
             elif self.stroke.shape == "axes" and len(pts) >= 3:
                 center_path = self._build_axes_path(
-                    QPointF(pts[0].x, pts[0].y),   # arm A tip
-                    QPointF(pts[1].x, pts[1].y),   # origin
-                    QPointF(pts[2].x, pts[2].y),   # arm B tip
-                    shape_width,
+                    [QPointF(p.x, p.y) for p in pts], shape_width
                 )
             else:  # triangle, rectangle, ellipse
                 center_path.moveTo(QPointF(pts[0].x, pts[0].y))
@@ -685,19 +682,26 @@ class StrokeItem(QGraphicsItem):
         return path
 
     @staticmethod
-    def _build_axes_path(
-        arm_a: QPointF, origin: QPointF, arm_b: QPointF, width: float
-    ) -> QPainterPath:
-        """Two axis arms sharing *origin*, each with an arrowhead at its tip."""
+    def _build_axes_path(points: list[QPointF], width: float) -> QPainterPath:
+        """Axis arms from the origin, ``points[1]``, to every other point.
+
+        Each has an arrowhead at its tip, but for one that carries an earlier
+        arm on past the origin: that is the axis's negative end.
+        """
         path = QPainterPath()
-        for arm in (arm_a, arm_b):
+        origin = points[1]
+        drawn: list[tuple[float, float]] = []
+        for arm in (points[0], *points[2:]):
             length = math.hypot(arm.x() - origin.x(), arm.y() - origin.y())
             path.moveTo(origin)
             path.lineTo(arm)
-            if length > 1e-6:
-                ux = (arm.x() - origin.x()) / length
-                uy = (arm.y() - origin.y()) / length
+            if length <= 1e-6:
+                continue
+            ux = (arm.x() - origin.x()) / length
+            uy = (arm.y() - origin.y()) / length
+            if all(ux * vx + uy * vy > -0.9999 for vx, vy in drawn):
                 StrokeItem._append_arrowhead(path, arm, ux, uy, width, length)
+            drawn.append((ux, uy))
         return path
 
     @staticmethod

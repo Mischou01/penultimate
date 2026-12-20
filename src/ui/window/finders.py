@@ -2,8 +2,8 @@
 
 The palette (Ctrl+K) lists every command in the shortcut registry plus a few
 extras. Search (Ctrl+F) runs through SearchController
-(core/search_controller.py) over typed text and, when handwriting search is on,
-ink.
+(core/search_controller.py) over typed text, PDFs (core/pdf_words.py) and, when
+handwriting search is on, ink.
 """
 
 from __future__ import annotations
@@ -14,7 +14,9 @@ from typing import Callable
 
 from PySide6.QtCore import QRectF, QTimer
 
+from ...core.text_search import SearchHit
 from ...core.tools import ToolType
+from ...core.undo import MEDIA
 from ..command_palette import Command, CommandPalette, key_note
 
 # Commands that act on the text box being typed in. The palette leaves that box
@@ -44,6 +46,7 @@ class FindersMixin:
             "shortcuts": ("Keyboard shortcuts", "Settings", self._open_shortcuts_dialog),
             "trash": ("Trash", "Notebook", self._open_trash_panel),
             "history": ("Page history", "Notebook", self._open_current_page_history),
+            "contents": ("Files & links", "Page", self._open_contents_panel),
             "snapshot": ("Snapshot the notebook now", "Notebook", self._on_snapshot_now),
             "publish": ("Publish to the web", "Notebook", self._publish_to_web),
             "export_copy": ("Export a copy of the notebook", "Notebook", self._export_workspace_copy),
@@ -137,7 +140,7 @@ class FindersMixin:
         commands += [
             Command("action", uid, label, note, (), uid, note)
             for uid, (label, note, _run) in self._palette_extras().items()
-            if uid != "history" or self._scene.current_page is not None
+            if uid not in ("history", "contents") or self._scene.current_page is not None
         ]
         commands += [
             Command(
@@ -199,7 +202,10 @@ class FindersMixin:
         if not self._search_panel.isVisible():
             return
         hits = self._search.search(
-            query, ink=self._ink_lookup() if query else None, load=False
+            query,
+            ink=self._ink_lookup() if query else None,
+            pdf=self._pdf_words.of,
+            load=False,
         )
         self._search_panel.set_results(hits)
         self._position_search_panel()
@@ -208,31 +214,50 @@ class FindersMixin:
         """Read a few unopened pages, then let the event loop breathe.
 
         Queries meanwhile search what is already loaded; once the last page is
-        in, the current query runs again so nothing is left out.
+        in, the current query runs again so nothing is left out. The PDFs on
+        them are read after that, and tell when there is more to find.
         """
         if self._search.load_some():
             return
         self._search_loader.stop()
         self._on_search_query(self._search_panel.query())
+        self._pdf_words.read(self._search.pdf_cards())
 
-    def _on_search_activated(
-        self, section_uid: str, page_uid: str, text_box_uid: str, ink_rect
-    ) -> None:
+    def _on_pdf_words_found(self) -> None:
+        if self._search_panel.is_open():
+            self._on_search_query(self._search_panel.query())
+
+    def _on_search_activated(self, hit: SearchHit) -> None:
         query = self._search_panel.query()
         self._close_search()
-        self._sidebar.select_page(section_uid, page_uid)
+        self._sidebar.select_page(hit.section_uid, hit.page_uid)
         self._show_canvas()
         # Defer so the new page's items exist and are laid out.
-        if text_box_uid and query:
-            QTimer.singleShot(0, lambda: self._focus_search_match(text_box_uid, query))
-        elif ink_rect:
-            rect = QRectF(*(float(v) for v in ink_rect))
-            QTimer.singleShot(0, lambda: self._focus_ink_match(rect))
+        if hit.text_box_uid and query:
+            QTimer.singleShot(0, lambda: self._focus_search_match(hit.text_box_uid, query))
+        elif hit.media_uid and query:
+            QTimer.singleShot(0, lambda: self._focus_pdf_match(hit.media_uid, query))
+        elif hit.ink_rect:
+            rect = QRectF(*(float(v) for v in hit.ink_rect))
+            QTimer.singleShot(0, lambda: self._focus_region(rect))
 
-    def _focus_ink_match(self, rect: QRectF) -> None:
-        """Scroll to recognised handwriting and flash where it sits.
+    def _focus_pdf_match(self, media_uid: str, query: str) -> None:
+        page = self._scene.current_page
+        cards = page.media_items if page is not None else []
+        media = next((m for m in cards if m.uid == media_uid), None)
+        item = self._scene.item_for(MEDIA, media) if media is not None else None
+        if item is None:
+            return
+        rect = item.pdf_match_rect(query)
+        if rect is None:
+            self._view.ensureVisible(item, 80, 80)
+        else:
+            self._focus_region(item.mapRectToScene(rect))
 
-        There is no item to ask, the way a text box can be asked for the
+    def _focus_region(self, rect: QRectF) -> None:
+        """Scroll to *rect*, recognised handwriting or words in a PDF, and flash it.
+
+        Ink has no item to ask, the way a text box can be asked for the
         rectangle of a run: what the index holds is a rectangle in page
         coordinates and nothing else. So the flash is painted by the scene
         rather than by an item — which is also where every other transient

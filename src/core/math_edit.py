@@ -41,6 +41,7 @@ from .math_model import (
     ExtArrow,
     Fraction,
     Limit,
+    MATRIX_DELIMS,
     MathNode,
     Matrix,
     Root,
@@ -80,15 +81,12 @@ _COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
     "ddot": lambda: new_accent("ddot"),
     "tilde": lambda: new_accent("tilde"),
     "overline": lambda: new_accent("overline"),
-    # Start a 2x2 matrix; add rows/cols from the right-click menu.
-    "matrix": lambda: new_matrix(2, 2, "pmatrix"),
-    "pmatrix": lambda: new_matrix(2, 2, "pmatrix"),
-    "bmatrix": lambda: new_matrix(2, 2, "bmatrix"),
-    "Bmatrix": lambda: new_matrix(2, 2, "Bmatrix"),
-    "binom": lambda: new_matrix(2, 1, "pmatrix"),
-    "vmatrix": lambda: new_matrix(2, 2, "vmatrix"),
-    # Piecewise: two value/condition rows behind a single left brace.
-    "cases": lambda: new_matrix(2, 2, "cases"),
+    # LaTeX's own names (\pmatrix, \cases …), then ours: one grid that grows as
+    # it is typed and takes its brackets from the bar, a vector being one column.
+    **{env: (lambda e=env: new_matrix(2, 2, e)) for env in MATRIX_DELIMS},
+    "matrix": new_matrix,
+    "vector": lambda: new_matrix(2, 1),
+    "binom": lambda: new_matrix(2, 1),
     "overset": new_stack,
     "stackrel": new_stack,
     "underset": lambda: new_stack(over=False),
@@ -101,6 +99,9 @@ _COMMAND_BUILDERS: dict[str, Callable[[], MathNode]] = {
 
 # Names that can still grow into a valid command (for green vs red feedback).
 _COMMAND_NAMES = set(_COMMAND_BUILDERS) | {cmd[1:] for cmd in SYMBOL_GLYPHS}
+
+# Understood when typed in full, but \matrix is the one to offer.
+_UNLISTED = {"pmatrix", "bmatrix", "vmatrix", "Bmatrix"}
 
 # Short glyph/label shown beside each completion. Inline symbols use their glyph
 # (resolved from SYMBOL_GLYPHS); the structural builders have no single glyph so
@@ -118,11 +119,8 @@ _CONSTRUCT_PREVIEWS: dict[str, str] = {
     "tilde": "x̃",
     "overline": "x̅",
     "matrix": "(▦)",
-    "pmatrix": "(▦)",
-    "bmatrix": "[▦]",
-    "Bmatrix": "{▦}",
+    "vector": "(⁝)",
     "binom": "(⁝)",
-    "vmatrix": "|▦|",
     "cases": "{▦",
     "overset": "▢̇",
     "stackrel": "▢̇",
@@ -162,14 +160,15 @@ def command_suggestions(prefix: str, limit: int = 8) -> list[tuple[str, str]]:
     prefix = prefix.lower()
     if not prefix:
         return []
+    names = _COMMAND_NAMES - _UNLISTED
     starts = sorted(
-        (n for n in _COMMAND_NAMES if n.lower().startswith(prefix)),
+        (n for n in names if n.lower().startswith(prefix)),
         key=lambda n: (len(n), n),
     )
     rest = sorted(
         (
             n
-            for n in _COMMAND_NAMES
+            for n in names
             if prefix in n.lower() and not n.lower().startswith(prefix)
         ),
         key=lambda n: (len(n), n),
@@ -746,6 +745,8 @@ class MathEditController:
             self._build_script(sup=True)
         elif ch == "_":
             self._build_script(sup=False)
+        elif ch == "&" and self.next_matrix_cell():
+            return
         elif ch:
             self.insert_atom(ch)
 
@@ -1088,6 +1089,8 @@ class MathEditController:
                 container.children[index : index + 1] = nodes
                 self._land(container, index + offset)
                 return
+            if isinstance(construct, Matrix) and self._drop_empty_line(forward):
+                return
             # A box the construct can't do without: move on to its neighbour.
             at = next(i for i, s in enumerate(slots) if s is slot)
             step = at + (1 if forward else -1)
@@ -1172,13 +1175,20 @@ class MathEditController:
         if loc is None:
             return False
         _, _, construct = loc
-        order = [id(slot) for slot in vertical_slots(construct)]
+        slots = vertical_slots(construct)
+        if isinstance(construct, Matrix):
+            column = next(
+                c for row in construct.rows for c, cell in enumerate(row)
+                if cell is self.cursor_row
+            )
+            slots = [row[column] for row in construct.rows if column < len(row)]
+        order = [id(slot) for slot in slots]
         if id(self.cursor_row) not in order:
             return False
         j = order.index(id(self.cursor_row)) + (1 if down else -1)
         if not 0 <= j < len(order):
             return False
-        target = vertical_slots(construct)[j]
+        target = slots[j]
         self.cursor_row = target
         self.cursor_index = min(self.cursor_index, len(target.children))
         self._move_caret()
@@ -1186,17 +1196,17 @@ class MathEditController:
 
     # -- matrix structure ------------------------------------------------ #
     def matrix_context(self) -> tuple[Matrix, int, int] | None:
-        """``(matrix, row, col)`` when the caret sits directly in a matrix cell."""
-        loc = owner_of_slot(self.root, self.cursor_row)
-        if loc is None:
-            return None
-        _, _, construct = loc
-        if not isinstance(construct, Matrix):
-            return None
-        for r, row in enumerate(construct.rows):
-            for c, cell in enumerate(row):
-                if cell is self.cursor_row:
-                    return construct, r, c
+        """``(matrix, row, col)`` of the innermost cell around the caret, which
+        may be deeper in it: under a fraction bar, in an exponent."""
+        slot = self.cursor_row
+        while (loc := owner_of_slot(self.root, slot)) is not None:
+            container, _, construct = loc
+            if isinstance(construct, Matrix):
+                for r, row in enumerate(construct.rows):
+                    for c, cell in enumerate(row):
+                        if cell is slot:
+                            return construct, r, c
+            slot = container
         return None
 
     @property
@@ -1209,6 +1219,65 @@ class MathEditController:
         for row in matrix.rows:
             while len(row) < cols:
                 row.append(Row())
+
+    def next_matrix_row(self) -> bool:
+        """Enter: to the start of the row below, a new one unless it is empty."""
+        ctx = self.matrix_context()
+        if ctx is None:
+            return False
+        matrix, r, _ = ctx
+        self.clear_selection()
+        below = matrix.rows[r + 1] if r + 1 < matrix.n_rows else None
+        if not below or not all(cell.is_empty() for cell in below):
+            self.add_matrix_row(below=True)
+        self._land(matrix.rows[r + 1][0], 0)
+        return True
+
+    def next_matrix_cell(self) -> bool:
+        """``&``: to the cell on the right, in a new column after the last."""
+        ctx = self.matrix_context()
+        if ctx is None:
+            return False
+        matrix, r, c = ctx
+        self.clear_selection()
+        if c + 1 >= matrix.n_cols:
+            return self.add_matrix_column(after=True)
+        self._normalize_matrix(matrix)
+        cell = matrix.rows[r][c + 1]
+        self._land(cell, len(cell.children))
+        return True
+
+    def _drop_empty_line(self, forward: bool) -> bool:
+        """Take out the caret's row from its first cell, or else its column, if
+        nothing is in it. Not a second column: a new matrix has one, and
+        Backspace there is someone going back to fix the first."""
+        ctx = self.matrix_context()
+        if ctx is None:
+            return False
+        matrix, r, c = ctx
+        self._normalize_matrix(matrix)
+        rows = matrix.rows
+        if c == 0 and len(rows) > 1 and all(cell.is_empty() for cell in rows[r]):
+            del rows[r]
+            back = r > 0 and not forward
+            cell = rows[r - 1][-1] if back else rows[min(r, len(rows) - 1)][0]
+        elif matrix.n_cols > 2 and all(row[c].is_empty() for row in rows):
+            for row in rows:
+                del row[c]
+            back = c > 0 and not forward
+            cell = rows[r][c - 1] if back else rows[r][min(c, matrix.n_cols - 1)]
+        else:
+            return False
+        self._land(cell, len(cell.children) if back else 0)
+        return True
+
+    def set_matrix_brackets(self, delim: str) -> bool:
+        ctx = self.matrix_context()
+        if ctx is None or delim not in MATRIX_DELIMS:
+            return False
+        ctx[0].delim = delim
+        self._changed()
+        return True
 
     def add_matrix_row(self, below: bool = True) -> bool:
         ctx = self.matrix_context()

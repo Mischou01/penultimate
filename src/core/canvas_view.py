@@ -16,7 +16,7 @@ import time
 import math
 import traceback
 import warnings
-from typing import Callable, cast
+from typing import Any, Callable, cast
 
 # Opt-in cursor diagnostics: run with CURSOR_DEBUG=1 to trace which branch
 # _apply_tool_cursor takes and whether the canvas is receiving stylus hover
@@ -301,7 +301,9 @@ class CanvasView(QGraphicsView):
         self._paste_anchor: tuple[str | None, QPointF] | None = None
         # The copy being aimed by the pointer; the next tap puts it down.
         self._placing: PasteGhost | None = None
-        self._place_drop: Callable[[QPointF], None] | None = None
+        self._place_drop: Callable[[Any], None] | None = None
+        # Where the press that is sizing a figure came down (view pixels).
+        self._place_from: QPointF | None = None
         self._ghost_rect = QRectF()
         self._ghost_guides: list[QLineF] = []
         # Where a finger came down while placing: lifted near there, it's a tap.
@@ -1764,7 +1766,11 @@ class CanvasView(QGraphicsView):
         # far worse, the release — because the pen wandered across a panel left
         # the tool still holding an unfinished stroke, and the release that
         # would have landed it never arrived.
-        if not self._is_drawing and not self._ruler_drag_active():
+        if (
+            not self._is_drawing
+            and not self._ruler_drag_active()
+            and self._place_from is None
+        ):
             if self._overlay_under(a0.position().toPoint()) is not None:
                 self._pointer_left_canvas()  # the pen is not on paper
                 a0.ignore()  # leave it unhandled: Qt turns it into a mouse event
@@ -1799,7 +1805,11 @@ class CanvasView(QGraphicsView):
             a0.accept()
             return
         if etype == QEvent.Type.TabletPress and self._placing is not None:
-            self._drop_placed_paste(a0.position())
+            self._press_placed(a0.position())
+            a0.accept()
+            return
+        if etype == QEvent.Type.TabletRelease and self._place_from is not None:
+            self._drop_placed_paste(a0.position(), a0.modifiers())
             a0.accept()
             return
         if etype == QEvent.Type.TabletPress:
@@ -1929,6 +1939,12 @@ class CanvasView(QGraphicsView):
         key, self._armed_button = self._armed_button, None
         if key is None:
             return False
+        if key[0] == "text":
+            if scene_pos is not None and self._text_chrome_at(scene_pos) == key[1]:
+                # A tick later: it may open a menu, whose event loop would
+                # strand the pen's own event.
+                QTimer.singleShot(0, self, lambda: self._press_text_chrome(scene_pos))
+            return True
         fire = (
             scene_pos is not None
             and self._page_button_at(scene_pos, self._armed_slop_px) == key
@@ -1949,6 +1965,27 @@ class CanvasView(QGraphicsView):
             self._open_add_sheet_menu(self.viewport().mapToGlobal(at))
         return True
 
+    # ── Controls of the open table or matrix ─────────────────────────
+    #
+    # Asked for here rather than in the box's own press handler: the pen never
+    # reaches that, a quick second click arrives there as a double-click, and
+    # a bar that hangs over another box would have gone to that box.
+
+    def _text_chrome_at(self, scene_pos: QPointF) -> int:
+        box = self._scene.active_text_item()
+        if box is None or not box.is_editing():
+            return -1
+        if not isinstance(self._tool, TextTool | SelectTool):
+            return -1
+        return box.chrome_at(box.mapFromScene(scene_pos))
+
+    def _press_text_chrome(self, scene_pos: QPointF) -> bool:
+        if self._text_chrome_at(scene_pos) < 0:
+            return False
+        box = self._scene.active_text_item()
+        at = self.viewport().mapToGlobal(self._view_pos(scene_pos).toPoint())
+        return box.press_chrome(box.mapFromScene(scene_pos), at)
+
     def _pen_down(
         self, pos: QPointF, pressure: float, modifiers: Qt.KeyboardModifier
     ) -> None:
@@ -1958,6 +1995,10 @@ class CanvasView(QGraphicsView):
         if self._begin_ruler_drag(pos, self._RULER_GRAB_PX_PEN):
             return
         if self._arm_page_button(pos, self._BUTTON_SLOP_PX_PEN):
+            return
+        chrome = self._text_chrome_at(pos)
+        if chrome >= 0:
+            self._armed_button = ("text", chrome)
             return
         self._is_drawing = True
         self._tool.on_press(pos, pressure, modifiers)
@@ -2062,7 +2103,7 @@ class CanvasView(QGraphicsView):
             return
         if self._placing is not None:
             if event.button() == Qt.MouseButton.LeftButton:
-                self._drop_placed_paste(event.position())
+                self._press_placed(event.position())
             else:
                 self.cancel_paste_placement()
             event.accept()
@@ -2098,6 +2139,9 @@ class CanvasView(QGraphicsView):
             )
             if self._begin_ruler_drag(pos, grab_px):
                 self._set_viewport_cursor(Qt.CursorShape.ClosedHandCursor)
+                event.accept()
+                return
+            if self._press_text_chrome(pos):
                 event.accept()
                 return
             item = self._scene.itemAt(pos, self.transform())
@@ -2193,6 +2237,9 @@ class CanvasView(QGraphicsView):
             if self._arm_page_button(pos):
                 event.accept()
                 return
+            if self._press_text_chrome(pos):
+                event.accept()
+                return
             # Inside an open editing session the item's own handler is the
             # better one: it re-opens an equation under the cursor, and failing
             # that Qt selects the word — which is what a double-click in text
@@ -2266,6 +2313,13 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
         if self._touch_active and self._is_mouse_synthesized(event):
+            event.accept()
+            return
+        if (
+            self._place_from is not None
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self._drop_placed_paste(event.position(), event.modifiers())
             event.accept()
             return
         if self._is_panning:
@@ -2466,15 +2520,20 @@ class CanvasView(QGraphicsView):
         return True
 
     def start_placement(
-        self, ghost: PasteGhost, drop: Callable[[QPointF], None]
+        self, ghost: PasteGhost, drop: Callable[[Any], None]
     ) -> None:
-        """Hang *ghost* under the pointer; the next tap calls *drop* with where."""
+        """Hang *ghost* under the pointer; the next tap calls *drop* with where.
+
+        That is the point to centre it on, or the rect to fill for a ghost
+        that stretches.
+        """
         # What is about to be put down takes over from whatever was selected:
         # the old selection still wearing handles reads as the thing to place.
         self._scene.clearSelection()
         self.refresh_selection_overlay()
         self._placing = ghost
         self._place_drop = drop
+        self._place_from = None
         self._ghost_rect = QRectF()
         self._move_ghost()
 
@@ -2483,6 +2542,7 @@ class CanvasView(QGraphicsView):
             return
         self._placing = None
         self._place_drop = None
+        self._place_from = None
         self._place_touch_start = None
         self._ghost_guides = []
         self.viewport().update(self._ghost_footprint(self._ghost_rect))
@@ -2501,12 +2561,17 @@ class CanvasView(QGraphicsView):
             if self._pointer_over_canvas and self._last_cursor_view_pos is not None
             else QPointF(viewport.rect().center())
         )
-        zoom = math.hypot(self.transform().m11(), self.transform().m12())
-        at, guides = self._placement_at(centre)
         to_view = self.viewportTransform()
         old = self._ghost_rect
-        self._ghost_rect = self._placing.view_rect(to_view.map(at), zoom)
-        self._ghost_guides = [to_view.map(line) for line in guides]
+        if self._place_from is not None:
+            rect = self._stretched_rect(centre, QApplication.keyboardModifiers())
+            self._ghost_rect = to_view.mapRect(rect)
+            self._ghost_guides = []
+        else:
+            zoom = math.hypot(self.transform().m11(), self.transform().m12())
+            at, guides = self._placement_at(centre)
+            self._ghost_rect = self._placing.view_rect(to_view.map(at), zoom)
+            self._ghost_guides = [to_view.map(line) for line in guides]
         for rect in (old, self._ghost_rect):
             if not rect.isNull():
                 viewport.update(self._ghost_footprint(rect))
@@ -2528,13 +2593,44 @@ class CanvasView(QGraphicsView):
         margin = int(self._PLACE_SNAP_PX) + 4
         return rect.toAlignedRect().adjusted(-margin, -margin, margin, margin)
 
-    def _drop_placed_paste(self, view_pos: QPointF) -> None:
+    def _press_placed(self, view_pos: QPointF) -> None:
+        if self._placing is not None and self._placing.stretches:
+            self._place_from = QPointF(view_pos)
+            self._move_ghost()
+        else:
+            self._drop_placed_paste(view_pos)
+
+    def _stretched_rect(
+        self, view_pos: QPointF, modifiers: Qt.KeyboardModifier
+    ) -> QRectF:
+        """The scene rect a press at ``_place_from``, now at *view_pos*, gives."""
+        ghost = self._placing
+        start = view_pos if self._place_from is None else self._place_from
+        if (view_pos - start).manhattanLength() <= self._PLACE_TAP_SLOP:
+            ghost.reset_size()
+            at, _ = self._placement_at(start)
+            half = QPointF(ghost.size.width() / 2, ghost.size.height() / 2)
+            return QRectF(at - half, ghost.size)
+        return ghost.stretch(
+            self._scene_pos(start),
+            self._scene_pos(view_pos),
+            bool(modifiers & Qt.KeyboardModifier.ShiftModifier),
+        )
+
+    def _drop_placed_paste(
+        self,
+        view_pos: QPointF,
+        modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    ) -> None:
         drop = self._place_drop
         if self._placing is None or drop is None:
             return
-        at, _ = self._placement_at(view_pos)
+        if self._placing.stretches:
+            where = self._stretched_rect(view_pos, modifiers)
+        else:
+            where, _ = self._placement_at(view_pos)
         self.cancel_paste_placement()
-        drop(at)
+        drop(where)
         self.refresh_selection_overlay()
 
     def _track_placing_tap(self, event: QTouchEvent) -> None:

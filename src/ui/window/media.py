@@ -10,14 +10,24 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QSize, QSizeF, Qt
+from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QIODevice,
+    QPointF,
+    QRectF,
+    QSize,
+    QSizeF,
+    Qt,
+)
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import QFileDialog
 
 from ...core import feature_use
 from ...core.canvas_view import CanvasView
 from ...core.glass_dialog import glass_choose, glass_info, glass_warn
-from ...core.paste_ghost import PasteGhost, fit_image_size
+from ...core.figures import figure_stroke
+from ...core.paste_ghost import FigureGhost, PasteGhost, fit_image_size
 from ...core.undo import MEDIA
 from ...core.preferences import get_pref, set_pref
 from ...model.media_item import MediaItem
@@ -98,7 +108,28 @@ class MediaMixin:
         preview = _media_preview(kind, path, width, height)
         if preview is None and not label:
             label = Path(path).name
-        ghost = PasteGhost(QSizeF(width, height), preview, label)
+        self._hang_under_pointer(PasteGhost(QSizeF(width, height), preview, label), insert)
+
+    def _on_insert_figure_requested(self, kind: str) -> None:
+        if self._scene.current_page is None:
+            glass_info(self, "Insert Figure", "Select a page first.")
+            return
+        style = {
+            "color": self._pen_ink(),
+            "base_width": self._pen_width,
+            "line_style": self._pen_style,
+        }
+
+        def insert(rect: QRectF) -> None:
+            self._scene.add_figure(figure_stroke(kind, rect, **style))
+            self._notebook.touch()
+            feature_use.mark("figures")
+
+        self._hang_under_pointer(
+            FigureGhost.of(kind, self._scene.theme_is_dark, style), insert
+        )
+
+    def _hang_under_pointer(self, ghost: PasteGhost, insert) -> None:
         for pane in self._panes:
             pane.view.cancel_paste_placement()
         self._view.start_placement(ghost, insert)

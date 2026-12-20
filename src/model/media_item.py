@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
 from typing import Self
+
+# An asset is stored under the SHA-256 of what is in it.
+_DIGEST_NAME = re.compile(r"[0-9a-f]{64}(\.\w+)?")
 
 
 @dataclass
@@ -18,6 +23,9 @@ class MediaItem:
     height: float = 220.0
     rotation: float = 0.0
     source_path: str | None = None
+    # What the file was called when it was inserted. source_path cannot say: it
+    # is pointed at the stored asset, named by its digest, once a page is read.
+    source_name: str | None = None
     asset_path: str | None = None
     asset_sha256: str | None = None
     pdf_source_uid: str | None = None
@@ -30,6 +38,18 @@ class MediaItem:
     created_at: float = field(default_factory=time.time)
     modified_at: float = field(default_factory=time.time)
     asset_bytes: bytes | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self.source_name:
+            self.note_source_name()
+
+    def note_source_name(self) -> None:
+        """Take the original name from ``source_path``, where it still has one."""
+        # Windows rules split on both slashes; the notebook may be from either.
+        name = PureWindowsPath(self.source_path or "").name
+        stored = PureWindowsPath(self.asset_path or "").name
+        if name and name != stored and not _DIGEST_NAME.fullmatch(name):
+            self.source_name = name
 
     def to_dict(self) -> dict:
         state = {
@@ -50,6 +70,8 @@ class MediaItem:
             "created_at": self.created_at,
             "modified_at": self.modified_at,
         }
+        if self.source_name:
+            state["source_name"] = self.source_name
         if self.highlights:
             state["highlights"] = self.highlights
         return state
@@ -58,10 +80,12 @@ class MediaItem:
         """What the file says about this item, minus the local path to its asset.
 
         ``source_path`` is wherever this machine found the file, so two copies
-        of one unchanged item can disagree on it.
+        of one unchanged item can disagree on it. So can ``source_name``, which
+        a page saved before it existed only has if its path still shows it.
         """
         state = self.to_dict()
         del state["source_path"]
+        state.pop("source_name", None)
         return state
 
     @classmethod
@@ -89,6 +113,7 @@ class MediaItem:
             height=max(1.0, float(data.get("height", 220.0))),
             rotation=float(data.get("rotation", 0.0)),
             source_path=data.get("source_path"),
+            source_name=data.get("source_name") or None,
             asset_path=data.get("asset_path"),
             asset_sha256=data.get("asset_sha256"),
             pdf_source_uid=data.get("pdf_source_uid"),

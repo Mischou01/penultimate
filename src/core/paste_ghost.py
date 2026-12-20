@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem
+
+from .figures import FIGURES, dragged_rect, paint_figure
 
 # Enough to recognise the copy by; the ghost is translucent and short-lived.
 _MAX_SIDE = 640.0
@@ -25,6 +28,8 @@ class PasteGhost:
     size: QSizeF  # scene units
     pixmap: QPixmap | None = None
     label: str = ""
+    # Pressing and dragging sizes it; otherwise the press puts it down.
+    stretches: ClassVar[bool] = False
 
     @classmethod
     def for_image(cls, image: QImage) -> PasteGhost:
@@ -90,6 +95,54 @@ class PasteGhost:
             painter.setPen(guide)
             painter.drawLines(guides)
         painter.restore()
+
+
+@dataclass
+class FigureGhost(PasteGhost):
+    """A figure being placed: drawn as it will land, in the pen's own ink."""
+
+    kind: str = ""
+    dark: bool = False
+    style: dict[str, Any] = field(default_factory=dict)
+    stretches: ClassVar[bool] = True
+
+    @classmethod
+    def of(cls, kind: str, dark: bool, style: dict[str, Any]) -> FigureGhost:
+        return cls(QSizeF(FIGURES[kind][1]), kind=kind, dark=dark, style=style)
+
+    def reset_size(self) -> None:
+        self.size = QSizeF(FIGURES[self.kind][1])
+
+    def stretch(self, start: QPointF, end: QPointF, keep: bool) -> QRectF:
+        rect = dragged_rect(self.kind, start, end, keep)
+        self.size = rect.size()
+        return rect
+
+    def paint(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        accent: QColor,
+        guides: list[QLineF] | None = None,
+    ) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        # A wide line reaches past the box, which is all that gets repainted
+        # when the ghost moves on.
+        painter.setClipRect(rect.adjusted(-20, -20, 20, 20))
+        painter.setOpacity(0.6)
+        painter.translate(rect.topLeft())
+        zoom = rect.width() / self.size.width()
+        painter.scale(zoom, zoom)
+        paint_figure(
+            painter, self.kind, QRectF(QPointF(), self.size), dark=self.dark, **self.style
+        )
+        painter.restore()
+        if guides:
+            painter.save()
+            painter.setPen(QPen(accent, 1.2))
+            painter.drawLines(guides)
+            painter.restore()
 
 
 def render_items(items: list[QGraphicsItem], bounds: QRectF) -> QPixmap | None:

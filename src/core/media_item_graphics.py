@@ -217,14 +217,7 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         return QPixmap.fromImage(img)
 
     def _pdf_cache_key(self) -> str:
-        m = self.media_item
-        return (
-            getattr(m, "asset_sha256", None)
-            or m.pdf_source_uid
-            or m.asset_path
-            or m.source_path
-            or m.uid
-        )
+        return pdf_render.document_key(self.media_item)
 
     def _svg_ink(self) -> str | None:
         """What a diagram's plain black is drawn in: the theme's text ink on a
@@ -414,12 +407,35 @@ class MediaGraphicsItem(QGraphicsPixmapItem):
         if result.page_count > 0:
             self.media_item.pdf_page_count = max(1, result.page_count)
         if result.text_data is not None and self._text_overlay is None:
-            from .pdf_text_overlay import PdfTextOverlayItem
-
-            overlay = PdfTextOverlayItem(self, result.text_data, parent=self)
-            overlay.setPos(0, 0)
-            self._text_overlay = overlay
+            self._add_text_overlay(result.text_data)
         self.update()
+
+    def _add_text_overlay(self, text_data: pdf_render.PdfTextData) -> None:
+        from .pdf_text_overlay import PdfTextOverlayItem
+
+        overlay = PdfTextOverlayItem(self, text_data, parent=self)
+        overlay.setPos(0, 0)
+        self._text_overlay = overlay
+
+    def pdf_match_rect(self, query: str) -> QRectF | None:
+        """Where *query* first is on this PDF page, in item coordinates.
+
+        The text layer normally comes with the first render; a card just opened
+        from a search result has not had one, so it is read here.
+        """
+        if self.media_item.kind != "pdf":
+            return None
+        if self._text_overlay is None:
+            text_data = pdf_render.page_text_data(
+                self._pdf_cache_key(),
+                self._resolve_source_bytes(),
+                self.media_item.source_path,
+                self.media_item.page_index,
+            )
+            if text_data is None:
+                return None
+            self._add_text_overlay(text_data)
+        return self._text_overlay.match_rect(query)
 
     def _drop_text_overlay(self) -> None:
         if self._text_overlay is None:

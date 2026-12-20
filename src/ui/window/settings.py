@@ -316,7 +316,6 @@ class SettingsMixin:
         self._motion_mode = mode
         set_pref("motion", mode)
         motion.set_mode(mode)
-        self._sidebar.set_animated(mode != "off")
 
     def _on_grid_strength_changed(self, strength: float) -> None:
         self._grid_strength = float(strength)

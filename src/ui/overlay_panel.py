@@ -138,7 +138,7 @@ class OverlayPanel(QWidget):
             else:
                 callback()
 
-        QTimer.singleShot(0, check)
+        QTimer.singleShot(0, self, check)
 
     def play_open(self) -> None:
         """Run the entrance. Call once the panel has been positioned."""
