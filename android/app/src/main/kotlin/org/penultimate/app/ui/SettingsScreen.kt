@@ -1,5 +1,6 @@
 package org.penultimate.app.ui
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.AlertDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.OutsideCalendars
+import org.penultimate.app.data.Reminders
 import org.penultimate.app.data.Settings
 import org.penultimate.app.data.Sync
 import org.penultimate.render.Accent
@@ -106,6 +109,8 @@ internal fun SettingsScreen(sync: Sync, store: NotebookStore, notebook: String, 
         }
 
         CalendarsCard(sync, store)
+
+        NotificationsCard(settings)
 
         Card {
             Heading("Writing")
@@ -200,6 +205,78 @@ private fun Swatch(name: String, colour: Color, chosen: Boolean, onClick: () -> 
 }
 
 private fun minutes(m: Int) = if (m < 60 || m % 60 != 0) "$m min" else if (m == 60) "1 hour" else "${m / 60} hours"
+
+/** Notifications before events, about old to-dos and pages with two versions, and the two Android permissions they need, asked for here. */
+@Composable
+private fun NotificationsCard(settings: Settings) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(Reminders.allowed(context)) }
+    var onTime by remember { mutableStateOf(Reminders.onTime(context)) }
+    // Both can be changed in Android's settings, which come back here.
+    LifecycleResumeEffect(Unit) {
+        allowed = Reminders.allowed(context)
+        onTime = Reminders.onTime(context)
+        onPauseOrDispose {}
+    }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { allowed = Reminders.allowed(context); if (allowed) Reminders.updateSoon(context) }
+    fun askIfNeeded(on: Boolean) {
+        if (on && !allowed && android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    Card {
+        Heading("Notifications")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Remind me of events")
+                Hint("A notification before each event in this notebook's schedule. Events from your other calendars don't get one.")
+            }
+            Switch(settings.remind, { settings.updateReminders(on = it); askIfNeeded(it) })
+        }
+        if (settings.remind) {
+            Label("How long before")
+            Choices(Reminders.LEADS.map { (if (it == 0) "At the start" else minutes(it)) to it }, settings.remindLead) { settings.updateReminders(lead = it) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Remind me of old to-dos")
+                Hint("One notification a day while to-dos have been on the list for over a week.")
+            }
+            Switch(settings.remindTodos, { settings.updateTodoReminders(on = it); askIfNeeded(it) })
+        }
+        if (settings.remindTodos) {
+            var picking by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text("Time of day", modifier = Modifier.weight(1f))
+                androidx.compose.material3.OutlinedButton(onClick = { picking = true }) { Text(hhmm(settings.remindTodosAt.toLong())) }
+            }
+            if (picking) TimeDialog(settings.remindTodosAt, onDismiss = { picking = false }) { settings.updateTodoReminders(at = it) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Pages with two versions")
+                Hint("When a page was changed on two devices and sync can't put the changes together, so you choose which one to keep.")
+            }
+            Switch(settings.tellTwoVersions, { settings.updateTellTwoVersions(it); askIfNeeded(it) })
+        }
+        if (settings.remind || settings.remindTodos || settings.tellTwoVersions) {
+            if (!allowed) {
+                Hint("Notifications from Penultimate are turned off on this phone, so none of these show.")
+                TextButton(onClick = {
+                    context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }) { Text("Turn on notifications") }
+            } else if (!onTime && settings.remind) {
+                Hint("Reminders can come up to an hour late until Penultimate may set alarms.")
+                TextButton(onClick = {
+                    context.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        android.net.Uri.fromParts("package", context.packageName, null)))
+                }) { Text("Allow alarms") }
+            }
+        }
+    }
+}
 
 /** Other calendars on Today and the day view: the notebook's, by their links, and this phone's own. */
 @OptIn(ExperimentalLayoutApi::class)

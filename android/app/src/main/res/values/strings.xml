@@ -14,5 +14,8 @@
     <string name="widget_new_todo_description">One tap to write a to-do</string>
     <string name="widget_capture">Capture</string>
     <string name="widget_capture_description">One tap to scan, take a photo or add a file; made wider, it shows Scan, Photo, File and To-do</string>
+    <string name="channel_events">Event reminders</string>
+    <string name="channel_todos">Old to-dos</string>
+    <string name="channel_two_versions">Pages with two versions</string>
     <string name="tile_scan">Scan</string>
 </resources>

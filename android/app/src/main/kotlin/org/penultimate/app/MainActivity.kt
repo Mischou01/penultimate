@@ -53,11 +53,15 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Where a widget sends the app. */
+/** Where a widget or a reminder sends the app. */
 sealed interface Launch {
     data object AddTodo : Launch
     data object Search : Launch
+    /** The top of Home: the to-dos, and pages waiting for a choice. */
+    data object Home : Launch
     data class OpenPage(val uid: String) : Launch
+    /** A day of the schedule, from an event's reminder. */
+    data class OpenDay(val day: String) : Launch
     /** Pictures or PDFs shared from another app, to become a page. */
     data class Shared(val uris: List<android.net.Uri>) : Launch
     /** The capture sheet, going straight to [start] (Scan, Photo or File) when a widget names one. */
@@ -78,7 +82,9 @@ sealed interface Launch {
                 org.penultimate.app.data.Captures.Kind.entries.firstOrNull { it.name == intent.getStringExtra(Widgets.EXTRA_CAPTURE) })
             intent.getBooleanExtra(Widgets.EXTRA_ADD_TODO, false) -> AddTodo
             intent.getBooleanExtra(EXTRA_SEARCH, false) -> Search
-            else -> intent.getStringExtra(Widgets.EXTRA_PAGE)?.let(::OpenPage)
+            intent.getBooleanExtra(org.penultimate.app.data.Reminders.EXTRA_HOME, false) -> Home
+            else -> intent.getStringExtra(org.penultimate.app.data.Reminders.EXTRA_DAY)?.let(::OpenDay)
+                ?: intent.getStringExtra(Widgets.EXTRA_PAGE)?.let(::OpenPage)
         }
     }
 }

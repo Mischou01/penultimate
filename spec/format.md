@@ -541,10 +541,12 @@ Indent 1.
 {"version": 1, "todos": [Todo], "events": [Event]}
 ```
 
-**Todo:** `text, done_at, uid, edited, rank`.
+**Todo:** `text, done_at, uid, edited, rank, created`.
 - `done_at` is `0.0` while open.
 - `rank` is a float; the list is sorted by it, stably. A new to-do goes on top:
   the lowest rank - 1.
+- `created` never changes after the to-do is made. Missing (an older file): it
+  is `edited`, and is written so from then on.
 - A to-do ticked before today is dropped when the file is written.
 
 **Event:** `day, start, end, title, uid, edited, location, notes, repeat, every, skip`.

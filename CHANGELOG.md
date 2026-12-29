@@ -10,6 +10,13 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- Reminders on the phone: a notification before each event you added to the
+  schedule, also with the app closed. Tapping it opens that day. Turn it on in
+  Settings, and choose how long before.
+- The phone can remind you once a day of to-dos that have been on your list for
+  over a week, at any time you choose. It is off until you turn it on in Settings.
+- The phone tells you when a page was changed on two devices and sync can't put
+  the changes together. Tapping the notification shows both versions on Home.
 - Sections can be put in order on the phone: hold one and drag it onto
   another. Holding it still offers renaming, moving it into another section and
   deleting it.

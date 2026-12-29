@@ -34,7 +34,7 @@ class AgendaTest {
         assertEquals(-3.5, Py.toFloat(t["rank"]))
         assertEquals(0.0, Py.toFloat(t["done_at"]))
         assertEquals(noon, Py.toFloat(t["edited"]))
-        assertEquals(listOf("text", "done_at", "uid", "edited", "rank"), t.keys.toList())
+        assertEquals(listOf("text", "done_at", "uid", "edited", "rank", "created"), t.keys.toList())
         assertEquals("t3", Py.string(added.visibleTodos(today, utc).first()["uid"]))
     }
 
@@ -47,6 +47,10 @@ class AgendaTest {
         val back = ticked.setDone("t1", false, noon + 5)
         assertEquals(0.0, Py.toFloat(back.todo("t1")["done_at"]))
         assertEquals(noon + 5, Py.toFloat(back.todo("t1")["edited"]))
+        // Written down once, whatever happens after; an older file's starts at its last change.
+        assertEquals(10.0, Py.toFloat(back.todo("t1")["created"]))
+        assertEquals(listOf("t1", "t2"), back.waitingTodos(10.0).map { Py.string(it["uid"]) })
+        assertTrue(ticked.waitingTodos(9.0).isEmpty())
     }
 
     @Test
@@ -69,9 +73,9 @@ class AgendaTest {
         val text = file.readText()
         assertEquals(
             "{\n \"version\": 1,\n \"todos\": [\n  {\n   \"text\": \"\\u00d6lwechsel\",\n   \"done_at\": 0.0,\n   \"uid\": \"t3\",\n" +
-                "   \"edited\": 1795000000.5,\n   \"rank\": -3.5\n  },\n  {\n   \"text\": \"Referat\",\n   \"done_at\": 0.0,\n   \"uid\": \"t1\",\n" +
-                "   \"edited\": 10.0,\n   \"rank\": -2.5\n  },\n  {\n   \"text\": \"Physik\",\n   \"done_at\": 0.0,\n   \"uid\": \"t2\",\n" +
-                "   \"edited\": 10.0,\n   \"rank\": 1.0\n  }\n ],\n \"events\": []\n}",
+                "   \"edited\": 1795000000.5,\n   \"rank\": -3.5,\n   \"created\": 1795000000.5\n  },\n  {\n   \"text\": \"Referat\",\n   \"done_at\": 0.0,\n   \"uid\": \"t1\",\n" +
+                "   \"edited\": 10.0,\n   \"rank\": -2.5,\n   \"created\": 10.0\n  },\n  {\n   \"text\": \"Physik\",\n   \"done_at\": 0.0,\n   \"uid\": \"t2\",\n" +
+                "   \"edited\": 10.0,\n   \"rank\": 1.0,\n   \"created\": 10.0\n  }\n ],\n \"events\": []\n}",
             text,
         )
         assertEquals(listOf(Folder.AGENDA), tmp.list()!!.toList())

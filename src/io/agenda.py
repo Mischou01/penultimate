@@ -31,6 +31,13 @@ class Todo:
     # Where it sits in the list. A number of its own rather than the list's
     # order, so a move on one device survives a merge with an edit on another.
     rank: float = 0.0
+    # When it was first written down; one from before this was kept starts at
+    # its last change. An edit leaves it alone, so it tells how long one waits.
+    created: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not self.created:
+            object.__setattr__(self, "created", self.edited)
 
 
 REPEATS = ("day", "week", "month", "year")
@@ -88,6 +95,10 @@ class Agenda:
         today = today or date.today()
         kept = [t for t in self.todos if not t.done_at or _day(t.done_at) >= today]
         return sorted(kept, key=lambda t: t.rank)  # stable: unranked keep the file's order
+
+    def waiting_todos(self, since: float) -> list[Todo]:
+        """The open ones written down at *since* or before."""
+        return [t for t in self.visible_todos() if not t.done_at and t.created <= since]
 
     def events_on(self, day: date | None = None) -> list[Event]:
         day = day or date.today()

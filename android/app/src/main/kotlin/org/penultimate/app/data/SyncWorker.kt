@@ -14,7 +14,10 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val sync = Sync.get(applicationContext, NotebookStore(applicationContext))
-        return if (sync.inBackground()) Result.success() else Result.retry()
+        val done = sync.inBackground()
+        // Even when nothing came in: Android drops the alarm when the exact-alarm permission is taken back.
+        runCatching { Reminders.update(applicationContext) }
+        return if (done) Result.success() else Result.retry()
     }
 
     companion object {

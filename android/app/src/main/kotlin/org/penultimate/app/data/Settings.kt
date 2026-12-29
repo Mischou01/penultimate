@@ -33,6 +33,14 @@ class Settings private constructor(private val context: Context) {
     var fingerDraws by mutableStateOf(prefs.getBoolean(FINGER_DRAWS, true)); private set
     /** Snapshots of the notebook on this phone, for a page's history. */
     var keepHistory by mutableStateOf(prefs.getBoolean(KEEP_HISTORY, true)); private set
+    /** A notification [remindLead] minutes before each event of the schedule ([Reminders]). */
+    var remind by mutableStateOf(prefs.getBoolean(REMIND, false)); private set
+    var remindLead by mutableStateOf(prefs.getInt(REMIND_LEAD, 10)); private set
+    /** One notification a day, at [remindTodosAt] (minutes after midnight), about to-dos over a week old. */
+    var remindTodos by mutableStateOf(prefs.getBoolean(REMIND_TODOS, false)); private set
+    var remindTodosAt by mutableStateOf(prefs.getInt(REMIND_TODOS_AT, 18 * 60)); private set
+    /** A notification when a page waits for a choice between two versions ([TwoVersions]). */
+    var tellTwoVersions by mutableStateOf(prefs.getBoolean(TELL_TWO_VERSIONS, true)); private set
     /** The section captures went into last: the one offered next time. */
     var captureSection by mutableStateOf(prefs.getString(CAPTURE_SECTION, "")!!); private set
 
@@ -72,6 +80,26 @@ class Settings private constructor(private val context: Context) {
         prefs.edit().putBoolean(KEEP_HISTORY, value).apply()
     }
 
+    fun updateReminders(on: Boolean = remind, lead: Int = remindLead) {
+        remind = on
+        remindLead = lead
+        prefs.edit().putBoolean(REMIND, on).putInt(REMIND_LEAD, lead).apply()
+        Reminders.updateSoon(context)
+    }
+
+    fun updateTodoReminders(on: Boolean = remindTodos, at: Int = remindTodosAt) {
+        remindTodos = on
+        remindTodosAt = at
+        prefs.edit().putBoolean(REMIND_TODOS, on).putInt(REMIND_TODOS_AT, at).apply()
+        Reminders.updateSoon(context)
+    }
+
+    fun updateTellTwoVersions(value: Boolean) {
+        tellTwoVersions = value
+        prefs.edit().putBoolean(TELL_TWO_VERSIONS, value).apply()
+        kotlin.concurrent.thread { TwoVersions.update(context, away = false) }
+    }
+
     fun updateCaptureSection(uid: String) {
         captureSection = uid
         prefs.edit().putString(CAPTURE_SECTION, uid).apply()
@@ -107,6 +135,11 @@ class Settings private constructor(private val context: Context) {
         private const val MARKER_WIDTH = "marker_width"
         private const val FINGER_DRAWS = "finger_draws"
         private const val KEEP_HISTORY = "keep_history"
+        private const val REMIND = "remind"
+        private const val REMIND_LEAD = "remind_lead"
+        private const val REMIND_TODOS = "remind_todos"
+        private const val REMIND_TODOS_AT = "remind_todos_at"
+        private const val TELL_TWO_VERSIONS = "tell_two_versions"
         private const val CAPTURE_SECTION = "capture_section"
 
         @Volatile private var instance: Settings? = null

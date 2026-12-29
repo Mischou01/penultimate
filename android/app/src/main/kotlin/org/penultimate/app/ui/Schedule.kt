@@ -121,6 +121,19 @@ internal fun ScheduleGlance(events: List<JsonObject>, onOpen: () -> Unit) {
     }
 }
 
+/** Android's clock, open at [minutes] after midnight; [onPick] gets the new time, then it closes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TimeDialog(minutes: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val state = rememberTimePickerState(minutes / 60, minutes % 60, is24Hour = true)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = { onPick(state.hour * 60 + state.minute); onDismiss() }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        text = { TimePicker(state) },
+    )
+}
+
 /** An event's details, as the desktop's details card has them, plus its times. */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -202,23 +215,13 @@ internal fun EventSheet(event: JsonObject, day: LocalDate, onEdit: (AgendaEdit) 
 
     picking?.let { which ->
         val minutes = if (which == "start") start else minOf(end, DAY - 1)
-        val state = rememberTimePickerState(minutes / 60, minutes % 60, is24Hour = true)
-        AlertDialog(
-            onDismissRequest = { picking = null },
-            confirmButton = {
-                TextButton(onClick = {
-                    val picked = state.hour * 60 + state.minute
-                    if (which == "start") {
-                        // The event keeps its length when its start moves.
-                        end = minOf(picked + maxOf(end - start, 15), DAY)
-                        start = picked
-                    } else end = picked
-                    picking = null
-                }) { Text("OK") }
-            },
-            dismissButton = { TextButton(onClick = { picking = null }) { Text("Cancel") } },
-            text = { TimePicker(state) },
-        )
+        TimeDialog(minutes, onDismiss = { picking = null }) { picked ->
+            if (which == "start") {
+                // The event keeps its length when its start moves.
+                end = minOf(picked + maxOf(end - start, 15), DAY)
+                start = picked
+            } else end = picked
+        }
     }
 
     if (deleting) AlertDialog(

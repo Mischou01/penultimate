@@ -3,6 +3,7 @@ package org.penultimate.format.model
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import org.penultimate.format.json.Fields
 import org.penultimate.format.json.Py
 import org.penultimate.format.json.PyJson
 import org.penultimate.format.json.fields
@@ -18,6 +19,11 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
 
     /** To-dos shown on [today]: open ones and those ticked today, by rank. */
     fun visibleTodos(today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): List<JsonObject> = visible(todos, today, zone)
+
+    /** The open to-dos written down at [since] (seconds) or before, by rank. */
+    fun waitingTodos(since: Double): List<JsonObject> = todos
+        .filter { (Py.toFloat(it["done_at"]) ?: 0.0) == 0.0 && (Py.toFloat(it["created"]) ?: 0.0) <= since }
+        .sortedBy { Py.toFloat(it["rank"]) ?: 0.0 }
 
     /** Events on [day], by start time (`Event.occurs_on`). */
     fun eventsOn(day: LocalDate): List<JsonObject> = events.filter { occursOn(it, day) }
@@ -52,6 +58,7 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
             this["uid"] = Py.str(uid)
             this["edited"] = Py.float(now)
             this["rank"] = Py.float(rank)
+            this["created"] = Py.float(now)
         }
         return Agenda(todos + todo, events)
     }
@@ -166,14 +173,15 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
         val REPEATS = setOf("day", "week", "month", "year")
         private val EMPTY = Agenda(emptyList(), emptyList())
 
-        private val TODO_DEFAULTS: List<Pair<String, () -> JsonElement?>> = listOf(
+        private val TODO_DEFAULTS: List<Pair<String, (Fields) -> JsonElement?>> = listOf(
             "text" to { null },
             "done_at" to { Py.float(0.0) },
             "uid" to { Py.str(java.util.UUID.randomUUID().toString().replace("-", "")) },
             "edited" to { Py.float(System.currentTimeMillis() / 1000.0) },
             "rank" to { Py.float(0.0) },
+            "created" to { it["edited"] }, // from before it was kept
         )
-        private val EVENT_DEFAULTS: List<Pair<String, () -> JsonElement?>> = listOf(
+        private val EVENT_DEFAULTS: List<Pair<String, (Fields) -> JsonElement?>> = listOf(
             "day" to { null },
             "start" to { null },
             "end" to { null },
@@ -198,14 +206,14 @@ class Agenda private constructor(val todos: List<JsonObject>, val events: List<J
         }
 
         /** Known fields only, in dataclass order; a missing required one fails the file. */
-        private fun items(value: JsonElement?, shape: List<Pair<String, () -> JsonElement?>>): List<JsonObject> {
+        private fun items(value: JsonElement?, shape: List<Pair<String, (Fields) -> JsonElement?>>): List<JsonObject> {
             if (!Py.truthy(value)) return emptyList()
             val list = value as? JsonArray ?: throw FormatException("agenda list is not a list")
             return list.map { item ->
                 val o = item as? JsonObject ?: throw FormatException("agenda item is not an object")
                 fields {
                     for ((key, default) in shape) {
-                        this[key] = o[key] ?: default() ?: throw FormatException("agenda item without $key")
+                        this[key] = o[key] ?: default(this) ?: throw FormatException("agenda item without $key")
                     }
                 }
             }

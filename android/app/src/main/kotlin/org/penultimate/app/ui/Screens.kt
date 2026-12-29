@@ -327,9 +327,14 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
         val nb = book ?: return@LaunchedEffect
         when (val r = request ?: return@LaunchedEffect) {
             is Launch.OpenPage -> if (pageAndSection(nb, r.uid) != null) screen = Screen.OfPage(r.uid, Screen.Home)
+            is Launch.OpenDay -> screen = Screen.Day(r.day)
             is Launch.Shared -> capturing = CaptureRequest(shared = r.uris, page = openTitle(nb, screen))
             is Launch.Capture -> capturing = CaptureRequest(start = r.start)
             Launch.Search -> screen = Screen.Search
+            Launch.Home -> {
+                screen = Screen.Home
+                homeLists[0].scrollToItem(0)
+            }
             Launch.AddTodo -> {
                 screen = Screen.Home
                 homeLists[0].scrollToItem(0)

@@ -27,6 +27,8 @@ object Conflicts {
      * deleted here has nothing to be compared with, and is left alone.
      */
     fun list(folder: File): List<Copy> {
+        // Most often there are none, and the names alone say so.
+        if (Folder.children(folder).none { dir -> Folder.isSectionDir(dir) && Folder.children(dir).any { Folder.isConflictName(it.name) } }) return emptyList()
         val pages = HashMap<String, Pair<File, JsonObject>>()
         val copies = ArrayList<Pair<File, JsonObject>>()
         for (dir in Folder.children(folder)) {

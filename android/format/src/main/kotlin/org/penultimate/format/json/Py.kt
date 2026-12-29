@@ -106,6 +106,8 @@ class Fields {
         map[key] = value
     }
 
+    operator fun get(key: String): JsonElement? = map[key]
+
     fun putAll(other: Map<String, JsonElement>) = map.putAll(other)
 
     fun build(): JsonObject = JsonObject(map)

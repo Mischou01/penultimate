@@ -98,7 +98,8 @@ class Sync private constructor(private val context: Context, private val store: 
         }.sortedBy { it.label.lowercase() }
     }
 
-    private var visible = false
+    /** Written on the main thread, read on the sync one. */
+    @Volatile private var visible = false
     /** When the last round ended (wall clock, ms); the saved one at first. */
     private var lastRoundMs = (lastSync * 1000).toLong()
     /** When the app last left the screen; 0 before it ever has. */
@@ -132,6 +133,8 @@ class Sync private constructor(private val context: Context, private val store: 
         visible = false
         leftMs = System.currentTimeMillis()
         main.removeCallbacks(tick)
+        // A choice left open on Home.
+        worker.execute { runCatching { TwoVersions.update(context, away = !visible) } }
         if (editPending) {
             main.removeCallbacks(afterEdit)
             now(manual = false)
@@ -151,6 +154,13 @@ class Sync private constructor(private val context: Context, private val store: 
         return settings.wifiOnly && !onPhone && context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
     }
 
+    /** The notebook changed: the widgets and notifications follow it. On the sync thread. */
+    private fun showOutside() {
+        Widgets.refresh(context)
+        runCatching { Reminders.update(context) }
+        runCatching { TwoVersions.update(context, away = !visible) }
+    }
+
     /**
      * Runs [work] (a write into the notebook) on the sync thread, between
      * rounds and never during one, then syncs [EDIT_DELAY_MS] after the last
@@ -162,7 +172,7 @@ class Sync private constructor(private val context: Context, private val store: 
         worker.execute {
             runCatching(work)
             snapshotIfDue()
-            Widgets.refresh(context)
+            showOutside()
             // Made on the home screen: the app, if open, reads the agenda again.
             if (fromOutside) main.post { agendaVersion++ }
         }
@@ -205,11 +215,12 @@ class Sync private constructor(private val context: Context, private val store: 
         if (lastSnapshotMs == 0L || android.os.SystemClock.elapsedRealtime() - lastSnapshotMs >= SNAPSHOT_EVERY_MS) snapshot(History.AUTOSAVE)
     }
 
-    /** The app opened: a snapshot, then the store aged down to its limits. Once per process. */
+    /** The app opened: the next reminder set, a snapshot, then the store aged down to its limits. Once per process. */
     fun opened() {
         if (opened) return
         opened = true
         worker.execute {
+            runCatching { Reminders.update(context) }
             snapshot(History.OPEN)
             runCatching { History.prune(store.folder, System.currentTimeMillis() / 1000.0) }
         }
@@ -287,7 +298,7 @@ class Sync private constructor(private val context: Context, private val store: 
             state.lastError = failure
             runCatching { state.save() }
         }
-        if (changed) Widgets.refresh(context)
+        if (changed) showOutside()
         return Round(changed, failure, deferred, state.lastSync)
     }
 
@@ -384,7 +395,7 @@ class Sync private constructor(private val context: Context, private val store: 
             links.park()
             open()
         }.exceptionOrNull()
-        Widgets.refresh(context)
+        showOutside()
         main.post {
             loaded()
             if (failure != null) error = "Couldn't switch notebooks: ${failure.message ?: failure.javaClass.simpleName}"
