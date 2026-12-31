@@ -445,6 +445,18 @@ def sidebar(t: Theme) -> str:
             font-size: 13px;
             outline: none;
         }}
+        #sidebarBtn[half="left"] {{
+            border-radius: {r(0)}px;
+            border-top-left-radius: {r(10)}px;
+            border-bottom-left-radius: {r(10)}px;
+            border-right: none;
+        }}
+        #sidebarBtn[half="right"] {{
+            border-radius: {r(0)}px;
+            border-top-right-radius: {r(10)}px;
+            border-bottom-right-radius: {r(10)}px;
+            padding: 6px 0px;
+        }}
         #sidebarBtn:hover {{
             background: {t.hover};
             border-color: {t.accent};

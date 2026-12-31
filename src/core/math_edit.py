@@ -16,7 +16,7 @@ timer and :meth:`draw_decorations` touch Qt.
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, Iterable
 
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -396,6 +396,7 @@ class MathEditController:
         self._sel_row: Row | None = None
         self._sel_anchor = 0
         self._on_change = on_change
+        self._kept_grids: list[Matrix] = []
         self._timer = None
         # `\command` autocomplete capture state.
         self._cmd_active = False
@@ -458,12 +459,23 @@ class MathEditController:
 
     def _changed(self) -> None:
         self.caret_visible = True
+        self._kept_grids = []
         if self._on_change is not None:
             self._on_change()
 
-    def _move_caret(self) -> None:
+    @property
+    def grids(self) -> list[Matrix]:
+        """The matrices laid out with room for their + bars: the caret's, and
+        those a press has just left. Closing up at the press would move the
+        formula under the pointer, mid-drag or between two clicks."""
+        ctx = self.matrix_context()
+        kept = [m for m in self._kept_grids if ctx is None or m is not ctx[0]]
+        return kept if ctx is None else [*kept, ctx[0]]
+
+    def _move_caret(self, keep: Iterable[Matrix] = ()) -> None:
         # Cursor moved but tree unchanged: keep caret solid, still repaint.
         self.caret_visible = True
+        self._kept_grids = list(keep)
         if self._on_change is not None:
             self._on_change()
 
@@ -596,9 +608,10 @@ class MathEditController:
         )
         if index == self.cursor_index:
             return True
+        keep = self.grids
         self.cursor_row = row
         self.cursor_index = index
-        self._move_caret()
+        self._move_caret(keep)
         return True
 
     def selected_nodes(self) -> list[MathNode]:
@@ -1339,9 +1352,10 @@ class MathEditController:
             return False
         self.clear_selection()
         geo, index = hit
+        keep = self.grids
         self.cursor_row = geo.row
         self.cursor_index = index
-        self._move_caret()
+        self._move_caret(keep)
         return True
 
     # -- decorations ----------------------------------------------------- #

@@ -1,4 +1,4 @@
-"""Trash — deleted pages and sections kept for a while instead of unlinked.
+"""Trash — deleted pages, sections and page templates kept for a while instead of unlinked.
 
 Unlike version history, a trash entry is the *only* remaining copy of what it
 holds, so ``.trash/`` always lives inside the notebook folder and always syncs
@@ -51,7 +51,7 @@ def _read_json(path: Path) -> dict | None:
 # header alone is the difference between opening the app in a moment and in
 # several seconds.
 _HEADER_BYTES = 256 * 1024
-_BODY_KEYS = (b',"page":', b',"pages":')
+_BODY_KEYS = (b',"page":', b',"pages":', b',"template":')
 
 
 def _read_header(path: Path) -> dict | None:
@@ -123,6 +123,34 @@ def trash_page(
             "section_title": section_title,
             "page_index": _page_index(page_file.parent, uid),
             "page": page_dict,
+        },
+    )
+    return True
+
+
+def trash_template(
+    workspace_path: Path | str, template_file: Path, *, sections: list[str], rules: list[dict]
+) -> bool:
+    """Record a page template, with the *sections* that started from it and the
+    *rules* that started it. Returns False if it could not be read.
+
+    Under a key of its own: a version that doesn't know the kind takes an entry
+    for a page, and must find none in it.
+    """
+    template = _read_json(template_file)
+    if template is None:
+        return False
+    _write_entry(
+        Path(workspace_path),
+        {
+            "version": _ENTRY_VERSION,
+            "kind": "template",
+            "uid": template_file.stem,
+            "title": template.get("name", "Untitled"),
+            "deleted_at": time.time(),
+            "sections": sections,
+            "template": template,
+            "rules": rules,
         },
     )
     return True

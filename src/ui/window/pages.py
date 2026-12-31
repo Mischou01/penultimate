@@ -151,15 +151,19 @@ class PageActionsMixin:
             return
 
         title = f"Page {len(section.pages) + 1}"
+        shaped = self._page_from_section_template(section, title)
         page = self._notebook.add_page(
-            self._page_from_section_template(section, title)
-            or Page(title=title, layout=NEW_PAGE_LAYOUT),
-            section_uid=section_uid,
+            shaped or Page(title=title, layout=NEW_PAGE_LAYOUT), section_uid=section_uid
         )
         if self.current_workspace_path:
             save_page(self.current_workspace_path, section.title, page, section.uid)
         self._sidebar.refresh()
+        self._examples_page_added(section)
         self._sidebar.select_page(section_uid, page.uid)
+        if shaped is None:
+            self._offer_templates(section, page)
+        else:
+            self._start_in_title_blank(page)
 
     def _on_add_page_below_requested(self, layout_value: str = "") -> None:
         page = self._scene.current_page
@@ -475,6 +479,7 @@ class PageActionsMixin:
             current = self._scene.current_page
             if current is not None and current.uid == page_uid:
                 self._scene.set_page_header_title(new_title, emit_signal=False)
+            self._refresh_text_links()
         if self.current_workspace_path and page:
             section = self._notebook.find_section(section_uid)
             if section is not None:
@@ -549,6 +554,7 @@ class PageActionsMixin:
         page.title = title
         page.touch()
         self._notebook.touch()
+        self._refresh_text_links()
 
         section = None
         for s in self._notebook.sections:

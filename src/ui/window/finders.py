@@ -44,7 +44,9 @@ class FindersMixin:
         """
         return {
             "shortcuts": ("Keyboard shortcuts", "Settings", self._open_shortcuts_dialog),
-            "trash": ("Trash", "Notebook", self._open_trash_panel),
+            "templates": ("Templates", "Notebook", self._open_templates),
+            "save_template": ("Save this page as a template", "Page", self._save_current_page_as_template),
+            "trash": ("Recently Deleted", "Trash", self._open_trash_panel),
             "history": ("Page history", "Notebook", self._open_current_page_history),
             "contents": ("Files & links", "Page", self._open_contents_panel),
             "snapshot": ("Snapshot the notebook now", "Notebook", self._on_snapshot_now),
@@ -140,7 +142,7 @@ class FindersMixin:
         commands += [
             Command("action", uid, label, note, (), uid, note)
             for uid, (label, note, _run) in self._palette_extras().items()
-            if uid not in ("history", "contents") or self._scene.current_page is not None
+            if uid not in ("history", "contents", "save_template") or self._scene.current_page is not None
         ]
         commands += [
             Command(

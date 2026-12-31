@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QConicalGradient,
@@ -26,6 +26,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QScreen,
 )
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
@@ -46,6 +47,19 @@ TRANSPARENCY_OF = {"plain": 0, "dense": 25, "frosted": 50, "clear": 100}
 
 _transparency = TRANSPARENCY_DEFAULT
 _plain = False
+
+
+def usable_area(screen: QScreen | None) -> QRect:
+    """What a popup may cover on *screen*.
+
+    XWayland on a scaled display reports the space beside the top bar unscaled,
+    so it reaches past the bottom of the screen, and Qt lines tall menus up
+    with that. An area that isn't on the screen is not believed.
+    """
+    if screen is None:
+        return QRect()
+    area, whole = screen.availableGeometry(), screen.geometry()
+    return area if whole.contains(area) else whole
 
 
 def close_active_popups() -> None:

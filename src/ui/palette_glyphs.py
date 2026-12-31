@@ -552,6 +552,15 @@ def _history(path: QPainterPath) -> None:
     path.lineTo(10.8, 9.4)
 
 
+def _templates(path: QPainterPath) -> None:
+    """A page already laid out: a heading, and two columns under it."""
+    path.addRoundedRect(QRectF(2.6, 1.9, 10.8, 12.2), 1.4, 1.4)
+    path.moveTo(2.6, 5.8)
+    path.lineTo(13.4, 5.8)
+    path.moveTo(8.0, 5.8)
+    path.lineTo(8.0, 14.1)
+
+
 def _snapshot(path: QPainterPath) -> None:
     path.addRoundedRect(QRectF(1.8, 4.4, 12.4, 8.8), 1.6, 1.6)
     path.moveTo(5.6, 4.4)
@@ -759,6 +768,8 @@ GLYPHS: dict[str, Glyph] = {
     "present_rehearse": _present_rehearse,
     # the doors with no shortcut of their own
     "shortcuts": _keyboard,
+    "templates": _templates,
+    "save_template": _templates,
     "trash": _trash,
     "history": _history,
     "contents": _contents,

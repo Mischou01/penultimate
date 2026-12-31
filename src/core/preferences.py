@@ -96,6 +96,20 @@ _SPEC: dict[str, tuple[object, type]] = {
     # A launch after a long break opens on the Start page; off, it opens the
     # page you were last on.
     "start_page_on_launch": (True, bool),
+    # A new page in a section with no template of its own offers them.
+    "template_offer": (True, bool),
+    # A notification before each event of the schedule, this many minutes ahead.
+    "event_reminders": (False, bool),
+    "event_reminder_lead": (10, int),
+    # One a day, at this minute of the day, about to-dos over a week old; and the last day
+    # it came, so a restart doesn't bring it again.
+    "todo_reminders": (False, bool),
+    "todo_reminder_time": (18 * 60, int),
+    "todo_reminder_day": ("", str),
+    # A notification when a page waits for a choice between two versions, and
+    # the copies already told about (file names, a line each).
+    "conflict_notices": (True, bool),
+    "conflict_notices_told": ("", str),
     # The Start page's calendar: "day" or "week".
     "start_calendar_view": ("day", str),
     # A highlighter stroke started on typed words marks them instead of inking.
@@ -139,9 +153,13 @@ _SPEC: dict[str, tuple[object, type]] = {
     # some hints wait on (a JSON object of name -> int).
     "features_used": ("", str),
     "feature_counts": ("{}", str),
-    # The First steps card: "" not yet shown, "open", "folded" (only its ring
-    # on the toolbar), "closed" or "done".
-    "first_steps": ("", str),
+    # What setup was told about writing, "pen" or "mouse": only for the words the
+    # example pages use. Nothing draws differently for it.
+    "writes_with": ("pen", str),
+    # The labels still showing on the example pages (core/example_tips), as JSON.
+    "example_tips": ("", str),
+    # Their sections, by uid: a new page from the Start page goes elsewhere.
+    "example_sections": ("", str),
     "hints_enabled": (True, bool),
     "hints_seen": ("", str),
     # Hints that faded unanswered: uid -> the day (ordinal) they may come back.
@@ -245,10 +263,6 @@ def add_to_pref_set(key: str, value: str) -> None:
     ids = get_pref_set(key)
     if value not in ids:
         set_pref(key, ",".join(sorted(ids | {value})))
-
-
-def clear_pref_set(key: str) -> None:
-    set_pref(key, "")
 
 
 _store: QSettings | None = None

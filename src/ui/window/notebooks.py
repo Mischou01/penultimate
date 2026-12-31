@@ -584,6 +584,8 @@ class NotebookMixin:
         page = pane.scene.current_page
         if page is None:
             return False
+        if self._template_edit is not None and page is self._template_edit.page:
+            return self._save_template_edit()
         token = (self.current_workspace_path, page.save_state_token())
         if not (pane.dirty or token != pane.saved_page_token):
             return False

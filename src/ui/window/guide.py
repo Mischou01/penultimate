@@ -1,5 +1,5 @@
-"""MainWindow's part in onboarding: the Guide (F1), the First steps card on
-the first launch, and hints from the second one on.
+"""MainWindow's part in onboarding: the Guide (F1), and hints from the second
+launch on. The first launch opens on the example pages (window/examples.py).
 
 Copy is in ui/guide_content.py, the hint rules in ui/hints.py, the record of
 what has been used in core/feature_use.py.
@@ -9,25 +9,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from ...core import feature_use
-from ...core.morph_overlay import Layer, MorphOverlay, snapshot
-from ...core.preferences import get_pref, get_pref_set, set_pref
-from ...core.tools import ToolType
-from .. import gesture_demo
-from ..guide_content import FIRST_STEPS, GUIDE_HANDOFF
+from ...core.canvas_scene import CanvasScene
+from ...core.preferences import get_pref
+from ...core.tools import HighlighterTool, PartialEraserTool, SelectTool, ToolType
+from ..guide_practice import EXERCISES
+from ..pointer_ring import PointerRing
 
-_STEP_UIDS = frozenset(step.uid for step in FIRST_STEPS)
 # Try it picks up a tool for these, and a tool needs a page in front of it.
 _ON_A_PAGE = frozenset({
-    "write", "shape_snap", "partial_eraser", "fill", "equations", "calculations",
+    "shape_snap", "partial_eraser", "fill", "equations", "calculations",
     "tables", "table_numbers", "equation_colour", "spellcheck", "pdf_text",
     "pdf_highlight", "split_view", "frames", "present", "rehearse", "ruler",
-    "files_links",
+    "files_links", "matrices", "links_tags", "write_on_pdf",
 })
-CORNER = 16
+# Pointed at in the toolbar: there is nothing to open, it is done right there.
+_POINTED_AT = {"figures": "toolbar.insert", "undo_list": "toolbar.undo", "tool_order": "toolbar.tools"}
+_POINT_MS = 7000
 
 
 class GuideMixin:
@@ -66,13 +67,16 @@ class GuideMixin:
             self._switch_tool(ToolType.HIGHLIGHTER)
 
         return {
-            "write": tool(ToolType.PEN),
             "shape_snap": shape_snap,
             "partial_eraser": partial_eraser,
             "fill": tool(ToolType.SELECT),
             "ruler": self._toolbar.show_ruler,
             "pen_buttons": settings("writing"),
+            **{uid: (lambda u=uid: self._point_in_toolbar(u)) for uid in _POINTED_AT},
             "equations": tool(ToolType.TEXT),
+            "matrices": tool(ToolType.TEXT),
+            "links_tags": tool(ToolType.TEXT),
+            "write_on_pdf": tool(ToolType.PEN),
             "calculations": tool(ToolType.TEXT),
             "tables": tool(ToolType.TEXT),
             "table_numbers": tool(ToolType.TEXT),
@@ -80,7 +84,7 @@ class GuideMixin:
             "spellcheck": tool(ToolType.TEXT),
             "sidebar": sidebar,
             "nest_sections": sidebar,
-            "templates": sidebar,
+            "templates": self._open_templates,
             "command_palette": self._open_command_palette,
             "split_view": self._toggle_split_view,
             "graph_view": self._open_graph_view,
@@ -113,34 +117,53 @@ class GuideMixin:
             entry = next(iter(self._start_entries()), None)
             if entry is not None:
                 self._open_from_start(entry.section_uid, entry.page_uid)
-        demo = gesture_demo.demo_for(uid)
-        if demo is not None and demo.kind == "keys":
-            # The keys first: what the action opens would cover them.
-            self._play_demo(uid, demo, then=action)
-            return
         # After the panel's close has been asked for, so a surface the action
         # opens is not closed with it.
         if action is not None:
             QTimer.singleShot(0, action)
-        if demo is not None:
-            QTimer.singleShot(0, lambda: self._play_demo(uid, demo))
 
-    def _play_demo(self, uid: str, demo, then=None) -> None:
-        if self._gesture_demo is None:
-            self._gesture_demo = gesture_demo.GestureDemo(self)
-            self._gesture_demo.set_theme(self._theme)
-        viewport = self._view.viewport()
-        centre = viewport.mapTo(self, viewport.rect().center())
-        steps = self._first_steps
-        if steps is not None and steps.isVisible():
-            # Beside the card that asked for it, not under it.
-            half = self._gesture_demo.width() // 2
-            centre.setX(max(half, min(centre.x(), steps.card_geometry().left() - half)))
-        self._gesture_demo.play(demo, gesture_demo.title_for(uid), centre, then)
+    def _point_in_toolbar(self, uid: str) -> None:
+        """Ring the control *uid* is about, for a few seconds."""
+
+        def target() -> QRect | None:
+            found = self._toolbar.hint_targets()[_POINTED_AT[uid]]
+            if callable(found):
+                shown = found()
+                found = shown[0] if shown else None
+            if found is None or not found.isVisible() or self._open_overlays():
+                return None
+            return QRect(found.mapTo(self, QPoint(0, 0)), found.size())
+
+        ring = PointerRing(self, target)
+        ring.set_colour(self._theme.accent)
+        ring.start()
+        QTimer.singleShot(_POINT_MS, ring, ring.stop)
+        QTimer.singleShot(_POINT_MS + 100, ring, ring.deleteLater)
+
+    def _try_from_hint(self, uid: str) -> None:
+        """A hint's Try it: what can be practised opens in the Guide."""
+        if uid in EXERCISES:
+            self._open_guide(uid)
+        else:
+            self._guide_try(uid)
+
+    def _practice_tool(self, kind: str, scene: CanvasScene):
+        """A tool for the Guide's canvas, in the mode the feature is about
+        whatever the toolbar's is set to."""
+        if kind == "partial":
+            return PartialEraserTool(scene, radius=self._eraser_radius)
+        if kind in ("select", "pdf_text"):
+            return SelectTool(scene, select_style="text" if kind == "pdf_text" else "lasso")
+        if kind == "highlighter":
+            return HighlighterTool(scene, self._highlighter_color, self._highlighter_width, snap_to_text=True)
+        tool = self._make_tool(ToolType.TEXT if kind == "text" else ToolType.PEN, scene)
+        if kind == "pen":
+            tool.shape_recognition_mode = "auto"
+        return tool
 
     # ── The Guide ────────────────────────────────────────────────────
 
-    def _open_guide(self) -> None:
+    def _open_guide(self, uid: str = "") -> None:
         self._hide_settings_popup()
         if self._settings_window is not None and self._settings_window.is_open():
             self._settings_window.close_animated()
@@ -150,15 +173,18 @@ class GuideMixin:
             from ..guide_panel import GuidePanel
 
             panel = GuidePanel(
-                installed_version(), set(self._guide_actions()), self._view.viewport()
+                installed_version(), set(self._guide_actions()), self._view.viewport(),
+                make_tool=self._practice_tool, setup_canvas=self._dress_canvas,
+                binding=self._shortcuts.binding,
             )
             panel.hide()
             panel.closed.connect(self._on_guide_closed)
             panel.try_requested.connect(self._guide_try)
             self._guide_panel = panel
         self._guide_panel.set_theme(self._theme)
-        if self._first_steps is not None:
-            self._first_steps.hide()  # it lists the same things, on top
+        self._examples_guide_opened()
+        if uid:
+            self._guide_panel.show_feature(uid)
         self._present_overlay(self._guide_panel, self._position_guide_panel)
 
     def _position_guide_panel(self) -> None:
@@ -167,122 +193,12 @@ class GuideMixin:
             return
         viewport = panel.parentWidget()
         width = max(520, min(panel.CARD_W, viewport.width() - 48))
-        self._center_card(panel, 420, height=min(700, viewport.height() - 48), width=width)
+        self._center_card(panel, 420, height=min(panel.CARD_H, viewport.height() - 48), width=width)
 
     def _on_guide_closed(self) -> None:
         self._release_overlay_filter()
         self._return_focus_to_canvas()
-        if self._first_steps is not None and get_pref("first_steps") == "open":
-            self._place_first_steps()
-            self._first_steps.show()
-
-    # ── First steps ──────────────────────────────────────────────────
-
-    def _restore_first_steps(self) -> None:
-        """Bring back what was showing last time: the card, or only its ring."""
-        state = get_pref("first_steps")
-        if state == "open":
-            self._show_first_steps()
-        elif state == "folded":
-            self._sync_first_steps_ring()
-
-    def _start_first_steps(self) -> None:
-        set_pref("first_steps", "open")
-        self._show_first_steps()
-
-    def _show_first_steps(self) -> None:
-        set_pref("first_steps", "open")
-        card = self._first_steps
-        if card is None:
-            from ..guide_cards import FirstStepsCard
-
-            card = FirstStepsCard(self)
-            card.set_theme(self._theme)
-            card.fold_requested.connect(self._fold_first_steps)
-            card.close_requested.connect(self._close_first_steps)
-            card.guide_requested.connect(self._open_guide)
-            card.show_me.connect(self._guide_try)
-            card.content_resized.connect(self._place_first_steps)
-            self._first_steps = card
-        card.set_done(set(feature_use.used()) & _STEP_UIDS)
-        self._place_first_steps()
-        card.fade_in()
-        self._sync_first_steps_ring()
-
-    def _show_first_steps_from_settings(self) -> None:
-        if self._settings_window is not None and self._settings_window.is_open():
-            self._settings_window.close_animated()
-        self._show_first_steps()
-
-    def _place_first_steps(self) -> None:
-        card = self._first_steps
-        if card is None:
-            return
-        size = card.card_size()
-        card.move_card(
-            self.width() - size.width() - CORNER, self.height() - size.height() - CORNER
-        )
-
-    def _fold_first_steps(self) -> None:
-        set_pref("first_steps", "folded")
-        if self._first_steps is not None:
-            self._first_steps.fade_out()
-        self._sync_first_steps_ring()
-
-    def _close_first_steps(self) -> None:
-        set_pref("first_steps", "closed")
-        self._hand_off_to_guide()
-        self._sync_first_steps_ring()
-
-    def _sync_first_steps_ring(self) -> None:
-        state = get_pref("first_steps")
-        done = len(set(feature_use.used()) & _STEP_UIDS)
-        self._toolbar.set_first_steps_ring(state == "folded", done, len(FIRST_STEPS))
-
-    def _on_first_step_done(self, uid: str) -> None:
-        if uid not in _STEP_UIDS or get_pref("first_steps") not in ("open", "folded"):
-            return
-        done = set(feature_use.used()) & _STEP_UIDS
-        if self._first_steps is not None:
-            self._first_steps.set_done(done)
-            self._place_first_steps()
-        if done == _STEP_UIDS:
-            set_pref("first_steps", "done")
-            # Long enough to see the last tick land.
-            QTimer.singleShot(2500, self._finish_first_steps)
-        self._sync_first_steps_ring()
-
-    def _finish_first_steps(self) -> None:
-        self._hand_off_to_guide()
-        self._sync_first_steps_ring()
-
-    def _hand_off_to_guide(self) -> None:
-        """First steps goes for good: once, it shrinks into ≡, where the
-        Guide lives, and a card there says so. Its own link to the Guide was
-        the only door a new user had seen."""
-        card = self._first_steps
-        if card is None or not card.isVisible():
-            return
-        door = self._toolbar.hint_targets().get("toolbar.settings")
-        if (
-            GUIDE_HANDOFF.uid in get_pref_set("hints_seen")
-            or not get_pref("hints_enabled")
-            or door is None
-            or not door.isVisible()
-        ):
-            card.fade_out()
-            return
-        start = QRectF(card.geometry())
-        centre = QPointF(door.mapTo(self, door.rect().center()))
-        scale = 28 / start.width()
-        end = QRectF(0, 0, start.width() * scale, start.height() * scale)
-        end.moveCenter(centre)
-        picture = snapshot(card)
-        card.hide()
-        hints = self._ensure_hints()
-        MorphOverlay(
-            self, response=0.5, on_done=lambda: hints.show(GUIDE_HANDOFF)
-        ).add(Layer(picture, start, end, fade=(1.0, 0.0), span=(0.35, 1.0))).start()
+        self._examples_guide_closed()
 
     # ── Hints ────────────────────────────────────────────────────────
 
@@ -299,8 +215,9 @@ class GuideMixin:
                 resolve=resolve,
                 busy=self._hint_busy,
                 notebook=lambda: self._notebook,
-                try_it=self._guide_try,
+                try_it=self._try_from_hint,
                 session=int(get_pref("sessions_started")),
+                binding=self._shortcuts.binding,
             )
             self._hints.set_theme(self._theme)
             QGuiApplication.instance().screenAdded.connect(self._on_screen_added)
@@ -317,9 +234,7 @@ class GuideMixin:
             return True
         if self._scene.current_page is None or self._scene.is_text_editing_active():
             return True
-        if self._first_steps is not None and self._first_steps.isVisible():
-            return True
-        if self._gesture_demo is not None and self._gesture_demo.is_playing():
+        if self._pointing or self._welcome is not None or self._spotlight is not None:
             return True
         if self._presentation.is_presenting() or self._open_overlays():
             return True
@@ -331,17 +246,21 @@ class GuideMixin:
         recap = self._recap
         return recap is not None and recap.is_open()
 
-    def _on_feature_event(self, event: str, value: object) -> None:
-        if event == "used":
-            self._on_first_step_done(str(value))
-
     def _relayout_guide(self) -> None:
-        self._place_first_steps()
         if self._hints is not None:
             self._hints.relayout()
+        if self._welcome is not None:
+            self._welcome.setGeometry(self.rect())
+        if self._spotlight is not None:
+            self._spotlight.relayout()
 
     def _theme_guide(self, theme) -> None:
-        for surface in (self._guide_panel, self._first_steps, self._hints, self._gesture_demo):
+        for surface in (self._guide_panel, self._hints):
             if surface is not None:
                 surface.set_theme(theme)
-        self._toolbar.set_first_steps_theme(theme)
+        for cover in (self._welcome, self._spotlight):
+            if cover is not None:
+                cover.set_theme(theme)
+        for ring in (self._ring, self._menu_ring):
+            if ring is not None:
+                ring.set_colour(theme.accent)

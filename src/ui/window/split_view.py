@@ -46,6 +46,7 @@ class SplitViewMixin:
             self._dismiss_settings()
             self._show_canvas()
             if on:
+                self._finish_template_edit()  # a template is edited on one canvas
                 self._open_split(target)
             else:
                 self._close_split()

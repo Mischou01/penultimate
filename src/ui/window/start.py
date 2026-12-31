@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QKeySequence, QPixmap
 from ...core import motion
 from ...core import week_stats
 from ...core.page_dates import edited_at
+from ...core.preferences import get_pref_set
 from ...core.page_export import build_export_scene, page_thumbnail
 from ...core.recap import season_year
 from ...ui.start_page import THUMB, StartAction, StartEntry, StartPage
@@ -83,6 +84,7 @@ class StartPageMixin:
         # Under the glass panels, which are its siblings on the viewport.
         start.lower()
         start.show()
+        self._check_rules()
         self._sync_toolbar_for_start()
 
     def _refresh_week_stats(self) -> None:
@@ -222,6 +224,8 @@ class StartPageMixin:
     def _on_start_action(self, action_id: str) -> None:
         if action_id == "new_page":
             self._new_page_from_start()
+        elif action_id == "templates":
+            self._open_start_templates_menu()
         elif action_id == "sync_now":
             self._cloud.sync_now()
         elif action_id == "year_in_ink":
@@ -231,11 +235,13 @@ class StartPageMixin:
 
     def _new_page_target(self):
         """The section a new page goes in: where you last wrote, else the first."""
+        examples = get_pref_set("example_sections")
         for entry in self._start_entries():
             section = self._notebook.find_section(entry.section_uid)
-            if section is not None and not section.hidden:
+            if section is not None and not section.hidden and section.uid not in examples:
                 return section
-        return next((s for s in self._notebook.sections if not s.hidden), None)
+        shown = [s for s in self._notebook.sections if not s.hidden]
+        return next((s for s in shown if s.uid not in examples), next(iter(shown), None))
 
     def _new_page_from_start(self) -> None:
         target = self._new_page_target()
@@ -245,6 +251,14 @@ class StartPageMixin:
             if target is None:
                 return
         self._on_new_page(target.uid)
+
+    def _open_start_templates_menu(self) -> None:
+        pill = self._start_page.target_rect("action:templates")
+        target = self._new_page_target()
+        if pill is None:
+            return
+        at = self._start_page.mapToGlobal(pill.bottomLeft().toPoint() + QPoint(0, 6))
+        self._sidebar.open_new_page_menu(at, target.uid if target is not None else "")
 
     def _open_start_notebook_menu(self, at: QPoint) -> None:
         self._sidebar.open_notebook_menu(at)

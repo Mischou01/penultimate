@@ -111,7 +111,7 @@ def retire() -> None:
     _our_file = None
 
 
-def _write_json(path: Path, payload: dict) -> None:
+def write_json(path: Path, payload: dict | list) -> None:
     """Land *payload* on *path* whole. Never fatal.
 
     Written beside and renamed over, because a reader that catches a file
@@ -135,7 +135,7 @@ def _record_activity() -> None:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError:
         return
-    _write_json(directory / _ACTIVITY_NAME, {"last_call_at": time.time()})
+    write_json(directory / _ACTIVITY_NAME, {"last_call_at": time.time()})
 
 
 def last_activity() -> float:
@@ -175,7 +175,7 @@ def _write() -> None:
         "calls": _calls,
         "workspace": _workspace,
     }
-    _write_json(_our_file, record)
+    write_json(_our_file, record)
 
 
 def sessions(*, prune: bool = True) -> list[dict]:

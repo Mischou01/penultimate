@@ -25,7 +25,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from ...core import feature_use
 from ...core.canvas_view import CanvasView
-from ...core.glass_dialog import glass_choose, glass_info, glass_warn
+from ...core.glass_dialog import glass_choose, glass_info, glass_text, glass_warn
 from ...core.figures import figure_stroke
 from ...core.paste_ghost import FigureGhost, PasteGhost, fit_image_size
 from ...core.undo import MEDIA
@@ -83,29 +83,27 @@ class MediaMixin:
         path = self._pick_media_file("Insert PDF", "PDF Files (*.pdf)")
         if not path:
             return
-        page_count, _ = self._pdf_page_info(path)
-        insert_all = self._ask_insert_all_pages(page_count)
-        if insert_all is None:
+        pages = self._ask_pdf_pages(self._pdf_page_count(path))
+        if pages is None:
             return
         self._place_by_pointing(
             "pdf",
             path,
-            lambda at: self._insert_pdf_file(
-                path, insert_all_pages=insert_all, at=at
-            ),
-            label=f"{page_count} pages, stacked downwards" if insert_all else "",
+            lambda at: self._insert_pdf_file(path, pages=pages, at=at),
+            label=f"{len(pages)} pages, stacked downwards" if len(pages) > 1 else "",
+            page_index=pages[0],
         )
 
     def _place_by_pointing(
-        self, kind: str, path: str, insert, *, label: str = ""
+        self, kind: str, path: str, insert, *, label: str = "", page_index: int = 0
     ) -> None:
         """Hang a preview of *path* under the pointer; a tap inserts it there.
 
         A picked file used to land mid-view, which was never quite where it was
         wanted. The preview snaps onto the title's axis when brought near it.
         """
-        width, height = self._default_media_size(kind, path)
-        preview = _media_preview(kind, path, width, height)
+        width, height = self._default_media_size(kind, path, page_index=page_index)
+        preview = _media_preview(kind, path, width, height, page_index)
         if preview is None and not label:
             label = Path(path).name
         self._hang_under_pointer(PasteGhost(QSizeF(width, height), preview, label), insert)
@@ -183,12 +181,12 @@ class MediaMixin:
             )
             cascade += 28.0
         for path in pdfs:
-            # One PDF gets the usual "all pages?" question. Several would mean
+            # One PDF gets the usual "which pages?" question. Several would mean
             # a dialog per file, so a multi-file drop takes the first page of
             # each — the whole document is still one insert away.
             self._insert_pdf_file(
                 path,
-                insert_all_pages=False if len(pdfs) > 1 else None,
+                pages=[0] if len(pdfs) > 1 else None,
                 at=scene_pos + QPointF(cascade, cascade),
             )
             cascade += 28.0
@@ -310,10 +308,11 @@ class MediaMixin:
         self,
         path: str,
         *,
-        insert_all_pages: bool | None = None,
+        pages: list[int] | None = None,
         at: QPointF | None = None,
     ) -> None:
-        """Bring *path* onto the page. ``None`` asks, but only if it matters."""
+        """Bring *pages* of *path* onto the page, counted from 0. ``None``
+        asks which, but only if it matters."""
         page = self._scene.current_page
         if page is None:
             return
@@ -325,14 +324,14 @@ class MediaMixin:
             glass_warn(self, "Insert PDF", f"Failed to read file:\n{exc}")
             return
 
-        page_count, page_size_pt = self._pdf_page_info(path)
-        if insert_all_pages is None:
-            insert_all_pages = self._ask_insert_all_pages(page_count)
-            if insert_all_pages is None:
+        page_count = self._pdf_page_count(path)
+        if pages is None:
+            pages = self._ask_pdf_pages(page_count)
+            if pages is None:
                 return
 
-        if not insert_all_pages:
-            self._insert_media_file("pdf", path, page_index=0, at=at)
+        if len(pages) == 1:
+            self._insert_media_file("pdf", path, page_index=pages[0], at=at)
             return
 
         viewport_center = (
@@ -342,15 +341,7 @@ class MediaMixin:
         )
         viewport_center = self._scene.clamp_point_to_page_bounds(viewport_center)
 
-        if page_size_pt is not None:
-            width = max(220.0, page_size_pt[0] * 1.8)
-            height = max(280.0, page_size_pt[1] * 1.8)
-            scale = min(560.0 / width, 760.0 / height, 1.0)
-            width = max(120.0, width * scale)
-            height = max(120.0, height * scale)
-        else:
-            width, height = (420.0, 560.0)
-
+        width, height = self._default_media_size("pdf", path, page_index=pages[0])
         spacing = 38.0
         viewport_center, _ = self._scene.placement_snap(
             viewport_center, QSizeF(width, height), 0.0
@@ -362,7 +353,7 @@ class MediaMixin:
         shared_asset_path = f"assets/{source_uid}{suffix}"
 
         cards: list[MediaItem] = []
-        for index in range(page_count):
+        for index, page_index in enumerate(pages):
             y = start_y + index * (height + spacing)
             x = viewport_center.x() - (width / 2.0)
             media_item = MediaItem(
@@ -375,7 +366,7 @@ class MediaMixin:
                 asset_path=shared_asset_path,
                 pdf_source_uid=source_uid,
                 pdf_page_count=max(1, page_count),
-                page_index=index,
+                page_index=page_index,
                 asset_bytes=data,
             )
             self._scene.add_media_item(media_item)
@@ -391,35 +382,55 @@ class MediaMixin:
         self._notebook.touch()
 
     @staticmethod
-    def _pdf_page_info(path: str) -> tuple[int, tuple[float, float] | None]:
-        """(page count, first page's size in points), as far as QtPdf can tell."""
+    def _pdf_page_count(path: str) -> int:
+        """How many pages *path* has, as far as QtPdf can tell."""
         qpdf_document = _get_qpdf_document_class()
         if qpdf_document is not None:
             doc = qpdf_document(None)
             doc.load(path)
             if doc.status() == qpdf_document.Status.Ready and doc.pageCount() > 0:
-                size_pt = doc.pagePointSize(0)
-                return doc.pageCount(), (float(size_pt.width()), float(size_pt.height()))
-        return 1, None
+                return doc.pageCount()
+        return 1
 
-    def _ask_insert_all_pages(self, page_count: int) -> bool | None:
-        """All pages or just the first; None if the question was dismissed.
-
-        Only worth asking when there is more than one page to choose between.
-        """
+    def _ask_pdf_pages(self, page_count: int) -> list[int] | None:
+        """The pages to insert, counted from 0; None if the question was
+        dismissed. Only asked when there is more than one to choose between."""
         if page_count <= 1:
-            return False
-        return glass_choose(
+            return [0]
+        choice = glass_choose(
             self,
             "Insert PDF",
-            f"This PDF has {page_count} pages. Insert all pages as linked cards?",
-            [("Only first page", False), ("Insert all pages", True)],
+            f"This PDF has {page_count} pages. Insert all of them as linked cards?",
+            [("Choose pages…", "some"), ("Insert all pages", "all")],
             detail=(
                 "Linked cards can be navigated quickly and deleted "
                 "individually or as a whole group."
             ),
             default=1,
         )
+        if choice is None:
+            return None
+        if choice == "all":
+            return list(range(page_count))
+
+        from ..print_dialog import parse_pages
+
+        text, detail = "1", ""
+        while True:
+            text = glass_text(
+                self,
+                "Insert PDF",
+                f"Which of the {page_count} pages? For example 1-3, 5.",
+                value=text,
+                detail=detail,
+                confirm="Insert",
+            )
+            if text is None:
+                return None
+            pages = parse_pages(text, page_count)
+            if pages is not None:
+                return pages
+            detail = f"Write page numbers from 1 to {page_count}, separated by commas."
 
     def _default_media_size(
         self, kind: str, path: str, *, page_index: int = 0
@@ -456,8 +467,10 @@ class MediaMixin:
         return (420.0, 560.0)
 
 
-def _media_preview(kind: str, path: str, width: float, height: float) -> QPixmap | None:
-    """A small picture of the file's first page or image, for the placing ghost."""
+def _media_preview(
+    kind: str, path: str, width: float, height: float, page_index: int = 0
+) -> QPixmap | None:
+    """A small picture of the image or the PDF's page, for the placing ghost."""
     scale = min(1.0, 480.0 / max(width, height))
     size = QSize(max(1, round(width * scale)), max(1, round(height * scale)))
     image: QImage | None = None
@@ -467,7 +480,7 @@ def _media_preview(kind: str, path: str, width: float, height: float) -> QPixmap
             doc = qpdf_document(None)
             doc.load(path)
             if doc.status() == qpdf_document.Status.Ready and doc.pageCount() > 0:
-                image = doc.render(0, size)
+                image = doc.render(page_index, size)
     elif path.lower().endswith(".svg"):
         from PySide6.QtSvg import QSvgRenderer
 

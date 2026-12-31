@@ -30,7 +30,7 @@ from ..core import feature_use
 from ..core.preferences import add_to_pref_set, get_pref, get_pref_set, set_pref
 from ..core.theme import Theme
 from .guide_cards import HintCard
-from .guide_content import HINTS, Hint, hint
+from .guide_content import HINTS, Hint, default_key, hint, spelled
 
 FIRST_HINT_SESSION = 2  # never on the very first launch
 PAUSE_MS = 2000
@@ -155,6 +155,7 @@ class HintEngine(QObject):
         notebook: Callable[[], object],
         try_it: Callable[[str], None],
         session: int,
+        binding: Callable[[str], str] = default_key,
     ) -> None:
         super().__init__(host)
         self._host = host
@@ -163,6 +164,7 @@ class HintEngine(QObject):
         self._notebook = notebook
         self._try_it = try_it
         self._session = session
+        self._binding = binding
         self._shown = False
         self._queued: str | None = None  # a slow-way hint, waiting for a pause
         self._current: Hint | None = None
@@ -350,7 +352,8 @@ class HintEngine(QObject):
             self._card.try_it.connect(self._on_try_it)
             self._card.no_more.connect(self._on_no_more)
             self._card.ignored.connect(self._on_ignored)
-        self._card.set_hint(h.title, h.body, h.why, can_try=True, action=h.action)
+        self._card.set_hint(
+            h.title, spelled(h.body, self._binding), h.why, can_try=True, action=h.action)
         self.relayout()
         self._card.fade_in()
 

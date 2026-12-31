@@ -6,7 +6,6 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QEasingCurve,
-    QEasingCurve,
     QElapsedTimer,
     QEvent,
     QMimeData,
@@ -52,7 +51,7 @@ from PySide6.QtWidgets import (
 from ..core import motion
 from ..core.accent import accent
 from ..core.island import MARGIN, paint_island
-from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
+from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_above, popup_below
 from ..core import recent_notebooks
 from ..core.sliding_pill import (
     HoverPill,
@@ -122,6 +121,27 @@ class _ElidingLabel(QLabel):
         p.setPen(self.palette().color(self.foregroundRole()))
         p.drawText(self.rect(), int(self.alignment()), text)
         p.end()
+
+
+class _ChevronButton(QPushButton):
+    """A button that is only an arrow, pointing up at the menu it opens."""
+
+    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(a0)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(
+            self.palette().color(self.foregroundRole()), 1.6, Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin,
+        ))
+        c = QRectF(self.rect()).center()
+        p.drawPolyline([c + QPointF(-4, 2), c + QPointF(0, -2), c + QPointF(4, 2)])
+        p.end()
+
+
+def _literal(text: str) -> str:
+    """*text* for a menu row: a lone "&" would underline the next letter."""
+    return text.replace("&", "&&")
 
 
 class _NotebookButton(QPushButton):
@@ -1085,8 +1105,8 @@ class Sidebar(QWidget):
     save_template_requested = Signal(str, str)  # section_uid, page_uid
     # section_uid, the page to insert after, template uid
     new_page_from_template_requested = Signal(str, str, str)
-    rename_template_requested = Signal(str)  # template uid
-    delete_template_requested = Signal(str)  # template uid
+    template_edit_requested = Signal(str)  # template uid
+    templates_requested = Signal()  # the gallery of all of them
     # section_uid, template uid ("" = follow the parent, "none" = plain pages)
     section_template_requested = Signal(str, str)
     open_trash_requested = Signal()
@@ -1280,22 +1300,35 @@ class Sidebar(QWidget):
         add_page_btn.setObjectName("sidebarBtn")
         add_page_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         add_page_btn.clicked.connect(self.request_new_page)
-        btn_row.addWidget(add_page_btn, 1)
+        self._add_page_btn = add_page_btn
+
+        # The two halves touch: one button, and the choice behind it.
+        page_btns = QHBoxLayout()
+        page_btns.setSpacing(0)
+        add_page_btn.setProperty("half", "left")
+        page_btns.addWidget(add_page_btn, 1)
+        self._page_menu_btn = _ChevronButton()
+        self._page_menu_btn.setObjectName("sidebarBtn")
+        self._page_menu_btn.setProperty("half", "right")
+        self._page_menu_btn.setFixedWidth(28)
+        self._page_menu_btn.setToolTip("New page from a template")
+        self._page_menu_btn.setAccessibleName("New page from a template")
+        self._page_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._page_menu_btn.clicked.connect(self._open_new_page_menu)
+        page_btns.addWidget(self._page_menu_btn)
+        btn_row.addLayout(page_btns, 1)
 
         tree_view_layout.addWidget(buttons)
 
-        # Only shown once something is actually in the trash: a permanent row
-        # would cost sidebar height every day to answer a question asked twice
-        # a year.
+        # Always there, empty or not: hidden while empty, it could not be found
+        # by anyone looking for something that never reached the trash.
         self._trash_btn = QPushButton("Recently Deleted")
         self._trash_btn.setObjectName("sidebarTrashBtn")
         self._trash_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._trash_btn.clicked.connect(self.open_trash_requested.emit)
-        self._trash_btn.hide()
         tree_view_layout.addWidget(self._trash_btn)
 
-        # Same bargain, and rarer still: sync merges pages, so this is only
-        # there when one came back that could not be merged (a first sync onto
+        # Only there when needed: sync merges pages, so this shows when one came back that could not be merged (a first sync onto
         # a different copy, or another sync tool's conflict file). That a copy
         # is the other device's page rather than an old one of yours is spelled
         # out in the history panel, where the choice is actually made.
@@ -1311,9 +1344,8 @@ class Sidebar(QWidget):
         self._map_slot.addWidget(widget)
 
     def set_trash_count(self, count: int) -> None:
-        """Show the trash entry point, labelled with *count*, or hide it at 0."""
-        self._trash_btn.setVisible(count > 0)
-        self._trash_btn.setText(f"Recently Deleted  ({count})")
+        """Label the way into the trash with *count*, or with none at 0."""
+        self._trash_btn.setText(f"Recently Deleted  ({count})" if count else "Recently Deleted")
 
     def set_conflict_count(self, count: int) -> None:
         """Show the unresolved-copies entry point, or hide it at 0."""
@@ -1373,7 +1405,31 @@ class Sidebar(QWidget):
             "sidebar.tabs": self._notebook_tab_btn.parentWidget(),
             "sidebar.tree": self._tree,
             "sidebar.open_pages": self._open_list,
+            "sidebar.add_page": self._add_page_btn,
         }
+
+    def page_row_rect(self, page_uid: str) -> QRect | None:
+        """A page's row in the tree, in the sidebar's coordinates; None while
+        it is folded away, scrolled out of view or on the other tab."""
+        tree = self._tree
+        if not tree.isVisible():
+            return None
+        for item in self._iter_items():
+            if item.data(0, _ROLE_KIND) == _KIND_PAGE and item.data(0, _ROLE_PAGE_UID) == page_uid:
+                rect = tree.visualItemRect(item)
+                if rect.isEmpty() or not tree.viewport().rect().contains(rect.center()):
+                    return None
+                return QRect(tree.viewport().mapTo(self, rect.topLeft()), rect.size())
+        return None
+
+    def reveal_page(self, page_uid: str) -> None:
+        """Show a page's row in the tree without opening the page."""
+        self._set_view_mode("notebook")
+        for item in self._iter_items():
+            if item.data(0, _ROLE_KIND) == _KIND_PAGE and item.data(0, _ROLE_PAGE_UID) == page_uid:
+                self._reveal(item)
+                self._tree.scrollToItem(item)
+                return
 
     def _set_view_mode(self, mode: str, *, animate: bool = False) -> None:
         mode = "pages" if mode == "pages" else "notebook"
@@ -2035,6 +2091,64 @@ class Sidebar(QWidget):
         if section_uid:
             self.new_page_requested.emit(section_uid)
 
+    def request_page_from_template(self, template_uid: str, section_uid: str = "") -> None:
+        """:meth:`request_new_page`, from the template given (or ``NO_TEMPLATE``)."""
+        section_uid = section_uid or self._selected_section_uid()
+        if section_uid:
+            self.new_page_from_template_requested.emit(section_uid, "", template_uid)
+
+    def _new_page_menu(self, section_uid: str | None = None) -> GlassMenu:
+        """For the section given, or the one selected."""
+        menu = GlassMenu(self)
+        section_uid = section_uid or self._selected_section_uid()
+        section = self._notebook.find_section(section_uid) if self._notebook and section_uid else None
+        if section is not None:
+            menu.addAction(f"New page in {_literal(section.title)}").setEnabled(False)
+            usual = self._notebook.template_for_section(section.uid)
+            plain = menu.addAction("Plain page")
+            plain.triggered.connect(
+                lambda checked=False: self.request_page_from_template(NO_TEMPLATE, section_uid)
+            )
+            for template in self._template_source():
+                note = "  ·  usual here" if template.uid == usual else ""
+                action = menu.addAction(f"{_literal(template.name)}{note}\tEdit")
+                action.triggered.connect(
+                    lambda checked=False, uid=template.uid: self._on_new_page_menu(
+                        menu, uid, section_uid
+                    )
+                )
+            menu.addSeparator()
+        menu.addAction("All Templates…").triggered.connect(
+            lambda checked=False: self.templates_requested.emit()
+        )
+        return menu
+
+    def _on_new_page_menu(self, menu: GlassMenu, template_uid: str, section_uid: str) -> None:
+        """A press on the word Edit, at the row's far end, edits the template."""
+        edit_w = menu.fontMetrics().horizontalAdvance("Edit") + 26
+        if menu.chosen_x is not None and menu.chosen_x >= menu.glass_area().right() - edit_w:
+            self.template_edit_requested.emit(template_uid)
+        else:
+            self.request_page_from_template(template_uid, section_uid)
+
+    def let_go_of_page(self) -> None:
+        """Nothing is selected: the canvas shows something that is no page here."""
+        blocker = QSignalBlocker(self._tree)
+        self._tree.setCurrentItem(None)
+        del blocker
+        self._active_open = None
+
+    def open_new_page_menu(self, at: QPoint, section_uid: str) -> None:
+        """The arrow's menu for another section, its corner at *at* (global)."""
+        menu = self._new_page_menu(section_uid)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(at - QPoint(SHADOW_PAD, SHADOW_PAD))
+
+    def _open_new_page_menu(self) -> None:
+        menu = self._new_page_menu()
+        menu.aboutToHide.connect(menu.deleteLater)
+        popup_above(menu, self._page_menu_btn)
+
     def _selected_section_uid(self) -> str | None:
         item = self._tree.currentItem()
         if item is not None:
@@ -2083,10 +2197,14 @@ class Sidebar(QWidget):
         walk(None, 0)
         return out
 
+    def section_choices(self) -> list[tuple[Section, str]]:
+        """Every section a list may offer, with its title indented by its depth."""
+        return [(s, self._menu_label(s, depth)) for s, depth in self._section_menu_order()]
+
     @staticmethod
     def _menu_label(section: Section, depth: int) -> str:
         # Nesting shown the only way a flat menu can: by moving the name right.
-        return ("    " * depth) + section.title
+        return ("    " * depth) + _literal(section.title)
 
     def _add_move_section_menu(self, menu: QMenu, section_uid: str) -> None:
         """Add the "Move Section" submenu: into another, or back out to the top."""
@@ -2129,7 +2247,7 @@ class Sidebar(QWidget):
         self, menu: QMenu, section_uid: str, page_uid: str
     ) -> None:
         sub = add_glass_submenu(menu, "Template")
-        save = sub.addAction("Save as Template…")
+        save = sub.addAction("Save as Template")
         save.triggered.connect(
             lambda checked=False: self.save_template_requested.emit(section_uid, page_uid)
         )
@@ -2141,23 +2259,16 @@ class Sidebar(QWidget):
         heading = sub.addAction("New page below from")
         heading.setEnabled(False)
         for template in templates:
-            action = sub.addAction(template.name)
+            action = sub.addAction(_literal(template.name))
             action.triggered.connect(
                 lambda checked=False, uid=template.uid: (
                     self.new_page_from_template_requested.emit(section_uid, page_uid, uid)
                 )
             )
         sub.addSeparator()
-        for title, signal in (
-            ("Rename a Template", self.rename_template_requested),
-            ("Remove a Template", self.delete_template_requested),
-        ):
-            pick = add_glass_submenu(sub, title)
-            for template in templates:
-                action = pick.addAction(f"{template.name}…")
-                action.triggered.connect(
-                    lambda checked=False, uid=template.uid, signal=signal: signal.emit(uid)
-                )
+        sub.addAction("All Templates…").triggered.connect(
+            lambda checked=False: self.templates_requested.emit()
+        )
 
     def _add_section_template_menu(self, menu: QMenu, section_uid: str) -> None:
         """Which template this section's new pages start from."""
@@ -2181,7 +2292,7 @@ class Sidebar(QWidget):
         if not section.parent_uid and current == NO_TEMPLATE:
             current = ""
         for label, value in choices:
-            action = sub.addAction(label)
+            action = sub.addAction(_literal(label))
             action.setCheckable(True)
             action.setChecked(value == current)
             action.triggered.connect(

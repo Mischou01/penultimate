@@ -28,6 +28,9 @@ from .preferences import add_to_pref_set, get_pref, get_pref_set, set_pref
 
 STALE_S = 30 * 60
 _WATCH_MS = 30_000
+# Python runs one thread at a time: started at once, the reading still held up
+# the window's first frame.
+_READ_AFTER_MS = 250
 
 
 def cache_dir() -> Path:
@@ -67,6 +70,7 @@ def _notebook_id(path: Path) -> tuple[str, str]:
 class CalendarFeeds(QObject):
     changed = Signal()  # events to show, or the list, are different
     _fetched = Signal(object)  # {account uid: (parsed calendar | None, meta)} from the thread
+    _read = Signal(object, object, object)  # the kept copies, from another; see _read_copies
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -80,7 +84,9 @@ class CalendarFeeds(QObject):
         self._days: dict[tuple[str, date], dict[date, list[OutsideEvent]]] = {}  # (calendar, monday)
         self._running = False
         self._again = False
+        self._unread: list[cal_io.Account] = []  # asked for, their copies not read yet
         self._fetched.connect(self._on_fetched)
+        self._read.connect(self._on_read)
         self._timer = QTimer(self)
         self._timer.setInterval(STALE_S * 1000)
         self._timer.timeout.connect(lambda: self.refresh("timer"))
@@ -262,18 +268,54 @@ class CalendarFeeds(QObject):
 
     def _load_cached(self) -> None:
         """What is known of the copies kept here. The copies themselves are
-        read when first shown (_parsed_for), so a launch doesn't wait on them."""
+        read when first shown (_read_soon), so a launch doesn't wait on them."""
         for account in self._list.accounts:
             if account.uid not in self._meta:
                 self._meta[account.uid] = _read_meta(account.uid)
 
-    def _parsed_for(self, account: cal_io.Account):
-        if account.uid not in self._parsed:
+    def _read_soon(self, account: cal_io.Account) -> None:
+        """Read *account*'s kept copy on a thread, once the window is up: a
+        year of lessons takes a fifth of a second, and the launch waited."""
+        if any(a.uid == account.uid for a in self._unread):
+            return
+        self._unread.append(account)
+        if len(self._unread) == 1:
+            QTimer.singleShot(_READ_AFTER_MS, self, self._start_reading)
+
+    def _start_reading(self) -> None:
+        threading.Thread(
+            target=self._read_copies, args=(list(self._unread), cache_dir(), self._days), daemon=True
+        ).start()
+
+    def _read_copies(self, accounts: list[cal_io.Account], folder: Path, held: dict) -> None:
+        today = date.today()
+        monday = today - timedelta(days=today.weekday())
+        parsed: dict[str, object] = {}
+        days = {}
+        for account in accounts:
             try:
-                self._parsed[account.uid] = cal_io.parse((cache_dir() / f"{account.uid}.ics").read_bytes())
+                parsed[account.uid] = cal_io.parse((folder / f"{account.uid}.ics").read_bytes())
             except (OSError, ValueError):
-                self._parsed[account.uid] = None
-        return self._parsed[account.uid]
+                parsed[account.uid] = None
+            for calendar in account.calendars:
+                days[calendar.uid, monday] = self._expand(parsed[account.uid], calendar, monday)
+        try:
+            self._read.emit(parsed, days, held)
+        except RuntimeError:
+            pass  # closed meanwhile
+
+    def _on_read(self, parsed: dict, days: dict, held: dict) -> None:
+        self._unread = [a for a in self._unread if a.uid not in parsed]
+        fresh = {uid for uid in parsed if uid not in self._parsed}  # not fetched anew meanwhile
+        for uid in fresh:
+            self._parsed[uid] = parsed[uid]
+        # Every change to the list starts _days over: this week's events are
+        # only right for the one they were worked out for.
+        if held is self._days and len(fresh) == len(parsed):
+            self._days.update(days)
+        if self._unread:
+            self._start_reading()
+        self.changed.emit()
 
     def held(self, why: str) -> bool:
         """Whether a refresh for *why* waits. "manual" never does; "open" (the
@@ -367,14 +409,19 @@ class CalendarFeeds(QObject):
         key = (calendar.uid, monday)
         days = self._days.get(key)
         if days is None:
-            parsed = self._parsed_for(account)
-            try:
-                days = cal_io.expand(parsed, monday, monday + timedelta(days=7), calendar=calendar) if parsed else {}
-            except Exception as exc:  # noqa: BLE001 - a feed the library chokes on shows nothing
-                print(f"Calendar {calendar.name!r} not read: {exc}")
-                days = {}
-            self._days[key] = days
+            if account.uid not in self._parsed:
+                self._read_soon(account)
+                return {}
+            days = self._days[key] = self._expand(self._parsed[account.uid], calendar, monday)
         return days
+
+    @staticmethod
+    def _expand(parsed, calendar: cal_io.Calendar, monday: date) -> dict:
+        try:
+            return cal_io.expand(parsed, monday, monday + timedelta(days=7), calendar=calendar) if parsed else {}
+        except Exception as exc:  # noqa: BLE001 - a feed the library chokes on shows nothing
+            print(f"Calendar {calendar.name!r} not read: {exc}")
+            return {}
 
     def events_on(self, day: date) -> list[OutsideEvent]:
         """The shown calendars' events on *day*, all-day ones included."""

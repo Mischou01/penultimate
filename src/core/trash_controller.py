@@ -25,10 +25,13 @@ Nothing here imports a widget.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import Enum
 
 from ..io.file_io import save_page, save_workspace_metadata_checkpoint
+from ..io.template_rules import list_rules, rule_from_dict, save_rule
+from ..io.templates import put_back_template
 from ..io.trash import (
     discard_entry,
     empty_trash,
@@ -63,6 +66,7 @@ class RestoreResult:
     #: A section with no pages in it restores to a section_uid and no page.
     section_uid: str | None = None
     page_uid: str | None = None
+    template_uid: str = ""
 
     @property
     def ok(self) -> bool:
@@ -127,6 +131,8 @@ class TrashController:
         if entry is None:
             return RestoreResult(Restore.GONE)
 
+        if entry.get("kind") == "template":
+            return self._restore_template(uid, entry)
         restored = (
             self._restore_section(entry)
             if entry.get("kind") == "section"
@@ -141,6 +147,28 @@ class TrashController:
         save_workspace_metadata_checkpoint(self._path, self._notebook)
         section_uid, page_uid = restored
         return RestoreResult(Restore.DONE, section_uid, page_uid)
+
+    def _restore_template(self, uid: str, entry: dict) -> RestoreResult:
+        """The template, the sections that started from it where they have not
+        been given another since, and the times it started by itself."""
+        data = entry.get("template")
+        if not isinstance(data, dict) or not data.get("name"):
+            return RestoreResult(Restore.UNREADABLE)
+        put_back_template(self._path, uid, data)
+        for section_uid in entry.get("sections") or ():
+            section = self._notebook.find_section(section_uid)
+            if section is not None and not section.default_template:
+                section.default_template = uid
+        there = {rule.uid for rule in list_rules(self._path)}
+        for kept in entry.get("rules") or ():
+            rule = rule_from_dict(kept.get("uid", ""), kept)
+            if rule is not None and rule.uid and rule.uid not in there:
+                # From now on, not for what came round while it was away.
+                now = datetime.now().isoformat()
+                save_rule(self._path, replace(rule, done=now))
+        discard_entry(self._path, uid)
+        save_workspace_metadata_checkpoint(self._path, self._notebook)
+        return RestoreResult(Restore.DONE, template_uid=uid)
 
     def _restore_page(self, entry: dict) -> tuple[str, str | None] | None:
         page_dict = entry.get("page")

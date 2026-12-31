@@ -27,6 +27,9 @@ class TextBox:
     # tree (see core.math_model). The HTML carries an <img src="eqn:id"> marker
     # at each equation's position.
     equations: dict[str, dict] = field(default_factory=dict)
+    # Grey words shown while the box is empty, from a page template. A box with
+    # one is kept although nothing is written in it.
+    hint: str = ""
     created_at: float = field(default_factory=time.time)
     modified_at: float = field(default_factory=time.time)
     # (html, plain text) of the last plain_text() call. init=False keeps it out
@@ -69,6 +72,8 @@ class TextBox:
         }
         if self.equations:
             data["equations"] = self.equations
+        if self.hint:
+            data["hint"] = self.hint
         return data
 
     @classmethod
@@ -84,6 +89,7 @@ class TextBox:
             parent_uid=data.get("parent_uid"),
             auto_width=bool(data.get("auto_width", False)),
             equations=dict(data.get("equations", {})),
+            hint=str(data.get("hint") or ""),
             created_at=float(data.get("created_at", 0.0)),
             modified_at=float(data.get("modified_at", 0.0)),
         )

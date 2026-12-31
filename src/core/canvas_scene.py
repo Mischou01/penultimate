@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QByteArray,
     QLineF,
     QMimeData,
+    QPoint,
     QPointF,
     QRectF,
     QSizeF,
@@ -29,6 +30,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
     QTextCursor,
@@ -37,9 +39,11 @@ from PySide6.QtGui import (
 from .qt_compat import hand_clipboard_back, is_deleted, parent_item
 from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsScene
 
-from . import feature_use, motion, paint_stats
+from . import arrivals, feature_use, motion, paint_stats
 from .canvas_audit import CanvasAudit
 
+from ..io.templates import FillIns
+from ..model import page_links
 from ..model.media_item import MediaItem
 from ..model.page import (
     COLUMN_LAYOUTS,
@@ -53,7 +57,9 @@ from ..model.text_box import TextBox
 from . import pdf_render
 from .accent import accent
 from .media_item_graphics import MediaGraphicsItem
+from .navigation_controller import Candidate, LinkPages
 from .page_header_item import PageHeaderItem
+from .example_tips import Tip, TipItem
 from .page_metadata_item import PageMetadataItem
 from . import page_bounds, ruler
 from .paper_background import PaperBackground
@@ -103,6 +109,8 @@ _NON_FIXED_SCENE_MARGIN = 220.0
 # screen pixels: an indicator is chrome, and does not grow with the zoom.
 _ARRIVAL_BAR_PX = 3.0
 _ARRIVAL_GAP_PX = 8.0
+_ARRIVAL_ICON_PX = 13.0
+_ARRIVAL_ICON_GAP_PX = 5.0
 _ARRIVAL_IN_MS = 200  # appearing with the text
 _ARRIVAL_OUT_MS = 900  # stepping aside once the page is worked on again
 # A mark is on screen at least this long before an edit can dismiss it.
@@ -171,6 +179,38 @@ def _arrived_span(before: str | None, after: str) -> tuple[int, int] | None:
     while head < end and after[head] == "\n":
         head += 1
     return (head, end) if end > head else None
+
+
+def _paint_arrival_icon(painter: QPainter, colour: QColor, by_assistant: bool) -> None:
+    """Who wrote the lines beside it, on a 16-unit square: a spark for an
+    assistant, two arrows going round for sync."""
+    path = QPainterPath()
+    if by_assistant:
+        for cx, cy, r, w in ((6.8, 9.0, 6.4, 1.5), (13.2, 3.2, 2.6, 0.7)):
+            path.moveTo(cx, cy - r)
+            path.quadTo(cx + w, cy - w, cx + r, cy)
+            path.quadTo(cx + w, cy + w, cx, cy + r)
+            path.quadTo(cx - w, cy + w, cx - r, cy)
+            path.quadTo(cx - w, cy - w, cx, cy - r)
+        painter.drawPath(path)
+        return
+    ring = QRectF(2.5, 2.5, 11.0, 11.0)
+    for start in (20.0, 200.0):
+        path.arcMoveTo(ring, start)
+        path.arcTo(ring, start, 130.0)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(colour, 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+    painter.drawPath(path)
+    # A head where each arc sets out, pointing back along it.
+    heads = QPainterPath()
+    for side in (1.0, -1.0):
+        heads.moveTo(8.0 + side * 2.6, 8.0 - side * 2.4)
+        heads.lineTo(8.0 + side * 7.8, 8.0 - side * 2.4)
+        heads.lineTo(8.0 + side * 5.2, 8.0 + side * 1.6)
+        heads.closeSubpath()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(colour)
+    painter.drawPath(heads)
 
 
 # One clipboard for every canvas, not one per scene. Split the window and there
@@ -250,8 +290,15 @@ class CanvasScene(QGraphicsScene):
     navigation_requested = Signal(str, str)  # "page"|"tag"|"*_uid"|"url", target
     connection_add_requested = Signal(QPointF)  # scene anchor for the picker
     history_requested = Signal(str)  # page uid
+    # The open notebook's pages, for scenes no window wires up: previews, print
+    # and export show the links of the pages they load too.
+    notebook_links: LinkPages | None = None
+
+    link_hovered = Signal(str, QRectF)  # page uid ("" on leaving), the chip
     contents_requested = Signal()  # the files and links of the current page
+    tip_pressed = Signal(str)  # an example page's label, by its kind
     plot_table_requested = Signal(object)  # a table_series.TableData
+    title_chip_pressed = Signal(int, QPoint)  # a template title's: where in it, on screen
     content_changed = Signal()  # text edited/formatted — for save-status
     undo_availability_changed = Signal()  # undo/redo buttons enable state
     # A tool asking the window to hand the canvas to another one (ToolType).
@@ -266,6 +313,10 @@ class CanvasScene(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.current_page: Page | None = None
+        # The page that is a template being edited, when one is: its title is
+        # made of parts, and it has no tags or links of its own.
+        self.template_page: Page | None = None
+        self.template_fill: tuple[FillIns, str] | None = None
         self.sceneRectChanged.connect(self._fit_index_to_rect)
         self._audit = CanvasAudit(self)
         self.stroke_added.connect(self._audit.schedule)
@@ -275,6 +326,7 @@ class CanvasScene(QGraphicsScene):
         self._selected_box_known = False
         self.selectionChanged.connect(self._forget_selected_box)
         self._spell_check_enabled = False
+        self.saves_words = True  # False hides Add to Dictionary, for practice
         self._spell_check_language = resolve_language(get_pref("spell_language"))
         self._selection_outline_color = QColor(0, 120, 215, 220)
         self._selection_handle_fill_color = QColor("#ffffff")
@@ -286,7 +338,7 @@ class CanvasScene(QGraphicsScene):
         # {text box uid: (start, end)} for text that arrived from outside,
         # and the one fade they share. Held by uid rather than by item so a
         # page reload does not take them with it.
-        self._arrivals: dict[str, tuple[int, int]] = {}
+        self._arrivals: dict[str, list[arrivals.Run]] = {}
         self._arrival_page: str | None = None
         self._arrival_born = 0.0
         self._arrival_alpha = 0.0
@@ -316,13 +368,14 @@ class CanvasScene(QGraphicsScene):
         self._ruler_handles = ruler.Handles()
         self._page_header_item: PageHeaderItem | None = None
         self._page_metadata_item: PageMetadataItem | None = None
+        self._tips: list[TipItem] = []
         # Point size applied to newly created text boxes (chosen in the toolbar).
         self._default_text_point_size: float | None = None
         self._default_text_family = ""
         # Injected by the window, which alone knows the notebook: uid -> title
-        # for the connection chips, and page titles for [[link]] completion.
+        # for the connection chips, and the pages a link in text can name.
         self._connection_resolver: Callable[[str, str], str | None] | None = None
-        self._title_suggestion_provider: Callable[[str], list[str]] | None = None
+        self._link_pages: LinkPages | None = None
 
         # One history per page, kept across page switches and keyed by uid.
         # Commands address model objects, not items, so a stack outliving the
@@ -453,7 +506,16 @@ class CanvasScene(QGraphicsScene):
 
         self._page_header_item = None
         self._page_metadata_item = None
-        if not self._suppress_page_header:
+        self._tips = []
+        if page is self.template_page and self.template_fill is not None:
+            from .template_title import TemplateTitleItem
+
+            title_item = TemplateTitleItem(page.title, *self.template_fill)
+            title_item.apply_theme_text_color(self._theme_colors["text_default"])
+            self.addItem(title_item)
+            self._page_header_item = title_item
+            self._position_page_header_item()
+        elif not self._suppress_page_header:
             header_item = PageHeaderItem(page.title)
             header_item.apply_theme_text_color(self._theme_colors["text_default"])
             self.addItem(header_item)
@@ -611,6 +673,31 @@ class CanvasScene(QGraphicsScene):
         if changed and emit_signal:
             self.page_title_changed.emit(normalized)
 
+    @property
+    def page_title_item(self) -> PageHeaderItem | None:
+        return self._page_header_item
+
+    def set_template_title(self, raw: str) -> None:
+        """The template's title was edited: *raw* is it with its fill-ins."""
+        page = self.current_page
+        if page is None or page is not self.template_page or page.title == raw:
+            return
+        page.title = raw
+        self.content_changed.emit()
+
+    def edit_title_blank(self, blank: str) -> bool:
+        """Open the title for typing with its first *blank* selected."""
+        header = self._page_header_item
+        at = header.toPlainText().find(blank) if header is not None else -1
+        if at < 0:
+            return False
+        header.begin_editing()
+        cursor = header.textCursor()
+        cursor.setPosition(at)
+        cursor.setPosition(at + len(blank), QTextCursor.MoveMode.KeepAnchor)
+        header.setTextCursor(cursor)
+        return True
+
     # ── Connections (the tag/link chip row) ──────────────────────────
     def set_connection_resolver(self, resolver) -> None:
         """Inject uid -> title lookup; only MainWindow knows the notebook."""
@@ -662,33 +749,48 @@ class CanvasScene(QGraphicsScene):
                 return
         self.refresh_page_connections()
 
-    def page_heading_rect(self) -> QRectF | None:
-        """The page title and the tag/link row under it, in scene coordinates.
-
-        The title's shape, not its bounding rect: the box is as wide as the
-        page, the words are not.
-        """
-        rects = [
-            item.mapToScene(item.shape()).boundingRect()
-            for item in (self._page_header_item, self._page_metadata_item)
-            if item is not None
-        ]
-        if not rects:
-            return None
-        return rects[0].united(rects[-1])
-
     @property
     def connections_row(self) -> PageMetadataItem | None:
         """The chips under the page title, where this scene shows a title."""
         return self._page_metadata_item
 
     def set_contents_count(self, count: int) -> None:
-        """Show how many files and links the page has, on the chip row."""
+        """Show how many files and links the page has, under the title."""
         page, item = self.current_page, self._page_metadata_item
         if page is None or item is None or not item.set_contents_count(count):
             return
         item.set_connections(page.tags, page.links)
         self._position_page_header_item()
+
+    def show_tips(self, tips: list[Tip]) -> None:
+        """Label the page with *tips*; one that is no longer among them fades."""
+        for item in [item for item in self._tips if item.tip not in tips]:
+            self._tips.remove(item)
+            item.leave()
+        shown = [item.tip for item in self._tips]
+        for tip in tips:
+            if tip not in shown:
+                item = TipItem(tip)
+                self.addItem(item)
+                self._tips.append(item)
+
+    def tip_at(self, pos: QPointF, slop: float = 0.0) -> int:
+        """Index of the label at *pos*, or -1."""
+        return next(
+            (
+                index for index, item in enumerate(self._tips)
+                if item.label_rect.adjusted(-slop, -slop, slop, slop).contains(pos)
+            ),
+            -1,
+        )
+
+    def press_tip(self, index: int) -> None:
+        if 0 <= index < len(self._tips):
+            self.tip_pressed.emit(self._tips[index].tip.kind)
+
+    def tip_rect(self, kind: str) -> QRectF | None:
+        """Where the label of that kind is on the page, if it is on it."""
+        return next((item.label_rect for item in self._tips if item.tip.kind == kind), None)
 
     def refresh_page_connections(self) -> None:
         page = self.current_page
@@ -912,6 +1014,7 @@ class CanvasScene(QGraphicsScene):
         self._ruler_handles = ruler.Handles()
         self._page_header_item = None
         self._page_metadata_item = None
+        self._tips = []
         self._items_by_uid = {}
         self._use_undo_stack_for(None)
         self._repaint_all_views()
@@ -989,6 +1092,18 @@ class CanvasScene(QGraphicsScene):
         cursor = item.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         item.setTextCursor(cursor)
+
+    def place_text_box(self, text_box: TextBox) -> TextBoxItem:
+        """Put a box made elsewhere on the page, as a step that can be undone."""
+        page = self.current_page
+        index = len(page.text_boxes)
+        self.insert_model(page, TEXT, text_box, index)
+        self.push_command(AddItems([Entry(TEXT, text_box, index)], text="Add hint"))
+        return self.item_for(TEXT, text_box)
+
+    def is_export_target(self) -> bool:
+        """Drawn for a printer or a file, where a hint is not on the page."""
+        return self._suppress_ui_affordances
 
     def add_media_item(self, media_item: MediaItem) -> None:
         page = self.current_page
@@ -1202,10 +1317,13 @@ class CanvasScene(QGraphicsScene):
         return page_bounds.clamp_point(self.current_page, pos)
 
     def _is_text_item_empty(self, item: TextBoxItem) -> bool:
-        return not item.toPlainText().strip()
+        """Nothing in it to keep it for. A hint is something, except on the
+        template itself, where the hint is the text."""
+        return not item.toPlainText().strip() and not item.shown_hint()
 
-    @staticmethod
-    def _is_text_box_model_empty(text_box: TextBox) -> bool:
+    def _is_text_box_model_empty(self, text_box: TextBox) -> bool:
+        if text_box.hint and self.current_page is not self.template_page:
+            return False
         html = text_box.html or ""
         if not html.strip():
             return True
@@ -1559,17 +1677,31 @@ class CanvasScene(QGraphicsScene):
             if isinstance(item, TextBoxItem)
         }
 
-    def mark_text_arrivals(self, before: dict[str, str]) -> None:
-        """Mark whatever the page gained since *before* was taken."""
+    def mark_text_arrivals(
+        self, before: dict[str, str], wrote: frozenset[str] = frozenset()
+    ) -> None:
+        """Mark whatever the page gained since *before* was taken, *wrote*
+        being the lines an assistant is known for (:mod:`core.arrivals`)."""
         marked = False
         for item in self.items():
             if not isinstance(item, TextBoxItem):
                 continue
-            span = _arrived_span(
-                before.get(item.text_box.uid), item.toPlainText()
-            )
+            uid = item.text_box.uid
+            old, new = before.get(uid), item.toPlainText()
+            span = _arrived_span(old, new)
             if span is not None:
-                self._record_arrival(item.text_box.uid, span)
+                # What is marked already moves along with the text above it.
+                shift = len(new) - len(old or "")
+                held = [
+                    run._replace(
+                        start=run.start + (shift if run.start >= span[0] else 0),
+                        end=run.end + (shift if run.end > span[0] else 0),
+                    )
+                    for run in self._arrivals.get(uid, [])
+                ]
+                self._arrivals[uid] = [run for run in held if run.start < run.end]
+                for run in arrivals.runs(old, new, wrote):
+                    self._record_arrival(uid, run)
                 marked = True
         if marked:
             self._show_arrivals()
@@ -1578,20 +1710,28 @@ class CanvasScene(QGraphicsScene):
         """Mark [start, end) of *item* as text that arrived from elsewhere."""
         if end <= start:
             return
-        self._record_arrival(item.text_box.uid, (start, end))
+        self._record_arrival(item.text_box.uid, arrivals.Run(start, end, False))
         self._show_arrivals()
 
-    def _record_arrival(self, uid: str, span: tuple[int, int]) -> None:
-        """Union with what that box is already marked for.
+    def _record_arrival(self, uid: str, new: arrivals.Run) -> None:
+        """Add to what that box is already marked for.
 
-        A box written into twice holds one span covering both: the whole of
-        what an assistant put there stays marked, rather than only its last
-        sentence.
+        Lines one writer added in two goes, one right after the other, share a
+        bar. Where a line is marked for both, its last writer has it.
         """
-        held = self._arrivals.get(uid)
-        if held is not None:
-            span = (min(held[0], span[0]), max(held[1], span[1]))
-        self._arrivals[uid] = span
+        kept: list[arrivals.Run] = []
+        for run in self._arrivals.get(uid, []):
+            if run.by_assistant == new.by_assistant:
+                if run.start <= new.end + 1 and new.start <= run.end + 1:
+                    new = new._replace(start=min(run.start, new.start), end=max(run.end, new.end))
+                else:
+                    kept.append(run)
+                continue
+            if run.start < min(run.end, new.start):
+                kept.append(run._replace(end=min(run.end, new.start)))
+            if max(run.start, new.end) < run.end:
+                kept.append(run._replace(start=max(run.start, new.end)))
+        self._arrivals[uid] = sorted([*kept, new])
 
     def _show_arrivals(self) -> None:
         page = self.current_page
@@ -1687,24 +1827,28 @@ class CanvasScene(QGraphicsScene):
         if dirty is not None:
             self.update(dirty)
 
-    def _live_arrivals(self) -> list[tuple[TextBoxItem, int, int]]:
+    def _live_arrivals(self) -> list[tuple[TextBoxItem, arrivals.Run]]:
         """The marks whose box is on the page now, resolved to their items."""
-        live: list[tuple[TextBoxItem, int, int]] = []
-        for uid, (start, end) in self._arrivals.items():
+        live: list[tuple[TextBoxItem, arrivals.Run]] = []
+        for uid, runs in self._arrivals.items():
             item = self._items_by_uid.get(uid)
             if (
                 isinstance(item, TextBoxItem)
                 and not is_deleted(item)
                 and item.scene() is self
             ):
-                live.append((item, start, end))
+                live.extend((item, run) for run in runs)
         return live
 
     def _arrival_dirty_rect(self) -> QRectF | None:
         rect: QRectF | None = None
-        for item, _start, _end in self._live_arrivals():
-            # Left of the box: the bar hangs outside its bounds.
-            box = item.sceneBoundingRect().adjusted(-40.0, -4.0, 4.0, 4.0)
+        # Left of the box: the bar and its icon hang outside its bounds, at a
+        # size that is fixed on screen.
+        zooms = [math.hypot(v.transform().m11(), v.transform().m12()) for v in self.views()]
+        reach = 40.0 / max(min(zooms, default=1.0), 0.01)
+        for item, _run in self._live_arrivals():
+            box = item.sceneBoundingRect()
+            box = box.adjusted(-reach, -reach, reach, reach) if item.rotation() else box.adjusted(-reach, -4.0, 4.0, 4.0)
             rect = box if rect is None else rect.united(box)
         return rect
 
@@ -1766,8 +1910,8 @@ class CanvasScene(QGraphicsScene):
         colour.setAlpha(int(215 * self._arrival_alpha))
         per_px = self._scene_per_pixel(painter)
         width = _ARRIVAL_BAR_PX * per_px
-        for item, start, end in self._live_arrivals():
-            band = item.text_span_bounds(start, end)
+        for item, run in self._live_arrivals():
+            band = item.text_span_bounds(run.start, run.end)
             if band is None:
                 continue
             top, bottom = band
@@ -1786,6 +1930,12 @@ class CanvasScene(QGraphicsScene):
                 width / 2.0,
                 width / 2.0,
             )
+            icon = min(_ARRIVAL_ICON_PX * per_px, bottom - top)
+            painter.translate(
+                -((_ARRIVAL_GAP_PX + _ARRIVAL_ICON_GAP_PX) * per_px) - width - icon, top
+            )
+            painter.scale(icon / 16.0, icon / 16.0)
+            _paint_arrival_icon(painter, colour, run.by_assistant)
             painter.restore()
     def sync_text_items_to_model(self) -> None:
         for item in self.items():
@@ -1886,16 +2036,44 @@ class CanvasScene(QGraphicsScene):
             if isinstance(item, TextBoxItem):
                 item._hide_completer()
 
-    def get_page_title_suggestions(self, prefix: str) -> list[str]:
-        """Page titles for [[link]] completion, from the provider the window injects."""
-        if self._title_suggestion_provider is None:
-            return []
-        return self._title_suggestion_provider(prefix)
+    def set_link_pages(self, pages: LinkPages | None) -> None:
+        self._link_pages = pages
 
-    def set_title_suggestion_provider(
-        self, provider: Callable[[str], list[str]] | None
-    ) -> None:
-        self._title_suggestion_provider = provider
+    def link_choices(self, query: str) -> list[Candidate]:
+        """The pages to offer for what was typed after an @."""
+        if self._link_pages is None:
+            return []
+        page = self.current_page
+        return self._link_pages.choices(query, page.uid if page is not None else None)
+
+    def page_named(self, title: str) -> str:
+        """The uid of the page called *title*, or ""."""
+        return self._link_pages.uid_of(title.strip()) if self._link_pages else ""
+
+    def can_make_linked_page(self) -> bool:
+        return self._link_pages is not None and self._link_pages.make is not None
+
+    def make_linked_page(self, title: str) -> str:
+        """Add an empty page to link to; its uid, or "" if that failed."""
+        if self._link_pages is None or self._link_pages.make is None:
+            return ""
+        return self._link_pages.make(title)
+
+    def settled_links(self, html: str) -> str:
+        """*html* with its links to pages of this notebook up to date."""
+        pages = self._link_pages or self.notebook_links
+        if pages is None or "[[" not in html:
+            return html
+        return page_links.settle(html, pages.title_of, pages.uid_of)
+
+    def refresh_text_links(self) -> None:
+        """Show the linked pages' titles as they are now, after a rename."""
+        for item in self.items():
+            if isinstance(item, TextBoxItem) and not item.is_editing():
+                html = self.settled_links(item.text_box.html)
+                if html != item.text_box.html:
+                    item.text_box.html = html
+                    self.refresh_text_box(item.text_box)
 
     def apply_text_style(
         self,
@@ -2161,6 +2339,7 @@ class CanvasScene(QGraphicsScene):
             item.set_theme_mode(self._theme_is_dark)
             self._parent_or_add(item, obj)
         elif kind == TEXT:
+            obj.html = self.settled_links(obj.html)
             item = TextBoxItem(obj)
             # A box off disk keeps the font it was saved with; one that names
             # none gets the size a new box would, or the moment the caret falls

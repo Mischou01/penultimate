@@ -551,6 +551,10 @@ class StrokeItem(QGraphicsItem):
             stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
             stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             self._path = stroker.createStroke(center_path)
+            if len({(p.x, p.y) for p in pts}) < len(pts) - 1:
+                # A solid goes over its inner edges twice, and two outlines on
+                # one spot smooth to a bolder line than one.
+                self._path = self._path.simplified()
             self._rect = self._path.boundingRect().adjusted(-2, -2, 2, 2)
             return
 

@@ -288,6 +288,8 @@ class CanvasView(QGraphicsView):
         self.setAcceptDrops(True)
         # Internal state
         self._title_frame: tuple[int, int] | None = None
+        # A link the button went down on: where it leads, and where that was.
+        self._pressed_link: tuple[tuple[str, str], QPointF] | None = None
         self._is_drawing = False
         self._is_panning = False
         self._stylus_hold_channel: str | None = None
@@ -1912,6 +1914,9 @@ class CanvasView(QGraphicsView):
             index = chips.chip_at(chips.mapFromScene(scene_pos), slop)
             if index >= 0:
                 return ("chip", index)
+        index = self._scene.tip_at(scene_pos, slop)
+        if index >= 0:
+            return ("tip", index)
         rect = self._scene.add_page_button_rect()
         if rect is not None:
             grow = slop + max(0.0, (self._BUTTON_MIN_PX / zoom - rect.width()) / 2.0)
@@ -1960,6 +1965,9 @@ class CanvasView(QGraphicsView):
             chips = self._scene.connections_row
             if chips is not None:
                 chips.set_pressed(None)
+        elif key[0] == "tip":
+            if fire:
+                self._scene.press_tip(key[1])
         elif fire:
             at = self._view_pos(scene_pos).toPoint()
             self._open_add_sheet_menu(self.viewport().mapToGlobal(at))
@@ -2124,6 +2132,7 @@ class CanvasView(QGraphicsView):
 
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self.mapToScene(event.position().toPoint())
+            self._pressed_link = None
 
             if self._arm_page_button(pos):
                 event.accept()
@@ -2160,10 +2169,13 @@ class CanvasView(QGraphicsView):
                 hit_pos = item.document().documentLayout().hitTest(
                     item.mapFromScene(pos), Qt.HitTestAccuracy.ExactHit
                 )
-                if item._get_link_or_tag_at_pos(hit_pos) is not None:
-                    super().mousePressEvent(event)
-                    if event.isAccepted():
-                        return
+                # On release, though: a press that turns into a drag is the
+                # tool's, or a box holding only a link could never be moved.
+                target = item._get_link_or_tag_at_pos(hit_pos)
+                if target is not None and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+                    self._pressed_link = (target, event.position())
+                    event.accept()
+                    return
 
             if isinstance(item, PageHeaderItem | PageMetadataItem):
                 active = self._scene.active_text_item()
@@ -2290,6 +2302,17 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
 
+        if self._pressed_link is not None:
+            started = self._pressed_link[1]
+            if (
+                event.position() - started
+            ).manhattanLength() < QApplication.startDragDistance():
+                event.accept()
+                return
+            self._pressed_link = None
+            self._is_drawing = True
+            self._tool.on_press(self._scene_pos(started), 0.5, event.modifiers())
+
         if self._is_drawing:
             pos = self._scene_pos(event.position())
             self._tool.on_move(pos, 0.5, event.modifiers())
@@ -2335,6 +2358,13 @@ class CanvasView(QGraphicsView):
         if self._ruler_drag_active() and event.button() == Qt.MouseButton.LeftButton:
             self._end_ruler_drag(self.mapToScene(event.position().toPoint()))
             event.accept()
+            return
+
+        if self._pressed_link is not None and event.button() == Qt.MouseButton.LeftButton:
+            target, _started = self._pressed_link
+            self._pressed_link = None
+            event.accept()
+            self._scene.request_navigation(*target)
             return
 
         if event.button() == Qt.MouseButton.LeftButton and self._release_page_button(

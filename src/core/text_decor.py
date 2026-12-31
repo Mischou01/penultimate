@@ -10,6 +10,8 @@ in its place.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -25,7 +27,9 @@ from PySide6.QtGui import (
     QTextDocument,
 )
 
+from ..io.templates import FILL_IN
 from .accent import accent
+from .text_links import Link, links_in
 
 OPEN, DONE = "☐", "☑"
 CHECK_GLYPHS = (OPEN, DONE)
@@ -36,6 +40,8 @@ _BOX_EDGE = {False: QColor("#94907f"), True: QColor("#8f8b80")}
 _TRACK = {False: QColor("#ebe6da"), True: QColor("#3d3c37")}
 _MUTED = {False: QColor("#716f66"), True: QColor("#a9a59a")}
 _GUIDE = {False: QColor("#e2dccd"), True: QColor("#45443e")}
+_TAG_FILL = {False: QColor(169, 119, 42, 34), True: QColor(214, 164, 68, 36)}
+_LONE_LINK_ROOM = 30.0
 _QUOTE_RULE = {False: QColor("#d9d3c4"), True: QColor("#55534b")}
 
 # The progress bar on the line above a checklist, in ems of that line.
@@ -43,6 +49,16 @@ _BAR_EM = 3.6
 _BAR_GAP_EM = 0.75
 # From a checklist line's start to its words: the box and a gap.
 CHECK_ROOM_EM = 1.2
+# What a page link's brackets are widened or narrowed to: the chip's icon, and
+# the space after its title.
+CHIP_LEAD_EM = 0.95
+CHIP_TAIL_EM = 0.3
+_CHIP_OUT_EM = 0.08  # how far a chip reaches past its text
+_TAG_CHIP = re.compile(r"(?<![\w/#&])#\w+")
+
+
+def muted_ink(dark: bool) -> QColor:
+    return DONE_INK[dark]
 
 
 def check_state(block: QTextBlock) -> str | None:
@@ -52,6 +68,12 @@ def check_state(block: QTextBlock) -> str | None:
     # One character, not the whole line: it runs over every block painted.
     first = block.document().characterAt(block.position())
     return first if first in CHECK_GLYPHS else None
+
+
+def words_at(doc: QTextDocument, block: QTextBlock) -> int:
+    """Where in a checklist line its words start: the space after the glyph is
+    often deleted, or was never typed."""
+    return 2 if doc.characterAt(block.position() + 1) in (" ", "\u00a0") else 1
 
 
 @dataclass
@@ -130,7 +152,7 @@ def _check_rect(doc: QTextDocument, block: QTextBlock) -> QRectF | None:
     side = max(7.0, round(fm.capHeight() + fm.xHeight() * 0.45))
     # The glyph is narrower than the box: it ends a gap short of the words and
     # may reach into the document margin, but never past the box's edge.
-    words = origin.x() + line.cursorToX(min(2, block.length() - 1))[0]
+    words = origin.x() + line.cursorToX(words_at(doc, block))[0]
     right = words - em * 0.34
     left = max(origin.x() - doc.documentMargin() + 1.0, right - side)
     side = right - left
@@ -286,6 +308,138 @@ def build(doc: QTextDocument, dark: bool, within: QRectF | None = None) -> Decor
     for rule in decor.quotes:
         rule.adjust(0, 2, 0, -2)
     return decor
+
+
+def _runs(doc: QTextDocument, block: QTextBlock, start: int, end: int) -> list[QRectF]:
+    """Where the characters from *start* to *end* of a block are, line by line."""
+    layout = block.layout()
+    origin = doc.documentLayout().blockBoundingRect(block).topLeft()
+    fm = _metrics(doc, font_at(doc, block.position() + min(end, start + 3)))
+    found: list[QRectF] = []
+    for index in range(layout.lineCount() if layout is not None else 0):
+        line = layout.lineAt(index)
+        first, last = line.textStart(), line.textStart() + line.textLength()
+        if last <= start or first >= end:
+            continue
+        left = line.cursorToX(max(start, first))[0]
+        right = line.cursorToX(min(end, last))[0]
+        baseline = origin.y() + line.y() + line.ascent()
+        found.append(
+            QRectF(
+                origin.x() + left, baseline - fm.ascent(), right - left,
+                fm.ascent() + fm.descent(),
+            )
+        )
+    return found
+
+
+def _blocks_within(doc: QTextDocument, within: QRectF | None) -> Iterator[QTextBlock]:
+    layout = doc.documentLayout()
+    block = doc.begin()
+    if within is not None:
+        at = layout.hitTest(QPointF(0.0, within.top()), Qt.HitTestAccuracy.FuzzyHit)
+        block = doc.findBlock(max(0, at))
+        if block.previous().isValid():
+            block = block.previous()
+    while block.isValid():
+        if within is not None and layout.blockBoundingRect(block).top() > within.bottom() + 1:
+            return
+        yield block
+        block = block.next()
+
+
+def link_rects(doc: QTextDocument, link: Link) -> list[QRectF]:
+    """The chip of *link*: one rect, or one a line where it wraps."""
+    block = doc.findBlock(link.start)
+    base = block.position()
+    rects = _runs(doc, block, link.start - base, link.end - base)
+    return [r.adjusted(-r.height() * _CHIP_OUT_EM, 0, r.height() * _CHIP_OUT_EM, 0) for r in rects]
+
+
+def paint_chips(
+    painter: QPainter,
+    doc: QTextDocument,
+    dark: bool,
+    exposed: QRectF | None,
+    hovered_at: int = -1,
+) -> None:
+    """The chips page links and tags sit on. Painted before the words."""
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    for block in _blocks_within(doc, exposed):
+        text = block.text()
+        links = links_in(block)
+        for link in links:
+            fill = QColor(accent("border"))
+            fill.setAlpha((74 if link.start == hovered_at else 46) if dark else
+                          (58 if link.start == hovered_at else 34))
+            for index, rect in enumerate(link_rects(doc, link)):
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(fill)
+                radius = rect.height() * 0.28
+                painter.drawRoundedRect(rect, radius, radius)
+                if index == 0:
+                    _paint_page_icon(painter, rect)
+        base = block.position()
+        if "{{" in text:
+            painter.setPen(Qt.PenStyle.NoPen)
+            fill = QColor(accent("border"))
+            fill.setAlpha(46 if dark else 34)
+            painter.setBrush(fill)
+            for match in FILL_IN.finditer(text):
+                for rect in _runs(doc, block, match.start(), match.end()):
+                    painter.drawRoundedRect(rect, rect.height() * 0.28, rect.height() * 0.28)
+        if "#" not in text:
+            continue
+        for match in _TAG_CHIP.finditer(text):
+            if any(link.start - base <= match.start() < link.end - base for link in links):
+                continue
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_TAG_FILL[dark])
+            for rect in _runs(doc, block, match.start(), match.end()):
+                grown = rect.adjusted(-3.0, 0, 3.0, 0)
+                painter.drawRoundedRect(grown, rect.height() * 0.28, rect.height() * 0.28)
+    painter.restore()
+
+
+def _paint_page_icon(painter: QPainter, chip: QRectF) -> None:
+    """A sheet with a folded corner, at the start of *chip*."""
+    em = chip.height() / 1.2
+    height = em * 0.6
+    width = height * 0.78
+    left = chip.left() + em * 0.3
+    top = chip.center().y() - height / 2.0
+    fold = width * 0.42
+    path = QPainterPath(QPointF(left, top))
+    path.lineTo(left + width - fold, top)
+    path.lineTo(left + width, top + fold)
+    path.lineTo(left + width, top + height)
+    path.lineTo(left, top + height)
+    path.closeSubpath()
+    path.moveTo(left + width - fold, top)
+    path.lineTo(left + width - fold, top + fold)
+    path.lineTo(left + width, top + fold)
+    pen = QPen(QColor(accent("border")), max(0.9, em * 0.07))
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(path)
+
+
+def lone_link_reach(doc: QTextDocument) -> float:
+    """The width a box needs so that a link alone on its line leaves room beside
+    it: the place to click to select or edit the box."""
+    reach = 0.0
+    block = doc.begin()
+    while block.isValid():
+        links = links_in(block)
+        if links and links[0].start == block.position():
+            if not block.text()[links[-1].end - block.position():].strip():
+                right = max((r.right() for r in link_rects(doc, links[-1])), default=0.0)
+                reach = max(reach, right + _LONE_LINK_ROOM)
+        block = block.next()
+    return reach
 
 
 def title_of(block: QTextBlock) -> QTextBlock | None:

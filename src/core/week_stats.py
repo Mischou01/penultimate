@@ -57,6 +57,8 @@ def scan(pages: list[tuple[str, str, float]], today: date | None = None) -> Week
             data = json.loads(Path(file).read_bytes())
         except (OSError, ValueError):
             data = None
+        # Both dates the same: made, and never edited since (an example page).
+        written = written and (data or {}).get("created_at") != edited
         for stroke in (data or {}).get("strokes") or []:
             try:
                 made = float(stroke.get("created_at") or 0.0)

@@ -10,8 +10,19 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from spellchecker import SpellChecker
 
+from .accent import accent
 from .readable_ink import readable_run
-from .text_decor import CHECK_GLYPHS, CHECK_ROOM_EM, DONE, DONE_INK, font_at as _font_at
+from .text_decor import (
+    CHECK_GLYPHS,
+    CHECK_ROOM_EM,
+    CHIP_LEAD_EM,
+    CHIP_TAIL_EM,
+    DONE,
+    DONE_INK,
+    font_at as _font_at,
+    words_at,
+)
+from .text_links import links_in
 
 
 # Every dictionary pyspellchecker ships is installed with it — nothing is
@@ -230,6 +241,7 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
         self._apply_theme_colors()
 
     def _apply_theme_colors(self) -> None:
+        self._chip_ink = QColor(accent("text"))
         if self._dark:
             self.link_format.setForeground(QColor("#e0875f"))
             self.tag_format.setForeground(QColor("#d6a444"))
@@ -300,6 +312,38 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             self._mark_words(text)
             self._keep_colours_readable()
             self._dress_checklist(text)
+            self._dress_links()
+
+    def _dress_links(self) -> None:
+        """A page link is drawn as a chip (see :mod:`text_decor`): its brackets
+        go clear and become the room for the chip's icon and its end."""
+        links = links_in(self.currentBlock())
+        if not links:
+            return
+        doc = self.document()
+        base = self.currentBlock().position()
+        device = doc.documentLayout().paintDevice()
+        for link in links:
+            start, end = link.start - base, link.end - base
+            font = _font_at(doc, link.start + 3)
+            fm = QFontMetricsF(font, device) if device else QFontMetricsF(font)
+            em = fm.height() / 1.2
+            for at, glyphs, room in (
+                (start, "[[", CHIP_LEAD_EM * em),
+                (end - 2, "]]", CHIP_TAIL_EM * em),
+            ):
+                bracket = self.format(at)
+                bracket.setForeground(QColor(0, 0, 0, 0))
+                bracket.setFontUnderline(False)
+                bracket.setFontStrikeOut(False)
+                bracket.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
+                bracket.setFontLetterSpacing((room - fm.horizontalAdvance(glyphs)) / 2.0)
+                self.setFormat(at, 2, bracket)
+            for at in range(start + 2, end - 2):
+                fmt = self.format(at)
+                fmt.setForeground(self._chip_ink)
+                fmt.setFontUnderline(False)
+                self.setFormat(at, 1, fmt)
 
     def _dress_checklist(self, text: str) -> None:
         """A checklist line's ``☐``/``☑`` is drawn by the box itself (see
@@ -325,7 +369,8 @@ class MultiLanguageSpellChecker(QSyntaxHighlighter):
             device = doc.documentLayout().paintDevice()
             fm = QFontMetricsF(glyph_font, device) if device else QFontMetricsF(glyph_font)
             target = CHECK_ROOM_EM * QFontMetricsF(words, device).height() / 1.2 if device else 0
-            extra = target - fm.horizontalAdvance(state + " ")
+            lead = state + " " * (words_at(doc, block) - 1)
+            extra = target - fm.horizontalAdvance(lead)
             if extra > 0:
                 glyph.setFontLetterSpacingType(QFont.SpacingType.AbsoluteSpacing)
                 glyph.setFontLetterSpacing(extra)

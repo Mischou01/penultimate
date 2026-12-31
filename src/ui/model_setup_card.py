@@ -1,8 +1,8 @@
 """The card that gets a downloaded model working: the packages, then the model.
 
-Tour material, one beat — the same move ``TourTip`` makes, and for the same
-reason: the glass card already reads as "the app is telling you something", so
-a one-off explanation should look like one rather than invent a third style.
+Tour material, one beat: the glass card already reads as "the app is telling
+you something", so a one-off explanation should look like one rather than
+invent a third style.
 It is not part of a tour and no scrim comes with it.
 
 What it exists to prevent: a model is a large download, and before this the

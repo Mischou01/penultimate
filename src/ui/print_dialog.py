@@ -216,7 +216,7 @@ def forget_printers() -> None:
     _printer_names = None
 
 
-def _parse_pages(text: str, count: int) -> list[int] | None:
+def parse_pages(text: str, count: int) -> list[int] | None:
     """``"1-3, 5"`` -> ``[0, 1, 2, 4]``; ``None`` if it doesn't parse or fit."""
     picked: list[int] = []
     seen: set[int] = set()
@@ -1142,7 +1142,7 @@ class PrintDialog(QWidget):
         if self._range_chip is None or not self._range_chip.isChecked():
             return list(range(self._page_count))
         text = self._range_edit.text() if self._range_edit is not None else ""
-        return _parse_pages(text, self._page_count)
+        return parse_pages(text, self._page_count)
 
     def _sync_hint(self) -> None:
         selection = self._selection()

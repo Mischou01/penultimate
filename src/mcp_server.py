@@ -25,7 +25,8 @@ notes, and the app itself lets them go once their day is past.
 Diagrams go on as TikZ, compiled by the machine's own TeX in a sandbox (see
 core/tikz_render.py), and keep their source so they can be redrawn later.
 
-Kept free of Qt, like the model and io layers it sits on.
+Runs without Qt, like the model and io layers it sits on. Where there is one it
+is used, off screen, to measure how tall the text it writes will be.
 """
 
 from __future__ import annotations
@@ -44,16 +45,20 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from .core import mcp_presence, tikz_render
+from .core import arrivals, mcp_presence, tikz_render
 from .core.markdown_autoformat import HEADING_SCALE
+from .core.text_measure import laid_out_height
 from .core.text_search import search_notebook
 from .io import agenda, calendars, file_io, history, templates
+from .model import page_links
+from .model.figure import FIGURES, KEEPS_PROPORTIONS, figure_stroke
 from .model.media_item import MediaItem
 from .model.notebook import Notebook
 from .model.page import NEW_PAGE_LAYOUT, PAGE_LAYOUT_CHOICES, Page, PageLayout, PageLink
 from .model.section import Section
 from .model.text_box import TextBox
 from .model.text_flatten import Flat as _Flat
+from .model.text_flatten import Table, cell_text, loose_tags, tables
 from .model.text_flatten import flatten as _flatten
 
 # Where the desktop app files its QSettings. The workspace it last opened is
@@ -78,8 +83,9 @@ _EMPTY_P = (
 )
 _TEXT_MARGIN = 60.0  # the left margin a non-centred page indents its text by
 _TEXT_WIDTH = 520.0  # the width auto-width caps itself at, so text stays readable
-_LINE_HEIGHT = 22.0
-_CHARS_PER_LINE = 70  # only ever used to guess a box's height
+_LINE_HEIGHT = 22.0  # this and the next only guess a height where there is no Qt
+_CHARS_PER_LINE = 70
+_FIGURE_SHAPES = {"axes", "rectangle", "ellipse", "triangle"}  # what model/figure makes
 
 
 # ── Finding the workspace ────────────────────────────────────────────
@@ -433,6 +439,12 @@ def _occurrences(haystack: str, needle: str) -> list[int]:
     return found
 
 
+def _in_equation(html: str, flat: _Flat, at: int, length: int) -> bool:
+    """Whether a run lies wholly inside one equation's LaTeX."""
+    span = flat.spans[at]
+    return span == flat.spans[at + length - 1] and bool(_OBJECT_RE.match(html, span[0]))
+
+
 def _context(text: str, start: int, end: int, pad: int = 30) -> str:
     """A run with a little of its line either side, for a message about it."""
     head, tail = max(0, start - pad), min(len(text), end + pad)
@@ -441,10 +453,46 @@ def _context(text: str, start: int, end: int, pad: int = 30) -> str:
     return lead + text[head:tail].replace("\n", " ") + trail
 
 
+def _reading_order(page: Page) -> list[TextBox]:
+    return sorted(page.text_boxes, key=lambda b: (round(b.y, 1), round(b.x, 1)))
+
+
 def _page_text(page: Page) -> str:
-    """Every text box on the page, top to bottom, with its paragraphs intact."""
-    boxes = sorted(page.text_boxes, key=lambda b: (round(b.y, 1), round(b.x, 1)))
-    return "\n\n".join(t for t in (_flatten(b.html).text for b in boxes) if t.strip())
+    """Every text box on the page, top to bottom, with its paragraphs intact.
+
+    A table is a "[table 1]" where it stands: its cells are read as a grid
+    (_page_tables), which lines of text could not say the shape of.
+    """
+    texts: list[str] = []
+    number = 0
+    for box in _reading_order(page):
+        flat = _flatten(box.html, box.equations)
+        grids = tables(box.html)
+        parts: list[tuple[int, str]] = []
+        end = 0
+        for table in grids:
+            number += 1
+            if table.start >= end:  # not one inside another's cell
+                parts.append((table.start, f"[table {number}]"))
+                end = table.end
+        parts += [
+            (block.html_start, flat.text[block.start : block.end])
+            for block in flat.blocks
+            if not any(t.start < block.html_start < t.end for t in grids)
+        ]
+        texts.append("\n".join(text for _, text in sorted(parts, key=lambda part: part[0])))
+    return "\n\n".join(text for text in texts if text.strip())
+
+
+def _page_tables(page: Page) -> list[tuple[TextBox, Table, list[list[str]]]]:
+    """Every table on the page with its cells' words, numbered as _page_text does."""
+    found = []
+    for box in _reading_order(page):
+        flat = _flatten(box.html, box.equations)
+        for table in tables(box.html):
+            words = [[cell_text(flat, cell) for cell in row] for row in table.rows]
+            found.append((box, table, words))
+    return found
 
 
 # ── Writing ──────────────────────────────────────────────────────────
@@ -544,16 +592,19 @@ def _append_html(html: str, text: str) -> str:
     return html[:close] + addition + html[close:]
 
 
-def _line_count(text: str) -> int:
-    """How many lines *text* takes at the width a written box wraps at."""
-    if not text:
-        return 0
-    return sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
-
-
 def _estimate_height(text: str) -> float:
-    """Roughly how tall the text will lay out. The app recomputes it on open."""
-    return max(1, _line_count(text)) * _LINE_HEIGHT + 8.0
+    """Roughly how tall *text* is, where there is no Qt to lay it out."""
+    lines = sum(1 + len(line) // _CHARS_PER_LINE for line in text.split("\n"))
+    return lines * _LINE_HEIGHT + 8.0
+
+
+def _box_height(box: TextBox) -> float:
+    """How tall a box is. Its own height is only right once the app has had it
+    open: what a tool or a template wrote since is not in it."""
+    height = laid_out_height(box, _base_point_size(), _setting("note_font") or "")
+    if height is None:
+        return max(box.height, _estimate_height(_flatten(box.html, box.equations).text))
+    return height
 
 
 def _replace_run(html: str, flat: _Flat, at: int, length: int, replace: str) -> str:
@@ -586,17 +637,23 @@ def _replace_run(html: str, flat: _Flat, at: int, length: int, replace: str) -> 
         # _paragraphs("") is a blank line, not nothing — and nothing is what
         # a replacement with no words in it means.
         addition = _paragraphs(replace.strip()) if replace.strip() else ""
+        cut = (flat.blocks[first].html_start, flat.blocks[last].html_end)
         if not addition:
             # The blank line that separated it goes too, or what is left ends
-            # on an empty paragraph nobody wrote.
-            def blank(index: int) -> bool:
-                return flat.blocks[index].start == flat.blocks[index].end
-
-            if first and blank(first - 1):
-                first -= 1
-            elif last + 1 < len(flat.blocks) and blank(last + 1):
-                last += 1
-        cut = (flat.blocks[first].html_start, flat.blocks[last].html_end)
+            # on an empty paragraph nobody wrote. Not one in the next cell or
+            # list, which is no line of this text.
+            for start, stop in ((first - 1, last), (first, last + 1)):
+                if start < 0 or stop == len(flat.blocks):
+                    continue
+                beside = flat.blocks[start if start < first else stop]
+                wider = (flat.blocks[start].html_start, flat.blocks[stop].html_end)
+                if beside.start == beside.end and not loose_tags(html[wider[0] : wider[1]]):
+                    cut = wider
+                    break
+        if loose_tags(html[cut[0] : cut[1]]):
+            raise ValueError(
+                "That text runs from one table cell or list into another. Edit one at a time."
+            )
     else:
         if len(covered) > 1:
             raise ValueError(
@@ -610,7 +667,8 @@ def _replace_run(html: str, flat: _Flat, at: int, length: int, replace: str) -> 
                 "paragraphs — quote one from its first word to its last."
             )
         cut = (flat.spans[at][0], flat.spans[end - 1][1])
-        addition = _inline(replace)
+        # Emphasis that starts or ends in the run still does so after it.
+        addition = _inline(replace) + loose_tags(html[cut[0] : cut[1]])
     if _OBJECT_RE.search(html[cut[0] : cut[1]]):
         raise ValueError(
             "There is an equation in that text, and taking it out would leave "
@@ -618,6 +676,55 @@ def _replace_run(html: str, flat: _Flat, at: int, length: int, replace: str) -> 
             "side of it instead."
         )
     return html[: cut[0]] + addition + html[cut[1] :]
+
+
+def _fill_cells(
+    html: str,
+    table: Table,
+    words: list[list[str]],
+    cells: list[list[str | None]],
+    row: int,
+    column: int,
+) -> str:
+    """*html* with *cells* written into the table from *row*, *column* (from 1).
+
+    All or nothing, and only into blank cells: what is already written there
+    may have nowhere else it is kept.
+    """
+    if row < 1 or column < 1:
+        raise ValueError("Rows and columns are counted from 1.")
+    writes: list[tuple[int, int, str]] = []
+    outside: list[str] = []
+    written: list[str] = []
+    for r, line in enumerate(cells, row - 1):
+        for c, text in enumerate(line, column - 1):
+            if text is None or not text.strip():
+                continue
+            place = f"row {r + 1}, column {c + 1}"
+            if r >= len(table.rows) or c >= len(table.rows[r]):
+                outside.append(place)
+                continue
+            start, end = table.rows[r][c]
+            inner = html[start:end]
+            if words[r][c] or _OBJECT_RE.search(inner) or tables(inner):
+                written.append(place)
+            writes.append((start, end, text.strip()))
+    if outside:
+        columns = max((len(line) for line in table.rows), default=0)
+        raise ValueError(
+            f"The table has {len(table.rows)} rows and {columns} columns, so there "
+            f"is no {'; '.join(outside)}. Nothing was written."
+        )
+    if written:
+        raise ValueError(
+            f"Already written in: {'; '.join(written)}. Nothing was changed. Pass "
+            "null to skip a cell, or change its words with edit_text_box."
+        )
+    if not writes:
+        raise ValueError("Nothing to write.")
+    for start, end, text in sorted(writes, reverse=True):
+        html = html[:start] + _paragraphs(text) + html[end:]
+    return html
 
 
 def _resolve_layout(name: str) -> PageLayout:
@@ -646,14 +753,16 @@ def _column_x(page: Page, width: float = _TEXT_WIDTH) -> float:
 
 
 def _new_text_box(text: str, *, x: float, y: float):
-    return TextBox(
+    box = TextBox(
         x=x,
         y=y,
         width=_TEXT_WIDTH,
-        height=_estimate_height(text),
+        height=0.0,
         auto_width=False,  # a note written in from outside wraps at a fixed width
         html=_paragraphs(text),
     )
+    box.height = _box_height(box)
+    return box
 
 
 def _bottom_box(page: Page) -> TextBox | None:
@@ -661,9 +770,15 @@ def _bottom_box(page: Page) -> TextBox | None:
 
 
 def _next_y(page: Page) -> float:
-    """Below everything written or pictured. Ink is not consulted."""
-    bottoms = [b.y + b.height for b in page.text_boxes]
+    """Below everything written, pictured or set down as a shape. Handwriting
+    is not consulted."""
+    bottoms = [b.y + _box_height(b) for b in page.text_boxes]
     bottoms += [m.y + m.height for m in page.media_items]
+    bottoms += [
+        max(p.y for p in s.points)
+        for s in page.strokes
+        if s.shape in _FIGURE_SHAPES and s.points and not s.parent_uid
+    ]
     if not bottoms:
         # Nothing written yet: start below the page's own heading block.
         return page.content_top_y()
@@ -739,6 +854,7 @@ def _assistant_edit(workspace: Workspace):
 
 
 def _save_page(workspace: Workspace, section: Section, page: Page) -> dict:
+    arrivals.note_written(page.uid, page.disk_text(), page.text_boxes)
     conflict = file_io.save_page(workspace.path, section.title, page, section.uid)
     result = _page_summary(section, page)
     if conflict is not None:
@@ -883,13 +999,14 @@ def _find_in(items: Sequence, ref: str, kind: str, name) -> Any:
 
 _INSTRUCTIONS = """\
 A Penultimate notebook: sections hold pages, pages hold handwriting and text
-boxes. Only the text is readable here — ink is not transcribed. Pages and
+boxes. Only the text is readable here, its equations as $LaTeX$ — ink is not
+transcribed, and $…$ in text you write stays plain text. Pages and
 sections can be made, written on and retitled, and a new page starts from its
 section's template as it would in the app; typed text can be rewritten a
-quoted run at a time, and the #tags and links under a page's title come off as
+quoted run at a time, the blank cells of a table filled in, and the #tags and links under a page's title come off as
 readily as they go on. Diagrams can be drawn in TikZ, and redrawn from new
-source later. The Start page's to-do list and day schedule can be read and
-changed in full. Nothing here deletes a page or a section, moves anything, or
+source later; ready-made figures (axes, a circle, a cube) go on as pen ink. The
+Start page's to-do list and day schedule can be read and changed in full. Nothing here deletes a page or a section, moves anything, or
 touches handwriting.
 """
 
@@ -942,6 +1059,9 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
     def read_page(page: str, section: str | None = None) -> dict:
         """Read one page: its text, its tags and links, and what else is on it.
 
+        Equations come back as `$LaTeX$`, where they stand in the text. A table
+        is a ``[table 1]`` there, and its cells are under "tables", row by row:
+        "" is a blank one, which ``fill_table`` can write in.
         *page* is a page title or uid; pass *section* to disambiguate a title
         used in more than one section.
         """
@@ -953,6 +1073,10 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         summary.update(
             {
                 "text": _page_text(found_page),
+                "tables": [
+                    {"table": number, "box": box.uid, "cells": words}
+                    for number, (box, _, words) in enumerate(_page_tables(found_page), 1)
+                ],
                 "links": [
                     {
                         "kind": link.kind,
@@ -1002,8 +1126,10 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         """The notebook's page templates, and which sections start from each.
 
         A template's *title* is the pattern its pages are titled by, when it
-        has one: {{date}}, {{weekday}}, {{section}} and {{n}} (the page's
-        number in its section) are filled in on each new page.
+        has one: {{date}}, {{weekday}}, {{week}}, {{section}} and {{n}} (the
+        page's number in its section) are filled in on each new page, some in
+        other forms such as {{date:short}}. {{blank}} is left as "…" for the
+        user to type over.
         """
         _check_access(write=False)
         notebook = workspace.notebook()
@@ -1042,8 +1168,9 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
 
         *text* is markdown: "# ", "## " and "### " head a line, and inline
         `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
-        `` `code` `` all read back the way the editor writes them. It goes
-        below whatever the template wrote.
+        `` `code` `` all read back the way the editor writes them.
+        `[[Page title]]` links to that page. It goes below whatever the
+        template wrote.
         """
         _check_access(write=True)
         notebook = workspace.notebook()
@@ -1100,6 +1227,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         *text* is markdown: "# ", "## " and "### " head a line, and inline
         `**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~` and
         `` `code` `` all read back the way the editor writes them.
+        `[[Page title]]` links to that page.
         """
         _check_access(write=True)
         body = text.strip()
@@ -1117,9 +1245,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             )
         else:
             target.html = _append_html(target.html, body)
-            # Kept roughly right so a second append still lands below the first;
-            # the app replaces it with the real layout height when it opens.
-            target.height += _estimate_height(body)
+            target.height = _box_height(target)
             target.modified_at = time.time()
         with _assistant_edit(workspace):
             return _save_page(workspace, found_section, found_page)
@@ -1143,7 +1269,7 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         *replace* is markdown, and nothing at all takes the words out.
         Whatever the edit does not cover is left alone, so a correction inside
         a heading stays a heading and the emphasis around it survives. Two
-        limits follow from that: an equation cannot be written over, and a
+        limits follow from that: an equation (`$…$`) cannot be written over, and a
         replacement only starts new paragraphs when *find* covers whole ones
         from first word to last. Returns the box as it now reads.
         """
@@ -1161,9 +1287,11 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             )
         hits = [
             (target, flat, at)
-            for target, flat in ((b, _flatten(b.html)) for b in boxes)
+            for target, flat in ((b, _flatten(b.html, b.equations)) for b in boxes)
             for at in _occurrences(flat.text, wanted)
         ]
+        # A letter inside an equation is not a second place the word is written.
+        hits = [hit for hit in hits if not _in_equation(hit[0].html, *hit[1:], len(wanted))] or hits
         if not hits:
             raise ValueError(f"Nothing written on {found_page.title!r} reads {wanted!r}.")
         if len(hits) > 1:
@@ -1177,17 +1305,53 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
             )
         target, flat, at = hits[0]
         target.html = _replace_run(target.html, flat, at, len(wanted), replace)
-        # Kept roughly right so the next thing written below still clears it;
-        # the app replaces it with the real layout height when it opens.
-        target.height = max(
-            _LINE_HEIGHT + 8.0,
-            target.height + (_line_count(replace) - _line_count(wanted)) * _LINE_HEIGHT,
-        )
+        target.height = _box_height(target)
         target.modified_at = time.time()
         with _assistant_edit(workspace):
             result = _save_page(workspace, found_section, found_page)
         result["box"] = target.uid
-        result["text"] = _flatten(target.html).text
+        result["text"] = _flatten(target.html, target.equations).text
+        return result
+
+    @server.tool()
+    def fill_table(
+        page: str,
+        cells: list[list[str | None]],
+        row: int,
+        column: int = 1,
+        table: int = 1,
+        section: str | None = None,
+    ) -> dict:
+        """Write into the blank cells of a table that is on a page.
+
+        *cells* is a block of rows, put down with its top left corner at *row*
+        and *column*: ``[["Q1", "A1"], ["Q2", "A2"]]`` at row 2 fills two rows
+        under the headings. Both count from 1, a heading row included, and so
+        does *table*, numbered as ``read_page`` lists them. null or "" skips a
+        cell.
+
+        A cell is markdown, as in ``append_to_page``, and may be several
+        lines. Only blank cells are written: if one is not, or is outside the
+        table, nothing is. Use ``edit_text_box`` to change words already in a
+        cell. Rows and columns cannot be added. Returns the table's cells.
+        """
+        _check_access(write=True)
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        on_page = _page_tables(found_page)
+        if not 1 <= table <= len(on_page):
+            raise ValueError(
+                f"No table {table} on {found_page.title!r}: tables on it: {len(on_page)}."
+            )
+        target, grid, words = on_page[table - 1]
+        target.html = _fill_cells(target.html, grid, words, cells, row, column)
+        target.height = _box_height(target)
+        target.modified_at = time.time()
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, found_page)
+        result["table"] = table
+        result["cells"] = _page_tables(found_page)[table - 1][2]
         return result
 
     @server.tool()
@@ -1270,6 +1434,63 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
         with _assistant_edit(workspace):
             result = _save_page(workspace, found_section, found_page)
         result["diagram"] = _diagram_summary(media)
+        return result
+
+    @server.tool()
+    def add_figure(
+        page: str,
+        figure: str,
+        section: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        color: str = "#000000",
+        filled: bool = False,
+    ) -> dict:
+        """Place a ready-made figure on a page, below what is already there.
+
+        *figure* is one of: axes_3d, axes_2d, rectangle, ellipse (a circle
+        unless stretched), triangle, right_triangle, rhombus, trapezoid,
+        parallelogram, pentagon, hexagon, star, cube, cylinder, cone, sphere.
+        It is pen ink, so it can be erased, resized and recoloured in the app.
+        For anything labelled or exact, use ``add_tikz``.
+
+        *width* and *height* are canvas units (the text column is 520); with
+        only one of them the figure keeps its proportions, and a pentagon,
+        hexagon, star or sphere always does. *color* is ``#rrggbb``; black
+        follows the theme. *filled* tints the inside, which axes don't have.
+        """
+        _check_access(write=True)
+        kind = figure.strip().lower().replace(" ", "_").replace("-", "_")
+        if kind not in FIGURES:
+            raise ValueError(f"no figure called {figure!r}; there are: {', '.join(FIGURES)}")
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            raise ValueError(f"{color!r} is not a colour like #1b2865")
+        for size in (width, height):
+            if size is not None and not 12 <= size <= 4000:
+                raise ValueError("width and height go from 12 to 4000")
+        natural_w, natural_h = FIGURES[kind][1]
+        if width and height and kind not in KEEPS_PROPORTIONS:
+            w, h = width, height
+        else:
+            scale = min(
+                [size / natural for size, natural in ((width, natural_w), (height, natural_h)) if size],
+                default=1.0,
+            )
+            w, h = natural_w * scale, natural_h * scale
+        notebook = workspace.notebook()
+        found_section, found_page = _resolve_page(notebook, page, section)
+        workspace.load(found_page)
+        x, y = _column_x(found_page, w), _next_y(found_page)
+        stroke = figure_stroke(
+            kind, x, y, w, h, color=color.lower(), filled=filled and not kind.startswith("axes")
+        )
+        found_page.strokes.append(stroke)
+        with _assistant_edit(workspace):
+            result = _save_page(workspace, found_section, found_page)
+        result["figure"] = {
+            "uid": stroke.uid, "kind": kind, "x": round(x, 1), "y": round(y, 1),
+            "width": round(w, 1), "height": round(h, 1),
+        }
         return result
 
     @server.tool()
@@ -1422,20 +1643,32 @@ def build_server(workspace: Workspace, name: str = "penultimate"):  # noqa: C901
 
     @server.tool()
     def backlinks(page: str, section: str | None = None) -> list[dict]:
-        """The pages that link *to* this one, which its own chip row cannot show.
+        """The pages that link *to* this one, which the page itself does not list.
 
-        Links are stored on the page that points, so this is the only way to
-        ask what points here. A page linking to the section this page is in
-        counts, and says so.
+        Links are stored on the page that points, under its title or in its
+        text, so this is the only way to ask what points here. A page linking
+        to the section this page is in counts, and says so.
         """
         _check_access(write=False)
         notebook = workspace.notebook()
         found_section, found_page = _resolve_page(notebook, page, section)
         wanted = {("page", found_page.uid), ("section", found_section.uid)}
+        by_title: dict[str, str] = {}
+        for sec in notebook.sections:
+            for pg in sec.pages:
+                by_title.setdefault(pg.title.strip(), pg.uid)
         found: list[dict] = []
         for sec in notebook.sections:
             for pg in sec.pages:
                 if pg.uid == found_page.uid:
+                    continue
+                pg.load_content(str(workspace.path))
+                if any(
+                    found_page.uid
+                    in page_links.linked_uids(box.html, lambda title: by_title.get(title, ""))
+                    for box in pg.text_boxes
+                ):
+                    found.append({**_page_summary(sec, pg), "via": "text"})
                     continue
                 for link in pg.links:
                     if (link.kind, link.uid) in wanted:

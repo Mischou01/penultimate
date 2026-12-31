@@ -56,31 +56,10 @@ class ContextItem:
 
 # ── Text ─────────────────────────────────────────────────────────────
 
-_EQN_IMG = re.compile(r"""<img\b[^>]*\bsrc=["']eqn:([^"']+)["'][^>]*>""", re.IGNORECASE)
-
-
 def box_text(box: TextBox) -> str:
     """A box as a reader sees it, equations written as $LaTeX$."""
-    html = box.html
-    if box.equations:
-        from ..math_model import MathNode
-
-        def latex(match: re.Match) -> str:
-            data = box.equations.get(match.group(1))
-            try:
-                source = MathNode.from_dict(data).to_latex() if data else ""
-            except Exception:
-                source = ""
-            # Escaped: the flattener unescapes entities back into the text.
-            return f"${_escape(source)}$" if source else ""
-
-        html = _EQN_IMG.sub(latex, html)
     # Empty paragraphs are layout, not words: one blank line is enough.
-    return re.sub(r"\n{3,}", "\n\n", flatten(html).text).strip()
-
-
-def _escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"\n{3,}", "\n\n", flatten(box.html, box.equations).text).strip()
 
 
 def page_text(page: Page) -> str:

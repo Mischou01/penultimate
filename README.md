@@ -9,6 +9,7 @@
 
 <p align="center">
   Your cross-platform place to take notes — Open source, offline and without account<br>
+  <a href="https://penultimate.omcconnell.net">penultimate.omcconnell.net</a>
 </p>
 
 <p align="center">

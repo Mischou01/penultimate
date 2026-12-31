@@ -13,12 +13,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
+from ..model import page_links
 from ..model.media_item import MediaItem
 from ..model.page import Page
 from ..model.section import Section
 from .spell_checker import iter_url_spans, normalize_url
 
-_WIKI_LINK = re.compile(r"\[\[(.*?)\]\]")
+LINKED_FROM = "Linked from"
 _CONTEXT = 48  # characters of the text before a web link that its row shows
 
 # What a copy handed to another app may be called. The name comes out of the
@@ -61,7 +62,7 @@ def collect(page: Page, pages: Iterable[tuple[Section, Page]]) -> list[Group]:
         Group("Files", tuple(_files(page))),
         Group("Web links", tuple(_web_links(page))),
         Group("Links to", tuple(_links_to(page, pages))),
-        Group("Linked from", tuple(_linked_from(page, pages))),
+        Group(LINKED_FROM, tuple(_linked_from(page, pages))),
     ]
     return [group for group in groups if group.entries]
 
@@ -171,11 +172,16 @@ def _before(lead: str) -> str:
 # ── Page links ───────────────────────────────────────────────────────
 
 
-def _typed_links(page: Page) -> list[str]:
+def _links_in_text(page: Page, by_title: dict[str, tuple[Section, Page]]) -> list[str]:
+    """The uids of the pages linked from *page*'s text boxes."""
+
+    def uid_of(title: str) -> str:
+        return by_title[title][1].uid if title in by_title else ""
+
     return [
-        title.strip()
+        uid
         for box in page.text_boxes
-        for title in _WIKI_LINK.findall(box.plain_text())
+        for uid in page_links.linked_uids(box.html, uid_of)
     ]
 
 
@@ -205,21 +211,18 @@ def _links_to(page: Page, pages: list[tuple[Section, Page]]) -> Iterable[Entry]:
         elif link.kind == "page" and link.uid in by_uid:
             seen.add(link.uid)
             yield _page_entry(*by_uid[link.uid])
-    for title in _typed_links(page):
-        target = by_title.get(title)
-        if target is not None and target[1].uid not in seen:
-            seen.add(target[1].uid)
-            yield _page_entry(*target)
+    for uid in _links_in_text(page, by_title):
+        if uid in by_uid and uid not in seen:
+            seen.add(uid)
+            yield _page_entry(*by_uid[uid])
 
 
 def _linked_from(page: Page, pages: list[tuple[Section, Page]]) -> Iterable[Entry]:
-    title = page.title.strip()
-    target = _by_title(pages).get(title)
-    named = target is not None and target[1].uid == page.uid
+    by_title = _by_title(pages)
     for section, other in pages:
         if other.uid == page.uid:
             continue
-        if any(link.kind == "page" and link.uid == page.uid for link in other.links) or (
-            named and title in _typed_links(other)
-        ):
+        if any(
+            link.kind == "page" and link.uid == page.uid for link in other.links
+        ) or page.uid in _links_in_text(other, by_title):
             yield _page_entry(section, other)

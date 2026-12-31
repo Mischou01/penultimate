@@ -93,7 +93,8 @@ class SettingsMixin:
         window.year_in_ink_requested.connect(self._open_year_in_ink)
         window.shortcuts_requested.connect(self._open_shortcuts_dialog)
         window.guide_requested.connect(self._open_guide)
-        window.first_steps_requested.connect(self._show_first_steps_from_settings)
+        window.templates_requested.connect(self._open_templates)
+        window.example_pages_requested.connect(self._add_example_pages)
         window.hints_toggled.connect(lambda on: set_pref("hints_enabled", bool(on)))
         window.math_suggestions_toggled.connect(self._on_math_suggestions_toggled)
         window.math_source_toggled.connect(lambda on: set_pref("math_source", bool(on)))
@@ -105,6 +106,14 @@ class SettingsMixin:
         window.alignment_guides_toggled.connect(
             lambda enabled: set_pref("alignment_guides", bool(enabled))
         )
+        window.template_offer_toggled.connect(
+            lambda enabled: set_pref("template_offer", bool(enabled))
+        )
+        window.event_reminders_toggled.connect(self._on_event_reminders_toggled)
+        window.event_reminder_lead_changed.connect(self._on_event_reminder_lead_changed)
+        window.conflict_notices_toggled.connect(self._on_conflict_notices_toggled)
+        window.todo_reminders_toggled.connect(self._on_todo_reminders_toggled)
+        window.todo_reminder_time_changed.connect(self._on_todo_reminder_time_changed)
         window.start_page_on_launch_toggled.connect(
             lambda enabled: set_pref("start_page_on_launch", bool(enabled))
         )
@@ -155,6 +164,9 @@ class SettingsMixin:
         window.resize(self.centralWidget().size())
         window.move_card(0, 0)
         window.raise_()
+        for panel in (self._shortcuts_panel, self._templates_panel):
+            if panel is not None and panel.parent() is window.parent() and panel.isVisible():
+                panel.raise_()  # opened from here, so it stays on top
 
     def _on_settings_window_closed(self) -> None:
         self._release_overlay_filter()
@@ -342,6 +354,7 @@ class SettingsMixin:
         feature_use.note("menu_opened")
         popup = self._ensure_settings_popup()
         popup.open_at(self._toolbar.settings_anchor_pos())
+        self._ring_in_menu(popup)
 
     def _ensure_settings_popup(self) -> SettingsPopup:
         popup = self._settings_popup
@@ -394,6 +407,8 @@ class SettingsMixin:
         window.set_math_source_enabled(bool(get_pref("math_source")))
         window.set_alignment_guides_enabled(bool(get_pref("alignment_guides")))
         window.set_table_cell_glow(bool(get_pref("table_cell_glow")))
+        window.set_template_offer(bool(get_pref("template_offer")))
+        self._show_reminder_settings()
         window.set_start_page_on_launch(bool(get_pref("start_page_on_launch")))
         # The plotter carries the same 3D switch and writes the preference
         # itself, so the preference — not what we last heard — is what the chip

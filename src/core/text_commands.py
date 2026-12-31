@@ -391,11 +391,7 @@ def apply_indent_at_cursor(cursor: QTextCursor, delta: int) -> bool:
 TABLE_BORDER = "#8a8678"
 
 
-def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> bool:
-    # A table inside a cell is never what Ctrl+T in a table meant.
-    if cursor.isNull() or columns < 2 or cursor.currentTable() is not None:
-        return False
-    feature_use.mark("tables")
+def table_format() -> QTextTableFormat:
     table_fmt = QTextTableFormat()
     table_fmt.setBorderStyle(QTextFrameFormat.BorderStyle.BorderStyle_Solid)
     table_fmt.setBorderBrush(QBrush(QColor(TABLE_BORDER)))
@@ -404,8 +400,16 @@ def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> 
     table_fmt.setCellPadding(6.0)
     table_fmt.setCellSpacing(0.0)
     table_fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100.0))
+    return table_fmt
+
+
+def insert_table_at_cursor(cursor: QTextCursor, columns: int, rows: int = 2) -> bool:
+    # A table inside a cell is never what Ctrl+T in a table meant.
+    if cursor.isNull() or columns < 2 or cursor.currentTable() is not None:
+        return False
+    feature_use.mark("tables")
     cursor.beginEditBlock()
-    cursor.insertTable(max(1, rows), columns, table_fmt)
+    cursor.insertTable(max(1, rows), columns, table_format())
     cursor.endEditBlock()
     return True
 

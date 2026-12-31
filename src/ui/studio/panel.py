@@ -1339,9 +1339,6 @@ class StudioPanel(QWidget):
         self.show_tab("cards")
         self._cards.review_first_due()
 
-    def refresh_decks(self) -> None:
-        self._cards.refresh()
-
     def is_busy(self) -> bool:
         return self._request is not None
 

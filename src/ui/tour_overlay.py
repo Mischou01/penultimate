@@ -244,34 +244,3 @@ class TourCard(QWidget):
 
     def _on_fade_done(self) -> None:
         self._fade_effect.setEnabled(False)
-
-
-class TourTip(TourCard):
-    """A one-off nudge for a feature the user has not found yet.
-
-    Same material as a tour card, but it is a single beat: no counter, no
-    back, and its two buttons are "got it" and "stop showing these".
-    """
-
-    dismissed = Signal()
-    disable_tips = Signal()
-
-    CARD_W = 300
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("tourCard")
-        self._skip_all_btn.setText("Don't show tips")
-        self._skip_all_btn.clicked.disconnect()
-        self._skip_all_btn.clicked.connect(self.disable_tips.emit)
-        self._next_btn.setText("Got it")
-        self._next_btn.clicked.disconnect()
-        self._next_btn.clicked.connect(self.dismissed.emit)
-        self._skip_chapter_btn.hide()
-        self._back_btn.hide()
-        self._counter.hide()
-
-    def set_tip(self, title: str, body: str) -> None:
-        self._title.setText(title)
-        self._body.setText(_keep_paths_whole(body))
-        self.adjustSize()

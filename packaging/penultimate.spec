@@ -22,6 +22,8 @@ a = Analysis(
         # reads its own version from its metadata when imported.
         *collect_data_files("onnx_asr"),
         *copy_metadata("onnx-asr"),
+        # The spell-check dictionaries, which it also opens by path.
+        *collect_data_files("spellchecker"),
     ],
     excludes=["tkinter"],
 )

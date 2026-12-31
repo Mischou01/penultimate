@@ -21,7 +21,6 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPointF,
-    QRect,
     QSettings,
     QTimer,
     QVariantAnimation,
@@ -48,8 +47,20 @@ from PySide6.QtWidgets import QApplication, QGraphicsItem, QGraphicsTextItem, QW
 
 from .accent import accent as accent_color
 from ..model.text_box import TextBox
-from . import calc, feature_use, motion, note_font, table_series, text_commands, text_decor, text_dpi, text_markdown
+from . import (
+    calc,
+    feature_use,
+    motion,
+    note_font,
+    table_series,
+    text_commands,
+    text_decor,
+    text_dpi,
+    text_links,
+    text_markdown,
+)
 from .canvas_of import canvas_of
+from .link_picker import LinkPicker
 from .preferences import get_pref
 from .math_edit import CARET_MARK, MathEditController, iter_slots
 from .math_model import (
@@ -96,6 +107,7 @@ from .glass_menu import GlassMenu, add_glass_submenu
 from .qt_compat import hand_clipboard_back, parent_item
 from .render_buffer import repaint_cached
 from .text_damage import EditDamage
+from .theme import build as build_theme, of as theme_of
 from .math_source import SourceStrip, SourceText
 from .spell_checker import MultiLanguageSpellChecker, iter_url_spans, normalize_url
 from . import paint_stats
@@ -431,7 +443,9 @@ class TextBoxItem(QGraphicsTextItem):
             doc, language="en", enabled=False
         )
         
-        self._completer_popup: QListWidget | None = None
+        self._link_picker: LinkPicker | None = None
+        self._picker_dismissed = -1  # where the @ is whose list Escape closed
+        self._hovered_link: text_links.Link | None = None
         # Frosted-glass \command suggestion popup for the inline equation
         # editor: a GlassPopup container hosting the list below.
         self._math_suggest_popup: QListWidget | None = None
@@ -471,6 +485,9 @@ class TextBoxItem(QGraphicsTextItem):
         for start, end, url in iter_url_spans(plain_text):
             if start <= pos < end:
                 return ("url", normalize_url(url))
+        link = text_links.link_at(cast(QTextDocument, self.document()), pos)
+        if link is not None:
+            return ("page_uid", link.uid)
         for match in re.finditer(r'\[\[(.*?)\]\]', plain_text):
             if match.start() <= pos < match.end():
                 if not match.group(1).strip():
@@ -519,35 +536,6 @@ class TextBoxItem(QGraphicsTextItem):
         self._dark = dark
         if self._spell_highlighter is not None:
             self._spell_highlighter.set_theme_mode(dark, self.defaultTextColor())
-        
-        r = css_radius
-        if self._completer_popup is not None:
-            bg = "#262624" if dark else "#fdfcf8"
-            border = "#3e3e38" if dark else "#dad9d4"
-            text = "#e8e5dc" if dark else "#3d3929"
-            hover = "#383836" if dark else "#f1ede2"
-            
-            self._completer_popup.setStyleSheet(f"""
-                QListWidget {{
-                    background-color: {bg};
-                    border: 1px solid {border};
-                    border-radius: {r(8)}px;
-                    color: {text};
-                    outline: none;
-                }}
-                QListWidget::item {{
-                    padding: 8px 12px;
-                    border-radius: {r(6)}px;
-                    margin: 2px 4px;
-                }}
-                QListWidget::item:hover {{
-                    background-color: {hover};
-                }}
-                QListWidget::item:selected {{
-                    background-color: {accent_color("border")};
-                    color: #fffaf6;
-                }}
-            """)
 
     def set_base_point_size(self, point_size: float) -> None:
         """Set the document's default font size so text typed into an empty box
@@ -605,7 +593,9 @@ class TextBoxItem(QGraphicsTextItem):
         # New document, so no resources: without this every equation would lay
         # out against a missing image and draw as a broken-image icon.
         self._reserve_equation_space(force=True)
-        # Both passes above may rewrite formats; a freshly loaded document has
+        if text_links.SCHEME in text:
+            text_links.forget_imported_look(cast(QTextDocument, self.document()))
+        # The passes above may rewrite formats; a freshly loaded document has
         # no history, and Ctrl+Z must not find those fixes on it.
         cast(QTextDocument, self.document()).clearUndoRedoStacks()
 
@@ -822,7 +812,7 @@ class TextBoxItem(QGraphicsTextItem):
             return None
         editor = self._math_editor
         if editor is not None and editor.equation_id == eqid:
-            return layout_formula(model, font, editing=True)
+            return layout_formula(model, font, editing=True, grids=editor.grids)
         key = (eqid, font.key())
         box = self._equation_boxes.get(key)
         if box is None:
@@ -1321,6 +1311,7 @@ class TextBoxItem(QGraphicsTextItem):
                 editor.cursor_row = empty
                 editor.cursor_index = 0
         self._math_editor = editor
+        feature_use.note("formula_opened")
         editor.attach_blink(self._on_math_blink)
         # Open, it shows the empty limits it hides when closed.
         self._reserve_equation_space(at=self._math_edit_pos)
@@ -1485,6 +1476,7 @@ class TextBoxItem(QGraphicsTextItem):
                 before + selected + after, len(before) + len(selected), len(before)
             )
             editor.passive = True
+            feature_use.note("formula_as_latex")
         if index is not None:
             self._source.place(index, select)
         self._math_source_enabled = True
@@ -1584,8 +1576,11 @@ class TextBoxItem(QGraphicsTextItem):
         """Whether the glass over the open formula may show at all."""
         return self._math_editor is not None and self.scene() is not None
 
-    def _glass_guard(self):
-        alive = weakref.WeakMethod(self._math_glass_ok)
+    def _link_picker_ok(self) -> bool:
+        return self.is_editing() and self.scene() is not None
+
+    def _glass_guard(self, ok: Callable[[], bool] | None = None):
+        alive = weakref.WeakMethod(ok or self._math_glass_ok)
 
         def guard() -> bool:
             check = alive()
@@ -1602,6 +1597,7 @@ class TextBoxItem(QGraphicsTextItem):
             self._math_glass_settle.stop()
             self._hide_math_source()
             self._hide_math_suggestions()
+            self._hide_completer()
         return super().itemChange(change, value)
 
     def _hide_math_source(self) -> None:
@@ -1957,7 +1953,8 @@ class TextBoxItem(QGraphicsTextItem):
     def reanchor_math_suggestions(self) -> None:
         """The canvas moved under the formula's glass (the latex strip, the
         \\command list): hide it, and bring it back where the formula is
-        once the canvas is still."""
+        once the canvas is still. The list of pages just closes."""
+        self._hide_completer()
         strip = self._math_source is not None and self._math_source.is_visible()
         glass = self._math_suggest_glass
         suggest = glass is not None and glass.isVisible()
@@ -2262,27 +2259,9 @@ class TextBoxItem(QGraphicsTextItem):
             event.accept()
             return
 
-        if self._completer_popup and self._completer_popup.isVisible():
-            if event.key() == Qt.Key.Key_Up:
-                row = self._completer_popup.currentRow()
-                self._completer_popup.setCurrentRow(max(0, row - 1))
-                event.accept()
-                return
-            if event.key() == Qt.Key.Key_Down:
-                row = self._completer_popup.currentRow()
-                self._completer_popup.setCurrentRow(min(self._completer_popup.count() - 1, row + 1))
-                event.accept()
-                return
-            if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
-                current = self._completer_popup.currentItem()
-                if current:
-                    self._on_completer_item_clicked(current)
-                event.accept()
-                return
-            if event.key() == Qt.Key.Key_Escape:
-                self._hide_completer()
-                event.accept()
-                return
+        if self._completer_key(event):
+            event.accept()
+            return
 
         if event.key() == Qt.Key.Key_Escape:
             canvas = canvas_of(self)
@@ -2301,10 +2280,15 @@ class TextBoxItem(QGraphicsTextItem):
         if kind is not None:
             self._break_typing_run(kind, event.text())
         self._keyed_edit = kind not in (None, "other")
+        if self._math_editor is None:
+            text_links.keep_caret_out(self)  # however it was put there
+        caret = self.textCursor().position()
         try:
             self._edit_with_key(event)
         finally:
             self._keyed_edit = False
+        if self._math_editor is None:
+            text_links.keep_caret_out(self, caret)
         if kind not in (None, "other"):
             # A new line opens the next run rather than closing this one.
             self._run_kind = "type" if kind == "newline" else kind
@@ -2384,10 +2368,17 @@ class TextBoxItem(QGraphicsTextItem):
         if (
             event.key() == Qt.Key.Key_Backspace
             and event.modifiers() == Qt.KeyboardModifier.NoModifier
-            and text_markdown.handle_list_backspace(self)
         ):
-            event.accept()
-            return
+            if text_markdown.handle_list_backspace(self):
+                event.accept()
+                return
+            text_markdown.select_checkbox_before_caret(self)
+        if event.key() in {Qt.Key.Key_Backspace, Qt.Key.Key_Delete}:
+            text_links.select_link_beside_caret(
+                self,
+                back=event.key() == Qt.Key.Key_Backspace,
+                word=bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier),
+            )
         if self.is_backslash_input_event(event):
             # Typing `\` starts a structured inline equation already in command
             # capture, so `\frac`/`\alpha`/`\bmatrix` + space build directly.
@@ -2406,133 +2397,122 @@ class TextBoxItem(QGraphicsTextItem):
         text_markdown.apply_inline_markdown(self, text)
         self._check_for_completer()
 
+    def inputMethodEvent(self, event) -> None:
+        super().inputMethodEvent(event)
+        if event.commitString():
+            self._check_for_completer()
+
     def _check_for_completer(self) -> None:
-        if not self.is_editing():
-            return
-        
-        cursor = self.textCursor()
-        pos = cursor.position()
-        text = self.toPlainText()
-        
-        # Look for [[ part
-        prefix = text[:pos]
-        match = re.search(r'\[\[([^\]]*)$', prefix)
-        if match:
-            search_term = match.group(1)
-            self._show_completer(search_term)
-        else:
-            self._hide_completer()
-
-    def _show_completer(self, search_term: str) -> None:
+        """Offer pages while an @ (or a [[) before the caret asks for one."""
         canvas = canvas_of(self)
-        if canvas is None:
-            return
-        titles = canvas.get_page_title_suggestions(search_term)
-        if not titles:
+        if canvas is not None and self.is_editing():
+            closed = text_links.just_closed(self)
+            uid = canvas.page_named(closed[1]) if closed is not None else ""
+            if uid:
+                self.close_typing_run()
+                text_links.write_link(self, closed[0], uid, closed[1].strip(), space=False)
+                feature_use.mark("links_tags")
+        asked = text_links.asked_for(self) if self.is_editing() else None
+        if canvas is None or asked is None:
+            self._picker_dismissed = -1
             self._hide_completer()
             return
-             
-        if self._completer_popup is None:
-            self._completer_popup = QListWidget()
-            self._completer_popup.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
-            self._completer_popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            self._completer_popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self._completer_popup.setFrameShape(QFrame.Shape.StyledPanel)
-            self._completer_popup.itemClicked.connect(self._on_completer_item_clicked)
-        
-        # The theme this box was told about, not the dark one this list was
-        # written in: it is a list of page titles shown over the page, and a
-        # dark card on white paper reads as something gone wrong.
-        if self._dark:
-            bg_color = "#262624"
-            border_color = "#3e3e38"
-            text_color = "#e8e5dc"
-            hover_color = "#383836"
-        else:
-            bg_color = "#fdfcf8"
-            border_color = "#cbc9bf"
-            text_color = "#3d3929"
-            hover_color = "#efece2"
-        selected_bg = accent_color("border")
-        selected_text = "#fffaf6"
-        
-        r = css_radius
-        self._completer_popup.setStyleSheet(f"""
-            QListWidget {{
-                background-color: {bg_color};
-                border: 1px solid {border_color};
-                border-radius: {r(8)}px;
-                color: {text_color};
-                outline: none;
-            }}
-            QListWidget::item {{
-                padding: 8px 12px;
-                border-radius: {r(6)}px;
-                margin: 2px 4px;
-            }}
-            QListWidget::item:hover {{
-                background-color: {hover_color};
-            }}
-            QListWidget::item:selected {{
-                background-color: {selected_bg};
-                color: {selected_text};
-            }}
-        """)
+        start, query = asked
+        if start == self._picker_dismissed:
+            return
+        pages = canvas.link_choices(query)
+        choices: list[tuple[object, str, str]] = [
+            (("page", page.value, page.label), page.label, page.note) for page in pages
+        ]
+        wanted = query.strip()
+        if (
+            wanted
+            and canvas.can_make_linked_page()
+            and not any(page.label.lower() == wanted.lower() for page in pages)
+        ):
+            choices.append((("new", "", wanted), f"New page “{wanted}”", ""))
+        if not choices:
+            self._hide_completer()
+            return
+        self._show_completer(choices, pick_first=bool(pages))
 
-        self._completer_popup.clear()
-        self._completer_popup.addItems(titles)
-        self._completer_popup.setCurrentRow(0)
-         
-        # Position the popup below the cursor using text layout geometry
+    def _show_completer(
+        self, choices: list[tuple[object, str, str]], *, pick_first: bool
+    ) -> None:
+        view = self._canvas_view()
+        if view is None:
+            return
+        if self._link_picker is None:
+            self._link_picker = LinkPicker(
+                self._take_completion, self._glass_guard(self._link_picker_ok)
+            )
+        picker = self._link_picker
+        theme = theme_of(view)
+        picker.set_theme(theme if theme.dark == self._dark else build_theme(self._dark))
+        picker.fill(choices, pick_first=pick_first)
+
+        doc = cast(QTextDocument, self.document())
         cursor = self.textCursor()
         block = cursor.block()
-        text_layout = block.layout()
-        pos_in_block = cursor.position() - block.position()
+        rect = doc.documentLayout().blockBoundingRect(block)
+        x, top, foot = rect.left(), rect.top(), rect.bottom()
+        at = cursor.positionInBlock()
+        line = block.layout().lineForTextPosition(at) if block.layout() else None
+        if line is not None and line.isValid():
+            x = rect.left() + line.cursorToX(at)[0]
+            top = rect.top() + line.y()
+            foot = top + line.height()
 
-        block_rect = self.document().documentLayout().blockBoundingRect(block)
+        def seen(point: QPointF) -> QPoint:
+            return view.mapFromScene(self.mapToScene(point))
 
-        x = 0.0
-        y = block_rect.bottom()
-        if text_layout:
-            line = text_layout.lineForTextPosition(pos_in_block)
-            if line.isValid():
-                x = block_rect.left() + line.cursorToX(pos_in_block)[0]
-                y = block_rect.top() + line.y() + line.height()
-
-        doc_point = QPointF(x, y)
-        scene_point = self.mapToScene(doc_point)
-        views = self.scene().views()
-        if views:
-            view = views[0]
-            screen_pos = view.mapToGlobal(view.mapFromScene(scene_point))
-
-            self._completer_popup.setFixedWidth(200)
-            popup_height = min(200, self._completer_popup.count() * 28 + 10)
-            self._completer_popup.setFixedHeight(popup_height)
-            self._completer_popup.move(screen_pos.x(), screen_pos.y() + 2)
-            self._completer_popup.show()
+        picker.seat(view.viewport(), seen(QPointF(x, foot)), seen(QPointF(x, top)))
+        self._refresh_glass_backdrop(view, picker.glass)
+        if not picker.is_open():
+            picker.glass.show()
 
     def _hide_completer(self) -> None:
-        if self._completer_popup:
-            self._completer_popup.hide()
+        if self._link_picker is not None:
+            self._link_picker.hide()
 
-    def _on_completer_item_clicked(self, item) -> None:
-        title = item.text()
-        cursor = self.textCursor()
-        pos = cursor.position()
-        text = self.toPlainText()
-        
-        prefix = text[:pos]
-        match = re.search(r'\[\[([^\]]*)$', prefix)
-        if match:
-            start = match.start() + 2
-            cursor.setPosition(start)
-            cursor.setPosition(pos, QTextCursor.MoveMode.KeepAnchor)
-            cursor.insertText(title + "]]")
-            self.setTextCursor(cursor)
-        
+    def _take_completion(self) -> None:
+        """Write the picked page's link in place of the @ and what followed it."""
+        picker, asked, canvas = self._link_picker, text_links.asked_for(self), canvas_of(self)
+        picked = picker.current() if picker is not None else None
         self._hide_completer()
+        if picked is None or asked is None or canvas is None:
+            return
+        kind, uid, title = cast(tuple[str, str, str], picked)
+        if kind == "new":
+            uid = canvas.make_linked_page(title)
+        if uid:
+            self.close_typing_run()
+            text_links.write_link(self, asked[0], uid, title)
+            feature_use.mark("links_tags")
+            self.close_typing_run()
         self.setFocus()
+
+    def _completer_key(self, event: QKeyEvent) -> bool:
+        """The keys the open list of pages takes for itself."""
+        picker = self._link_picker
+        if picker is None or not picker.is_open():
+            return False
+        key = event.key()
+        if key in {Qt.Key.Key_Up, Qt.Key.Key_Down}:
+            picker.step(-1 if key == Qt.Key.Key_Up else 1)
+            return True
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab}:
+            if picker.current() is None:
+                self._hide_completer()
+                return False
+            self._take_completion()
+            return True
+        if key == Qt.Key.Key_Escape:
+            asked = text_links.asked_for(self)
+            self._picker_dismissed = asked[0] if asked is not None else -1
+            self._hide_completer()
+            return True
+        return False
 
     # ── Table row handle ─────────────────────────────────────────────
     #
@@ -3085,8 +3065,25 @@ class TextBoxItem(QGraphicsTextItem):
         if canvas is not None:
             canvas.push_text_html_change(self, html_before, text="Toggle checkbox")
 
+    def _hover_link(self, link: text_links.Link | None) -> None:
+        """Light the chip under the pointer, and say which page it is."""
+        if link == self._hovered_link:
+            return
+        self._hovered_link = link
+        repaint_cached(self)
+        canvas = canvas_of(self)
+        if canvas is None:
+            return
+        doc = cast(QTextDocument, self.document())
+        chips = text_decor.link_rects(doc, link) if link is not None else []
+        if link is None or not chips:
+            canvas.link_hovered.emit("", QRectF())
+        else:
+            canvas.link_hovered.emit(link.uid, self.mapRectToScene(chips[0]))
+
     def hoverMoveEvent(self, event) -> None:
         super().hoverMoveEvent(event)
+        self._hover_link(text_links.link_under(self, event.pos()))
         self._sync_table_hover(event.pos())
         rect = self._table_handle
         chrome = self.chrome_cursor(event.pos())
@@ -3119,6 +3116,7 @@ class TextBoxItem(QGraphicsTextItem):
     def hoverLeaveEvent(self, event) -> None:
         super().hoverLeaveEvent(event)
         self.unsetCursor()
+        self._hover_link(None)
         self._sync_table_hover(None)
         if self._table_btn_hovered:
             self._table_btn_hovered = False
@@ -3208,6 +3206,8 @@ class TextBoxItem(QGraphicsTextItem):
             if self._table_handle is not None:
                 self.update(self._table_handle)
         super().mouseReleaseEvent(event)
+        if self.is_editing() and self._math_editor is None:
+            text_links.keep_caret_out(self)
         self._notify_format_change()
         self.sync_to_model()
         self._refresh_ghosts()
@@ -3379,7 +3379,9 @@ class TextBoxItem(QGraphicsTextItem):
             doc.setTextWidth(-1)
             # A checklist's progress bar goes after its title, which is often
             # the shortest line: leave it the room.
-            natural = max(doc.idealWidth(), text_decor.progress_reach(doc))
+            natural = max(
+                doc.idealWidth(), text_decor.progress_reach(doc), text_decor.lone_link_reach(doc)
+            )
             doc.setTextWidth(current)
         finally:
             layout.blockSignals(was_blocked)
@@ -3863,6 +3865,8 @@ class TextBoxItem(QGraphicsTextItem):
             return
         if paint_stats.ENABLED:
             paint_stats.count("text_paints")
+        if self.text_box.hint and self._is_template_hint():
+            painter.setOpacity(painter.opacity() * 0.55)  # grey, as it will be shown
         # Suppress Qt's default selection/focus indicators so we only draw our own
         if option is not None:
             from PySide6.QtWidgets import QStyle
@@ -3876,10 +3880,12 @@ class TextBoxItem(QGraphicsTextItem):
         if self._math_editor is not None:
             # An inline equation being edited draws its own caret; letting
             # QGraphicsTextItem also draw the document caret shows two at once.
+            self._paint_chips(painter, option)
             self._draw_document_without_caret(painter, option)
         else:
             self._place_table_tail()
             self._paint_table_cell(painter, under_text=True)
+            self._paint_chips(painter, option)
             super().paint(painter, option, widget)
             self._paint_table_cell(painter, under_text=False)
         self._paint_equations(painter, option)
@@ -3889,6 +3895,7 @@ class TextBoxItem(QGraphicsTextItem):
         doc = cast(QTextDocument, self.document())
         text_decor.paint(painter, text_decor.build(doc, self._dark, exposed), self._dark, exposed)
         self._paint_ghosts(painter)
+        self._paint_hint(painter)
 
         self._paint_search_flash(painter)
 
@@ -3897,6 +3904,51 @@ class TextBoxItem(QGraphicsTextItem):
 
         self._paint_table_handle(painter)
         self._paint_grid_bars(painter)
+
+    def _is_template_hint(self) -> bool:
+        canvas = canvas_of(self)
+        return (
+            canvas is not None
+            and canvas.template_page is not None
+            and canvas.current_page is canvas.template_page
+        )
+
+    def shown_hint(self) -> str:
+        """The words an empty box shows, from the template its page was made of."""
+        # A table is there to be filled, though it holds no words yet.
+        if not self.text_box.hint or self.toPlainText().strip() or self.document().rootFrame().childFrames():
+            return ""
+        return "" if self._is_template_hint() else self.text_box.hint
+
+    def _paint_hint(self, painter: QPainter) -> None:
+        hint = self.shown_hint()
+        canvas = canvas_of(self)
+        if not hint or (canvas is not None and canvas.is_export_target()):
+            return
+        doc = cast(QTextDocument, self.document())
+        painter.save()
+        font = text_decor.font_at(doc, 0)
+        # The painter would size points by the screen's dpi, not the text's.
+        font.setPixelSize(max(1, round(font.pointSizeF() * text_dpi.DPI / 72)))
+        painter.setFont(font)
+        painter.setPen(text_decor.muted_ink(self._dark))
+        margin = doc.documentMargin()
+        painter.drawText(
+            self.content_rect().adjusted(margin, margin, -margin, 0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+            hint,
+        )
+        painter.restore()
+
+    def _paint_chips(self, painter: QPainter, option) -> None:
+        exposed = option.exposedRect if option is not None else None
+        text_decor.paint_chips(
+            painter,
+            cast(QTextDocument, self.document()),
+            self._dark,
+            exposed if exposed is not None and not exposed.isNull() else None,
+            self._hovered_link.start if self._hovered_link is not None else -1,
+        )
 
     def _paint_equations(self, painter: QPainter, option) -> None:
         """Draw the inline formulae over the text Qt has just laid out.
@@ -4112,6 +4164,19 @@ class TextBoxItem(QGraphicsTextItem):
 
         return bool(spell_checker.unknown([word]))
 
+    def _is_misspelled_at(self, scene_pos: QPointF) -> bool:
+        if not self.is_spell_check_enabled():
+            return False
+        at = self.document().documentLayout().hitTest(
+            self.mapFromScene(scene_pos), Qt.HitTestAccuracy.ExactHit
+        )
+        if at < 0:
+            return False
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(at)
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        return self._is_word_misspelled(cursor.selectedText().strip())
+
     def _replace_word_at_cursor(self, cursor: QTextCursor, new_word: str) -> None:
         """Replace the selected word with the new word.
 
@@ -4134,6 +4199,23 @@ class TextBoxItem(QGraphicsTextItem):
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         self._replace_word_at_cursor(cursor, new_word)
 
+    def _add_link_actions(self, menu: QMenu, link: text_links.Link) -> None:
+        def follow() -> None:
+            canvas = canvas_of(self)
+            if canvas is not None:
+                canvas.request_navigation("page_uid", link.uid)
+
+        def remove() -> None:
+            html_before = self.toHtml()
+            text_links.remove_link(self, link)
+            self.sync_to_model()
+            canvas = canvas_of(self)
+            if canvas is not None and not self.is_editing():
+                canvas.push_text_html_change(self, html_before, text="Remove link")
+
+        menu.addAction("Open page").triggered.connect(follow)
+        menu.addAction("Remove link").triggered.connect(remove)
+
     def contextMenuEvent(self, event: QContextMenuEvent | None) -> None:
         """Handle right-click context menu with spell-check suggestions.
 
@@ -4143,12 +4225,23 @@ class TextBoxItem(QGraphicsTextItem):
         if event is None:
             return
 
-        # Only show context menu in editing mode
+        link = text_links.link_under(self, self.mapFromScene(event.scenePos()))
         if not self.is_editing():
-            super().contextMenuEvent(event)
-            return
+            if link is not None:
+                menu = self._make_menu()
+                self._add_link_actions(menu, link)
+                menu.addAction("Edit text").triggered.connect(lambda: self.begin_editing())
+                self._exec_menu(menu, event.screenPos())
+                return
+            if not self._is_misspelled_at(event.scenePos()):
+                super().contextMenuEvent(event)
+                return
+            self.begin_editing()  # the underline shows on text at rest too
 
         menu = self._make_menu()
+        if link is not None:
+            self._add_link_actions(menu, link)
+            menu.addSeparator()
 
         # Get cursor at click position
         pos_in_item = self.mapFromScene(event.scenePos())
@@ -4202,10 +4295,12 @@ class TextBoxItem(QGraphicsTextItem):
                         )
                     )
 
-            add_to_dict = menu.addAction("Add to Dictionary")
-            add_to_dict.triggered.connect(
-                lambda checked=False, w=word: self._add_word_to_dictionary(w)
-            )
+            canvas = canvas_of(self)
+            if canvas is None or canvas.saves_words:
+                add_to_dict = menu.addAction("Add to Dictionary")
+                add_to_dict.triggered.connect(
+                    lambda checked=False, w=word: self._add_word_to_dictionary(w)
+                )
             ignore_word = menu.addAction("Ignore")
             ignore_word.triggered.connect(
                 lambda checked=False, w=word: self._ignore_word(w)

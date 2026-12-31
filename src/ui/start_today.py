@@ -513,11 +513,6 @@ class TodayPanel(QWidget):
         """Where a drag moves the schedule, so a page scrolling by finger leaves it be."""
         return self._timeline
 
-    def drag_areas(self) -> list[QWidget]:
-        """Everything a finger drags that is not the page: the schedule and the to-dos' grips."""
-        rows = (self._rows.itemAt(i).widget() for i in range(self._rows.count() - 1))
-        return [self._timeline, *(row.grip for row in rows if isinstance(row, _TodoRow))]
-
     # ── The file ─────────────────────────────────────────────────────
 
     def _file_stamp(self) -> tuple[int, int] | None:
@@ -791,7 +786,12 @@ class TodayPanel(QWidget):
 
     def _on_resort(self) -> None:
         focused = self.focusWidget()
-        typing = focused is not None and focused.hasFocus() and self._rows_host.isAncestorOf(focused)
+        # A tick box keeps focus after its click; only a text field is typing.
+        typing = (
+            isinstance(focused, _Field | _TodoText)
+            and focused.hasFocus()
+            and self._rows_host.isAncestorOf(focused)
+        )
         if typing or self._todo_drag is not None:
             self._resort.start()  # not while a to-do is being typed into, or held
             return

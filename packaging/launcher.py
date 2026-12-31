@@ -3,7 +3,7 @@
 A frozen build is one program, so it is also the assistant server: Claude Code
 is registered to run it with ``--mcp`` (see ``mcp_server.client_command``).
 ``--check-extras`` is for CI: it exits non-zero unless every optional package
-imports inside the build.
+imports inside the build and the spell-check dictionaries are there.
 """
 
 import sys
@@ -25,6 +25,13 @@ elif sys.argv[1:2] == ["--check-extras"]:
                 importlib.import_module(name)
             except Exception as exc:
                 failed.append(f"{name}: {exc}")
+        # Importing proves nothing here: the dictionaries are data files.
+        try:
+            from spellchecker import SpellChecker
+
+            SpellChecker(language="fr")
+        except Exception as exc:
+            failed.append(f"spellchecker: {exc}")
         print("\n".join(failed) or "all optional packages load")
         return 1 if failed else 0
 

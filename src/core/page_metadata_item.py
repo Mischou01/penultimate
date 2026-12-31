@@ -1,13 +1,9 @@
-"""The connections row under a page title — tags and links as chips.
+"""The line under a page title: its tags, the pages and sections it links to,
+and what can be done with it.
 
-This used to be a bare editable text line, invisible until it had content, so
-the only discoverable way to link two pages was to type ``[[Title]]`` into a
-text box somewhere. Now it is always a visible affordance: existing connections
-render as chips and a ghost ``+`` chip opens the picker.
-
-Inline ``[[links]]`` and ``#tags`` in text boxes still work and still feed the
-graph — this is the structured half, stored on the page by uid rather than by
-title, so renaming a page cannot break a link.
+Plain words and small icons. It is always there, so there is always a ``+`` to
+press; what it lists is stored on the page by uid, like the links in text boxes
+(:mod:`..model.page_links`), so renaming a page cannot break a link.
 """
 
 from __future__ import annotations
@@ -23,9 +19,8 @@ from .accent import accent as accent_color
 from .canvas_of import canvas_of
 
 _HEIGHT = 22.0
-_RADIUS = 11.0
-_GAP = 6.0
-_PAD_X = 9.0  # text inset from the chip edge
+_GAP = 8.0
+_PAD_X = 3.0  # text inset from the chip edge
 _GLYPH_W = 11.0  # leading icon column
 _GLYPH_GAP = 5.0
 _CLOSE_W = 14.0  # always reserved, so revealing the × cannot reflow the row
@@ -49,7 +44,7 @@ class _Chip:
 
 
 class PageMetadataItem(QGraphicsObject):
-    """A row of tag/link chips with a trailing "add" chip."""
+    """One line of tags and links, then the buttons."""
 
     def __init__(
         self,
@@ -78,7 +73,7 @@ class PageMetadataItem(QGraphicsObject):
         self.setToolTip(
             "Connections\n"
             "Click ＋ to link a page or section, or add a tag.\n"
-            "Click a chip to follow it; click its × to remove it.\n"
+            "Click a tag or link to open it; click its × to remove it.\n"
             "The clock opens this page's history.\n"
             "The paperclip lists this page's files and links."
         )
@@ -86,7 +81,7 @@ class PageMetadataItem(QGraphicsObject):
 
     # ── content ──────────────────────────────────────────────────────
     def set_connections(self, tags: list[str], links: list[Any]) -> None:
-        chips = [_Chip("tag", name, name) for name in tags if name]
+        chips = [_Chip("tag", name, f"#{name}") for name in tags if name]
         for link in links:
             title = self._resolve(link.kind, link.uid)
             if title:  # a link to a deleted page has nothing to show or follow
@@ -102,8 +97,8 @@ class PageMetadataItem(QGraphicsObject):
         self.update()
 
     def set_contents_count(self, count: int) -> bool:
-        """How many files and links the page has; 0 leaves the paperclip out.
-        True when that changed the row."""
+        """How many files and links the page has, links to it included; 0
+        leaves the paperclip out. True when that changed the row."""
         if count == self._contents_count:
             return False
         self._contents_count = count
@@ -117,24 +112,15 @@ class PageMetadataItem(QGraphicsObject):
         metrics = QFontMetricsF(self._font)
         x = 0.0
         for chip in self._chips:
-            if chip.kind in ("add", "history"):
-                width = _PAD_X * 2 + _GLYPH_W
-            elif chip.kind == "contents":
-                width = (
-                    _PAD_X * 2 + _GLYPH_W + _GLYPH_GAP + metrics.horizontalAdvance(chip.label)
-                )
-            else:
-                label = metrics.elidedText(
+            if chip.removable:
+                chip.label = metrics.elidedText(
                     chip.label, Qt.TextElideMode.ElideRight, int(_MAX_LABEL)
                 )
-                chip.label = label
-                width = (
-                    _PAD_X * 2
-                    + _GLYPH_W
-                    + _GLYPH_GAP
-                    + metrics.horizontalAdvance(label)
-                    + _CLOSE_W
-                )
+            width = _PAD_X * 2 + metrics.horizontalAdvance(chip.label)
+            if chip.kind != "tag":
+                width += _GLYPH_W + (_GLYPH_GAP if chip.label else 0.0)
+            if chip.removable:
+                width += _CLOSE_W
             chip.rect = QRectF(x, 0.0, width, _HEIGHT)
             x += width + _GAP
         self._width = max(0.0, x - _GAP)
@@ -156,19 +142,15 @@ class PageMetadataItem(QGraphicsObject):
 
     # ── painting ─────────────────────────────────────────────────────
     def _palette(self) -> dict[str, QColor]:
-        accent = QColor(accent_color("border"))
         muted = QColor(self._text_color)
-        muted.setAlpha(140)
-        neutral = QColor(self._text_color)
-        neutral.setAlpha(20 if self._dark else 16)
-        tint = QColor(accent)
-        tint.setAlpha(44 if self._dark else 40)
+        muted.setAlpha(125)
+        quiet = QColor(self._text_color)
+        quiet.setAlpha(185)
         return {
-            "accent": accent,
+            "accent": QColor(accent_color("border")),
             "accent_text": QColor(accent_color("text")),
-            "tint": tint,
-            "neutral": neutral,
             "muted": muted,
+            "quiet": quiet,
             "text": QColor(self._text_color),
         }
 
@@ -191,27 +173,23 @@ class PageMetadataItem(QGraphicsObject):
     def _paint_action(
         self, painter: QPainter, chip: _Chip, colors: dict, hovered: bool
     ) -> None:
-        rect = chip.rect.adjusted(0.5, 0.5, -0.5, -0.5)
-        pen = QPen(colors["accent"] if hovered else colors["muted"], 1.0)
-        pen.setStyle(Qt.PenStyle.DashLine)
-        pen.setDashPattern([2.4, 2.4])
-        painter.setPen(pen)
-        painter.setBrush(colors["tint"] if hovered else Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, _RADIUS, _RADIUS)
-
-        centre = rect.center()
-        pen = QPen(colors["accent"] if hovered else colors["muted"], 1.4)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+        ink = colors["accent"] if hovered else colors["muted"]
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        painter.setPen(ink)
+        centre = QPointF(chip.rect.left() + _PAD_X + _GLYPH_W / 2.0, chip.rect.center().y())
         if chip.kind == "contents":  # a paperclip and the count
             painter.drawText(
                 chip.rect.adjusted(_PAD_X + _GLYPH_W + _GLYPH_GAP, 0.0, 0.0, 0.0),
-                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                int(left),
                 chip.label,
             )
+        pen = QPen(ink, 1.3)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if chip.kind == "contents":
             painter.save()
-            painter.translate(chip.rect.left() + _PAD_X + _GLYPH_W / 2.0, centre.y())
+            painter.translate(centre)
             painter.rotate(40.0)
             clip = QPainterPath(QPointF(-2.9, -2.4))
             clip.lineTo(-2.9, 2.6)
@@ -221,77 +199,37 @@ class PageMetadataItem(QGraphicsObject):
             clip.lineTo(-1.1, 2.2)
             painter.drawPath(clip)
             painter.restore()
-            return
-        if chip.kind == "history":  # a clock
+        elif chip.kind == "history":  # a clock
             painter.drawEllipse(centre, 4.6, 4.6)
             painter.drawLine(centre, QPointF(centre.x(), centre.y() - 2.8))
             painter.drawLine(centre, QPointF(centre.x() + 2.2, centre.y() + 1.2))
-            return
-        painter.drawLine(
-            QPointF(centre.x() - 3.5, centre.y()), QPointF(centre.x() + 3.5, centre.y())
-        )
-        painter.drawLine(
-            QPointF(centre.x(), centre.y() - 3.5), QPointF(centre.x(), centre.y() + 3.5)
-        )
+        else:
+            painter.drawLine(centre - QPointF(4.0, 0.0), centre + QPointF(4.0, 0.0))
+            painter.drawLine(centre - QPointF(0.0, 4.0), centre + QPointF(0.0, 4.0))
 
     def _paint_chip(
         self, painter: QPainter, chip: _Chip, colors: dict, hovered: bool
     ) -> None:
-        is_tag = chip.kind == "tag"
-        rect = chip.rect.adjusted(0.5, 0.5, -0.5, -0.5)
-
-        # Tags stay neutral and links carry the accent, so the two kinds read
-        # apart at a glance without the tag colour fighting a custom colourway.
-        if is_tag:
-            fill = QColor(colors["neutral"])
-            if hovered:
-                fill.setAlpha(fill.alpha() + 16)
-            painter.setPen(Qt.PenStyle.NoPen)
-            label_ink = colors["text"] if hovered else colors["muted"]
-            glyph_ink = colors["accent"]
-        else:
-            fill = QColor(colors["tint"])
-            if hovered:
-                fill.setAlpha(fill.alpha() + 20)
-            edge = QColor(colors["accent"])
-            edge.setAlpha(160 if hovered else 110)
-            painter.setPen(QPen(edge, 1.0))
-            label_ink = colors["accent_text"]
-            glyph_ink = colors["accent"]
-
-        painter.setBrush(fill)
-        painter.drawRoundedRect(rect, _RADIUS, _RADIUS)
-
-        glyph_rect = QRectF(
-            chip.rect.left() + _PAD_X, chip.rect.top(), _GLYPH_W, _HEIGHT
-        )
-        self._paint_glyph(painter, chip.kind, glyph_rect, glyph_ink)
-
-        painter.setPen(label_ink)
-        text_rect = QRectF(
-            glyph_rect.right() + _GLYPH_GAP,
-            chip.rect.top(),
-            chip.rect.width() - _PAD_X * 2 - _GLYPH_W - _GLYPH_GAP - _CLOSE_W,
-            _HEIGHT,
-        )
+        on_close = hovered and self._hover_close
+        ink = colors["accent_text"] if hovered and not on_close else colors["quiet"]
+        text_rect = chip.rect.adjusted(_PAD_X, 0.0, -_PAD_X - _CLOSE_W, 0.0)
+        if chip.kind != "tag":
+            glyph = QRectF(text_rect.left(), chip.rect.top(), _GLYPH_W, _HEIGHT)
+            self._paint_glyph(painter, chip.kind, glyph, ink)
+            text_rect.setLeft(glyph.right() + _GLYPH_GAP)
+        painter.setPen(ink)
         painter.drawText(
             text_rect,
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
             chip.label,
         )
 
-        cross = colors["text"] if (hovered and self._hover_close) else colors["muted"]
-        cross.setAlpha(255 if (hovered and self._hover_close) else (110 if hovered else 55))
+        cross = QColor(colors["text"] if on_close else colors["muted"])
+        cross.setAlpha(255 if on_close else (130 if hovered else 45))
         centre = self._close_rect(chip).center()
         painter.setPen(QPen(cross, 1.2))
-        painter.drawLine(
-            QPointF(centre.x() - 2.8, centre.y() - 2.8),
-            QPointF(centre.x() + 2.8, centre.y() + 2.8),
-        )
-        painter.drawLine(
-            QPointF(centre.x() + 2.8, centre.y() - 2.8),
-            QPointF(centre.x() - 2.8, centre.y() + 2.8),
-        )
+        painter.drawLine(centre - QPointF(2.6, 2.6), centre + QPointF(2.6, 2.6))
+        painter.drawLine(centre + QPointF(2.6, -2.6), centre + QPointF(-2.6, 2.6))
 
     def _paint_glyph(
         self, painter: QPainter, kind: str, rect: QRectF, ink: QColor
@@ -300,35 +238,23 @@ class PageMetadataItem(QGraphicsObject):
         centre = rect.center()
         painter.setPen(QPen(ink, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if kind == "tag":
-            painter.save()
-            font = QFont(self._font)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.drawText(
-                rect, int(Qt.AlignmentFlag.AlignCenter), "#"
-            )
-            painter.restore()
-        elif kind == "section":
+        if kind == "section":
             box = QRectF(centre.x() - 4.0, centre.y() - 4.0, 8.0, 8.0)
             painter.drawRoundedRect(box, 1.6, 1.6)
             painter.drawLine(
                 QPointF(box.left(), box.top() + 3.0),
                 QPointF(box.right(), box.top() + 3.0),
             )
-        else:  # page — an outward arrow
-            path = QPainterPath()
-            path.moveTo(centre.x() - 3.6, centre.y() + 3.6)
-            path.lineTo(centre.x() + 3.6, centre.y() - 3.6)
+        else:  # page — a sheet with a folded corner, as links in text have
+            sheet = QRectF(centre.x() - 3.8, centre.y() - 4.8, 7.6, 9.6)
+            fold = 3.0
+            path = QPainterPath(sheet.topLeft())
+            path.lineTo(sheet.right() - fold, sheet.top())
+            path.lineTo(sheet.right(), sheet.top() + fold)
+            path.lineTo(sheet.bottomRight())
+            path.lineTo(sheet.bottomLeft())
+            path.closeSubpath()
             painter.drawPath(path)
-            painter.drawLine(
-                QPointF(centre.x() - 0.4, centre.y() - 3.6),
-                QPointF(centre.x() + 3.6, centre.y() - 3.6),
-            )
-            painter.drawLine(
-                QPointF(centre.x() + 3.6, centre.y() - 3.6),
-                QPointF(centre.x() + 3.6, centre.y() + 0.4),
-            )
 
     def _close_rect(self, chip: _Chip) -> QRectF:
         return QRectF(

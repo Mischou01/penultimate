@@ -672,10 +672,6 @@ class RecapStory(QWidget):
         self._sync_clock()
         self.update()
 
-    def finish_animations(self) -> None:
-        self._anim_t0 = time.monotonic() - 1000.0
-        self.update()
-
     # ── clock ────────────────────────────────────────────────────────
     def _anim_time(self) -> float:
         factor = motion.factor()

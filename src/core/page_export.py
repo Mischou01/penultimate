@@ -251,28 +251,48 @@ def page_thumbnail(
     *,
     then: Callable[[QPixmap | None], None] | None = None,
 ) -> QPixmap | None:
-    """The top-left of the page saved in *file*, at *size*.
+    """:func:`thumbnail_of` the page saved in *file*.
+
+    Read from the file rather than a notebook's Page, because the open page is
+    on the canvas and one Page never goes on two scenes.
+    """
+    import json
+
+    page = Page.from_dict(json.loads(Path(file).read_bytes()))
+    page.file_path = file
+    page.resolve_assets(workspace)
+    return thumbnail_of(scene, page, size, dark, dpr, then=then)
+
+
+def thumbnail_of(
+    scene: CanvasScene,
+    page: Page,
+    size: QSize,
+    dark: bool,
+    dpr: float,
+    *,
+    blank_paper: bool = False,
+    then: Callable[[QPixmap | None], None] | None = None,
+) -> QPixmap | None:
+    """The top-left of *page*, a copy nothing else uses, at *size*.
 
     *scene* is an export scene without the header: whoever shows a thumbnail
-    shows the title beside it. Read from the file rather than a notebook's Page,
-    because the open page is on the canvas and one Page never goes on two scenes.
+    shows the title beside it. An infinite page with nothing on it has no
+    picture, unless *blank_paper* asks for its bare paper.
 
     With *then*, PDF pages are rendered on the PDF thread and the picture goes
     to ``then`` (returning None); *scene* must not be given another page until
     it has.
     """
-    import json
-
     from .qt_compat import is_deleted
 
-    page = Page.from_dict(json.loads(Path(file).read_bytes()))
-    page.file_path = file
-    page.resolve_assets(workspace)
     scene.set_theme_mode(dark=dark)
     scene._is_offscreen_render_target = True
     # Not load_into: that renders every PDF card at print resolution, and a
     # thumbnail shows the top of the page a few hundred pixels wide.
     source = _load_top_of_page(scene, page, size)
+    if source is None and blank_paper:
+        source = QRectF(0.0, 0.0, 440.0, 440.0 * size.height() / size.width())
     if source is None:
         scene.clear_active_page()
         if then is not None:

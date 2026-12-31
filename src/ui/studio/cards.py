@@ -666,12 +666,6 @@ class CardsPage(QWidget):
         page.triggered.connect(lambda: self.export_requested.emit(deck_uid, "page"))
         popup_below(menu, anchor)
 
-    def due_total(self) -> int:
-        if not self._workspace:
-            return 0
-        now = time.time()
-        return sum(sd.due_count(d, now) for d in sd.list_decks(self._workspace))
-
     def review_first_due(self) -> bool:
         now = time.time()
         for deck in sd.list_decks(self._workspace) if self._workspace else ():

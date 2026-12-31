@@ -198,6 +198,7 @@ class SettingsPopup(QFrame):
             button.setProperty("door", True)
             button.clicked.connect(lambda _=False, s=signal: self._fire(s))
             root.addWidget(button)
+        self.guide_button = button  # the last of them; a ring can point at it
 
     def _fire(self, signal) -> None:
         """Close, then act.

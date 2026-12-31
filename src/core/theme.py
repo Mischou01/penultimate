@@ -92,6 +92,12 @@ class Theme:
     accent_text: str  # text on the checked background
     selection: str
 
+    @property
+    def danger(self) -> str:
+        """What can't be taken back. A plain red: a clay one reads as the accent,
+        or, under another accent, as a leftover of it."""
+        return "#b4474b" if self.dark else "#a93a40"
+
     # ── Derived tints ────────────────────────────────────────────────
     # New QColors on every read: callers adjust the alpha of what they get.
 

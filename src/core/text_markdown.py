@@ -32,6 +32,7 @@ from .markdown_autoformat import (
     detect_inline_emphasis,
     is_horizontal_rule,
 )
+from .text_decor import CHECK_GLYPHS
 
 if TYPE_CHECKING:
     from .text_box_item import TextBoxItem
@@ -156,6 +157,23 @@ def handle_list_backspace(item: TextBoxItem) -> bool:
     if cursor.block().textList() is None:
         return False
     return text_commands.shift_indent(item, -1)
+
+
+def select_checkbox_before_caret(item: TextBoxItem) -> None:
+    """Backspace right after a checkbox takes the box and its space as one.
+    Only the space went, and the words then ran into the box."""
+    cursor = item.textCursor()
+    text = cursor.block().text()
+    if (
+        not cursor.hasSelection()
+        and cursor.positionInBlock() == 2
+        and text[:1] in CHECK_GLYPHS
+        and text[1].isspace()
+    ):
+        cursor.movePosition(
+            QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor
+        )
+        item.setTextCursor(cursor)
 
 
 def handle_list_return(item: TextBoxItem) -> bool:

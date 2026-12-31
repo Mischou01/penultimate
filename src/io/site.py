@@ -29,6 +29,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..model import page_links
+
 SITE_VERSION = 1
 MANIFEST_NAME = "site.json"
 STYLESHEET_NAME = "style.css"
@@ -374,6 +376,9 @@ def build_site(  # noqa: C901
             root=back,
             nav=_nav(prev_nav, nxt_nav),
         ).replace(ROOT_TOKEN, back)
+        document = page_links.for_reading(
+            document, lambda uid: _relative(href, hrefs[uid]) if uid in hrefs else ""
+        )
         target = root / href
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(document, encoding="utf-8")

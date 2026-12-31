@@ -42,7 +42,7 @@ from ..core.glass_dialog import glass_choose, glass_confirm, glass_warn
 from ..core.glass_popup import css_radius
 from ..core.preferences import get_pref, set_pref
 from ..core.theme import SANS, Theme, build
-from ..core.workspace_controller import WorkspaceController
+from ..core.workspace_controller import Opened, WorkspaceController
 from ..io.drive import DriveError
 from .widgets import Switch
 from .window.cloud_sync import CloudSyncMixin, _busy
@@ -771,7 +771,9 @@ class SetupWindow(CloudSyncMixin, QWidget):
             right = _label(value, "summaryValue")
             right.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self._summary.addWidget(right, i, 1)
-        first = "A card in the corner lists five things to try. F1 opens the Guide to every feature."
+        first = "F1 opens the Guide to every feature."
+        if self._nb == "new":
+            first = f"It opens on two example pages to try things on. {first}"
         self._ready_note.setText(
             f"Your notebook downloads first. {first}"
             if self._nb == "cloud" and cloud.local_copy(self._remote["uid"]) is None else first)
@@ -788,12 +790,13 @@ class SetupWindow(CloudSyncMixin, QWidget):
         except OSError as exc:
             glass_warn(self, "Couldn't make the folder", str(exc))
             return
-        result = WorkspaceController().open(path)
+        controller = WorkspaceController()
+        result = controller.open(path)
         if not result.ok:
             glass_warn(self, "Couldn't open the notebook",
                        result.error or "That folder holds other files and no notebook.")
             return
-        self._commit(path)
+        self._commit(path, None if result.outcome is Opened.LOADED else controller)
 
     def _download(self) -> None:
         remote = self._remote
@@ -828,8 +831,15 @@ class SetupWindow(CloudSyncMixin, QWidget):
         self._cloud.clone_progress.connect(progress)
         self._cloud.clone(target, state, arrived)
 
-    def _commit(self, path: Path) -> None:
-        """Write the choices, then the notebook's path: the mark that setup is done."""
+    def _commit(self, path: Path, created: WorkspaceController | None = None) -> None:
+        """Write the choices, then the notebook's path: the mark that setup is done.
+
+        *created* holds the notebook when it is a new one, which opens on the
+        example pages.
+        """
+        set_pref("writes_with", self._write)
+        if created is not None:
+            self._add_examples(path, created.notebook)
         set_pref("theme_mode", self._mode)
         set_pref("accent", self._accent)
         set_pref("stylus_side_button", self._pen_button)
@@ -853,6 +863,18 @@ class SetupWindow(CloudSyncMixin, QWidget):
         settings.sync()
         self.completed = True
         self.close()
+
+    def _add_examples(self, path: Path, notebook) -> None:
+        from ..core import example_tips
+        from ..io.example_pages import add_example_pages
+        from ..io.file_io import save_workspace
+
+        tips, sections = add_example_pages(
+            notebook, pen=self._write == "pen", own=notebook.sections[0].pages[0]
+        )
+        save_workspace(path, notebook)
+        set_pref("example_sections", ",".join(section.uid for section in sections))
+        example_tips.save(tips)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._next.isEnabled():

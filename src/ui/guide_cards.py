@@ -1,16 +1,15 @@
-"""The small glass cards that teach without stopping you: a hint beside the
-button it is about, and the First steps card in the corner.
+"""The small glass card a hint is shown on, beside the button it is about.
 
-Both are children of the *main window*, not of the canvas viewport: an
-unhandled tablet event on a viewport child reaches the canvas as ink, so a pen
-user could not press their buttons (see CanvasView._overlay_under). Neither
-takes keyboard focus or dims anything.
+A child of the *main window*, not of the canvas viewport: an unhandled tablet
+event on a viewport child reaches the canvas as ink, so a pen user could not
+press its buttons (see CanvasView._overlay_under). It takes no keyboard focus
+and dims nothing.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -27,7 +26,6 @@ from ..core.glass_menu import GlassMenu
 from ..core.glass_popup import css_color, css_radius, paint_glass, radius_for
 from ..core.island import paint_shadow
 from ..core.theme import SANS, Theme, build
-from .guide_content import FIRST_STEPS, FirstStep
 
 
 def _keep_paths_whole(text: str) -> str:
@@ -268,230 +266,3 @@ class HintCard(GlassCard):
     def _fade_unanswered(self) -> None:
         self.ignored.emit()
         self.fade_out()
-
-
-# ── First steps ─────────────────────────────────────────────────────
-
-
-class _Tick(QWidget):
-    """A ring that fills in the accent once its step is done."""
-
-    SIZE = 18
-
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setFixedSize(self.SIZE, self.SIZE)
-        self.done = False
-        self.colours = (QColor("#c96442"), QColor("#b5b2a6"))
-
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        accent, idle = self.colours
-        ring = QRectF(1.5, 1.5, self.SIZE - 3, self.SIZE - 3)
-        if self.done:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(accent)
-            p.drawEllipse(ring)
-            pen = QPen(QColor("#ffffff"), 1.8)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            s = self.SIZE
-            path = QPainterPath()
-            path.moveTo(s * 0.3, s * 0.52)
-            path.lineTo(s * 0.45, s * 0.66)
-            path.lineTo(s * 0.71, s * 0.37)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(path)
-        else:
-            p.setPen(QPen(idle, 1.5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(ring)
-
-
-class _StepRow(QWidget):
-    """A step: tick, title and key; click to unfold its text and Show me."""
-
-    toggled = Signal()
-    show_me = Signal()
-
-    def __init__(self, step: FirstStep, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.step = step
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setObjectName("stepRow")
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 7, 8, 7)
-        root.setSpacing(6)
-        line = QHBoxLayout()
-        line.setSpacing(10)
-        self.tick = _Tick(self)
-        line.addWidget(self.tick)
-        self.title = _label(step.title, self)
-        line.addWidget(self.title, stretch=1)
-        line.addWidget(_label(step.key, self, "key"))
-        root.addLayout(line)
-        self.detail = QWidget(self)
-        detail = QVBoxLayout(self.detail)
-        detail.setContentsMargins(28, 0, 0, 0)
-        detail.setSpacing(4)
-        detail.addWidget(_label(step.body, self.detail, "body", wrap=True))
-        show = _button("Show me", self.detail, link=True)
-        show.clicked.connect(self.show_me.emit)
-        detail.addWidget(show, alignment=Qt.AlignmentFlag.AlignLeft)
-        root.addWidget(self.detail)
-        self.detail.hide()
-
-    def set_done(self, done: bool) -> None:
-        self.tick.done = done
-        self.tick.update()
-        font = self.title.font()
-        font.setStrikeOut(done)
-        self.title.setFont(font)
-        self.title.setProperty("role", "body" if done else "")
-        self.title.style().unpolish(self.title)
-        self.title.style().polish(self.title)
-
-    def mouseReleaseEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        if a0 is not None and a0.button() == Qt.MouseButton.LeftButton:
-            self.toggled.emit()
-        super().mouseReleaseEvent(a0)
-
-
-class FirstStepsCard(GlassCard):
-    """Five things to try, ticked as they are done."""
-
-    fold_requested = Signal()
-    close_requested = Signal()
-    guide_requested = Signal()
-    show_me = Signal(str)  # the step's uid
-    content_resized = Signal()  # it grows upward from its corner: re-pin it
-
-    CARD_W = 320
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("firstStepsCard")
-        inset = self.PAD + 12
-        root = QVBoxLayout(self)
-        root.setContentsMargins(inset, inset, inset, inset - 6)
-        root.setSpacing(2)
-        head = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.setSpacing(0)
-        titles.addWidget(_label("First steps", self, "title"))
-        self._count = _label("", self, "faint")
-        titles.addWidget(self._count)
-        head.addLayout(titles, stretch=1)
-        fold = _button("–", self)
-        fold.setToolTip("Fold away")
-        fold.clicked.connect(self.fold_requested.emit)
-        head.addWidget(fold, alignment=Qt.AlignmentFlag.AlignTop)
-        root.addLayout(head)
-        root.addSpacing(6)
-        self._rows: list[_StepRow] = []
-        for step in FIRST_STEPS:
-            row = _StepRow(step, self)
-            row.toggled.connect(lambda r=row: self._open(r))
-            row.show_me.connect(lambda uid=step.uid: self.show_me.emit(uid))
-            root.addWidget(row)
-            self._rows.append(row)
-        root.addSpacing(6)
-        foot = QHBoxLayout()
-        guide = _button("All features: Guide (F1)", self, link=True)
-        guide.clicked.connect(self.guide_requested.emit)
-        foot.addWidget(guide)
-        foot.addStretch()
-        close = _button("Close", self)
-        close.clicked.connect(self.close_requested.emit)
-        foot.addWidget(close)
-        root.addLayout(foot)
-        self._done: set[str] = set()
-
-    def set_done(self, done: set[str]) -> None:
-        self._done = set(done)
-        for row in self._rows:
-            row.set_done(row.step.uid in done)
-        count = self.done_count()
-        self._count.setText(f"{count} of {len(self._rows)} done")
-        # The first step not yet done stands open, so the card says what next.
-        if not any(not row.detail.isHidden() for row in self._rows):
-            first = next((r for r in self._rows if r.step.uid not in done), None)
-            if first is not None:
-                first.detail.show()
-        self.fit()
-
-    def done_count(self) -> int:
-        return sum(1 for row in self._rows if row.step.uid in self._done)
-
-    def _open(self, row: _StepRow) -> None:
-        opening = row.detail.isHidden()
-        for other in self._rows:
-            other.detail.setVisible(other is row and opening)
-        self.fit()
-        self.content_resized.emit()
-
-    def set_theme(self, theme: Theme) -> None:
-        super().set_theme(theme)
-        for row in self._rows:
-            row.tick.colours = (QColor(theme.accent), QColor(theme.faint))
-            row.tick.update()
-        self.setStyleSheet(self.styleSheet() + f"""
-            QWidget#stepRow {{ border-radius: {css_radius(10)}px; background: transparent; }}
-            QWidget#stepRow:hover {{ background: {css_color(theme.row_fill)}; }}
-        """)
-
-
-class FirstStepsRing(QToolButton):
-    """The toolbar's way back to a folded First steps card: progress as a ring."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(36, 36)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("First steps")
-        self.setObjectName("firstStepsRing")
-        self._done = 0
-        self._total = len(FIRST_STEPS)
-        self._colours = (QColor("#c96442"), QColor(0, 0, 0, 40), QColor("#3d3929"))
-
-    def set_progress(self, done: int, total: int) -> None:
-        self._done, self._total = done, total
-        self.setToolTip(f"First steps: {done} of {total} done")
-        self.update()
-
-    def set_theme(self, theme: Theme) -> None:
-        track = QColor(theme.text)
-        track.setAlpha(45)
-        self._colours = (QColor(theme.accent), track, QColor(theme.text))
-        self.update()
-
-    def paintEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self.underMouse():
-            hover = QColor(self._colours[2])
-            hover.setAlpha(22)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(hover)
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 9, 9)
-        accent, track, text = self._colours
-        ring = QRectF(9, 9, 18, 18)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(track, 2.6))
-        p.drawEllipse(ring)
-        if self._total and self._done:
-            pen = QPen(accent, 2.6)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            p.setPen(pen)
-            span = -round(360 * 16 * self._done / self._total)
-            p.drawArc(ring, 90 * 16, span)
-        font = p.font()
-        font.setPixelSize(9)
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(text)
-        p.drawText(ring, Qt.AlignmentFlag.AlignCenter, str(self._done))
-

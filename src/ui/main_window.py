@@ -80,20 +80,25 @@ from .window.contents import ContentsMixin
 from .window.export import ExportMixin
 from .window.finders import FindersMixin
 from .window.folder_sync import FolderSyncMixin
+from .window.examples import ExamplesMixin
 from .window.guide import GuideMixin
 from .window.history import HistoryMixin
 from .window.ink_search import InkSearchMixin
+from .window.link_preview import LinkPreviewMixin
 from .window.media import MediaMixin
 from .window.notebooks import NotebookMixin
 from .window.page_map import PageMapMixin
 from .window.pages import PageActionsMixin
 from .window.presentation import PresentationMixin
+from .window.reminders import RemindersMixin
 from .window.remove_app import RemoveAppMixin
 from .window.session import SessionMixin
 from .window.settings import SettingsMixin
 from .window.split_view import SplitViewMixin
 from .window.start import StartPageMixin
 from .window.studio import StudioMixin
+from .window.template_editor import TemplateEditorMixin
+from .window.template_rules import TemplateRulesMixin
 from .window.templates import TemplatesMixin
 from .window.tool_pages import ToolHeader, ToolPagesMixin
 from .window.tools import ToolsMixin
@@ -125,6 +130,7 @@ if TYPE_CHECKING:
     from ..ui.settings_popup import SettingsPopup
     from ..ui.settings_window import SettingsWindow
     from ..ui.shortcuts_dialog import ShortcutsPanel
+    from ..ui.templates_panel import TemplatesPanel
     from ..ui.trash_panel import TrashPanel
     from ..ui.voice_orb import VoiceOrb
     from ..ui.voice_setup_card import VoiceSetupCard
@@ -274,6 +280,8 @@ class MainWindow(
     NotebookMixin,
     PageActionsMixin,
     TemplatesMixin,
+    TemplateEditorMixin,
+    TemplateRulesMixin,
     SessionMixin,
     FolderSyncMixin,
     CloudSyncMixin,
@@ -283,11 +291,13 @@ class MainWindow(
     SplitViewMixin,
     StartPageMixin,
     CalendarsMixin,
+    RemindersMixin,
     FindersMixin,
     ToolPagesMixin,
     PresentationMixin,
     PageMapMixin,
     ContentsMixin,
+    LinkPreviewMixin,
     ExportMixin,
     SettingsMixin,
     RemoveAppMixin,
@@ -298,6 +308,7 @@ class MainWindow(
     YearInInkMixin,
     ActivityMixin,
     GuideMixin,
+    ExamplesMixin,
     QMainWindow,
 ):
     """The composition root: builds the window and wires its parts together.
@@ -308,7 +319,7 @@ class MainWindow(
 
     def __init__(self, just_set_up: bool = False):
         super().__init__()
-        # Setup (ui/setup_window.py) ran this launch: First steps follows it.
+        # Setup (ui/setup_window.py) ran this launch: the example pages follow it.
         self._just_set_up = just_set_up
         self.setWindowTitle("penultimate")
         self._restore_window_geometry()
@@ -381,6 +392,11 @@ class MainWindow(
         self._settings_window: SettingsWindow | None = None
         self._connections_popup: ConnectionsPopup | None = None
         self._split_popup: ConnectionsPopup | None = None
+        self._link_rest: QTimer | None = None  # see window/link_preview.py
+        self._link_card = None
+        self._link_scene: CanvasScene | None = None
+        self._link_rendering = False
+        self._previewed_link: tuple | None = None
         self._command_palette: CommandPalette | None = None
         self._shortcuts_panel: ShortcutsPanel | None = None
         self._voice_orb: VoiceOrb | None = None
@@ -390,6 +406,10 @@ class MainWindow(
         self._quick_ask = None  # ui/studio/quick_ask.QuickAsk, beside a selection
         self._studio_expanded = False  # filling the window in place of the canvas
         self._trash_panel: TrashPanel | None = None
+        self._templates_panel: TemplatesPanel | None = None
+        self._template_thumbs: list = []  # still to draw, see window/templates.py
+        self._template_pixmaps: dict[tuple, QPixmap] = {}
+        self._template_scene: CanvasScene | None = None
         self._contents_panel: ContentsPanel | None = None
         self._history_panel: HistoryPanel | None = None
         self._history_page: tuple[str, str] | None = None  # section_uid, page_uid
@@ -401,11 +421,8 @@ class MainWindow(
         self._history_previews: dict[tuple, QPixmap] = {}
         self._history_preview_wanted: str | None = None
         self._guide_panel = None
-        self._first_steps = None
-        self._gesture_demo = None
         self._hints = None
-        stop_listening = feature_use.listen(self._on_feature_event)
-        self.destroyed.connect(lambda: stop_listening())
+        self._init_examples()
         # Your year in ink — the overlay, its pool-thread scan, the January offer.
         self._recap = None
         self._recap_scanner = None
@@ -577,7 +594,6 @@ class MainWindow(
         QApplication.clipboard().dataChanged.connect(self._sync_paste_pill)
         self._sync_paste_pill()
         self._toolbar.settings_requested.connect(self._open_settings_popup)
-        self._toolbar.first_steps_requested.connect(self._show_first_steps)
         self._toolbar.activity_clicked.connect(self._on_activity_clicked)
         self._toolbar.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         # self._toolbar.sidebar_toggled removed
@@ -615,10 +631,12 @@ class MainWindow(
         self._sidebar.new_page_from_template_requested.connect(
             self._on_new_page_from_template_requested
         )
-        self._sidebar.rename_template_requested.connect(self._on_rename_template_requested)
-        self._sidebar.delete_template_requested.connect(
-            self._on_delete_template_requested
-        )
+        self._sidebar.templates_requested.connect(self._open_templates)
+        self._sidebar.template_edit_requested.connect(self._open_template_editor)
+        self._toolbar.set_template_source(self._templates)
+        self._toolbar.template_insert_requested.connect(self._insert_template)
+        self._toolbar.template_save_requested.connect(self._save_current_page_as_template)
+        self._toolbar.templates_requested.connect(self._open_templates)
         self._sidebar.section_template_requested.connect(
             self._on_section_template_requested
         )
@@ -748,6 +766,8 @@ class MainWindow(
         self._session_timer = QTimer(self)
         self._session_timer.timeout.connect(self._session_tick)
         self._session_timer.start(_SESSION_TICK_MS)
+        self._start_rule_timer()
+        self._start_reminders()
 
         # ── Initial state ────────────────────────────────────────────
         self._sidebar.load_notebook(self._notebook)
@@ -797,6 +817,8 @@ class MainWindow(
         QTimer.singleShot(4000, self._update_checker.check)
         # Deferred: the cards are placed by widgets whose geometry is only
         # real once the window has been shown and laid out.
+        if just_set_up:
+            self._cover_for_welcome()
         QTimer.singleShot(0, self._maybe_start_onboarding)
         QTimer.singleShot(1500, glass_lens.warm_up)
 
@@ -886,6 +908,7 @@ class MainWindow(
         )
 
         scene.page_loaded.connect(lambda p=pane: self._on_page_loaded(p))
+        scene.title_chip_pressed.connect(self._open_title_chip_menu)
         scene.undo_availability_changed.connect(self._sync_history_buttons)
         scene.tool_change_requested.connect(self._switch_tool)
         scene.selection_emptied.connect(self._on_selection_emptied)
@@ -906,12 +929,18 @@ class MainWindow(
         scene.text_format_changed.connect(self._toolbar.set_text_style)
         scene.text_color_state_changed.connect(self._toolbar.set_current_text_color)
         scene.navigation_requested.connect(self._on_navigation_requested)
-        scene.set_title_suggestion_provider(self._navigation.title_suggestions)
+        links = self._navigation.link_pages()
+        CanvasScene.notebook_links = links
+        scene.set_link_pages(links._replace(make=self._make_linked_page))
+        scene.link_hovered.connect(
+            lambda uid, chip, p=pane: self._on_link_hovered(p, uid, chip)
+        )
         scene.set_connection_resolver(self._navigation.connection_title)
         scene.connection_add_requested.connect(self._open_connections_picker)
         scene.history_requested.connect(self._open_page_history)
         scene.contents_requested.connect(self._open_contents_panel)
         scene.page_loaded.connect(lambda p=pane: self._on_contents_page_loaded(p))
+        self._wire_examples(pane)
         scene.media_changed.connect(lambda: self._contents_timer.start())
         scene.content_changed.connect(lambda: self._contents_timer.start())
         scene.plot_table_requested.connect(self._plot_table)
@@ -933,7 +962,12 @@ class MainWindow(
         "the canvas" is what stops a second one opening in the wrong palette,
         and this is the list to add to when a new canvas-wide setting arrives.
         """
-        scene, view = pane.scene, pane.view
+        self._dress_canvas(pane.scene, pane.view)
+        pane.frame.set_accent(QColor(self._theme.accent))
+        self._canvas_split.set_seam_color(QColor(self._theme.faint))
+
+    def _dress_canvas(self, scene, view) -> None:
+        """The same for a canvas in no pane: the Guide's practice one."""
         scene.set_default_text_point_size(self._text_point_size)
         scene.set_default_text_family(self._note_font)
         view.setRenderHint(
@@ -955,8 +989,6 @@ class MainWindow(
             handle_border=QColor(t.accent),
             guide=QColor(t.accent_fill),
         )
-        pane.frame.set_accent(QColor(t.accent))
-        self._canvas_split.set_seam_color(QColor(t.faint))
 
     def _refresh_canvas_settings(self) -> None:
         for pane in self._panes:
@@ -966,6 +998,7 @@ class MainWindow(
         """The overlays hang off one viewport; the other half moving is not news."""
         if pane is self._pane:
             self._on_canvas_scrolled()
+            self._look_for_guide_tip()
 
     def _on_pane_zoomed(self, pane: CanvasPane, zoom: float) -> None:
         # The readout says one number, so it has to be the number for the
@@ -1053,6 +1086,10 @@ class MainWindow(
             self._search_panel,
             self._shortcuts_panel,
             self._trash_panel,
+            self._templates_panel,
+            self._template_editor,
+            self._template_strip,
+            self._saved_template,
             self._history_panel,
             self._contents_panel,
         ):
@@ -1082,6 +1119,8 @@ class MainWindow(
         pane.dirty = True
         pane.edited = pane.edited or edited
         self._note_unsaved()
+        if edited:
+            self._note_page_written()
 
     def _attach_dirty_callback(self) -> None:
         self._notebook.set_dirty_callback(self._mark_dirty)
@@ -1146,7 +1185,7 @@ class MainWindow(
         reg("graph_plotter", self._open_graph_plotter)
         reg("find", self._open_search)
         reg("command_palette", self._open_command_palette)
-        reg("guide", self._open_guide)
+        reg("guide", lambda: self._open_guide())
         reg("split_view", self._toggle_split_view)
         reg("toggle_fullscreen", self._toggle_fullscreen)
         reg("toggle_sidebar", self._on_sidebar_toggled)
@@ -1180,14 +1219,14 @@ class MainWindow(
     # ── Onboarding (ui/window/guide.py) ──────────────────────────────
 
     def _maybe_start_onboarding(self) -> None:
-        """Right after setup, the First steps card; from then on, hints."""
+        """Right after setup, the example pages; from then on, hints."""
         hints = self._ensure_hints()  # counting starts on the first launch
         if self._just_set_up:
             self._fetch_setup_models()
-            self._start_first_steps()
+            self._open_example_pages()
+            if self._welcome is not None:
+                self._welcome.play()
         asked = self._keep_menu_entry(may_ask=not self._just_set_up)
-        if not self._just_set_up:
-            self._restore_first_steps()
         if self._just_set_up or asked:
             return
         if self._maybe_offer_year_in_ink():
@@ -1205,6 +1244,7 @@ class MainWindow(
                     return
                 card_for(int(getattr(payload, "download_bytes", 0) or 0)).start_download()
                 self._refresh_activity()
+                self._introduce_downloads()
 
             return answered
 
@@ -1280,6 +1320,9 @@ class MainWindow(
         self._position_history_panel()
         self._position_contents_panel()
         self._position_settings_window()
+        self._position_templates_panel()
+        self._position_template_editor()
+        self._position_template_cards()
         self._position_presentation_panel()
         self._position_pacing_bar()
         self._position_presentation_toolbar()
@@ -1296,6 +1339,7 @@ class MainWindow(
         text_item = self._scene.active_text_item()
         if text_item is not None:
             text_item.reanchor_math_suggestions()
+        self._hide_link_preview()
 
     def _show_canvas(self, *, keep_studio: bool = False) -> None:
         # The panels this opens sit over the canvas, which a full-window Studio hides.
@@ -1329,6 +1373,7 @@ class MainWindow(
 
     def _on_navigation_requested(self, nav_type: str, target: str) -> None:
         """Handle navigation requests from the canvas (links/tags/urls)."""
+        self._hide_link_preview()
         where = self._navigation.resolve(nav_type, target)
         if where.destination is Destination.URL:
             from PySide6.QtCore import QUrl
@@ -1436,6 +1481,7 @@ class MainWindow(
         panel.set_backdrop(blur_pixmap(snap, radius=22.0))
 
     def _on_restyle_settled(self) -> None:
+        self._restyle_template_cards()
         self._refresh_open_overlay_backdrops()
         # The tool cursor is drawn from theme-dependent ink, and nothing pushes
         # it while the pointer sits on the settings popup that triggered this.
@@ -1452,6 +1498,10 @@ class MainWindow(
             self._search_panel,
             self._shortcuts_panel,
             self._trash_panel,
+            self._templates_panel,
+            self._template_editor,
+            self._template_strip,
+            self._saved_template,
             self._history_panel,
             self._contents_panel,
             self._presentation_panel,
@@ -1478,6 +1528,7 @@ class MainWindow(
                 self._shortcuts_panel,
                 self._guide_panel,
                 self._trash_panel,
+                self._templates_panel,
                 self._history_panel,
                 self._contents_panel,
                 self._presentation_minimap,
@@ -1572,6 +1623,8 @@ class MainWindow(
         the split half is not its business.
         """
         if pane is None or pane is self._pane:
+            self._note_template_left()
+            self._note_page_arrived()
             self._studio_follow_page()
         if pane is not None and pane is not self._panes[0]:
             return
@@ -1612,7 +1665,8 @@ class MainWindow(
             picture, rect = snapshot(sidebar), sidebar.geometry()
         self._sidebar.setVisible(visible)
         if visible:
-            feature_use.mark("sidebar")
+            if persist or self._is_fullscreen:  # not when the app opens it to show it
+                feature_use.mark("sidebar")
             self._place_sidebar()
             sidebar.raise_()
             self._hover_strip.raise_()
@@ -1872,6 +1926,8 @@ class MainWindow(
             self._voice_orb.abandon_capture()
         if self._studio is not None:
             self._studio.shutdown()
+        self._reminders.stop()
+        self._notifier.stop()
         # Tearing the interpreter down with a Qt.Popup still open segfaults in
         # the binding's final collection — dismiss ours rather than gamble on
         # GC order.
@@ -1969,6 +2025,7 @@ class MainWindow(
                 self._voice_orb,
                 self._voice_setup,
                 self._trash_panel,
+                self._templates_panel,
                 self._history_panel,
                 self._contents_panel,
                 self._recap,

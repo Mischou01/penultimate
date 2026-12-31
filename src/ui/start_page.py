@@ -40,6 +40,7 @@ from ..core.page_dates import format_when
 from ..core.theme import Theme
 from ..core.week_stats import WeekStats
 from .empty_state import EmptyStateView
+from .start_ready import ReadyCard, ReadyItem
 from .start_season import CARD_H as _SEASON_H
 from .start_season import SeasonCard
 from .start_today import TodayPanel, ink_on
@@ -75,6 +76,7 @@ class _Layout:
     stats: QRectF | None = None
     sync: QRectF | None = None
     season: QRectF | None = None
+    ready: QRectF | None = None
 
 
 # Thumbnails are drawn this size, then scaled to the sheet's width.
@@ -122,6 +124,8 @@ class StartPage(EmptyStateView):
     page_requested = Signal(str, str)
     action_requested = Signal(str)
     notebook_menu_requested = Signal(QPoint)
+    ready_started = Signal(str)  # a template rule, from the Ready to start card
+    ready_skipped = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -138,6 +142,7 @@ class StartPage(EmptyStateView):
         self._sheet_rects: dict[str, QRectF] = {}
         self._hover = ""
         self._press = ""
+        self._press_at = QPointF()
         self._thumbs: dict[tuple, QPixmap | None] = {}
         self._sheet_cache: dict[tuple, QPixmap] = {}
         self._body_cache: dict[tuple, QPixmap] = {}
@@ -172,6 +177,7 @@ class StartPage(EmptyStateView):
         self._today = TodayPanel(self, split=True)
         self._today.wanted_height_changed.connect(self._on_today_height)
         self._season: SeasonCard | None = None
+        self._ready: ReadyCard | None = None
 
     # ── Content ──────────────────────────────────────────────────────
 
@@ -183,6 +189,8 @@ class StartPage(EmptyStateView):
         self._today.set_theme(theme)
         if self._season is not None:
             self._season.set_theme(theme, self._bg)
+        if self._ready is not None:
+            self._ready.set_theme(theme)
         self._queue_thumbs()
 
     def today_panel(self) -> TodayPanel:
@@ -227,6 +235,24 @@ class StartPage(EmptyStateView):
             self._season.set_year(year)
             self._place_today()
             self.update()
+
+    def set_ready(self, items: list[ReadyItem]) -> None:
+        """Templates that have come due, waiting over the to-do list."""
+        if items == (self._ready.items if self._ready is not None else []):
+            return
+        if self._ready is None:
+            self._ready = ReadyCard(self)
+            self._ready.start_requested.connect(self.ready_started)
+            self._ready.skip_requested.connect(self.ready_skipped)
+            if self._theme is not None:
+                self._ready.set_theme(self._theme)
+        self._ready.set_items(items)
+        self._ready.setVisible(bool(items))
+        self._place_today()
+        self.update()
+
+    def _ready_height(self) -> float:
+        return self._ready.wanted_height() if self._ready is not None and self._ready.items else 0.0
 
     def set_stats(self, stats: WeekStats | None) -> None:
         self._stats = stats
@@ -360,6 +386,9 @@ class StartPage(EmptyStateView):
             if self._season is not None:
                 lay.season = QRectF(left, y, inner, _SEASON_H)
                 y += _SEASON_H + 16.0
+            if ready_h := self._ready_height():
+                lay.ready = QRectF(left, y, inner, ready_h)
+                y += ready_h + 16.0
             lay.schedule = QRectF(left, y, inner, 560.0)
             y += 560.0 + 16.0
             lay.todo = QRectF(left, y, inner, todo_h)
@@ -384,6 +413,7 @@ class StartPage(EmptyStateView):
     def _side_total(self, todo_h: float, stats_h: float) -> float:
         total = (_TILE_H + 16.0 if self._actions else 0.0) + todo_h + 16.0 + stats_h
         total += _SEASON_H + 16.0 if self._season is not None else 0.0
+        total += self._ready_height() + 16.0 if self._ready_height() else 0.0
         return total + (12.0 + _SYNC_H if self._sync is not None else 0.0)
 
     def _lay_side(self, lay: _Layout, x: float, y: float, todo_h: float, stats_h: float) -> float:
@@ -396,6 +426,9 @@ class StartPage(EmptyStateView):
         if self._season is not None:
             lay.season = QRectF(x, y, _SIDE_W, _SEASON_H)
             y += _SEASON_H + 16.0
+        if ready_h := self._ready_height():
+            lay.ready = QRectF(x, y, _SIDE_W, ready_h)
+            y += ready_h + 16.0
         lay.todo = QRectF(x, y, _SIDE_W, todo_h)
         y += todo_h + 16.0
         lay.stats = QRectF(x, y, _SIDE_W, stats_h)
@@ -421,6 +454,9 @@ class StartPage(EmptyStateView):
         if self._season is not None and lay.season is not None:
             self._season.setGeometry(lay.season.toRect())
             self._season.show()
+        if self._ready is not None and lay.ready is not None:
+            self._ready.setGeometry(lay.ready.toRect())
+            self._ready.show()
 
     # ── Painting ─────────────────────────────────────────────────────
 
@@ -491,17 +527,26 @@ class StartPage(EmptyStateView):
     def _sheet_tops(self, area: QRectF, height: float) -> list[float]:
         """Each sheet's top. A tucked sheet sits a strip below the one before;
         one sliding out opens a gap above its strip for its page, so it covers
-        none of the others. The gap pushes the sheets below it down, unless
-        that would take its strip past the stack's foot: then the ones above
-        make the rest of the room."""
+        none of the others. The gap pushes the sheets below it down, and
+        further down the stack, where they would go past its foot, more and
+        more the ones above it up."""
         page = height - _STRIP + _GAP_EXTRA
         base = [area.top() + 14.0 - self._stack_y + i * _STRIP for i in range(len(self._entries))]
+        rooms = [area.bottom() - 48.0 - (y + height) for y in base]
+        # From all of the gap at the stack's top to what fits at its foot, the
+        # same step per sheet. Changing by a whole strip from one sheet to the
+        # next, it moved the one the pointer had just reached out from under it.
+        most = min(rooms[min(1, len(rooms) - 1)], area.height() - 48.0 - _STRIP) if rooms else 0.0
+        least = max(0.0, rooms[-1]) if rooms else 0.0
+        fits = min(page, least)
         down = [0.0] * len(base)
         up = [0.0] * len(base)
         for i, entry in enumerate(self._entries[1:], start=1):
             reveal = max(0.0, min(1.0, self._lift.get(self._sheet_target(entry), 0.0)))
             if reveal:
-                room = max(0.0, area.bottom() - 48.0 - (base[i] + height))
+                share = (rooms[i] - least) / (most - least) if most > least else 1.0
+                share = max(0.0, min(1.0, share))
+                room = min(fits + (page - fits) * share, max(0.0, rooms[i]))
                 down[i] = min(page, room) * reveal
                 up[i] = page * reveal - down[i]
         tops, pushed_down, pushed_up = [], 0.0, sum(up)
@@ -741,7 +786,12 @@ class StartPage(EmptyStateView):
         accent = QColor(t.accent)
         ink = ink_on(t, accent) if primary else QColor(t.text)
         fill = accent if primary else None
+        if primary:
+            # Before the tile, which it lies on: the first target under a press wins.
+            self._targets.append((self._templates_pill(rect), "action:templates"))
         with self._card(p, t, rect, f"action:{action.action_id}", fill=fill):
+            if primary:
+                self._paint_templates_pill(p, self._templates_pill(rect), ink)
             mark = QRectF(rect.left() + 16.0, rect.top() + 16.0, 20.0, 20.0)
             pen = QPen(ink if primary else accent, 2.0)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -768,6 +818,25 @@ class StartPage(EmptyStateView):
                     faint.setAlphaF(0.8)
                 p.setPen(faint)
                 self._elided(p, label.translated(0, 18.0), under)
+
+    def _templates_pill(self, tile: QRectF) -> QRectF:
+        width = QFontMetricsF(self._font(11.5)).horizontalAdvance("Templates") + 32.0
+        return QRectF(tile.right() - 10.0 - width, tile.top() + 10.0, width, 26.0)
+
+    def _paint_templates_pill(self, p: QPainter, rect: QRectF, ink: QColor) -> None:
+        """Beside New page: start it from a template instead."""
+        wash = QColor(ink)
+        wash.setAlphaF(0.30 if self._hover == "action:templates" else 0.16)
+        self._fill(p, rect, wash, 9.0)
+        p.setFont(self._font(11.5))
+        p.setPen(ink)
+        p.drawText(rect.adjusted(10.0, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, "Templates")
+        pen = QPen(ink, 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        tip = QPointF(rect.right() - 12.0, rect.center().y() + 2.0)
+        p.drawPolyline([tip + QPointF(-3.5, -3.5), tip, tip + QPointF(3.5, -3.5)])
 
     def _stats_height(self, width: float) -> float:
         rows = 0
@@ -959,6 +1028,9 @@ class StartPage(EmptyStateView):
         target = f"page:{section_uid}|{page_uid}"
         if target in self._sheet_rects:
             return QRectF(self._sheet_rects[target])
+        return self.target_rect(target)
+
+    def target_rect(self, target: str) -> QRectF | None:
         return next((QRectF(r) for r, name in self._targets if name == target), None)
 
     def _target_at(self, pos: QPointF) -> str:
@@ -1091,14 +1163,16 @@ class StartPage(EmptyStateView):
         if focused is not None and self._today.owns_focus():
             focused.clearFocus()  # commits the edit, as clicking away from a field does
         self._press = self._target_at(a0.position()) if a0.button() == Qt.MouseButton.LeftButton else ""
+        self._press_at = a0.position()
         a0.accept()
 
     def mouseReleaseEvent(self, a0) -> None:  # noqa: N802 (Qt override)
-        target = self._target_at(a0.position())
         pressed, self._press = self._press, ""
         a0.accept()
-        if target and target == pressed:
-            self._activate(target)
+        # A sheet still sliding can leave a pointer that kept still.
+        still = (a0.position() - self._press_at).manhattanLength() < 6.0
+        if pressed and (still or self._target_at(a0.position()) == pressed):
+            self._activate(pressed)
 
     def mouseDoubleClickEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         a0.accept()

@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QPoint,
     QRect,
     QRectF,
     QSignalBlocker,
@@ -68,7 +69,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import mcp_presence, motion
+from ..core import mcp_presence, motion, notifier, reminders
 from .overlay_panel import OverlayPanel
 from ..core.accent import DEFAULT, PRESETS, seed_for
 from ..core.emoji_font import emoji_family, font_stack_css
@@ -84,13 +85,16 @@ from ..core.sliding_pill import SlidingPill
 from ..core.smooth_scroll import attach_smooth_scrolling, hide_scrollbars
 from ..core.preferences import set_pref
 from ..core.theme import SANS, Theme, build
+from ..io.agenda import parse_clock
 from ..model.page import PAGE_LAYOUT_CHOICES, PageLayout
 from .handwriting_setup_card import INSTALL_COMMAND as HANDWRITING_INSTALL_COMMAND
 from .palette_glyphs import paint_glyph
+from .pointer_ring import PointerRing
 from .widgets import FlowLayout as _FlowLayout
 from .widgets import Switch as _Switch
 
 _QWIDGETSIZE_MAX = (1 << 24) - 1  # not exported by PySide6
+_POINT_MS = 7000
 
 # "Every": (label, seconds). The phone offers the same stops.
 SYNC_STOPS = [
@@ -758,6 +762,12 @@ class SettingsWindow(OverlayPanel):
     dark_pdfs_toggled = Signal(bool)
     alignment_guides_toggled = Signal(bool)
     start_page_on_launch_toggled = Signal(bool)
+    template_offer_toggled = Signal(bool)
+    event_reminders_toggled = Signal(bool)
+    event_reminder_lead_changed = Signal(int)  # minutes; 0 is at the start
+    todo_reminders_toggled = Signal(bool)
+    conflict_notices_toggled = Signal(bool)
+    todo_reminder_time_changed = Signal(int)  # minutes after midnight
     render_mode_changed = Signal(str)  # "buffered" | "compatibility"
     page_layout_changed = Signal(PageLayout)
     theme_mode_changed = Signal(str)
@@ -779,7 +789,8 @@ class SettingsWindow(OverlayPanel):
     year_in_ink_requested = Signal()
     shortcuts_requested = Signal()
     guide_requested = Signal()
-    first_steps_requested = Signal()
+    templates_requested = Signal()
+    example_pages_requested = Signal()
     hints_toggled = Signal(bool)
     math_suggestions_toggled = Signal(bool)
     math_source_toggled = Signal(bool)
@@ -1114,6 +1125,31 @@ class SettingsWindow(OverlayPanel):
         button.setChecked(True)
         self._show_index(self._rail_pages[uid])
 
+    def point_at(self, uid: str, title: str) -> None:
+        """Open category *uid* at the row called *title*, with a ring around it."""
+        self.show_category(uid)
+        row = next((r for u, t, _note, r in self._index if (u, t) == (uid, title)), None)
+        if row is None:
+            return
+        scroll = self._stack.currentWidget()
+
+        def target() -> QRect | None:
+            if self._stack.currentWidget() is not scroll:
+                return None
+            port = scroll.viewport()
+            seen = port.rect().intersected(QRect(row.mapTo(port, QPoint(0, 0)), row.size()))
+            return seen.translated(port.mapTo(self, QPoint(0, 0)))
+
+        ring = PointerRing(self, target)
+        ring.set_colour((self._theme_now or build(dark=True)).accent)
+
+        def show() -> None:
+            scroll.ensureWidgetVisible(row, 0, 120)
+            ring.start()
+            QTimer.singleShot(_POINT_MS, ring, ring.deleteLater)
+
+        self.when_settled(show)
+
     # ── the way back ─────────────────────────────────────────────────
     def set_return_label(self, text: str) -> None:
         """Name what closing goes back to — the page that was open."""
@@ -1295,9 +1331,6 @@ class SettingsWindow(OverlayPanel):
         self._stack.setVisible(wide or page)
         self._set_return_text()
         self._rail_pill.sync(animate=False)
-
-    def _show_rail(self) -> None:
-        self._show_compact_page(False)
 
     # ── shared row helpers ───────────────────────────────────────────
     def _hint(self, parent: QWidget, text: str) -> QLabel:
@@ -1508,7 +1541,7 @@ class SettingsWindow(OverlayPanel):
         words = QVBoxLayout()
         words.setSpacing(6)
         caption = QLabel("Preview", showcase)
-        caption.setProperty("group", True)
+        caption.setProperty("caption", True)
         words.addWidget(caption)
         words.addWidget(
             self._wrapping(
@@ -1827,6 +1860,68 @@ class SettingsWindow(OverlayPanel):
             self._start_on_launch_btn,
         )
 
+        remind = self._group(page, layout, "Notifications")
+        self._reminders_btn = self._switch(self.event_reminders_toggled)
+        can_remind = notifier.available()
+        self._reminders_btn.setEnabled(can_remind)
+        self._row(
+            remind,
+            "Remind me of events",
+            "A notification before each event in this notebook's schedule, while "
+            "Penultimate is open. Events from your other calendars don't get one."
+            if can_remind
+            else "Needs the notify-send command, which this computer doesn't have. "
+            "It comes with libnotify (libnotify-bin on Ubuntu and Debian).",
+            self._reminders_btn,
+        )
+        self._lead_btn, self._lead_actions = self._dropdown(
+            reminders.LEADS, self.event_reminder_lead_changed.emit
+        )
+        self._row(remind, "How long before", "", self._lead_btn)
+        self._todo_reminders_btn = self._switch(self.todo_reminders_toggled)
+        self._todo_reminders_btn.setEnabled(can_remind)
+        self._row(
+            remind,
+            "Remind me of old to-dos",
+            "One notification a day while to-dos have been on the list for over a week.",
+            self._todo_reminders_btn,
+        )
+        self._todo_time = 0
+        self._todo_time_field = QLineEdit(page)
+        self._todo_time_field.setObjectName("swTime")
+        self._todo_time_field.setAccessibleName("Time of day")
+        self._todo_time_field.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._todo_time_field.setFixedSize(84, 34)
+        self._todo_time_field.editingFinished.connect(self._on_todo_time_typed)
+        self._row(remind, "Time of day", "Any time, such as 18:30 or 7pm.", self._todo_time_field)
+        self._conflict_notices_btn = self._switch(self.conflict_notices_toggled)
+        self._conflict_notices_btn.setEnabled(can_remind)
+        self._row(
+            remind,
+            "Pages with two versions",
+            "When a page was changed on two devices and sync can't put the changes "
+            "together, so you choose which one to keep.",
+            self._conflict_notices_btn,
+        )
+
+        templates = self._group(page, layout, "Templates")
+        templates_btn = self._chip(None, "Open")
+        templates_btn.clicked.connect(self.templates_requested.emit)
+        self._row(
+            templates,
+            "Page templates",
+            "See and edit them, and choose which sections and events start from "
+            "one. The arrow beside + Page opens them too.",
+            templates_btn,
+        )
+        self._template_offer_btn = self._switch(self.template_offer_toggled)
+        self._row(
+            templates,
+            "Offer templates on new pages",
+            "In sections that have no template of their own.",
+            self._template_offer_btn,
+        )
+
         experimental = self._group(
             page,
             layout,
@@ -2124,7 +2219,7 @@ class SettingsWindow(OverlayPanel):
         self._row(
             deleted,
             "Keep deleted pages for",
-            "After that they are removed for good.",
+            "Sections and templates too. After that they are removed for good.",
             self._trash_slider,
         )
 
@@ -2535,13 +2630,14 @@ class SettingsWindow(OverlayPanel):
             "at most one a launch.",
             self._hints_switch,
         )
-        first_steps_btn = self._chip(None, "Show again")
-        first_steps_btn.clicked.connect(self.first_steps_requested.emit)
+        examples_btn = self._chip(None, "Add")
+        examples_btn.clicked.connect(self.example_pages_requested.emit)
         self._row(
             help_rows,
-            "First steps",
-            "The card from the first launch: five things to try.",
-            first_steps_btn,
+            "Example pages",
+            "Adds Basics and More, the two sections a new notebook starts with, "
+            "to this one.",
+            examples_btn,
         )
 
         links = []
@@ -2819,6 +2915,36 @@ class SettingsWindow(OverlayPanel):
     def set_start_page_on_launch(self, enabled: bool) -> None:
         blocker = QSignalBlocker(self._start_on_launch_btn)
         self._start_on_launch_btn.setChecked(enabled)
+        del blocker
+
+    def set_template_offer(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._template_offer_btn)
+        self._template_offer_btn.setChecked(enabled)
+        del blocker
+
+    def set_event_reminders(self, enabled: bool, lead: int) -> None:
+        blocker = QSignalBlocker(self._reminders_btn)
+        self._reminders_btn.setChecked(enabled)
+        del blocker
+        self._pick(self._lead_btn, self._lead_actions, lead)
+
+    def _on_todo_time_typed(self) -> None:
+        minute = parse_clock(self._todo_time_field.text())
+        if minute is not None and minute % (24 * 60) != self._todo_time:
+            self._todo_time = minute % (24 * 60)
+            self.todo_reminder_time_changed.emit(self._todo_time)
+        self._todo_time_field.setText(reminders.clock(self._todo_time))
+
+    def set_todo_reminders(self, enabled: bool, minute: int) -> None:
+        blocker = QSignalBlocker(self._todo_reminders_btn)
+        self._todo_reminders_btn.setChecked(enabled)
+        del blocker
+        self._todo_time = minute
+        self._todo_time_field.setText(reminders.clock(minute))
+
+    def set_conflict_notices(self, enabled: bool) -> None:
+        blocker = QSignalBlocker(self._conflict_notices_btn)
+        self._conflict_notices_btn.setChecked(enabled)
         del blocker
 
     def set_table_cell_glow(self, enabled: bool) -> None:
@@ -3164,8 +3290,7 @@ class SettingsWindow(OverlayPanel):
         super().set_theme(theme)
         self._theme_now = theme
         t = theme
-        # The glass dialogs' danger red, so the button and its prompt agree.
-        danger = "#c0563c" if t.dark else "#b8452a"
+        danger = t.danger
         self._link_colour = t.accent
         self._refresh_publish_url()
 
@@ -3237,15 +3362,15 @@ class SettingsWindow(OverlayPanel):
             QLabel[pageTitle="true"] {{ font-size: 30px; font-weight: bold; }}
             QLabel[rowTitle="true"] {{ font-size: 14px; font-weight: 500; }}
             QLabel[group="true"] {{
-                color: {t.muted};
-                font-size: 13px;
-                font-weight: 600;
-                margin: 18px 0 2px 4px;
+                font-size: 18px;
+                font-weight: 700;
+                margin: 28px 0 4px 4px;
             }}
+            QLabel[caption="true"] {{ font-size: 14px; font-weight: 600; }}
             QLabel[subhead="true"] {{ font-size: 12px; font-weight: 600; }}
             QLabel[hint="true"] {{ color: {t.muted}; font-size: 13px; }}
             QLabel[faint="true"] {{ color: {t.faint}; font-size: 12px; }}
-            QLineEdit#swSearch {{
+            QLineEdit#swSearch, QLineEdit#swTime {{
                 background: {t.control};
                 border: 1px solid {t.border};
                 border-radius: {r(10)}px;
@@ -3256,7 +3381,8 @@ class SettingsWindow(OverlayPanel):
                 selection-background-color: {t.accent_fill};
                 selection-color: {t.accent_text};
             }}
-            QLineEdit#swSearch:focus {{ border-color: {t.accent}; }}
+            QLineEdit#swTime {{ font-size: 14px; }}
+            QLineEdit#swSearch:focus, QLineEdit#swTime:focus {{ border-color: {t.accent}; }}
             QPushButton[rail="true"] {{
                 background: transparent;
                 border: 1px solid transparent;

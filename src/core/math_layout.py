@@ -19,7 +19,7 @@ style levels, so an equation scales with the surrounding font.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -72,7 +72,37 @@ BINARY = (
     | set(ARROWS.values())
 )
 
-_SIGNS = set("+-−±∓")
+# TeX's spacing classes, for the glyphs that are not ordinary.
+_CLASS_OF = (
+    dict.fromkeys(RELATIONS.values(), "rel")
+    | dict.fromkeys(ARROWS.values(), "rel")
+    | dict.fromkeys("=<>:∴∵", "rel")
+    | dict.fromkeys("+-−×÷±∓·∗⋆∘∙∖∧∨†∪∩⊕⊗⊙", "bin")
+    | dict.fromkeys("([{⟨⌊⌈", "open")
+    | dict.fromkeys(")]}⟩⌋⌉", "close")
+    | dict.fromkeys(",;", "punct")
+    | dict.fromkeys("…⋯⋱", "inner")
+    | {"∣": "bin"}  # a relation, but its glyph brings most of the space along
+)
+_BARS = "|‖∥"
+
+# The space between two neighbours, in em: TeX's thin, medium and thick.
+_THIN, _MED, _THICK = 0.167, 0.2, 0.26
+_GAPS = {
+    ("ord", "op"): _THIN, ("ord", "bin"): _MED, ("ord", "rel"): _THICK, ("ord", "inner"): _THIN,
+    ("op", "ord"): _THIN, ("op", "op"): _THIN, ("op", "rel"): _THICK, ("op", "inner"): _THIN,
+    ("bin", "ord"): _MED, ("bin", "op"): _MED, ("bin", "open"): _MED, ("bin", "inner"): _MED,
+    ("rel", "ord"): _THICK, ("rel", "op"): _THICK, ("rel", "open"): _THICK,
+    ("rel", "inner"): _THICK,
+    ("close", "op"): _THIN, ("close", "bin"): _MED, ("close", "rel"): _THICK,
+    ("close", "inner"): _THIN,
+    ("punct", "ord"): _THIN, ("punct", "op"): _THIN, ("punct", "rel"): _THIN,
+    ("punct", "open"): _THIN, ("punct", "inner"): _THIN,
+    ("inner", "ord"): _THIN, ("inner", "op"): _THIN, ("inner", "bin"): _MED,
+    ("inner", "rel"): _THICK, ("inner", "open"): _THIN, ("inner", "inner"): _THIN,
+}
+# Scripts are set tight; only operator names keep their distance there.
+_SCRIPT_TIGHT = 0.2
 
 # A typed hyphen is a minus sign in maths, and set as one: the hyphen is half
 # as wide and sits too low for ``a - b``.
@@ -89,12 +119,15 @@ _INK_PROBE_PX = 100
 # they hold. Bars are left out: ``|a|b|`` cannot say which bar opens.
 _FENCES = {"(": ")", "[": "]", "{": "}", "⟨": "⟩", "⌊": "⌋", "⌈": "⌉"}
 OPENER_OF = {close: open_ for open_, close in _FENCES.items()}
-# How much taller a pair stands than the tallest pair inside it: about TeX's
-# step from one \big size to the next, so ((a+b)c) reads outer from inner.
-_FENCE_STEP = 1.3
-# A tall bracket widens by only this share of how much it grew, or a bracket
-# around a fraction turns into a thick crescent.
-_FENCE_WIDEN = 0.4
+# How much further a pair reaches than the tallest pair inside it, as a share
+# of the font's own bracket: about TeX's step from one \big size to the next,
+# so ((a+b)c) reads outer from inner.
+_FENCE_STEP = 0.3
+# Past this stretch a glyph's strokes and hooks distort, so it is drawn instead.
+_FENCE_STRETCH = 1.65
+# The room a drawn bracket takes, in em, and the air between it and its contents.
+_DELIM_WIDTH = {"(": 0.43, ")": 0.43, "{": 0.47, "}": 0.47, "|": 0.3, "‖": 0.4, "∥": 0.4}
+_DELIM_AIR = 0.08
 
 # The slim + bars of a table or matrix, and the gap before them.
 GRID_BAR = 9.0
@@ -189,6 +222,22 @@ class LBox:
     mark: tuple[str | None, str | None, QRectF | None] | None = None
     # A matrix in the open formula: where its controls go, see grid_controls.
     controls: tuple[QRectF, ...] | None = None
+    # Set where neither the metrics nor the children say how far the ink goes.
+    own_ink: tuple[float, float] | None = None
+
+    @property
+    def ink(self) -> tuple[float, float]:
+        """How far the ink reaches above and below the baseline.
+
+        Font boxes carry the line's leading: spaced by those, a fraction's bar
+        or an accent stands well clear of what it belongs to.
+        """
+        if self.own_ink is not None:
+            return self.own_ink
+        if self.draw_self is not None or not self.placements:
+            return self.ascent, self.descent
+        inks = [(child.ink, dy) for child, _dx, dy in self.placements]
+        return max(up - dy for (up, _), dy in inks), max(down + dy for (_, down), dy in inks)
 
     @property
     def height(self) -> float:
@@ -311,16 +360,81 @@ def _layout_node(node: MathNode, base: QFont, base_em: float, style: int) -> LBo
     return LBox(0.0, 0.0, 0.0, node=node)
 
 
-def _is_binary(node: MathNode) -> bool:
-    """An operator or relation, owed space on both sides — ``\\overset{!}{=}``
-    and ``\\xrightarrow{f}`` included."""
-    if isinstance(node, Atom):
-        return node.text in BINARY
-    if isinstance(node, ExtArrow):
-        return True
-    if isinstance(node, Stack):
-        return len(node.base.children) == 1 and _is_binary(node.base.children[0])
-    return False
+def _core(node: MathNode | None) -> MathNode | None:
+    """What *node* is once its scripts are taken off: ``\\sin`` in ``\\sin^2``."""
+    while isinstance(node, Script) and len(node.base.children) == 1:
+        node = node.base.children[0]
+    return node
+
+
+def _spacing_class(node: MathNode) -> str:
+    """Which of TeX's classes *node* is spaced as."""
+    core = _core(node)
+    if isinstance(core, Atom):
+        if core.pending is not None:
+            return "ord"
+        return "op" if _is_function(core) else _CLASS_OF.get(core.text, "ord")
+    if isinstance(core, ExtArrow):
+        return "rel"
+    if isinstance(core, Stack) and len(core.base.children) == 1:
+        return _spacing_class(core.base.children[0])
+    if isinstance(core, (BigOp, Limit)):
+        return "op"
+    return "inner" if isinstance(core, Matrix) else "ord"
+
+
+def _bar(node: MathNode) -> str | None:
+    core = _core(node)
+    if isinstance(core, Atom) and core.pending is None and core.text and core.text in _BARS:
+        return core.text
+    return None
+
+
+def _is_blank(node: MathNode) -> bool:
+    return isinstance(node, Atom) and node.text.isspace()
+
+
+def _row_gaps(children: list[MathNode], style: int) -> list[float]:
+    """The space before each child, in em."""
+    classes = [_spacing_class(child) for child in children]
+    for bar in _BARS:
+        at = [i for i, child in enumerate(children) if _bar(child) == bar]
+        # An odd one out is no pair: the bar of ``P(A|B)``.
+        paired = len(at) % 2 == 0
+        for n, i in enumerate(at):
+            classes[i] = "ord" if not paired else "close" if n % 2 else "open"
+        if bar == "∥" and len(at) == 1:
+            classes[at[0]] = "rel"
+    gaps = []
+    before: int | None = None  # the last child that was not a typed space
+    for i, child in enumerate(children):
+        if _is_blank(child):
+            gaps.append(0.0)
+            continue
+        left = classes[before] if before is not None else None
+        if classes[i] == "bin" and left in (None, "op", "bin", "rel", "open", "punct"):
+            # A sign with nothing to its left is unary, and hugs its operand:
+            # ``-x``, ``x^{-1}``, ``(+3)``.
+            classes[i] = "ord"
+        gap = 0.0
+        if before is not None and left is not None:
+            gap = _GAPS.get((left, classes[i]), 0.0)
+            after = _core(children[before])
+            if style >= SCRIPT and "op" not in (left, classes[i]):
+                gap *= _SCRIPT_TIGHT
+            if left == "punct" and _is_numeric_atom(_core(child)) and (
+                before > 0 and _is_numeric_atom(children[before - 1])
+            ):
+                gap = 0.0  # a decimal comma
+            elif not gap and _is_numeric_atom(after) and classes[i] == "ord":
+                core = _core(child)
+                if not isinstance(core, Atom) or core.text.isalpha():
+                    # Implicit multiplication: a hair of air after a coefficient
+                    # (2x, 2π, 2·frac) without splitting multi-digit numbers.
+                    gap = 0.06
+        gaps.append(gap)
+        before = i
+    return gaps
 
 
 def _is_variable(node: MathNode | None) -> bool:
@@ -373,7 +487,12 @@ def _layout_atom(node: Atom, base: QFont, base_em: float, style: int) -> LBox:
             return
         painter.drawText(QPointF(x, y), text)
 
-    return LBox(width, fm.ascent(), fm.descent(), draw, node=node, glyph=(font, text))
+    ink = _ink(font, text)
+    scale = m.em / _INK_PROBE_PX
+    return LBox(
+        width, fm.ascent(), fm.descent(), draw, node=node, glyph=(font, text),
+        own_ink=(max(0.0, -ink.top() * scale), max(0.0, ink.bottom() * scale)),
+    )
 
 
 def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
@@ -423,42 +542,13 @@ def _layout_row(node: Row, base: QFont, base_em: float, style: int) -> LBox:
     ascent = 0.0
     descent = 0.0
     cursor_xs = [0.0]
-    prev_binary = False
-    prev_child: MathNode | None = None
-    for index, child in enumerate(node.children):
-        box = boxes[index]
-        gap = 0.0
-        is_binary = _is_binary(child)
-        if is_binary and isinstance(child, Atom) and child.text in _SIGNS and (
-            prev_child is None
-            or prev_binary
-            or (isinstance(prev_child, Atom) and prev_child.text in "([{⟨,;")
-        ):
-            # A sign with nothing to its left is unary, and hugs its operand:
-            # ``-x``, ``x^{-1}``, ``(+3)``.
-            is_binary = False
-        if index > 0:
-            if is_binary or prev_binary:
-                gap = m.em * 0.16
-            elif _is_function(child) or (
-                _is_function(prev_child)
-                and not (isinstance(child, Atom) and child.text in "([")
-            ):
-                # TeX's thin space around an operator name: ``2\\sin x``,
-                # but ``\\sin(x)`` keeps its bracket close.
-                gap = m.em * 0.17
-            elif _is_numeric_atom(prev_child) and not _is_numeric_atom(child):
-                # Implicit multiplication: a hair of air after a coefficient
-                # (2x, 2π, 2·frac) without splitting multi-digit numbers.
-                gap = m.em * 0.06
-        cursor_x += gap
+    for box, gap in zip(boxes, _row_gaps(node.children, style)):
+        cursor_x += gap * m.em
         placements.append((box, cursor_x, 0.0))
         cursor_x += box.width
         cursor_xs.append(cursor_x)
         ascent = max(ascent, box.ascent)
         descent = max(descent, box.descent)
-        prev_binary = is_binary
-        prev_child = child
     _mark_runs(keys, placements, m)
 
     return LBox(
@@ -527,22 +617,31 @@ def _size_fences(
 
     A pair taller than a line of text grows with it — TeX's
     ``\\left( … \\right)`` — and a pair stands a step taller than any pair
-    it encloses, so nested brackets read from the outside in. A pair that
-    needs neither keeps the font's own glyph.
+    or matrix it encloses, so nested brackets read from the outside in. A pair
+    that needs neither keeps the font's own glyph. Bars pair up when a row has
+    just the two.
 
     Pairs close innermost first, so each one's contents are already final.
     """
     # What a bracket around plain text reaches past the axis: its own size.
     plain = max(m.fm.ascent() - m.axis, m.fm.descent() + m.axis)
+    bars = [i for i, child in enumerate(children) if _bar(child) is not None]
+    if len(bars) != 2 or _bar(children[bars[0]]) != _bar(children[bars[1]]):
+        bars = []
     stack: list[list] = []  # [index, tallest half-height inside]
     for index, child in enumerate(children):
-        if isinstance(child, Atom) and child.pending is None and child.text in _FENCES:
+        if isinstance(child, Atom) and child.pending is None and (
+            child.text in _FENCES or index in bars[:1]
+        ):
             stack.append([index, 0.0])
             continue
-        shut = closer(child)
+        shut = _bar(child) if index in bars[1:] else closer(child)
         if shut is None:
+            core = _core(child)
+            if stack and isinstance(core, Matrix) and any(MATRIX_DELIMS.get(core.delim, ())):
+                stack[-1][1] = max(stack[-1][1], _reach(boxes[index], m))
             continue
-        opener = OPENER_OF[shut]
+        opener = OPENER_OF.get(shut, shut)
         depth = next(
             (d for d in range(len(stack) - 1, -1, -1)
              if children[stack[d][0]].text == opener),  # type: ignore[attr-defined]
@@ -552,13 +651,20 @@ def _size_fences(
             continue  # a closer with no opener in this row stays as typed
         start, inner = stack[depth]
         del stack[depth:]
-        reach = max(
-            [max(b.ascent - m.axis, b.descent + m.axis) for b in boxes[start + 1 : index]],
-            default=0.0,
-        )
         glyph_half = _ink(m.font, opener).height() * m.em / _INK_PROBE_PX / 2.0
-        # Past a line of text, the bracket grows by as much as its contents do.
-        half = max(glyph_half + reach - plain, inner * _FENCE_STEP, glyph_half)
+        reach = 0.0
+        for i in range(start + 1, index):
+            if isinstance(children[i], Atom):
+                continue  # a line of text, even a bar that outreaches a bracket
+            # A fraction is covered to its ends; a square may stand over a bracket.
+            spare = glyph_half if isinstance(_core(children[i]), Fraction) else plain
+            if (tall := _reach(boxes[i], m)) > spare:
+                reach = max(reach, tall)
+        half = max(
+            glyph_half,
+            reach + m.em * 0.06 if reach else 0.0,
+            inner + glyph_half * _FENCE_STEP if inner else 0.0,
+        )
         if stack:
             stack[-1][1] = max(stack[-1][1], half)
         if half <= glyph_half * 1.01:
@@ -579,27 +685,41 @@ def _size_fences(
             boxes[index] = _fence_box(shut, half, m, child)
 
 
+def _reach(box: LBox, m: _Metrics) -> float:
+    """How far *box*'s ink goes from the maths axis, either way."""
+    up, down = box.ink
+    if box.controls is not None and _room_below:
+        down -= GRID_BAR_GAP + GRID_BAR  # the bar under a matrix is not its ink
+    return max(up - m.axis, down + m.axis)
+
+
 def _fence_box(ch: str, half: float, m: _Metrics, node: MathNode) -> LBox:
-    """*ch* stretched to reach *half* above and below the maths axis."""
+    """*ch* reaching *half* above and below the maths axis."""
     ink = QFontMetricsF(m.font).tightBoundingRect(ch)
-    sy = 2.0 * half / max(ink.height(), 1e-6)
-    sx = 1.0 + (sy - 1.0) * _FENCE_WIDEN
-    width = m.fm.horizontalAdvance(ch) * sx
-    font = m.font
-    centre = ink.center().y()
-
-    def draw(painter: QPainter, x: float, y: float) -> None:
-        painter.save()
-        painter.setFont(font)
-        painter.translate(x, y - m.axis)
-        painter.scale(sx, sy)
-        painter.drawText(QPointF(0.0, -centre), ch)
-        painter.restore()
-
+    stretch = 2.0 * half / max(ink.height(), 1e-6)
     # Never shorter than the plain glyph's box, or a line would lose height.
     ascent = max(m.axis + half, m.fm.ascent())
     descent = max(half - m.axis, m.fm.descent())
-    return LBox(width, ascent, descent, draw, node=node)
+    extent = (m.axis + half, half - m.axis)
+    if stretch <= _FENCE_STRETCH or ch in "⟨⟩":
+        font = m.font
+        centre = ink.center().y()
+
+        def draw(painter: QPainter, x: float, y: float) -> None:
+            painter.save()
+            painter.setFont(font)
+            # Upwards only: widened too, a bracket thickens into a crescent.
+            painter.translate(x, y - m.axis)
+            painter.scale(1.0, stretch)
+            painter.drawText(QPointF(0.0, -centre), ch)
+            painter.restore()
+
+        return LBox(m.fm.horizontalAdvance(ch), ascent, descent, draw, node=node, own_ink=extent)
+
+    def draw_tall(painter: QPainter, x: float, y: float) -> None:
+        _draw_delim(painter, ch, x, y - m.axis - half, y - m.axis + half, m)
+
+    return LBox(_delim_width(ch, m), ascent, descent, draw_tall, node=node, own_ink=extent)
 
 
 def _layout_fraction(node: Fraction, base: QFont, base_em: float, style: int) -> LBox:
@@ -608,15 +728,18 @@ def _layout_fraction(node: Fraction, base: QFont, base_em: float, style: int) ->
     num = _layout_node(node.num, base, base_em, child_style)
     den = _layout_node(node.den, base, base_em, child_style)
 
-    pad = m.em * 0.18
+    pad = m.em * 0.2
     width = max(num.width, den.width) + 2 * pad
     rule = m.rule
     axis = m.axis
-    gap = m.em * 0.16
+    gap = m.em * 0.1 + rule / 2.0
 
+    # Set by the ink, against a line's worth of it, so that fractions side by
+    # side share their baselines whatever letters they hold.
     bar_y = -axis
-    num_baseline = bar_y - gap - num.descent
-    den_baseline = bar_y + rule + gap + den.ascent
+    cap = _styled(base, base_em, child_style).fm.capHeight()
+    num_baseline = bar_y - max(m.em * 0.2, gap + num.ink[1])
+    den_baseline = bar_y + max(m.em * 0.17 + cap, gap + den.ink[0])
     ascent = -(num_baseline - num.ascent)
     descent = den_baseline + den.descent
 
@@ -642,6 +765,7 @@ def _layout_fraction(node: Fraction, base: QFont, base_em: float, style: int) ->
         draw_bar,
         [(num, num_dx, num_baseline), (den, den_dx, den_baseline)],
         node=node,
+        own_ink=(num.ink[0] - num_baseline, den.ink[1] + den_baseline),
     )
 
 
@@ -653,7 +777,10 @@ def _layout_root(node: Root, base: QFont, base_em: float, style: int) -> LBox:
     gap = m.em * 0.12
     kick = m.em * 0.5
     overhang = m.em * 0.08
-    top = -(rad.ascent + gap + rule)
+    top = -(max(rad.ink[0], m.fm.capHeight()) + gap + rule)
+    foot = max(rad.ink[1], m.em * 0.04)
+    # Where the tick starts, and the nth-root's index sits.
+    tick = top * 0.45
 
     index_box: LBox | None = None
     index_dx = 0.0
@@ -664,16 +791,19 @@ def _layout_root(node: Root, base: QFont, base_em: float, style: int) -> LBox:
     # ``index is None`` and shows no box.
     if node.index is not None:
         index_box = _layout_node(node.index, base, base_em, SCRIPTSCRIPT)
-        left_pad = max(0.0, index_box.width - kick * 0.6)
+        left_pad = max(0.0, index_box.width - kick * 0.4)
 
     body_x = left_pad
-    width = body_x + kick + rad.width + overhang
-    ascent = -top
+    right = body_x + kick + rad.width + overhang
+    width = right + m.em * 0.06
+    ascent = max(-top, rad.ascent)
+    ink_top = -top
     if index_box is not None:
-        index_dy = top - m.em * 0.05
+        index_dy = tick - m.em * 0.13 - index_box.ink[1]
         ascent = max(ascent, -(index_dy - index_box.ascent))
-        index_dx = max(0.0, body_x - index_box.width * 0.5)
-    descent = rad.descent
+        ink_top = max(ink_top, index_box.ink[0] - index_dy)
+        index_dx = left_pad + kick * 0.4 - index_box.width
+    descent = max(rad.descent, foot)
 
     def draw_surd(painter: QPainter, x: float, y: float) -> None:
         painter.save()
@@ -683,14 +813,14 @@ def _layout_root(node: Root, base: QFont, base_em: float, style: int) -> LBox:
         pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
         painter.setPen(pen)
         bx = x + body_x
-        bottom = y + rad.descent * 0.6
-        midy = y + (top * 0.45)
+        bottom = y + foot
+        midy = y + tick
         topy = y + top
         path = QPainterPath()
         path.moveTo(bx, midy)
         path.lineTo(bx + kick * 0.35, bottom)
         path.lineTo(bx + kick * 0.7, topy)
-        path.lineTo(x + width, topy)
+        path.lineTo(x + right, topy)
         painter.drawPath(path)
         painter.restore()
 
@@ -698,7 +828,9 @@ def _layout_root(node: Root, base: QFont, base_em: float, style: int) -> LBox:
     if index_box is not None:
         placements.append((index_box, index_dx, index_dy))
 
-    return LBox(width, ascent, descent, draw_surd, placements, node=node)
+    return LBox(
+        width, ascent, descent, draw_surd, placements, node=node, own_ink=(ink_top, foot)
+    )
 
 
 def _layout_script(node: Script, base: QFont, base_em: float, style: int) -> LBox:
@@ -721,27 +853,40 @@ def _attach_scripts(
 ) -> LBox:
     """*base_box* with *sup* and *sub* set to its right, TeX-style."""
     kern = m.em * 0.05
-    sup_shift = base_box.ascent * 0.5 + m.em * 0.1
-    sub_shift = base_box.descent * 0.3 + m.em * 0.15
-
-    script_w = 0.0
+    script_x = base_box.width + kern
+    sup_x = script_x
+    sup_shift = m.em * 0.42
+    sub_shift = m.em * 0.18
+    lone = _lone_glyph(base_box)
+    if lone is None:
+        # Off something tall, the scripts hang from its corners.
+        sup_shift = max(sup_shift, base_box.ink[0] - m.em * 0.28)
+        sub_shift = max(sub_shift, base_box.ink[1] + m.em * 0.05)
+    else:
+        # Clear of a letter that leans out over its own advance: ``f^2``.
+        (font, text), dx = lone[0].glyph, lone[1]  # type: ignore[misc]
+        lean = dx + _ink(font, text).right() * m.em / _INK_PROBE_PX - base_box.width
+        sup_x += max(0.0, lean)
     if sup is not None:
-        script_w = max(script_w, sup.width)
+        sup_shift = max(sup_shift, sup.ink[1] + m.fm.xHeight() / 4.0)
     if sub is not None:
-        script_w = max(script_w, sub.width)
+        sub_shift = max(sub_shift, sub.ink[0] - m.fm.xHeight() * 0.8)
+        if sup is not None:
+            sub_shift = max(sub_shift, sub.ink[0] + sup.ink[1] - sup_shift + m.em * 0.08)
 
-    width = base_box.width + kern + script_w
+    width = script_x
     ascent = base_box.ascent
     descent = base_box.descent
     if sup is not None:
+        width = max(width, sup_x + sup.width)
         ascent = max(ascent, sup_shift + sup.ascent)
     if sub is not None:
+        width = max(width, script_x + sub.width)
         descent = max(descent, sub_shift + sub.descent)
 
-    script_x = base_box.width + kern
     placements: list[tuple[LBox, float, float]] = [(base_box, 0.0, 0.0)]
     if sup is not None:
-        placements.append((sup, script_x, -sup_shift))
+        placements.append((sup, sup_x, -sup_shift))
     if sub is not None:
         placements.append((sub, script_x, sub_shift))
 
@@ -793,7 +938,7 @@ def _layout_bigop(node: BigOp, base: QFont, base_em: float, style: int) -> LBox:
         placements.append((lower, dx, shift))
         descent = max(descent, shift + lower.descent)
         width = max(width, dx + lower.width)
-    return LBox(width + m.em * 0.08, ascent, descent, None, placements, node=node)
+    return LBox(width, ascent, descent, None, placements, node=node)
 
 
 def _layout_limit_slot(slot: Row | None, base: QFont, base_em: float, style: int) -> LBox | None:
@@ -857,34 +1002,18 @@ def _layout_stack(node: Stack, base: QFont, base_em: float, style: int) -> LBox:
     under = _layout_node(node.under, base, base_em, small) if node.under is not None else None
     width = max(b.width for b in (body, over, under) if b is not None)
     gap = m.em * 0.14
-    top, bottom = _ink_extent(node.base, body, m)
+    top, bottom = body.ink
     placements: list[tuple[LBox, float, float]] = [(body, (width - body.width) / 2.0, 0.0)]
     ascent, descent = body.ascent, body.descent
-    sm = _styled(base, base_em, small)
     if over is not None:
-        dy = -(top + gap + _ink_extent(node.over, over, sm)[1])
+        dy = -(top + gap + over.ink[1])
         placements.append((over, (width - over.width) / 2.0, dy))
         ascent = max(ascent, -dy + over.ascent)
     if under is not None:
-        dy = bottom + gap + _ink_extent(node.under, under, sm)[0]
+        dy = bottom + gap + under.ink[0]
         placements.append((under, (width - under.width) / 2.0, dy))
         descent = max(descent, dy + under.descent)
     return LBox(width, ascent, descent, None, placements, node=node)
-
-
-def _ink_extent(row: Row, box: LBox, m: _Metrics) -> tuple[float, float]:
-    """How far *row*'s ink reaches above and below the baseline.
-
-    Font boxes carry the line's leading, which leaves a mark set over ``=``
-    floating a line above it, so a run of glyphs is measured. Constructs
-    already size themselves by their ink.
-    """
-    if row.children and all(isinstance(c, Atom) for c in row.children):
-        text = "".join(_SHOWN_AS.get(c.text, c.text) for c in row.children)  # type: ignore[union-attr]
-        ink = m.fm.tightBoundingRect(text)
-        if not ink.isEmpty():
-            return -ink.top(), max(0.0, ink.bottom())
-    return box.ascent, box.descent
 
 
 def _hbrace(x0: float, x1: float, near: float, far: float) -> QPainterPath:
@@ -917,20 +1046,20 @@ def _layout_brace(node: Brace, base: QFont, base_em: float, style: int) -> LBox:
     gap = m.em * 0.08
     rule = m.rule
     if node.over:
-        near = -(min(body.ascent, m.fm.capHeight() + gap) + gap)
+        near = -(max(body.ink[0], m.fm.capHeight()) + 2 * gap)
         far = near - rise
     else:
-        near = max(body.descent, m.fm.descent() * 0.6) + gap
+        near = max(body.ink[1], m.fm.descent() * 0.6) + gap
         far = near + rise
     placements: list[tuple[LBox, float, float]] = [(body, body_dx, 0.0)]
     ascent = max(body.ascent, -far + rule)
     descent = max(body.descent, far + rule)
     if label is not None:
         if node.over:
-            dy = far - gap - label.descent
+            dy = far - 2 * gap - rule - label.ink[1]
             ascent = max(ascent, -dy + label.ascent)
         else:
-            dy = far + gap + label.ascent
+            dy = far + 2 * gap + rule + label.ink[0]
             descent = max(descent, dy + label.descent)
         placements.append((label, (width - label.width) / 2.0, dy))
     span = body.width
@@ -942,7 +1071,12 @@ def _layout_brace(node: Brace, base: QFont, base_em: float, style: int) -> LBox:
         painter.drawPath(_hbrace(left, left + span - 2 * rule, y + near, y + far))
         painter.restore()
 
-    return LBox(width, ascent, descent, draw, placements, node=node)
+    up, down = body.ink
+    if node.over:
+        up = label.ink[0] - dy if label is not None else rule - far
+    else:
+        down = label.ink[1] + dy if label is not None else far + rule
+    return LBox(width, ascent, descent, draw, placements, node=node, own_ink=(up, down))
 
 
 def _layout_xarrow(node: ExtArrow, base: QFont, base_em: float, style: int) -> LBox:
@@ -958,12 +1092,12 @@ def _layout_xarrow(node: ExtArrow, base: QFont, base_em: float, style: int) -> L
     head = m.em * 0.2
     gap = m.em * 0.08
     axis = -m.axis
-    above_y = axis - head * 0.55 - gap - above.descent
+    above_y = axis - head * 0.55 - gap - above.ink[1]
     placements: list[tuple[LBox, float, float]] = [(above, (width - above.width) / 2.0, above_y)]
     ascent = max(m.axis + head, -above_y + above.ascent)
     descent = max(0.0, head * 0.55 - m.axis)
     if below is not None:
-        below_y = axis + head * 0.55 + gap + below.ascent
+        below_y = axis + head * 0.55 + gap + below.ink[0]
         placements.append((below, (width - below.width) / 2.0, below_y))
         descent = max(descent, below_y + below.descent)
     left = node.left
@@ -1027,7 +1161,7 @@ def _layout_wrap(node: Wrap, base: QFont, base_em: float, style: int) -> LBox:
         )
 
     if kind in WRAP_KINDS["frame"]:
-        pad = m.em * 0.2
+        pad = m.em * 0.28
         width = body.width + 2 * pad
         ascent = body.ascent + pad * 0.5
         descent = body.descent + pad * 0.5
@@ -1043,8 +1177,8 @@ def _layout_wrap(node: Wrap, base: QFont, base_em: float, style: int) -> LBox:
         return LBox(width, ascent, descent, draw_frame, [(body, pad, 0.0)], node=node)
 
     # A strike through the body's ink, corner to corner.
-    top = min(body.ascent, m.fm.capHeight() + m.em * 0.1)
-    bottom = min(body.descent, m.fm.descent() * 0.5)
+    top = max(body.ink[0], m.fm.capHeight()) + m.em * 0.1
+    bottom = max(body.ink[1], m.fm.descent() * 0.5)
     slashes = {"cancel": (1,), "bcancel": (-1,), "xcancel": (1, -1)}.get(kind, (1,))
     width = body.width
 
@@ -1056,7 +1190,10 @@ def _layout_wrap(node: Wrap, base: QFont, base_em: float, style: int) -> LBox:
             painter.drawLine(QPointF(low, y + bottom), QPointF(high, y - top))
         painter.restore()
 
-    return LBox(width, body.ascent, body.descent, draw_strike, [(body, 0.0, 0.0)], node=node)
+    return LBox(
+        width, max(body.ascent, top), max(body.descent, bottom), draw_strike,
+        [(body, 0.0, 0.0)], node=node, own_ink=(top, bottom),
+    )
 
 
 def _lone_glyph(box: LBox) -> tuple[LBox, float] | None:
@@ -1088,15 +1225,14 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
     m = _styled(base, base_em, style)
     inner = _layout_node(node.nucleus, base, base_em, style)
     rule = m.rule
-    gap = m.em * 0.06
+    gap = m.em * 0.1
     mark_h = m.em * 0.16
     kind = node.kind
     width = inner.width
     full = kind == "overline"
-    # Over a single letter the mark sits on the letter's ink, not on the
-    # font's ascent, and leans with an italic: the ascent is room for capitals
-    # and accents, so a dot over x floated high and to the left of it.
-    top, shift = inner.ascent, 0.0
+    # The mark sits on the ink, not on the font's ascent, which is room for
+    # capitals and accents; over a single letter it leans with an italic too.
+    top, shift = inner.ink[0], 0.0
     lone = None if full else _lone_glyph(inner)
     if lone is not None:
         glyph_box, dx = lone
@@ -1104,10 +1240,8 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
         ink = _ink(font, text)
         scale = _em(font) / _INK_PROBE_PX
         if ink.height() > 0:
-            top = -ink.top() * scale
             centre = dx + (ink.center().x() + _slant(font) * ink.height() / 2.0) * scale
             shift = centre - width / 2.0
-            gap = m.em * 0.1
     ascent = max(inner.ascent, top + gap + mark_h)
     descent = inner.descent
 
@@ -1159,61 +1293,63 @@ def _layout_accent(node: Accent, base: QFont, base_em: float, style: int) -> LBo
             painter.drawPath(path)
         painter.restore()
 
-    return LBox(width, ascent, descent, draw_mark, [(inner, 0.0, 0.0)], node=node)
+    return LBox(
+        width, ascent, descent, draw_mark, [(inner, 0.0, 0.0)], node=node,
+        own_ink=(top + gap + mark_h, inner.ink[1]),
+    )
+
+
+def _delim_width(ch: str, m: _Metrics) -> float:
+    return m.em * _DELIM_WIDTH.get(ch, 0.39) if ch else 0.0
 
 
 def _draw_delim(
-    painter: QPainter, ch: str, x0: float, x1: float, top: float, bot: float, left: bool
+    painter: QPainter, ch: str, x: float, top: float, bot: float, m: _Metrics
 ) -> None:
-    """Draw one matrix delimiter (paren/bracket/brace/bar) into the x/y band."""
-    if not ch:  # "" would satisfy the `in` checks below (empty substring)
-        return
-    if ch == "|":
-        midx = (x0 + x1) / 2.0
-        painter.drawLine(QPointF(midx, top), QPointF(midx, bot))
-        return
-    if ch in "[]":
-        path = QPainterPath()
-        if left:
-            path.moveTo(x1, top)
-            path.lineTo(x0, top)
-            path.lineTo(x0, bot)
-            path.lineTo(x1, bot)
+    """A tall bracket or bar between *top* and *bot*, in the :func:`_delim_width`
+    from *x* — drawn, so its stroke is the same whatever its height."""
+    width = _delim_width(ch, m)
+    stroke = max(1.0, m.em * 0.065)
+    top, bot = top + stroke / 2.0, bot - stroke / 2.0
+    h = bot - top
+    path = QPainterPath()
+    if ch in _BARS:
+        off = 0.0 if ch == "|" else m.em * 0.09
+        for at in {-off, off}:
+            path.moveTo(x + width / 2.0 + at, top)
+            path.lineTo(x + width / 2.0 + at, bot)
+    else:
+        # The side away from the contents, and the side towards them.
+        back, front = x + m.em * 0.14, x + width - m.em * 0.05
+        if ch in OPENER_OF:
+            back, front = x + width - m.em * 0.14, x + m.em * 0.05
+        if ch in "()":
+            # A cubic reaches three quarters of the way to its handles.
+            handle = front + (back - front) / 0.75
+            path.moveTo(front, top)
+            path.cubicTo(handle, top + h * 0.25, handle, bot - h * 0.25, front, bot)
+        elif ch in "{}":
+            mid = (top + bot) / 2.0
+            spine = (back + front) / 2.0
+            bend = min(h * 0.12, m.em * 0.4)
+            path.moveTo(front, top)
+            path.cubicTo(spine, top, spine, top + bend * 0.4, spine, top + bend)
+            path.lineTo(spine, mid - bend)
+            path.cubicTo(spine, mid - bend * 0.35, back, mid - bend * 0.45, back, mid)
+            path.cubicTo(back, mid + bend * 0.45, spine, mid + bend * 0.35, spine, mid + bend)
+            path.lineTo(spine, bot - bend)
+            path.cubicTo(spine, bot - bend * 0.4, spine, bot, front, bot)
         else:
-            path.moveTo(x0, top)
-            path.lineTo(x1, top)
-            path.lineTo(x1, bot)
-            path.lineTo(x0, bot)
-        painter.drawPath(path)
-        return
-    if ch in "()":
-        h = bot - top
-        path = QPainterPath()
-        if left:
-            path.moveTo(x1, top)
-            path.cubicTo(x0, top + h * 0.18, x0, bot - h * 0.18, x1, bot)
-        else:
-            path.moveTo(x0, top)
-            path.cubicTo(x1, top + h * 0.18, x1, bot - h * 0.18, x0, bot)
-        painter.drawPath(path)
-        return
-    if ch in "{}":
-        # Real curly brace: hooks at the ends, vertical spine, middle cusp.
-        h = bot - top
-        mid = (top + bot) / 2.0
-        spine = (x0 + x1) / 2.0
-        tip = x0 if left else x1
-        ear = x1 if left else x0
-        bend = h * 0.12
-        path = QPainterPath()
-        path.moveTo(ear, top)
-        path.cubicTo(spine, top, spine, top + bend * 0.4, spine, top + bend)
-        path.lineTo(spine, mid - bend)
-        path.cubicTo(spine, mid - bend * 0.35, tip, mid - bend * 0.45, tip, mid)
-        path.cubicTo(tip, mid + bend * 0.45, spine, mid + bend * 0.35, spine, mid + bend)
-        path.lineTo(spine, bot - bend)
-        path.cubicTo(spine, bot - bend * 0.4, spine, bot, ear, bot)
-        painter.drawPath(path)
+            # [ and ], and the floors and ceilings that lack one of the serifs.
+            path.moveTo(back if ch in "⌊⌋" else front, top)
+            path.lineTo(back, top)
+            path.lineTo(back, bot)
+            if ch not in "⌈⌉":
+                path.lineTo(front, bot)
+    painter.save()
+    _pen(painter, stroke)
+    painter.drawPath(path)
+    painter.restore()
 
 
 def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBox:
@@ -1231,8 +1367,8 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
 
     # cases: left-aligned cells and a wide value/condition gap (amsmath-like).
     is_cases = node.delim == "cases"
-    col_gap = m.em * (1.1 if is_cases else 0.6)
-    row_gap = m.em * 0.35
+    col_gap = m.em * (1.1 if is_cases else 0.85)
+    row_gap = m.em * 0.16
     col_w = [0.0] * n_cols
     row_asc = [0.0] * n_rows
     row_desc = [0.0] * n_rows
@@ -1249,10 +1385,9 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
     axis = m.axis
 
     open_d, close_d = MATRIX_DELIMS.get(node.delim, ("", ""))
-    delim_pad = m.em * 0.4
-    bare_pad = m.em * 0.08
-    left_pad = delim_pad if open_d else bare_pad
-    right_pad = delim_pad if close_d else bare_pad
+    air = m.em * _DELIM_AIR
+    left_pad = _delim_width(open_d, m) + air
+    right_pad = _delim_width(close_d, m) + air
 
     width = content_w + left_pad + right_pad
     ascent = axis + content_h / 2.0
@@ -1271,33 +1406,11 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
         y += row_desc[ri] + row_gap
 
     def draw_delims(painter: QPainter, x: float, yb: float) -> None:
-        if not (open_d or close_d):
-            return
-        painter.save()
-        pen = painter.pen()
-        pen.setWidthF(max(1.0, m.rule))
-        pen.setStyle(Qt.PenStyle.SolidLine)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        top = yb - ascent
-        bot = yb + descent
-        _draw_delim(
-            painter, open_d, x + left_pad * 0.25, x + left_pad * 0.85, top, bot, True
-        )
-        _draw_delim(
-            painter,
-            close_d,
-            x + width - right_pad * 0.85,
-            x + width - right_pad * 0.25,
-            top,
-            bot,
-            False,
-        )
-        painter.restore()
+        for ch, at in ((open_d, x), (close_d, x + width - _delim_width(close_d, m))):
+            if ch:
+                _draw_delim(painter, ch, at, yb - ascent, yb + descent, m)
 
-    if not _editing:
+    if id(node) not in _grids:
         return LBox(width, ascent, descent, draw_delims, placements, node=node)
     height = ascent + descent
     controls = (
@@ -1306,8 +1419,6 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
         QRectF(-_BRACKET_REACH, -ascent, left_pad + _BRACKET_REACH, height),
         QRectF(width - right_pad, -ascent, right_pad + GRID_BAR_GAP, height),
     )
-    # Every matrix of the open formula, not just the caret's: nothing moves
-    # under the pointer as the caret goes from one to the next.
     room = GRID_BAR_GAP + GRID_BAR
     return LBox(
         width + room,
@@ -1325,19 +1436,27 @@ def _layout_matrix(node: Matrix, base: QFont, base_em: float, style: int) -> LBo
 # --------------------------------------------------------------------------- #
 
 _editing = False
+_grids: frozenset[int] = frozenset()  # ids of the matrices laid out with controls
 _room_below = False
 
 
 def layout_formula(
-    root: MathNode, base_font: QFont, style: int = TEXT, *, editing: bool = False
+    root: MathNode,
+    base_font: QFont,
+    style: int = TEXT,
+    *,
+    editing: bool = False,
+    grids: Iterable[Matrix] = (),
 ) -> LBox:
     """Lay out a formula tree against ``base_font``; returns the root box.
 
     ``editing`` is for the formula open in the editor, which shows the empty
-    optional slots a finished one leaves out.
+    optional slots a finished one leaves out. ``grids`` are the matrices in it
+    that get their + bars, and the room for them.
     """
-    global _editing, _room_below
+    global _editing, _grids, _room_below
     _editing = editing
+    _grids = frozenset(id(matrix) for matrix in grids)
     try:
         box = _layout_node(root, base_font, _em(base_font), style)
         if any(b.controls for b, _x, _y in _walk(box)):
@@ -1351,6 +1470,7 @@ def layout_formula(
         return box
     finally:
         _editing = _room_below = False
+        _grids = frozenset()
 
 
 def _walk(box: LBox, x: float = 0.0, y: float = 0.0) -> Iterator[tuple[LBox, float, float]]:
@@ -1361,7 +1481,7 @@ def _walk(box: LBox, x: float = 0.0, y: float = 0.0) -> Iterator[tuple[LBox, flo
 
 def grid_controls(box: LBox, matrix: Matrix) -> tuple[QRectF, ...] | None:
     """*matrix*'s + bar below, + bar beside, left bracket and right bracket, in
-    equation-local coordinates. Only in a formula laid out for editing."""
+    equation-local coordinates. Only for one of the ``grids`` of the layout."""
     for found, x, y in _walk(box):
         if found.node is matrix and found.controls is not None:
             return tuple(rect.translated(x, y) for rect in found.controls)

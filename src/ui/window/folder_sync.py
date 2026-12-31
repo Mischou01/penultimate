@@ -10,9 +10,11 @@ longer true.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ...core import arrivals
 from ...core.text_box_item import canonical_html
 from ...core.undo import TEXT
 from ...io import sync
@@ -20,9 +22,13 @@ from ...model.page import Page
 from ..canvas_panes import CanvasPane
 
 
-def _same_text(one: str, other: str) -> bool:
-    """Whether two spellings of a box's html mean the same text."""
-    return one == other or canonical_html(one) == canonical_html(other)
+def _same_text(one: str, other: str, settled: Callable[[str], str]) -> bool:
+    """Whether two spellings of a box's html mean the same text.
+
+    *settled* gives a typed link its page's uid. Opening the page does that to
+    ours, and it is no more an edit than the rest of how Qt spells it.
+    """
+    return one == other or canonical_html(settled(one)) == canonical_html(settled(other))
 
 
 def _page_without_text(page: Page) -> dict:
@@ -72,7 +78,7 @@ class FolderSyncMixin:
                 else:
                     self._reload_open_page(pane, page)
                 # Words appearing with nobody typing are worth pointing at.
-                pane.scene.mark_text_arrivals(before)
+                pane.scene.mark_text_arrivals(before, arrivals.written(page.uid))
             else:
                 self._workspace.restub_page(page, Path(raw))
             refreshed = True
@@ -190,9 +196,9 @@ class FolderSyncMixin:
             origin = base.get(mine.uid)
             if origin is None:
                 return None
-            if _same_text(incoming.html, origin):
+            if _same_text(incoming.html, origin, pane.scene.settled_links):
                 continue  # untouched there; ours is the newer
-            if not _same_text(mine.html, origin):
+            if not _same_text(mine.html, origin, pane.scene.settled_links):
                 return None  # both of us wrote in this box
             item = pane.scene.item_for(TEXT, mine)
             if item is not None and item.is_editing():

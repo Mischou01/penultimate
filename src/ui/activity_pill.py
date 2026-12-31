@@ -97,6 +97,10 @@ class ActivityPill(QWidget):
             return
         self._show(top)
 
+    def is_open(self) -> bool:
+        """Showing something, and done sliding out."""
+        return self._shown is not None and self.isVisible() and self.width() == _WIDTH
+
     def _show(self, activity: Activity | None) -> None:
         was_visible = self._shown is not None
         self._shown = activity

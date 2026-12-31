@@ -1,65 +1,29 @@
-"""Ready-made figures for the Insert menu.
+"""Ready-made figures for the Insert menu: placing and painting them.
 
-Each is one ordinary stroke of a kind both apps already draw: "axes", or the
-closed polygon "triangle" stands for. So a figure erases, fills, recolours and
-syncs like ink that snapped to a shape.
+What each one is made of is in model/figure.
 """
 
 from __future__ import annotations
-
-import math
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QStyleOptionGraphicsItem
 
-from ..model.stroke import Point, Stroke
+from ..model import figure
+from ..model.figure import KEEPS_PROPORTIONS
+from ..model.stroke import Stroke
 from .stroke_item import StrokeItem
 
 # kind: (name in the menu, size when placed with a tap)
-FIGURES: dict[str, tuple[str, QSizeF]] = {
-    "axes_3d": ("3D axes", QSizeF(260.0, 260.0)),
-    "axes_2d": ("2D axes", QSizeF(260.0, 260.0)),
-    "trapezoid": ("Trapezoid", QSizeF(200.0, 120.0)),
-    "parallelogram": ("Parallelogram", QSizeF(220.0, 120.0)),
-    "pentagon": ("Pentagon", QSizeF(152.2, 144.7)),
-    "hexagon": ("Hexagon", QSizeF(160.0, 138.6)),
-}
-# Stretching one of these would stop it being regular.
-_REGULAR = {"pentagon": 5, "hexagon": 6}
-_AXES = {"axes_3d", "axes_2d"}
+FIGURES = {kind: (name, QSizeF(*size)) for kind, (name, size) in figure.FIGURES.items()}
+# The menu draws a line before each of these.
+GROUP_STARTS = {"rectangle", "cube"}
 _MIN_SIDE = 12.0
-
-
-def _corners(kind: str, w: float, h: float) -> list[tuple[float, float]]:
-    if kind == "axes_3d":
-        # The axis coming forward keeps its 45° whatever the proportions.
-        d = 0.3 * min(w, h)
-        return [(d, 0.0), (d, h - d), (w, h - d), (0.0, h)]
-    if kind == "axes_2d":
-        # Up and right come first: they get the arrowheads.
-        x, y = w / 2, h / 2
-        return [(x, 0.0), (x, y), (w, y), (x, h), (0.0, y)]
-    if kind == "trapezoid":
-        return [(0.22 * w, 0.0), (0.78 * w, 0.0), (w, h), (0.0, h)]
-    if kind == "parallelogram":
-        return [(0.25 * w, 0.0), (w, 0.0), (0.75 * w, h), (0.0, h)]
-    n = _REGULAR[kind]
-    first = -90.0 if n % 2 else -90.0 - 180.0 / n  # a side on the ground
-    ring = [math.radians(first + 360.0 * i / n) for i in range(n)]
-    xs, ys = [math.cos(a) for a in ring], [math.sin(a) for a in ring]
-    sx, sy = w / (max(xs) - min(xs)), h / (max(ys) - min(ys))
-    return [((x - min(xs)) * sx, (y - min(ys)) * sy) for x, y in zip(xs, ys)]
 
 
 def figure_stroke(kind: str, rect: QRectF, **style) -> Stroke:
     """*kind* filling *rect*; *style* is the stroke's colour, width and line."""
-    corners = _corners(kind, rect.width(), rect.height())
-    if kind not in _AXES:
-        corners.append(corners[0])
-    points = [Point(rect.x() + x, rect.y() + y) for x, y in corners]
-    shape = "axes" if kind in _AXES else "triangle"
-    return Stroke(points=points, shape=shape, **style)
+    return figure.figure_stroke(kind, *rect.getRect(), **style)
 
 
 def dragged_rect(
@@ -68,7 +32,7 @@ def dragged_rect(
     """The box a drag from *start* to *end* gives *kind*, *start* at a corner."""
     dx, dy = end.x() - start.x(), end.y() - start.y()
     w, h = max(abs(dx), _MIN_SIDE), max(abs(dy), _MIN_SIDE)
-    if keep_proportions or kind in _REGULAR:
+    if keep_proportions or kind in KEEPS_PROPORTIONS:
         natural = FIGURES[kind][1]
         scale = max(w / natural.width(), h / natural.height())
         w, h = natural.width() * scale, natural.height() * scale

@@ -25,6 +25,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QGraphicsView, QWidget
 
+from .glass_popup import usable_area
 from .island import paint_island
 from .theme import Theme
 
@@ -161,7 +162,7 @@ class _Tip(QWidget):
         pos = cursor + QPoint(14 - SHADOW_PAD, 20 - SHADOW_PAD)
         screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
         if screen is not None:
-            area = screen.availableGeometry()
+            area = usable_area(screen)
             x = max(area.left(), min(pos.x(), area.right() - self.width() + 1))
             y = pos.y()
             if y + self.height() > area.bottom():

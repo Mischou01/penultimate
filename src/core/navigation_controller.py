@@ -19,8 +19,10 @@ Nothing here imports a widget.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from typing import NamedTuple
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,15 @@ class Candidate:
     value: str  # uid, or the tag name
     label: str
     note: str  # the dim right-hand column ("section", a parent title, …)
+
+
+class LinkPages(NamedTuple):
+    """What a canvas has to ask about the notebook to write links in text."""
+
+    choices: Callable[[str, str | None], list[Candidate]]  # query, current page uid
+    title_of: Callable[[str], str]
+    uid_of: Callable[[str], str]
+    make: Callable[[str], str] | None = None  # adds a page, answers its uid
 
 
 class Destination(Enum):
@@ -174,23 +185,49 @@ class NavigationController:
 
     # ── Typing a link rather than picking one ────────────────────────
 
-    def title_suggestions(self, prefix: str, limit: int = 10) -> list[str]:
-        """Page titles matching what has been typed so far.
+    def link_choices(
+        self, query: str, current_page_uid: str | None = None, limit: int = 7
+    ) -> list[Candidate]:
+        """The pages to offer for what has been typed after an @.
 
         Contains rather than starts-with, because half-remembering the middle
-        of a title is the normal case. Sorted so the ones that do start with it
-        come first.
+        of a title is the normal case. The ones that do start with it come
+        first; with nothing typed yet, the ones last worked on do.
         """
         if self._notebook is None:
             return []
-        needle = prefix.lower()
-        titles = [
-            page.title
-            for _, page in self._workspace.pages()
-            if needle in page.title.lower()
+        needle = query.strip().lower()
+        found = [
+            (section, page)
+            for section, page in self._workspace.pages()
+            if page.uid != current_page_uid
+            and not section.hidden
+            and page.title.strip()
+            and needle in page.title.lower()
         ]
-        titles.sort(key=lambda title: (not title.lower().startswith(needle), title))
-        return titles[:limit]
+        if needle:
+            found.sort(
+                key=lambda pair: (
+                    not pair[1].title.lower().startswith(needle), pair[1].title.lower()
+                )
+            )
+        else:
+            found.sort(key=lambda pair: pair[1].modified_at, reverse=True)
+        return [
+            Candidate("page", page.uid, page.title, section.title)
+            for section, page in found[:limit]
+        ]
+
+    def link_pages(self) -> LinkPages:
+        return LinkPages(
+            self.link_choices,
+            lambda uid: self.connection_title("page", uid),
+            self.uid_for_title,
+        )
+
+    def uid_for_title(self, title: str) -> str:
+        """The page a hand-typed ``[[Title]]`` names, or ""."""
+        return self._page_by_title(title).page_uid
 
     # ── Somewhere to put something ───────────────────────────────────
 

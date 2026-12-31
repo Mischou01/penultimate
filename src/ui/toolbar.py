@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
@@ -45,7 +46,7 @@ from PySide6.QtWidgets import (
 
 from ..core import feature_use, glass_tooltip
 from ..core.accent import accent
-from ..core.figures import FIGURES, paint_figure
+from ..core.figures import FIGURES, GROUP_STARTS, paint_figure
 from ..core.island import paint_island
 from ..core.glass_color import glass_color
 from ..core.glass_menu import SHADOW_PAD, GlassMenu, add_glass_submenu, popup_below
@@ -884,11 +885,14 @@ class ToolBar(QWidget):
     image_insert_requested = Signal()
     pdf_insert_requested = Signal()
     figure_insert_requested = Signal(str)
+    _template_source: Callable[[], list] = staticmethod(lambda: [])
+    template_insert_requested = Signal(str)  # a template's uid
+    template_save_requested = Signal()
+    templates_requested = Signal()
     paste_requested = Signal()
     settings_requested = Signal()
     # The background activity pill was clicked: the activity's key.
     activity_clicked = Signal(str)
-    first_steps_requested = Signal()
     studio_requested = Signal()
     fullscreen_toggle_requested = Signal()
 
@@ -1331,13 +1335,6 @@ class ToolBar(QWidget):
         layout.addWidget(self._activity_pill)
         self._save_indicator = _SaveStatusIndicator()
         layout.addWidget(self._save_indicator)
-        from .guide_cards import FirstStepsRing
-
-        # Only while the First steps card is folded away: the way back to it.
-        self._first_steps_ring = FirstStepsRing()
-        self._first_steps_ring.clicked.connect(self.first_steps_requested.emit)
-        self._first_steps_ring.hide()
-        layout.addWidget(self._first_steps_ring)
 
         # Appears only when the bar is too narrow to show everything; holds
         # whatever the collapse dropped (see _apply_responsive_collapse).
@@ -1449,6 +1446,8 @@ class ToolBar(QWidget):
         menu.addAction(pdf)
         figures = add_glass_submenu(menu, "Figure")
         for kind, (name, _size) in FIGURES.items():
+            if kind in GROUP_STARTS:
+                figures.addSeparator()
             action = QAction(name, figures)
             action.setData(kind)
             action.triggered.connect(
@@ -1460,8 +1459,37 @@ class ToolBar(QWidget):
             lambda: [
                 a.setIcon(_figure_icon(a.data(), dark=self._icons_dark))
                 for a in figures.actions()
+                if a.data()
             ]
         )
+        templates = add_glass_submenu(menu, "Template")
+        templates.addAction("All Templates…")  # an empty submenu does not open
+        templates.aboutToShow.connect(lambda: self._fill_templates_menu(templates))
+
+    def set_template_source(self, source: Callable[[], list]) -> None:
+        """Where the + menu reads the notebook's templates from."""
+        self._template_source = source
+
+    def _fill_templates_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        for template in self._template_source():
+            menu.addAction(template.name.replace("&", "&&")).triggered.connect(
+                lambda _checked=False, uid=template.uid: self.template_insert_requested.emit(uid)
+            )
+        if menu.actions():
+            menu.addSeparator()
+        menu.addAction("Save This Page as Template").triggered.connect(
+            lambda _checked=False: self.template_save_requested.emit()
+        )
+        menu.addAction("All Templates…").triggered.connect(
+            lambda _checked=False: self.templates_requested.emit()
+        )
+
+    def fill_paper_menu(self, menu: QMenu) -> None:
+        """The page's format and background, as the page button offers them."""
+        self._add_paper_actions(menu)
+        menu.addSeparator()
+        self._add_background_actions(menu)
 
     def set_paste_available(self, what: str) -> None:
         """Show the Paste pill for *what* is on the clipboard, or hide it ("")."""
@@ -2540,6 +2568,7 @@ class ToolBar(QWidget):
             "toolbar.insert": self._on_bar(self._insert_btn),
             "toolbar.background": self._on_bar(self._layout_btn),
             "toolbar.history": self._on_bar(self._undo_btn, self._redo_btn),
+            "toolbar.undo": self._on_bar(self._undo_btn),
             "toolbar.ruler": self._on_bar(self._ruler_style_btn),
             "toolbar.ruler_history": self._on_bar(
                 self._undo_btn, self._redo_btn, self._ruler_style_btn
@@ -2669,16 +2698,12 @@ class ToolBar(QWidget):
     def set_unsaved(self, unsaved: bool) -> None:
         self._save_indicator.set_unsaved(unsaved)
 
+    def activity_pill(self) -> ActivityPill:
+        return self._activity_pill
+
     def set_activities(self, activities: list[Activity]) -> None:
         """What runs in the background, most important first; [] = nothing."""
         self._activity_pill.set_activities(activities)
-
-    def set_first_steps_ring(self, shown: bool, done: int, total: int) -> None:
-        self._first_steps_ring.set_progress(done, total)
-        self._first_steps_ring.setVisible(shown)
-
-    def set_first_steps_theme(self, theme) -> None:
-        self._first_steps_ring.set_theme(theme)
 
     def set_update_available(self, available: bool) -> None:
         """Mark (or unmark) the burger button — an update is waiting inside."""

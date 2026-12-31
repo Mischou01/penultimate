@@ -42,6 +42,8 @@ _HISTORY_ON_OPEN_DELAY_MS = 1_200
 
 
 class HistoryMixin:
+    _trash_templates_only = False  # what the trash panel was opened for
+
     def _trash_retention_days(self) -> int:
         return int(get_pref("trash_retention_days"))
 
@@ -66,7 +68,9 @@ class HistoryMixin:
         self._sidebar.set_trash_count(len(entries))
         if self._trash_panel is not None and self._trash_panel.isVisible():
             self._trash_panel.set_entries(
-                entries, retention_days=self._trash_retention_days()
+                entries,
+                retention_days=self._trash_retention_days(),
+                templates_only=self._trash_templates_only,
             )
             self._position_trash_panel()
 
@@ -80,6 +84,7 @@ class HistoryMixin:
         """
         actionable = self._history.actionable_conflicts()
         self._sidebar.set_conflict_count(len(actionable))
+        self._tell_conflicts(actionable)
         return actionable
 
     def _on_conflicts_changed(self, _count: int) -> None:
@@ -105,7 +110,13 @@ class HistoryMixin:
                 self._open_history_panel(*location)
                 return
 
-    def _open_trash_panel(self) -> None:
+    def _open_removed_templates(self) -> None:
+        if self._templates_panel is not None:
+            self._templates_panel.close_animated()
+        self._open_trash_panel(templates_only=True)
+
+    def _open_trash_panel(self, *, templates_only: bool = False) -> None:
+        self._trash_templates_only = templates_only
         self._dismiss_settings()
         self._show_canvas()
         if self._trash_panel is None:
@@ -120,7 +131,9 @@ class HistoryMixin:
         panel = self._trash_panel
         panel.set_theme(self._theme)
         panel.set_entries(
-            self._trash.entries(), retention_days=self._trash_retention_days()
+            self._trash.entries(),
+            retention_days=self._trash_retention_days(),
+            templates_only=templates_only,
         )
         self._present_overlay(panel, self._position_trash_panel)
 
@@ -144,6 +157,12 @@ class HistoryMixin:
             return
         self._sidebar.refresh()
         self._refresh_trash_count()
+        if result.template_uid:
+            self._trash_panel.close_animated()
+            self._open_templates()
+            self._templates_panel.select(result.template_uid)
+            self._check_rules()
+            return
         if result.location is not None:
             self._sidebar.select_page(*result.location)
 

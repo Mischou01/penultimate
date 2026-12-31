@@ -73,8 +73,10 @@ from ..core.hidpi import blank_pixmap
 from ..core.island import paint_island
 from ..core.qt_compat import is_deleted
 from ..core.theme import Theme, build
+from ..model import page_links
 from ..model.notebook import Notebook
 from ..model.section import Section
+from .page_preview_card import PagePreviewCard
 
 # ── layout physics ───────────────────────────────────────────────────
 TIME_STEP_MS = 16
@@ -1218,65 +1220,6 @@ def _dot_icon(color: QColor) -> QIcon:
 # ── window ───────────────────────────────────────────────────────────
 
 
-class _PreviewCard(QWidget):
-    """The top of a hovered page, with its title. Never takes the mouse."""
-
-    THUMB = QSize(224, 150)
-    PAD = 8
-
-    def __init__(self, parent: QWidget) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._theme: Optional[GraphTheme] = None
-        self._pixmap: Optional[QPixmap] = None
-        self._title = ""
-        self.resize(self.THUMB.width() + 2 * self.PAD, self.THUMB.height() + 2 * self.PAD + 40)
-        self.hide()
-
-    def set_page(self, title: str, pixmap: Optional[QPixmap], theme: GraphTheme) -> None:
-        self._title, self._pixmap, self._theme = title, pixmap, theme
-        self.update()
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
-        t = self._theme
-        if t is None:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(_alpha(t.ink, 40), 1.0))
-        p.setBrush(t.bg.lighter(112) if t.dark else t.bg.darker(103))
-        p.drawRoundedRect(frame, 12, 12)
-
-        shot = QRectF(self.PAD, self.PAD, self.THUMB.width(), self.THUMB.height())
-        clip = QPainterPath()
-        clip.addRoundedRect(shot, 7, 7)
-        p.save()
-        p.setClipPath(clip)
-        p.fillRect(shot, t.bg)
-        if self._pixmap is not None:
-            p.drawPixmap(shot.topLeft(), self._pixmap)
-        else:
-            p.setPen(t.muted)
-            p.drawText(shot, Qt.AlignmentFlag.AlignCenter, "No preview")
-        p.restore()
-
-        text = QRectF(self.PAD + 2, shot.bottom() + 6, self.THUMB.width() - 4, 18)
-        font = QFont(self.font())
-        font.setPixelSize(13)
-        font.setWeight(QFont.Weight.DemiBold)
-        p.setFont(font)
-        p.setPen(t.ink)
-        title = QFontMetricsF(font).elidedText(self._title or "Untitled", Qt.TextElideMode.ElideRight, text.width())
-        p.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.Normal)
-        p.setFont(font)
-        p.setPen(t.muted)
-        p.drawText(text.translated(0, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Double-click to open")
-        p.end()
-
-
 class GraphWindow(QWidget):
     request_navigation = Signal(str, str)
 
@@ -1311,14 +1254,14 @@ class GraphWindow(QWidget):
         layout.addWidget(self.view, 1)
 
         self._empty = QLabel(
-            "Nothing to map yet.\nAdd a page — then [[links]] and #tags to wire it up.",
+            "Nothing to map yet.\nAdd a page, then link pages with @ and tag them with #.",
             self,
         )
         self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._empty.hide()
 
-        self._card = _PreviewCard(self)
+        self._card = PagePreviewCard(self)
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(260)
@@ -1420,7 +1363,6 @@ class GraphWindow(QWidget):
                 page_nodes[page.uid] = node
                 page_by_title.setdefault(page.title.strip(), page.uid)
 
-        link_pattern = re.compile(r"\[\[(.*?)\]\]")
         tag_pattern = re.compile(r"#(\w+)")
         tag_nodes: Dict[str, GraphNode] = {}
         tag_ring = ring * 1.9 + 130.0
@@ -1434,17 +1376,19 @@ class GraphWindow(QWidget):
                 tags: Set[str] = set(getattr(page, "tags", []) or [])
                 for box in page.text_boxes:
                     content = re.sub(r"<[^>]+>", "", box.html or "")
-                    links.update(link_pattern.findall(content))
+                    links.update(
+                        page_links.linked_uids(
+                            box.html or "", lambda title: page_by_title.get(title, "")
+                        )
+                    )
                     tags.update(tag_pattern.findall(content))
 
-                for title in links:
-                    target_uid = page_by_title.get(title.strip())
-                    target = page_nodes.get(target_uid) if target_uid else None
+                for target_uid in links:
+                    target = page_nodes.get(target_uid)
                     if target is not None and target is not source:
                         self.scene.add_edge(source, target, "wikilink")
 
-                # Structured links from the connections chip row. These carry a
-                # uid, so unlike [[Title]] they survive a rename.
+                # The links in the row under the title.
                 for link in getattr(page, "links", None) or []:
                     pool = section_nodes if link.kind == "section" else page_nodes
                     target = pool.get(link.uid)
@@ -1521,7 +1465,9 @@ class GraphWindow(QWidget):
             if not self._rendering:
                 self._render_thumb(node)
             return  # shown once it is drawn
-        self._card.set_page(node.title, self._thumbs[node.uid], self._theme)
+        self._card.set_page(
+            node.title, "Double-click to open", self._thumbs[node.uid], self._theme
+        )
         self._place_preview()
         self._card.show()
         self._card.raise_()
@@ -1564,7 +1510,7 @@ class GraphWindow(QWidget):
         try:
             page_thumbnail(
                 self._thumb_scene, str(page.file_path), self._workspace,
-                _PreviewCard.THUMB, self._theme.dark, self.devicePixelRatioF(), then=done,
+                PagePreviewCard.THUMB, self._theme.dark, self.devicePixelRatioF(), then=done,
             )
         except Exception as exc:  # noqa: BLE001 - a preview is never worth a crash
             print(f"Graph preview failed: {exc}")

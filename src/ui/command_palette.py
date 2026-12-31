@@ -24,11 +24,11 @@ from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QLineEdit, QListWidgetItem, QVBoxLayout, QWidget
 
 from ..core.glass_menu import capture_backdrop
-from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted, usable_area
 from ..core.island import paint_shadow
+from ..core.pill_rows import RowDelegate
 from ..core.sliding_pill import PillListWidget
 from ..core.theme import Theme, build
-from .connections_popup import RowDelegate
 from .palette_glyphs import paint_glyph
 
 _ROLE_PAYLOAD = Qt.ItemDataRole.UserRole  # (kind, value)
@@ -225,7 +225,7 @@ class CommandPalette(QWidget):
         top_left = host.mapToGlobal(host.rect().topLeft())
         x = top_left.x() + (host.width() - self.width()) // 2
         y = top_left.y() + max(48, int(host.height() * 0.13)) - self.PAD
-        screen = self.screen().availableGeometry() if self.screen() else QRect()
+        screen = usable_area(self.screen())
         if not screen.isNull():
             x = min(max(x, screen.left()), screen.right() - self.width())
             y = min(max(y, screen.top()), screen.bottom() - self.height())

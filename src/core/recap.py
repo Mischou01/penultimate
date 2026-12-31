@@ -311,7 +311,8 @@ class _Scan:
     def page(self, data: dict, ref: PageRef) -> None:
         key = f"{ref.workspace}\0{data.get('uid') or ref.file}"
         created_year = _year_of(data.get("created_at"))
-        if created_year is not None:
+        # Both dates the same: nobody has edited it since, as with an example page.
+        if created_year is not None and data.get("created_at") != data.get("modified_at"):
             self.year(created_year).stats.pages_made += 1
 
         for box in data.get("text_boxes") or []:

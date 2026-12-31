@@ -44,14 +44,6 @@ def documents_dir() -> Path:
     return _standard(QStandardPaths.StandardLocation.DocumentsLocation)
 
 
-def default_workspace_dir() -> Path:
-    """The workspace used when the user has not chosen one.
-
-    Created on demand. This is the fallback the first-run flow lands on.
-    """
-    return _ensure(documents_dir() / WORKSPACE_DIR_NAME)
-
-
 def cache_dir() -> Path:
     """Scratch space the system may reclaim. Never put anything durable here."""
     return _ensure(_standard(QStandardPaths.StandardLocation.CacheLocation))
@@ -69,8 +61,3 @@ def history_dir() -> Path:
     It is app data rather than cache: losing it loses restorable versions.
     """
     return _ensure(app_data_dir() / "history")
-
-
-def export_dir() -> Path:
-    """Where an export lands when the user has not named a location."""
-    return _ensure(documents_dir())

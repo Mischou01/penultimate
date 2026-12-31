@@ -9,6 +9,78 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-31
+
+Tested on Fedora 45 only.
+
+### Added
+
+- A new notebook opens on two example pages: "Write and draw", and "Sums, pictures and links". Labels in your accent colour say what to try, such as writing on a line, typing in a box or editing a formula as LaTeX, and each goes away once you have done it. Tapping a label picks up the tool for it, or makes the button it is about glow. At the end, a ring shows where the Guide is, then your own first page. When you no longer need them, right-click Basics and More in the sidebar and choose Delete Section….
+- After setup, the app opens with the logo's dots finding their places, and then the first page fades in. Press anywhere to go straight to it.
+- If you chose voice typing or handwriting search in setup, the app shows you once where their download is: the lights at the top right.
+- The Guide (F1) has a page to practise on. Pick a feature from the list and try it right there: snap a shape, fill in a table, highlight a PDF. Nothing you do there is saved. Features that are part of the window have a picture, and a button that opens them.
+- Settings ▸ Help & About ▸ Example pages adds the two pages to the notebook you have open.
+- Type `@` in a text box to link to a page. A list of pages opens under the caret; keep typing to narrow it, or pick "New page" to add one. `[[` still works.
+- Rest the pointer on a link to see the top of the page it leads to.
+- Inserting a PDF lets you choose which pages, such as 1-3, 5. This takes the place of "Only first page".
+- + ▸ Figure has ten more shapes: rectangle, circle, triangle, right triangle, rhombus, star, cube, cylinder, cone and sphere.
+- The arrow beside + Page starts a page from a template, or a plain one. Edit, at the end of a row, opens that template.
+- A template can be edited. It opens like a page, with a panel beside it for its name, paper and sections. Changes are saved as you make them.
+- A template's title can have parts that change with each page: the date, weekday, week, section, page number, or a blank to type in. Click one to choose how it is written. Ready-Made Titles has a few to start from, such as "Homework from 4 Jan".
+- Templates can have hints: grey words that go away when you write there, and are not printed.
+- A new page offers your templates along the bottom, and picking one fills in that page. Until you have used one, a line above them says what templates are for. It goes away when you start writing. This is only in sections without a template of their own, and Settings ▸ Features turns it off.
+- + ▸ Template puts a template on the page you are on. An empty page takes on its paper and title too; on a page with notes, you choose where it goes.
+- A template can start by itself: before, at the start of or after an event, after the last event of the day, or on a day and time you pick. It can also follow your pages: some days after a new one, after every few, or when nothing has been written for a while. It makes a new page or adds to a page you have. It either waits under "Ready to start" on the Start page, or does it straight away. Set it up under All Templates… ▸ Automatic.
+- All your page templates in one place, with a preview of each and the sections that use it. Open it from the arrow beside + Page, with Ctrl+K, or from Settings ▸ Features.
+- Templates, on the New page button of the Start page, starts one from a template.
+- Reminders: a notification before each event you added to the schedule, while the app is open. Clicking it opens that day. Turn it on under Settings ▸ Features, and choose how long before.
+- One notification a day can remind you of to-dos that have been on your list for over a week, at any time you choose. It is off until you turn it on under Settings ▸ Features.
+- A notification tells you when a page was changed on two devices and sync can't put the changes together. Clicking it opens the page with both versions. Settings ▸ Features turns it off.
+- Ctrl+K can save the open page as a template.
+- An assistant connected over MCP can place these figures on a page (`add_figure`).
+- An assistant connected over MCP can read the equations on a page, as LaTeX. They used to be left out.
+- An assistant connected over MCP can read the tables on a page cell by cell, and write into the blank cells (`fill_table`).
+
+### Changed
+
+- The Guide and hints show your own keyboard shortcuts if you changed them.
+- Right-clicking a misspelled word offers spellings straight away. You no longer have to click into the text first.
+- The group headings in Settings, such as Notifications or AI Studio, are larger and bolder.
+- A link to a page in a text box is a small labelled chip instead of `[[Page title]]`. It keeps leading to its page after a rename and shows the new title. Links already in your notes change the first time you open their page, if the page they name exists.
+- A link is opened when you let go of the mouse button. Dragging one moves its text box, and there is always room beside a link that is alone in its box to click and edit the text. Right-click a link to open or remove it.
+- The caret steps over a link as one character, and Backspace removes it whole.
+- `#tags` in text boxes have a light background.
+- Tags and links under a page title are one plain line, without outlines and dashed circles.
+- Saving a page as a template takes one click. A card then lets you rename it, keep the handwriting, edit it or undo. A date in the title becomes one that changes with each page.
+- Templates are renamed, duplicated and removed under All Templates…, instead of in the menu of a page.
+- A removed template goes to the trash and is kept as long as deleted pages. Recently Removed, under All Templates…, brings it back with its sections and the times it started by itself.
+- Recently Deleted is always at the bottom of the sidebar, also when it is empty, and Ctrl+K finds it by that name.
+- Buttons that delete or remove something are a plain red, which no longer looks like the clay accent.
+- On a published site, links between pages work. A link to a page that isn't published is plain text.
+
+### Removed
+
+- The First steps card and its ring on the toolbar. The example pages take their place.
+- The card that played a demonstration over your page. You try features in the Guide instead.
+
+### Fixed
+
+- The bar beside text that appears on an open page has an icon: a spark if an assistant wrote it, two arrows if it came with sync. Both used to look the same.
+- Menus no longer run off the bottom of the screen on scaled displays.
+- An assistant that clears or rewrites text in a table no longer removes cells from it.
+- What an assistant adds to a page no longer lands on top of what is there, or far below it.
+- An assistant that rewrites words at the end of bold or italic text no longer makes the rest of the line bold or italic.
+- An open menu closes when you press Alt+Tab or the Super key, instead of staying on top of the other windows.
+- Spell check works in the Windows app and the AppImage. Their dictionaries were missing, so no language could be used.
+- A checkbox no longer covers the first letter when there is no space after it. Backspace right after a checkbox removes the whole checkbox, not only its space.
+- Penultimate opens faster if you show other calendars on the Start page.
+- Recent pages on the Start page stay under the pointer. Towards the bottom of the stack, a page used to slide away as you reached it.
+- A to-do ticked on the Start page moves under the others straight away. Before, it stayed in place until you clicked somewhere else.
+- Equations are spaced the way LaTeX spaces them. Matrices no longer touch their brackets or the letters beside them, commas and `\sum`, `\int` and `\sin^2` are followed by a space, exponents sit closer to their letter, and fractions, roots and accents are less spread out.
+- Brackets around a matrix or a fraction stay thin however tall they get, and enclose what they hold. A pair of bars grows the same way.
+- Tags under a page title are all equally readable. From the second one on, they were fainter.
+- An equation with several matrices no longer has gaps in it while you edit it. Only the matrix you are typing in makes room for its + button.
+
 ## [0.36.0] — 2026-12-20
 
 Tested on Fedora 45 only.

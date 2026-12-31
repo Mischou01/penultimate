@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from ...mcp_server import _estimate_height, _paragraphs
+from ...mcp_server import _box_height, _paragraphs
 from ...model.text_box import TextBox
 from ..math_model import from_latex
 
@@ -46,12 +46,14 @@ def answer_box(markdown: str, x: float, y: float, width: float = 480.0) -> TextB
     html = _paragraphs(text)
     for index, eid in enumerate(names):
         html = html.replace(_TOKEN.format(index), f'<img src="eqn:{eid}" />')
-    return TextBox(
+    box = TextBox(
         x=x,
         y=y,
         width=width,
-        height=_estimate_height(text),
+        height=0.0,
         html=html,
         auto_width=False,
         equations=equations,
     )
+    box.height = _box_height(box)
+    return box

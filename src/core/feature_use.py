@@ -1,6 +1,6 @@
 """Which features have been used, and the counts hints wait on.
 
-The First steps card ticks from here, the Guide marks what has been used, and a
+The Guide marks what has been used from here, and a
 hint for a feature already in use is never shown. Call sites are one line
 (``feature_use.mark("split_view")``) wherever the feature actually happens, so
 a feature reached by key, menu, palette or toolbar is counted once, at the

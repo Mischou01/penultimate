@@ -113,7 +113,7 @@ previews the sheet as the printer will lay it out. A note page is not always one
 piece of paper — sheets stacked with the `+`, a page that keeps growing downward,
 an inserted PDF — so **Sheets → Separate** gives each its own paper and
 **Together** shrinks the lot onto one; **Fit** scales to the sheet, **Actual size**
-prints it as drawn, **Title** decides whether the heading and chip row print at
+prints it as drawn, **Title** decides whether the heading and the line under it print at
 all. With no printer set up you still get **Save as PDF**.
 
 **Ctrl+E** exports PDF, PNG, SVG or a web page, chosen by the save dialog's
@@ -223,9 +223,11 @@ Where there is no app to switch anything on — a server, a container —
 | `create_page`, `create_section`, `append_to_page`, `rename_page` | somewhere to write, and writing |
 | `list_templates` | the page templates; a new page starts from its section's, or from one named |
 | `edit_text_box` | change words already written, a quoted run at a time |
-| `link_page`, `unlink_page`, `tag_page`, `untag_page` | the connections row under a page title |
+| `fill_table` | write into the blank cells of a table |
+| `link_page`, `unlink_page`, `tag_page`, `untag_page` | the tags and links under a page title |
 | `backlinks`, `tagged_pages` | what points *here*, and what carries a tag |
 | `add_tikz`, `edit_tikz` | draw a TikZ diagram below the text, or redraw one from new source |
+| `add_figure` | place a figure from the + menu below the text: axes, a circle, a cube… |
 | `read_agenda` | the Start page's to-do list, and the schedule for a day or several |
 | `add_todo`, `update_todo`, `remove_todo` | put to-dos on, tick or reword them, take them off |
 | `add_event`, `update_event`, `remove_event` | the schedule; one occurrence of a repeating event can be skipped |

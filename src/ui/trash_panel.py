@@ -1,4 +1,4 @@
-"""Floating glass panel listing recently deleted pages and sections.
+"""Floating glass panel listing recently deleted pages, sections and templates.
 
 An in-window overlay with the same contract as :class:`ShortcutsPanel` — same
 ``PAD``/card geometry, ``open_animated``/``play_open``/``close_animated``,
@@ -81,9 +81,9 @@ class TrashPanel(OverlayPanel):
         root.setSpacing(10)
 
         header = QHBoxLayout()
-        title = QLabel("Recently Deleted")
-        title.setObjectName("trTitle")
-        header.addWidget(title)
+        self._title = QLabel("Recently Deleted")
+        self._title.setObjectName("trTitle")
+        header.addWidget(self._title)
         header.addStretch()
         close_btn = QToolButton(self)
         close_btn.setObjectName("trClose")
@@ -129,8 +129,21 @@ class TrashPanel(OverlayPanel):
         root.addLayout(footer)
 
     # ── contents ─────────────────────────────────────────────────────
-    def set_entries(self, entries: list[dict], *, retention_days: int = 30) -> None:
-        """Rebuild the list from :func:`io.trash.list_entries` summaries."""
+    def set_entries(
+        self, entries: list[dict], *, retention_days: int = 30, templates_only: bool = False
+    ) -> None:
+        """Rebuild the list from :func:`io.trash.list_entries` summaries.
+
+        *templates_only* shows the templates among them, as opened from theirs.
+        """
+        if templates_only:
+            entries = [entry for entry in entries if entry.get("kind") == "template"]
+        self._title.setText("Recently Removed Templates" if templates_only else "Recently Deleted")
+        self._empty_label.setText(
+            "No removed templates."
+            if templates_only
+            else "Nothing here. Deleted pages land in this list."
+        )
         self._retention_days = retention_days
         self._row_count = len(entries)
         while self._body.count():
@@ -140,14 +153,14 @@ class TrashPanel(OverlayPanel):
                 widget.deleteLater()
 
         self._intro.setText(
-            "Restore a deleted page or section."
+            ("Restore a removed template." if templates_only else "Restore a page, section or template.")
             + (
                 f" Entries are removed after {retention_days} days."
                 if retention_days > 0
                 else " Entries are kept until you remove them."
             )
         )
-        self._empty_btn.setVisible(bool(entries))
+        self._empty_btn.setVisible(bool(entries) and not templates_only)
 
         if not entries:
             self._empty_label.setVisible(True)
@@ -203,6 +216,8 @@ class TrashPanel(OverlayPanel):
                 return f"Section · {age}"
             pages = "1 page" if count == 1 else f"{count} pages"
             return f"Section · {pages} · {age}"
+        if entry.get("kind") == "template":
+            return f"Template · {age}"
         origin = entry.get("section_title")
         where = f" from {origin}" if origin else ""
         return f"Page{where} · {age}"

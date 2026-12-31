@@ -7,21 +7,20 @@ gets outside-click dismissal for free.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QLineEdit,
     QListWidgetItem,
-    QStyle,
-    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
 
 from ..core.glass_menu import capture_backdrop
-from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted
+from ..core.glass_popup import css_radius, mean_color, paint_glass, tinted, usable_area
 from ..core.island import paint_shadow
 from ..core.navigation_controller import Candidate
+from ..core.pill_rows import ROLE_LABEL, ROLE_NOTE, ROLE_PAYLOAD, ROW_H, RowDelegate
 from ..core.sliding_pill import PillListWidget
 from ..core.theme import Theme, build
 
@@ -30,79 +29,8 @@ from ..core.theme import Theme, build
 # import it from and the compact shell will want the same list.
 __all__ = ["Candidate", "ConnectionsPopup"]
 
-_ROLE_PAYLOAD = Qt.ItemDataRole.UserRole  # (kind, value)
-_ROLE_LABEL = Qt.ItemDataRole.UserRole + 1
-_ROLE_NOTE = Qt.ItemDataRole.UserRole + 2
-
-_ROW_H = 34
-_ROW_PAD_X = 13.0
 _MAX_ROWS = 7
 _KIND_ORDER = {"section": 0, "page": 1, "tag": 2}
-
-
-class RowDelegate(QStyledItemDelegate):
-    """One line: label on the left, a dim note right-aligned.
-
-    Shared with the command palette, which lists the same shape of thing.
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._text = QColor("#e8e5dc")
-        self._muted = QColor("#9a978d")
-        # Room a subclass has taken on the left, for a glyph of its own.
-        self.indent = 0.0
-
-    def set_colors(self, text: QColor, muted: QColor) -> None:
-        self._text, self._muted = QColor(text), QColor(muted)
-
-    def sizeHint(self, option, index) -> QSize:
-        return QSize(0, _ROW_H)
-
-    def paint(self, painter: QPainter, option, index) -> None:
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        rect = QRectF(option.rect)
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-
-        note = str(index.data(_ROLE_NOTE) or "")
-        note_font = QFont(option.font)
-        note_font.setPointSizeF(max(1.0, option.font.pointSizeF() * 0.88))
-        note_w = 0.0
-        if note:
-            note_w = QFontMetricsF(note_font).horizontalAdvance(note) + 12.0
-            painter.setFont(note_font)
-            painter.setPen(self._muted)
-            painter.drawText(
-                QRectF(rect.right() - _ROW_PAD_X - note_w + 12.0, rect.top(),
-                       note_w - 12.0, rect.height()),
-                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                note,
-            )
-
-        label_font = QFont(option.font)
-        label_font.setWeight(
-            QFont.Weight.DemiBold if selected else QFont.Weight.Normal
-        )
-        painter.setFont(label_font)
-        painter.setPen(self._text)
-        label_rect = QRectF(
-            rect.left() + _ROW_PAD_X + self.indent,
-            rect.top(),
-            rect.width() - 2 * _ROW_PAD_X - self.indent - note_w,
-            rect.height(),
-        )
-        metrics = QFontMetricsF(label_font)
-        painter.drawText(
-            label_rect,
-            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            metrics.elidedText(
-                str(index.data(_ROLE_LABEL) or ""),
-                Qt.TextElideMode.ElideRight,
-                int(label_rect.width()),
-            ),
-        )
-        painter.restore()
 
 
 class ConnectionsPopup(QWidget):
@@ -176,7 +104,7 @@ class ConnectionsPopup(QWidget):
         self._refill()
 
         self.adjustSize()
-        screen = self.screen().availableGeometry() if self.screen() else QRect()
+        screen = usable_area(self.screen())
         x, y = global_pos.x() - self.PAD, global_pos.y() - self.PAD + 6
         if not screen.isNull():
             x = min(x, screen.right() - self.width())
@@ -235,15 +163,15 @@ class ConnectionsPopup(QWidget):
         self._list.clear()
         for candidate in rows[:40]:
             item = QListWidgetItem()
-            item.setData(_ROLE_PAYLOAD, (candidate.kind, candidate.value))
-            item.setData(_ROLE_LABEL, candidate.label)
-            item.setData(_ROLE_NOTE, candidate.note)
+            item.setData(ROLE_PAYLOAD, (candidate.kind, candidate.value))
+            item.setData(ROLE_LABEL, candidate.label)
+            item.setData(ROLE_NOTE, candidate.note)
             self._list.addItem(item)
 
         count = self._list.count()
         self._list.setVisible(count > 0)
         if count:
-            self._list.setFixedHeight(min(count, _MAX_ROWS) * _ROW_H + 6)
+            self._list.setFixedHeight(min(count, _MAX_ROWS) * ROW_H + 6)
             self._list.setCurrentRow(0)
             self._list.sync_pill(animate=False)
         self.adjustSize()
@@ -253,7 +181,7 @@ class ConnectionsPopup(QWidget):
         item = self._list.currentItem()
         if item is None:
             return
-        kind, value = item.data(_ROLE_PAYLOAD)
+        kind, value = item.data(ROLE_PAYLOAD)
         self.hide()
         self.chosen.emit(kind, value)
 

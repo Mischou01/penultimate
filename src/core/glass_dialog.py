@@ -935,10 +935,27 @@ class GlassDialog(QWidget):
                     self._accept_default()
                     return True
             return False
+        if self._opened(a0.window()):
+            return False
         # Everything else in the app is inert until this is answered. The
         # canvas is included on purpose: a stray tablet press behind a modal
         # would otherwise land on the page as a stroke.
         return a1.type() in _BLOCKED
+
+    def _opened(self, window: QWidget | None) -> bool:
+        """Whether *window* is a menu opened from in here, or a submenu of one.
+
+        A popup is a window of its own, so isAncestorOf() says no to it. Held
+        back like the rest of the app, it could be neither used nor closed.
+        """
+        while window is not None and window.windowType() == Qt.WindowType.Popup:
+            parent = window.parentWidget()
+            if parent is None:
+                return False
+            if parent is self or self.isAncestorOf(parent):
+                return True
+            window = parent.window()
+        return False
 
     def mousePressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
         if a0 is not None and not self._card.geometry().contains(a0.pos()):
@@ -951,7 +968,7 @@ class GlassDialog(QWidget):
     # ── theme & paint ────────────────────────────────────────────────
     def _apply_theme(self, t: Theme) -> None:
         text, muted, border, accent = t.text, t.muted, t.border, t.accent
-        danger = "#c0563c" if t.dark else "#b8452a"
+        danger = t.danger
         hover_fill, hover_edge = t.hover_fill, t.hover_edge
         self._tint = t.card_tint(212, 206)
         title_color = accent if self._tone == "warning" else text

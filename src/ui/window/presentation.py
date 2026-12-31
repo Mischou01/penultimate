@@ -159,6 +159,7 @@ class PresentationMixin:
         # one canvas rather than teach it about two.
         feature_use.mark("rehearse" if rehearse else "present")
         self._set_split(False)
+        self._close_template_cards()
         if self._presentation.is_presenting():
             return
         if not self._presentation.can_present():

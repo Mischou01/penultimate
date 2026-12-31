@@ -35,11 +35,13 @@ from PySide6.QtWidgets import QApplication, QGraphicsEffect, QMenu, QWidget
 from .accent import accent
 from .glass_popup import (
     blur_pixmap,
+    close_active_popups,
     glass_alpha,
     is_plain,
     mean_color,
     paint_glass,
     tinted,
+    usable_area,
 )
 from .island import paint_shadow
 from .sliding_pill import HoverPill, hover_colors, paint_pill
@@ -227,6 +229,24 @@ class GlassMenu(QMenu):
         _live.add(self)
         self.restyle_glass()
 
+    #: Where along the row a press is choosing it, or None when a key is. Not
+    #: read off the cursor, which a pen or a finger leaves where it was.
+    chosen_x: float | None = None
+
+    def mouseReleaseEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self.chosen_x = a0.position().x()
+        super().mouseReleaseEvent(a0)
+        self.chosen_x = None
+
+    def keyPressEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        # The start of Alt+Tab, or of the desktop's overview. The app is not
+        # told it is being left until another window is picked, and until then
+        # the menu would lie over the windows there are to pick from.
+        if a0.key() in (Qt.Key.Key_Alt, Qt.Key.Key_Meta, Qt.Key.Key_Super_L, Qt.Key.Key_Super_R):
+            close_active_popups()
+            return
+        super().keyPressEvent(a0)
+
     def glass_area(self) -> QRect:
         """The widget-local rect the glass fills (the shadow band is outside)."""
         return self.rect().adjusted(
@@ -284,7 +304,17 @@ class GlassMenu(QMenu):
         self._backdrop = capture_backdrop(self, self.glass_area())
         self._backdrop_mean = mean_color(self._backdrop)
 
+    def _stay_on_screen(self) -> None:
+        """Up by what the glass reaches past the bottom, before it is seen."""
+        area = usable_area(self.screen())
+        glass = self.glass_area()
+        over = self.y() + glass.bottom() - (area.bottom() - 4)
+        room = self.y() + glass.top() - area.top()
+        if over > 0 and room > 0:
+            self.move(self.x(), self.y() - min(over, room))
+
     def showEvent(self, a0) -> None:  # noqa: N802 (Qt override)
+        self._stay_on_screen()
         self.refresh_backdrop()  # geometry is already final by now
         self._hover_action = None
         self._hover.clear()
@@ -361,9 +391,22 @@ class GlassMenu(QMenu):
 
 
 def popup_below(menu: GlassMenu, anchor: QWidget, gap: int = 7) -> None:
-    """Open *menu* as a true dropdown: glass edge left-aligned under *anchor*."""
+    """Open *menu* as a true dropdown: glass edge left-aligned under *anchor*,
+    or over it where only that has the room."""
+    area = usable_area(anchor.screen())
+    top = anchor.mapToGlobal(QPoint(0, 0)).y()
+    need = menu.sizeHint().height() - 2 * SHADOW_PAD + gap
+    if top + anchor.height() + need > area.bottom() and top - need >= area.top():
+        popup_above(menu, anchor, gap)
+        return
     corner = anchor.mapToGlobal(QPoint(0, anchor.height() + gap))
     menu.popup(corner - QPoint(SHADOW_PAD, SHADOW_PAD))
+
+
+def popup_above(menu: GlassMenu, anchor: QWidget, gap: int = 7) -> None:
+    """:func:`popup_below`, for an *anchor* at the bottom of the window."""
+    corner = anchor.mapToGlobal(QPoint(0, -gap))
+    menu.popup(corner - QPoint(SHADOW_PAD, menu.sizeHint().height() - SHADOW_PAD))
 
 
 def add_glass_submenu(parent: QMenu, title: str) -> GlassMenu:
