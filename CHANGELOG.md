@@ -9,6 +9,28 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+## [0.37.1] — 2026-12-31
+
+The computer app is the same as in 0.37.0. The Android app was tested on a Pixel 7 only.
+
+### Added
+
+- Android app: reminders. A notification before each event you added to the schedule, also with the app closed; tapping it opens that day. Once a day, at a time you choose, one can remind you of to-dos that have been on your list for over a week. Each has its own switch under Settings ▸ Notifications.
+- Android app: a notification when a page was changed on two devices and sync can't put the changes together. Tapping it shows both versions.
+- Android app: the graph. The button beside the magnifying glass on Home shows your sections, pages and tags and the links between them. Tap a dot to light up what it is connected to and open it, drag one to move it, and pinch to zoom.
+- Android app: share a page as a PDF, under ⋯ on an open page or by holding the page in its section.
+- Android app: Find in page, under ⋯ on an open page. Search can also look in one section only.
+- Android app: put sections in order by holding and dragging them. To move or delete several pages at once, hold a page and choose Select.
+- Android app: a Scan tile for Quick Settings that opens the camera.
+
+### Changed
+
+- Android app: changes that sync in while you write on the same page go in beside yours, instead of leaving two versions to pick from.
+
+### Fixed
+
+- Android app: 2D and 3D axes placed on a computer show all their arms. Only the first two were drawn.
+
 ## [0.37.0] — 2026-12-31
 
 Tested on Fedora 45 only.
