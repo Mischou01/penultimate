@@ -108,7 +108,7 @@ Sharing*.
 
 ## Printing, export and publishing
 
-**Ctrl+Alt+P** asks whether you mean this page, this section or the notebook, then
+**Ctrl+P** asks whether you mean this page, this section or the notebook, then
 previews the sheet as the printer will lay it out. A note page is not always one
 piece of paper — sheets stacked with the `+`, a page that keeps growing downward,
 an inserted PDF — so **Sheets → Separate** gives each its own paper and
