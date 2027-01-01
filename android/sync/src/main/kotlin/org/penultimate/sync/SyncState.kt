@@ -46,6 +46,8 @@ class SyncState(val file: File) {
     val sent = HashMap<String, Sent>()
     var lastSync = 0.0
     var lastError = ""
+    /** The link was taken back: a round still running on it stops, and must not write it to disk again. */
+    @Volatile var retired = false
 
     data class Entry(val d: String?, val m: Long, val s: Long, val id: String, val r: String)
     data class Sent(val d: String?, var r: String?)
@@ -84,6 +86,7 @@ class SyncState(val file: File) {
     }
 
     fun save() {
+        if (retired) return
         fun str(v: String?) = v?.let(::JsonPrimitive) ?: JsonNull
         val json = buildJsonObject {
             put("version", 1)

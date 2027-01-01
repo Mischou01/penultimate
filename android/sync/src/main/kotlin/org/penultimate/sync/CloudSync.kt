@@ -147,9 +147,19 @@ class CloudSync private constructor(
 
     private fun upload(rel: String) {
         val before = local[rel]
+        val earlier = state.sent[rel]
         val sent = SyncState.Sent(Folder.sha256(file(rel)), null)
         state.sent[rel] = sent
-        val entry = remote.put(rel, file(rel))
+        val entry = try {
+            remote.put(rel, file(rel))
+        } catch (e: Exception) {
+            if (e !is Moved && file(rel).isFile) throw e
+            // Changed there, or renamed or deleted here, since this round
+            // looked: nothing was sent, and the next round sees both.
+            if (earlier == null) state.sent.remove(rel) else state.sent[rel] = earlier
+            report.deferred += rel
+            return
+        }
         if (Folder.stamp(file(rel)) != before) {
             // Saved again while it was on its way: the next round sends it.
             sent.r = entry.rev
@@ -202,7 +212,12 @@ class CloudSync private constructor(
     }
 
     private fun deleteThere(rel: String, entry: RemoteFile) {
-        remote.remove(entry)
+        try {
+            remote.remove(entry)
+        } catch (e: Moved) {
+            report.deferred += rel // an edit there beats a deletion here
+            return
+        }
         state.forget(rel)
         report.deletedThere++
     }
@@ -374,10 +389,18 @@ class CloudSync private constructor(
     }
 
     companion object {
+        /** Answers about one file rather than the drive: the others still go. */
+        private val ONE_FILE = setOf(400, 404, 409, 413, 422)
+        /** This many refusals in one round are about the drive after all. */
+        private const val REFUSALS = 5
+
         /**
          * Bring [root] and [remote] level. Saves [state] as it goes. [progress]
          * hears `(done, total)` after each file; [beforeOverwrite] is called once,
          * just before the first local file is replaced or removed.
+         *
+         * A file the drive refuses doesn't hold up the others; the refusal is
+         * thrown once they are through.
          */
         fun syncOnce(
             root: File,
@@ -394,17 +417,27 @@ class CloudSync private constructor(
             // not land before the section that lists it.
             val order = (round.local.keys + remoteFiles.keys + state.files.keys)
                 .sortedWith(compareBy({ !Folder.isMetadata(it) }, { it }))
+            val refused = mutableListOf<DriveError>()
             try {
                 for ((i, rel) in order.withIndex()) {
+                    if (state.retired) return round.report
                     val count = i + 1
                     if (Folder.skipped(rel)) continue
-                    round.settle(rel, remoteFiles[rel])
+                    try {
+                        round.settle(rel, remoteFiles[rel])
+                    } catch (e: DriveError) {
+                        if (e.status !in ONE_FILE || refused.size >= REFUSALS) throw e
+                        round.report.deferred += rel
+                        // 404: gone since the listing, which the next one will show.
+                        if (e.status != 404) refused += DriveError("$rel: ${e.message}", e.status, e.code)
+                    }
                     if (count % 25 == 0) state.save()
                     progress(count, order.size)
                 }
             } finally {
                 state.save()
             }
+            refused.firstOrNull()?.let { throw it }
             state.prunePageBases()
             state.lastSync = System.currentTimeMillis() / 1000.0
             state.lastError = ""

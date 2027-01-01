@@ -105,6 +105,16 @@ the git history and are summaries rather than complete lists.
   as on your computer.
 
 ### Fixed
+- On the phone, a change made just before you leave the app, or ticked off on
+  the home screen, is synced by Android itself, so it goes out even if the app
+  is closed right after. Without a connection it goes out once there is one.
+- On the phone, a change whose sync failed is tried again within two minutes,
+  and writing without a pause no longer holds a sync back.
+- A page changed on another device while the phone is in a long sync is no
+  longer overwritten or deleted by it.
+- One file that the drive refuses, or that is renamed while syncing, no longer
+  keeps the files after it from syncing.
+- Stop syncing during a sync stays stopped on the phone.
 - On a tablet with the page list beside the page, what you draw after picking
   another page from the list goes onto that page.
 - The phone now shows the full stops and i-dots a quick pen tap leaves, at

@@ -245,4 +245,81 @@ class CloudSyncTest {
         assertEquals("{\n  \"title\": \"Säuren\",\n  \"page_order\": [\n    \"a\",\n    \"b\"\n  ]\n}", merged)
         assertTrue(Files.readString(File(root, "Chemie/section.json").toPath()) == drive.files.getValue("Chemie/section.json").decodeToString())
     }
+
+    /** [folder], but what happens just before a file is sent can be chosen. */
+    private fun before(folder: DriveFolder, act: (rel: String, source: File) -> Unit) = object : Remote by folder {
+        override fun put(rel: String, source: File): RemoteFile {
+            act(rel, source)
+            return folder.put(rel, source)
+        }
+    }
+
+    @Test
+    fun `a page renamed mid-round does not stop the others`() {
+        notebook()
+        File(root, "Chemie/b.page").writeText("b1")
+        val folder = DriveFolder(drive, FakeDrive.ROOT)
+        val renaming = before(folder) { rel, source ->
+            if (rel == "Chemie/a.page") source.renameTo(File(root, "Chemie/c.page"))
+            if (!source.isFile) throw java.io.FileNotFoundException(rel)
+        }
+        assertEquals(listOf("Chemie/a.page"), CloudSync.syncOnce(root, renaming, state).deferred)
+        assertEquals("b1", drive.files.getValue("Chemie/b.page").decodeToString())
+        assertTrue(state.sent.isEmpty())
+        CloudSync.syncOnce(root, folder, state)
+        assertEquals("a1", drive.files.getValue("Chemie/c.page").decodeToString())
+        assertTrue("Chemie/a.page" !in drive.files)
+    }
+
+    @Test
+    fun `a file the drive refuses does not hold up the others, and is told about`() {
+        notebook()
+        val refusing = before(DriveFolder(drive, FakeDrive.ROOT)) { rel, _ -> if (rel == "Chemie/a.page") throw DriveError("too big", 413) }
+        File(root, "Chemie/b.page").writeText("b1")
+        val e = runCatching { CloudSync.syncOnce(root, refusing, state) }.exceptionOrNull()
+        assertEquals("Chemie/a.page: too big", e?.message)
+        assertEquals("b1", drive.files.getValue("Chemie/b.page").decodeToString())
+    }
+
+    @Test
+    fun `an outage still ends the round where it is`() {
+        notebook()
+        var tries = 0
+        val offline = before(DriveFolder(drive, FakeDrive.ROOT)) { _, _ -> tries++; throw DriveError("Couldn't reach kDrive") }
+        assertEquals("Couldn't reach kDrive", runCatching { CloudSync.syncOnce(root, offline, state) }.exceptionOrNull()?.message)
+        assertEquals(1, tries)
+    }
+
+    @Test
+    fun `an edit made there during a long round survives, whatever was done here`() {
+        for (deletedHere in listOf(false, true)) {
+            root.deleteRecursively()
+            notebook()
+            val drive = FakeDrive()
+            val state = SyncState(File(tmp, "state-$deletedHere.json"))
+            var clock = 0L
+            CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT) { clock }, state)
+            val page = File(root, "Chemie/a.page")
+            if (deletedHere) page.delete() else page.writeText("ours, longer")
+            val folder = DriveFolder(drive, FakeDrive.ROOT) { clock }
+            val slow = object : Remote by folder {
+                override fun listing() = folder.listing().also { clock += 60_000; drive.put("Chemie/a.page", "theirs") }
+            }
+            assertEquals(listOf("Chemie/a.page"), CloudSync.syncOnce(root, slow, state).deferred)
+            assertEquals("theirs", drive.files.getValue("Chemie/a.page").decodeToString())
+            CloudSync.syncOnce(root, DriveFolder(drive, FakeDrive.ROOT) { clock }, state)
+            val here = File(root, "Chemie").listFiles()!!.filter { it.name.endsWith(".page") }.map { it.readText() }
+            assertEquals(if (deletedHere) setOf("theirs") else setOf("theirs", "ours, longer"), here.toSet())
+        }
+    }
+
+    @Test
+    fun `a link taken back mid-round stops it and is not written again`() {
+        notebook()
+        File(root, "Chemie/b.page").writeText("b1")
+        val stopping = before(DriveFolder(drive, FakeDrive.ROOT)) { rel, _ -> if (rel == "Chemie/a.page") state.retired = true }
+        CloudSync.syncOnce(root, stopping, state)
+        assertTrue("Chemie/b.page" !in drive.files)
+        assertTrue(!state.file.exists())
+    }
 }

@@ -5,6 +5,9 @@ import java.io.File
 /** Something a drive said no to, in words that can be shown as they are. */
 open class DriveError(message: String, val status: Int = 0, val code: String = "") : Exception(message)
 
+/** Another device changed the file since the listing, so it was left alone. */
+class Moved(message: String) : DriveError(message)
+
 /** One file or directory on a drive, as the desktop's `io/drive.py` shapes it. */
 data class Item(
     /** kDrive numbers its files, Google Drive names them: an id is text either way. */
@@ -45,11 +48,18 @@ interface Remote {
 }
 
 /** One directory on a drive, read and written by relative path. */
-class DriveFolder(val drive: Drive, val folderId: String) : Remote {
+class DriveFolder(val drive: Drive, val folderId: String, private val clock: () -> Long = { System.nanoTime() / 1_000_000 }) : Remote {
     private val dirs = HashMap<String, String>().apply { put("", folderId) }
     private val ids = HashMap<String, String>()
+    private val revs = HashMap<String, String>()
+    private var listed = 0L
+
+    /** A folder looked at again since the listing: when, and name → revision. */
+    private class Seen(val at: Long, val revs: MutableMap<String, String>)
+    private val seen = HashMap<String, Seen>()
 
     override fun listing(): Map<String, RemoteFile> {
+        listed = clock()
         val items = drive.tree(folderId)
         val byId = items.associateBy { it.id }
         fun relOf(item: Item): String? {
@@ -71,7 +81,28 @@ class DriveFolder(val drive: Drive, val folderId: String) : Remote {
         }
         ids.clear()
         files.mapValuesTo(ids) { it.value.id }
+        revs.clear()
+        files.mapValuesTo(revs) { it.value.rev }
+        seen.clear()
         return files
+    }
+
+    /**
+     * Throws [Moved] when [rel] is no longer as the listing had it: a long round
+     * writes minutes after it listed, and a device that saved in between would
+     * lose its edit without a word.
+     */
+    private fun checkUnmoved(rel: String) {
+        val dir = rel.substringBeforeLast('/', "")
+        val id = dirs[dir] ?: return
+        var last = seen[dir]
+        if (clock() - (last?.at ?: listed) >= FRESH_MS) {
+            val at = clock()
+            last = Seen(at, drive.children(id).filter { !it.dir }.associateTo(HashMap()) { it.name to it.rev })
+            seen[dir] = last
+        }
+        val name = rel.substringAfterLast('/')
+        if (last != null && last.revs[name] != revs[rel]) throw Moved("$name changed on the drive meanwhile.")
     }
 
     private fun dirId(relDir: String): String {
@@ -91,13 +122,23 @@ class DriveFolder(val drive: Drive, val folderId: String) : Remote {
     override fun fetch(entry: RemoteFile, target: File) = drive.download(entry.id, target)
 
     override fun put(rel: String, source: File): RemoteFile {
-        val item = drive.upload(dirId(rel.substringBeforeLast('/', "")), rel.substringAfterLast('/'), source, ids[rel])
+        checkUnmoved(rel)
+        val dir = rel.substringBeforeLast('/', "")
+        val item = drive.upload(dirId(dir), rel.substringAfterLast('/'), source, ids[rel])
         ids[rel] = item.id
+        revs[rel] = item.rev
+        seen[dir]?.revs?.put(item.name, item.rev)
         return RemoteFile(item.id, rel, item.size, item.rev)
     }
 
     override fun remove(entry: RemoteFile) {
+        checkUnmoved(entry.rel)
         drive.trash(entry.id)
         ids.remove(entry.rel)
+    }
+
+    private companion object {
+        /** How long what a folder was last seen to hold is trusted before writing over it. */
+        const val FRESH_MS = 5_000L
     }
 }

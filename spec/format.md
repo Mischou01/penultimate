@@ -672,6 +672,9 @@ one side and unchanged on the other → deleted; changed on both → identical
 bytes are agreed, metadata and agenda merge, a page merges item by item,
 assets are taken as equal, anything else is ours.
 No memory → nothing is deleted.
+A file another device changed after the round listed the cloud folder is left
+for the next round, never written over or deleted. So is one renamed or deleted
+here meanwhile, or that the drive refuses, and the other files still go.
 
 **A page changed on both sides** (`src/io/page_merge.py:merge_page`) merges
 over the copy both last agreed on, kept per device beside the state as

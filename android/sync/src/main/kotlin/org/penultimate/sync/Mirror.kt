@@ -30,6 +30,7 @@ object Mirror {
         val fetch = order.filter { rel -> needs(root, rel, there.getValue(rel), state) }
         try {
             for ((n, rel) in fetch.withIndex()) {
+                if (state.retired) return report
                 fetch(root, rel, there.getValue(rel), remote, state)
                 report.downloaded++
                 if (n % 25 == 24) state.save()

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -34,6 +35,7 @@ import org.penultimate.sync.SyncError
 import org.penultimate.sync.SyncState
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -51,8 +53,9 @@ import javax.crypto.spec.GCMParameterSpec
  *   leaving if something made here is still to go out;
  * - only by hand.
  * In the first two, an edit made here goes out [EDIT_DELAY_MS] after the last
- * one unless a round took it first, and at once when the app is left. A pull
- * down on Home or "Sync now" always runs one.
+ * one (after [EDIT_MAX_MS] at the latest, however long the writing goes on)
+ * unless a round took it first, and when the app is left. A pull down on Home
+ * or "Sync now" always runs one.
  */
 class Sync private constructor(private val context: Context, private val store: NotebookStore) {
     private val dir = File(context.filesDir, "sync")
@@ -102,10 +105,15 @@ class Sync private constructor(private val context: Context, private val store: 
     @Volatile private var visible = false
     /** When the last round ended (wall clock, ms); the saved one at first. */
     private var lastRoundMs = (lastSync * 1000).toLong()
-    /** When the app last left the screen; 0 before it ever has. */
+    /** When the app last left the screen (monotonic, ms); 0 before it ever has. */
     private var leftMs = 0L
-    /** Something made here waits to go out. */
+    /** Something made here waits to go out, since [editSinceMs] (monotonic). Main thread only. */
     private var editPending = false
+    private var editSinceMs = 0L
+    /** Told how it went once no round is running or asked for. Main thread only. */
+    private val waiting = mutableListOf<(Boolean) -> Unit>()
+    /** What the running round works from. */
+    @Volatile private var inUse: SyncState? = null
     private val tick = Runnable { now(manual = false) }
 
     private fun intervalMs() = settings.interval * 60_000L
@@ -114,16 +122,18 @@ class Sync private constructor(private val context: Context, private val store: 
     private fun schedule() {
         main.removeCallbacks(tick)
         if (!visible || settings.syncWhen != Settings.AUTO) return
-        main.postDelayed(tick, (lastRoundMs + intervalMs() - System.currentTimeMillis()).coerceAtLeast(0L))
+        main.postDelayed(tick, (lastRoundMs + intervalMs() - System.currentTimeMillis())
+            .coerceIn(0L, intervalMs())) // at most that, should the clock have been set back
     }
 
     /** The app is on screen. */
     fun start() {
         if (visible) return
         visible = true
+        if (editPending) noteEdit()
         when (settings.syncWhen) {
             Settings.AUTO -> schedule()
-            Settings.OPEN -> if (leftMs == 0L || System.currentTimeMillis() - leftMs > AWAY_MS) main.post { now(manual = false) }
+            Settings.OPEN -> if (leftMs == 0L || SystemClock.elapsedRealtime() - leftMs > AWAY_MS) main.post { now(manual = false) }
         }
     }
 
@@ -131,14 +141,12 @@ class Sync private constructor(private val context: Context, private val store: 
     fun stop() {
         if (!visible) return
         visible = false
-        leftMs = System.currentTimeMillis()
+        leftMs = SystemClock.elapsedRealtime()
         main.removeCallbacks(tick)
         // A choice left open on Home.
         worker.execute { runCatching { TwoVersions.update(context, away = !visible) } }
-        if (editPending) {
-            main.removeCallbacks(afterEdit)
-            now(manual = false)
-        }
+        // Also for a round still running, which would stop with the app.
+        if (editPending || running) sendEditIn(0)
     }
 
     /** The sync settings changed: take up the new timing, and (un)schedule [SyncWorker]. */
@@ -164,11 +172,10 @@ class Sync private constructor(private val context: Context, private val store: 
     /**
      * Runs [work] (a write into the notebook) on the sync thread, between
      * rounds and never during one, then syncs [EDIT_DELAY_MS] after the last
-     * such edit, unless a round has taken it by then: a run of strokes or
-     * ticks goes out together.
+     * such edit ([EDIT_MAX_MS] after the first), unless a round has taken it by
+     * then: a run of strokes or ticks goes out together.
      */
     fun edit(fromOutside: Boolean = false, work: () -> Unit) {
-        editPending = true
         worker.execute {
             runCatching(work)
             snapshotIfDue()
@@ -176,8 +183,22 @@ class Sync private constructor(private val context: Context, private val store: 
             // Made on the home screen: the app, if open, reads the agenda again.
             if (fromOutside) main.post { agendaVersion++ }
         }
+        if (Looper.myLooper() == main.looper) noteEdit() else main.post { noteEdit() }
+    }
+
+    private fun noteEdit() {
+        val now = SystemClock.elapsedRealtime()
+        if (!editPending) {
+            editPending = true
+            editSinceMs = now
+        }
+        sendEditIn(minOf(EDIT_DELAY_MS, editSinceMs + EDIT_MAX_MS - now).coerceAtLeast(0L))
+    }
+
+    private fun sendEditIn(ms: Long) {
         main.removeCallbacks(afterEdit)
-        main.postDelayed(afterEdit, EDIT_DELAY_MS)
+        if (source == null || settings.syncWhen == Settings.HAND) return
+        if (visible) main.postDelayed(afterEdit, ms) else SyncWorker.soon(context, settings, network = !onPhone, ms)
     }
 
     /**
@@ -187,7 +208,10 @@ class Sync private constructor(private val context: Context, private val store: 
      */
     internal fun quietly(work: () -> Boolean) = worker.execute { if (runCatching(work).getOrDefault(false)) edit {} }
 
-    private val afterEdit = Runnable { if (editPending) now(manual = false) }
+    private val afterEdit = Runnable {
+        // Held: until the network is a free one again.
+        if (editPending) if (held(manual = false)) sendEditIn(EDIT_DELAY_MS) else now(manual = false)
+    }
 
     // ── History (design §5.3): snapshots of the notebook on this phone ──
 
@@ -198,7 +222,7 @@ class Sync private constructor(private val context: Context, private val store: 
     private fun snapshot(label: String) {
         if (!settings.keepHistory || !store.exists()) return
         runCatching { History.snapshot(store.folder, label, System.currentTimeMillis() / 1000.0) }
-        lastSnapshotMs = android.os.SystemClock.elapsedRealtime()
+        lastSnapshotMs = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -212,7 +236,7 @@ class Sync private constructor(private val context: Context, private val store: 
 
     /** After a write: at most every [SNAPSHOT_EVERY_MS], as the desktop's autosave does. */
     private fun snapshotIfDue() {
-        if (lastSnapshotMs == 0L || android.os.SystemClock.elapsedRealtime() - lastSnapshotMs >= SNAPSHOT_EVERY_MS) snapshot(History.AUTOSAVE)
+        if (lastSnapshotMs == 0L || SystemClock.elapsedRealtime() - lastSnapshotMs >= SNAPSHOT_EVERY_MS) snapshot(History.AUTOSAVE)
     }
 
     /** The app opened: the next reminder set, a snapshot, then the store aged down to its limits. Once per process. */
@@ -235,9 +259,17 @@ class Sync private constructor(private val context: Context, private val store: 
         main.post(done)
     }
 
-    /** A round now, unless [held]; [manual] is a pull down or "Sync now", which always runs. */
-    fun now(manual: Boolean = true) {
-        if (source == null || held(manual)) return
+    /**
+     * A round now, unless [held]; [manual] is a pull down or "Sync now", which
+     * always runs. [done] hears whether everything is level, once the rounds
+     * asked for are over.
+     */
+    fun now(manual: Boolean = true, done: ((Boolean) -> Unit)? = null) {
+        if (source == null || held(manual)) {
+            done?.invoke(true)
+            return
+        }
+        done?.let { waiting += it }
         if (running) {
             again = true // what changed meanwhile goes out right after
             return
@@ -245,36 +277,45 @@ class Sync private constructor(private val context: Context, private val store: 
         running = true
         again = false
         // Edits written before this point go out with this round (the worker runs them first).
+        val tookEdit = editPending
         editPending = false
+        main.removeCallbacks(afterEdit)
         worker.execute {
             val result = round()
-            main.post {
-                running = false
-                progress = null
-                lastRoundMs = System.currentTimeMillis()
-                show(result)
-                if (again || result.deferred) now(manual = false) else schedule()
-            }
+            main.post { ended(result, tookEdit) }
         }
     }
 
-    /** One round for [SyncWorker], with the app closed or not; returns once it is done. */
-    fun inBackground(): Boolean {
-        if (source == null || held(manual = false)) return true
-        val result = worker.submit<Round> { round() }.get()
-        main.post {
-            lastRoundMs = System.currentTimeMillis()
-            show(result)
-            schedule()
+    private fun ended(result: Round, tookEdit: Boolean) {
+        running = false
+        progress = null
+        lastRoundMs = System.currentTimeMillis()
+        show(result)
+        val failed = result.failure.isNotEmpty()
+        if (source != null && (result.deferred || failed && tookEdit)) {
+            if (!editPending) editSinceMs = SystemClock.elapsedRealtime()
+            editPending = true
+            // With the app away it is [SyncWorker] that tries again.
+            if (visible) sendEditIn(if (failed) EDIT_MAX_MS else EDIT_DELAY_MS)
         }
-        return result.failure.isEmpty()
+        if (again) now(manual = false)
+        if (running) return
+        schedule()
+        waiting.toList().also { waiting.clear() }.forEach { it(!failed && !result.deferred) }
+    }
+
+    /** A round for [SyncWorker], with the app closed or not; returns once it is done, true when nothing is left to do. */
+    fun inBackground(): Boolean {
+        val level = CompletableFuture<Boolean>()
+        main.post { now(manual = false) { level.complete(it) } }
+        return level.get()
     }
 
     private class Round(val changed: Boolean, val failure: String, val deferred: Boolean, val lastSync: Double)
 
     /** On the sync thread. */
     private fun round(): Round {
-        val state = SyncState.load(stateFile)
+        val state = SyncState.load(stateFile).also { inUse = it }
         var changed = false
         var deferred = false
         var failure = ""
@@ -303,7 +344,6 @@ class Sync private constructor(private val context: Context, private val store: 
     }
 
     private fun show(result: Round) {
-        if (!running) progress = null
         error = result.failure
         if (result.failure.isEmpty()) lastSync = result.lastSync
         if (result.changed) generation++
@@ -415,11 +455,17 @@ class Sync private constructor(private val context: Context, private val store: 
 
     /** Stop syncing and forget the token. The notebook stays on the phone. */
     fun unlink() {
-        releaseFolder(SyncState.load(stateFile).config)
-        token.forget()
-        if (!links.keptSignIn()) token.dropKey()
-        stateFile.delete()
-        SyncState(stateFile).pageBases.deleteRecursively()
+        inUse?.retired = true
+        // After the round that may be running, which would write the link back.
+        worker.execute {
+            releaseFolder(SyncState.load(stateFile).config)
+            stateFile.delete()
+            SyncState(stateFile).pageBases.deleteRecursively()
+            token.forget()
+            if (!links.keptSignIn()) runCatching { token.dropKey() }
+            main.post { loaded() }
+        }
+        editPending = false
         source = null
         error = ""
         lastSync = 0.0
@@ -442,6 +488,8 @@ class Sync private constructor(private val context: Context, private val store: 
         private const val WORKSPACE = "workspace.json"
         private val LABELS = mapOf("kdrive" to "kDrive", GDRIVE to "Google Drive", FOLDER to "this phone")
         private const val EDIT_DELAY_MS = 30_000L
+        /** The longest writing without a pause holds an edit back, and how soon one whose round failed is tried again. */
+        private const val EDIT_MAX_MS = 2 * 60_000L
         private const val SNAPSHOT_EVERY_MS = 15 * 60_000L
         /** Opening and closing: away for longer than this, coming back is opening. */
         private const val AWAY_MS = 2 * 60_000L

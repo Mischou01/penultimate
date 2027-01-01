@@ -72,8 +72,11 @@ class DeviceFolder(context: Context, private val tree: Uri) : Drive {
         // A file the listing missed (just written by the sync app) is replaced, not doubled.
         val id = existing ?: children(dirId).firstOrNull { !it.dir && it.name == name }?.id
             ?: create(dirId, "application/octet-stream", name).id
-        (resolver.openOutputStream(uri(id), "wt") ?: throw DriveError("Couldn't write $name in the folder."))
-            .use { out -> source.inputStream().use { it.copyTo(out) } }
+        // The source first: opening the target empties it.
+        source.inputStream().use { input ->
+            (resolver.openOutputStream(uri(id), "wt") ?: throw DriveError("Couldn't write $name in the folder."))
+                .use { input.copyTo(it) }
+        }
         return item(id, dirId)
     }
 

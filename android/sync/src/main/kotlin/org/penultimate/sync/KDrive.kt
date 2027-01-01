@@ -51,7 +51,7 @@ class KDrive(private val token: String, val driveId: Long, private val http: Htt
     /** kDrive finds the file to replace by its name, so [existing] goes unused. */
     override fun upload(dirId: String, name: String, source: File, existing: String?): Item {
         val size = source.length()
-        if (size > MAX_UPLOAD) throw DriveError("$name is over 1 GB, too big to send.")
+        if (size > MAX_UPLOAD) throw DriveError("$name is over 1 GB, too big to send.", 413)
         val query = "directory_id=$dirId&file_name=${URLEncoder.encode(name, "UTF-8")}&total_size=$size&conflict=version&with=hash"
         return data(call("$API/3/drive/$driveId/upload?$query", "POST", Body("application/octet-stream", file = source)))
     }
