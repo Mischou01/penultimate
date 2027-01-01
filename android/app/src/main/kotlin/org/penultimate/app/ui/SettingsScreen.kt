@@ -204,7 +204,36 @@ private fun Swatch(name: String, colour: Color, chosen: Boolean, onClick: () -> 
     }
 }
 
-private fun minutes(m: Int) = if (m < 60 || m % 60 != 0) "$m min" else if (m == 60) "1 hour" else "${m / 60} hours"
+private fun minutes(m: Int): String {
+    fun of(n: Int, unit: String) = if (n == 1) "1 $unit" else "$n ${unit}s"
+    return if (m == 0 || m % 60 != 0) "$m min" else if (m % DAY != 0) of(m / 60, "hour") else of(m / DAY, "day")
+}
+
+private const val DAY = 24 * 60
+
+/** Any number of minutes, hours or days before an event; empty unless [current] was typed here before. */
+@Composable
+private fun LeadDialog(current: Int?, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val units = listOf("Minutes" to 1, "Hours" to 60, "Days" to DAY)
+    var unit by remember { mutableStateOf(units.map { it.second }.last { (current ?: 1) % it == 0 }) }
+    var number by remember { mutableStateOf(current?.let { "${it / unit}" }.orEmpty()) }
+    val lead = number.toIntOrNull()?.times(unit)?.takeIf { it <= Reminders.MAX_LEAD }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("How long before") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(number, { number = it.filter { c -> c in '0'..'9' }.take(5) },
+                    label = { Text("Number") }, singleLine = true, isError = number.isNotEmpty() && lead == null,
+                    supportingText = { Text("Up to ${minutes(Reminders.MAX_LEAD)}") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                Choices(units, unit) { unit = it }
+            }
+        },
+        confirmButton = { TextButton(onClick = { lead?.let(onPick); onDismiss() }, enabled = lead != null) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
 
 /** Notifications before events, about old to-dos and pages with two versions, and the two Android permissions they need, asked for here. */
 @Composable
@@ -236,7 +265,13 @@ private fun NotificationsCard(settings: Settings) {
         }
         if (settings.remind) {
             Label("How long before")
-            Choices(Reminders.LEADS.map { (if (it == 0) "At the start" else minutes(it)) to it }, settings.remindLead) { settings.updateReminders(lead = it) }
+            val custom = settings.remindLead.takeIf { it !in Reminders.LEADS }
+            var typing by remember { mutableStateOf(false) }
+            Choices(Reminders.LEADS.map { (if (it == 0) "At the start" else minutes(it)) to it } +
+                ((custom?.let { "Custom: ${minutes(it)}" } ?: "Custom…") to null), settings.remindLead.takeIf { custom == null }) {
+                if (it == null) typing = true else settings.updateReminders(lead = it)
+            }
+            if (typing) LeadDialog(custom, onDismiss = { typing = false }) { settings.updateReminders(lead = it) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
             Column(Modifier.weight(1f)) {

@@ -15,7 +15,8 @@ the git history and are summaries rather than complete lists.
   to see that day on its own. The schedule opens in the view you used last.
 - Reminders on the phone: a notification before each event you added to the
   schedule, also with the app closed. Tapping it opens that day. Turn it on in
-  Settings, and choose how long before.
+  Settings, and choose how long before: one of the usual times, or any number of
+  minutes, hours or days up to 30 days.
 - The phone can remind you once a day of to-dos that have been on your list for
   over a week, at any time you choose. It is off until you turn it on in Settings.
 - The phone tells you when a page was changed on two devices and sync can't put

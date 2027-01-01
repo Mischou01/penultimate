@@ -20,6 +20,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import org.junit.runner.RunWith
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.Reminders
@@ -98,6 +102,47 @@ class RemindersTest {
         // The clocks go forward at 2 on 29 March 2026: ten o'clock is still ten o'clock.
         val weekly = agenda(event("w", "2026-03-22", 600, 660, "week"))
         assertEquals(at("2026-03-29T09:50"), plan(weekly, "2026-03-28T12:00").second)
+    }
+
+    @Test
+    fun daysBefore() {
+        val a = agenda(event("a", "2026-12-31", 600, 660), event("b", "2027-01-02", 480, 540))
+        // Two days before, with today's to-dos at 18:00: an event the day after tomorrow comes up this morning.
+        val lead = 2 * 24 * 60
+        fun plan(now: String) = Reminders.plan(a, at(now), lead, 18 * 60, berlin)
+        assertEquals(at("2026-12-29T10:00"), plan("2026-12-29T08:00").second)
+        assertEquals("Thu 31 Dec, 10:00 – 11:00", plan("2026-12-29T10:00").first.single().text)
+        assertEquals(at("2026-12-31T08:00"), plan("2026-12-29T10:00").second)
+        assertEquals(listOf("a", "b"), plan("2026-12-31T08:00").first.map { it.key.substringBefore('/') })
+
+        val withTodos = Agenda.read(PyJson.parse("""{"todos": [{"text": "Call", "done_at": 0.0, "uid": "t", "edited": 1.0, "rank": 0.0}],
+            "events": [${event("a", "2026-12-31", 600, 660)}]}""") as JsonObject)
+        assertEquals(at("2026-12-29T10:00"), Reminders.plan(withTodos, at("2026-12-29T08:00"), lead, 18 * 60, berlin).second)
+        assertEquals(listOf("a/2026-12-31/600"), Reminders.plan(withTodos, at("2026-12-29T11:00"), lead, 18 * 60, berlin).first.map { it.key })
+        val yearly = agenda(event("y", "2026-01-20", 600, 660, "year"))
+        assertEquals(at("2026-12-21T10:00"), plan(yearly, "2026-01-01T12:00", Reminders.MAX_LEAD).second)
+    }
+
+    @Test
+    fun anyLeadCanBeTypedInSettings() {
+        val settings = Settings.get(context)
+        val store = NotebookStore(context)
+        compose.setContent { org.penultimate.app.ui.SettingsScreen(org.penultimate.app.data.Sync.get(context, store), store, "Notes", {}, {}, {}) }
+        compose.onNodeWithText("Custom…").performScrollTo().performClick()
+        compose.onNodeWithText("OK").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("45")
+        compose.onNodeWithText("OK").performClick()
+        compose.waitForIdle()
+        assertEquals(45, settings.remindLead)
+        compose.onNodeWithText("Custom: 45 min").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("31")
+        compose.onNodeWithText("Days").performClick()
+        compose.onNodeWithText("OK").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("2")
+        compose.onNodeWithText("OK").performClick()
+        compose.waitForIdle()
+        assertEquals(2 * 24 * 60, settings.remindLead)
+        compose.onNodeWithText("Custom: 2 days").assertExists()
     }
 
     /** An event starting [ahead] minutes from now, whatever the clock says. */

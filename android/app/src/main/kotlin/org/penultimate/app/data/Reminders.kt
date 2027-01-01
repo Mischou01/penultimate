@@ -21,6 +21,8 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
@@ -39,8 +41,9 @@ object Reminders {
     const val EXTRA_DAY = "day"
     /** Opens the app on the top of Home. */
     const val EXTRA_HOME = "home"
-    /** Minutes before the event. */
+    /** Minutes before the event: the ones offered at a tap, and the most that can be typed. */
     val LEADS = listOf(0, 5, 10, 15, 30, 60)
+    const val MAX_LEAD = 30 * 24 * 60
 
     private const val OLD_DAYS = 7L
     /** To-dos spelled out in the notification. */
@@ -52,20 +55,25 @@ object Reminders {
     private const val LATE_S = 15 * 60L
     /** A year and a bit, so a yearly event is found; most often the first days have one. */
     private const val LOOK_AHEAD_DAYS = 370L
+    private val DATE = DateTimeFormatter.ofPattern("EEE d MMM", Locale.UK)
 
     /** What is due at [now], and when the next one after that is. Null for [lead] or [todoMinute] leaves out events or to-dos. */
     fun plan(agenda: Agenda, now: Instant, lead: Int?, todoMinute: Int?, zone: ZoneId): Pair<List<Reminder>, Instant?> {
         val today = now.atZone(zone).toLocalDate()
         val due = ArrayList<Reminder>()
+        var next: Instant? = null
+        val leadS = (lead ?: 0) * 60L
         // From yesterday: a late alarm for an event just before midnight.
-        for (ahead in -1L..LOOK_AHEAD_DAYS) {
+        for (ahead in -1L..LOOK_AHEAD_DAYS + leadS / 86_400) {
             val day = today.plusDays(ahead)
+            // A later day's event can be due first, as its reminder comes up to a lead before that day.
+            if (next != null && day.atStartOfDay(zone).toInstant().minusSeconds(leadS) >= next) break
             val reminders = (if (lead == null) emptyList() else agenda.eventsOn(day).map { reminder(it, day, lead, zone) }) +
                 listOfNotNull(todoMinute?.let { oldTodos(agenda, day, it, zone) })
             due += reminders.filter { it.at <= now && (now < it.start || (now < it.end && now < it.at.plusSeconds(LATE_S))) }
-            reminders.filter { it.at > now }.minOfOrNull { it.at }?.let { return due to it }
+            next = (reminders.map { it.at }.filter { it > now } + listOfNotNull(next)).minOrNull()
         }
-        return due to null
+        return due to next
     }
 
     /** The one for [day], due until midnight; none when nothing has waited that long. */
@@ -85,10 +93,12 @@ object Reminders {
         val to = maxOf(from, Py.toInt(e["end"]) ?: 0L)
         fun at(minutes: Long) = day.atStartOfDay().plusMinutes(minutes).atZone(zone).toInstant()
         fun clock(minutes: Long) = "%02d:%02d".format(minutes / 60, minutes % 60)
+        val due = at(from).minusSeconds(lead * 60L)
+        val date = if (due.atZone(zone).toLocalDate() == day) "" else "${day.format(DATE)}, "
         return Reminder(
-            "${Py.string(e["uid"])}/$day/$from", day, at(from).minusSeconds(lead * 60L), at(from), at(maxOf(to, from + 1)),
+            "${Py.string(e["uid"])}/$day/$from", day, due, at(from), at(maxOf(to, from + 1)),
             Py.string(e["title"])?.trim().orEmpty().ifEmpty { "Event" },
-            listOf(if (to > from) "${clock(from)} – ${clock(to)}" else clock(from), Py.string(e["location"])?.trim().orEmpty())
+            listOf(date + if (to > from) "${clock(from)} – ${clock(to)}" else clock(from), Py.string(e["location"])?.trim().orEmpty())
                 .filter { it.isNotEmpty() }.joinToString(" · "),
         )
     }

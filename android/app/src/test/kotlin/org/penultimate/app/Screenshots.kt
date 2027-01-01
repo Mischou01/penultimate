@@ -475,7 +475,7 @@ class Screenshots {
     @Test @Config(qualifiers = "w411dp-h2600dp-xhdpi")
     fun settingsWhole() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        org.penultimate.app.data.Settings.get(context).updateReminders(on = true)
+        org.penultimate.app.data.Settings.get(context).updateReminders(on = true, lead = 45)
         org.penultimate.app.data.Settings.get(context).updateTodoReminders(on = true)
         val store = NotebookStore(context)
         shoot("settings-whole", night = false) { SettingsScreen(Sync.get(context, store), store, "Notes", {}, {}, {}) }
