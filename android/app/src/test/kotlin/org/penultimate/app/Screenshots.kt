@@ -151,6 +151,28 @@ class Screenshots {
 
     private fun day(night: Boolean) = shoot("day", night) { DayScreen(agenda, today, {}, {}) }
 
+    /** This week and next, filled as a school week is, with another calendar's days on top. */
+    private fun week(name: String, night: Boolean, ahead: Long) {
+        val monday = today.minusDays(today.dayOfWeek.value - 1L)
+        fun e(uid: String, day: Long, start: Int, end: Int, title: String) =
+            """{"day": "${monday.plusDays(day)}", "start": $start, "end": $end, "title": "$title", "uid": "$uid", "edited": 1.0, "repeat": "week"}"""
+        val full = Agenda.read(PyJson.parse("""{"todos": [], "events": [${listOf(
+            e("a", 0, 480, 570, "Maths"), e("b", 0, 615, 705, "Physics"), e("c", 1, 480, 570, "English literature"), e("d", 1, 1020, 1110, "Training"),
+            e("e", 2, 585, 675, "Maths"), e("f", 2, 630, 720, "Tutoring"), e("g", 3, 480, 570, "Chemistry"), e("h", 3, 840, 870, "Dentist"),
+            e("i", 4, 615, 705, "History"), e("j", 6, 660, 780, "Brunch"),
+        ).joinToString()}]}""") as JsonObject)
+        val outside = { d: LocalDate ->
+            (if (d.dayOfWeek.value >= 5) listOf("Festival") else if (d.dayOfWeek.value == 2) listOf("Holiday", "Ada's birthday", "Bins") else emptyList()).map {
+                PyJson.parse("""{"uid": "o-$it", "title": "$it", "all_day": true, "read_only": true, "colour": "#7489c4", "start": 0, "end": 1440}""") as JsonObject
+            }
+        }
+        shoot(name, night) {
+            androidx.compose.runtime.CompositionLocalProvider(org.penultimate.app.ui.LocalOutside provides outside) {
+                DayScreen(full, today.plusWeeks(ahead), {}, {}, startWithWeek = true)
+            }
+        }
+    }
+
     /** Other calendars' events beside the agenda's own, one of them all day. */
     private fun dayWithCalendars(night: Boolean) {
         val ical = org.penultimate.format.calendar.Ical.parse(
@@ -439,6 +461,10 @@ class Screenshots {
     @Test fun toolOptionsDark() = toolOptions(true)
     @Test fun dayLight() = day(false)
     @Test fun dayDark() = day(true)
+    @Test fun weekLight() = week("week", false, 0)
+    @Test fun weekDark() = week("week", true, 0)
+    @Test fun nextWeekLight() = week("week-next", false, 1)
+    @Test @Config(qualifiers = "w360dp-h740dp-xxhdpi") fun weekSmall() = week("week-small", false, 2)
     @Test fun dayCalendarsLight() = dayWithCalendars(false)
     @Test fun dayCalendarsDark() = dayWithCalendars(true)
     @Test fun homeLight() = home(false)

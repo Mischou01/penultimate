@@ -31,6 +31,8 @@ class Settings private constructor(private val context: Context) {
     var markerWidth by mutableStateOf(prefs.getFloat(MARKER_WIDTH, 14f).toDouble()); private set
     /** One finger draws in Mark up; off, only a stylus does and fingers always move the page. */
     var fingerDraws by mutableStateOf(prefs.getBoolean(FINGER_DRAWS, true)); private set
+    /** The schedule opens on the week rather than the day: whichever was picked there last. */
+    var scheduleWeek by mutableStateOf(prefs.getBoolean(SCHEDULE_WEEK, false)); private set
     /** Snapshots of the notebook on this phone, for a page's history. */
     var keepHistory by mutableStateOf(prefs.getBoolean(KEEP_HISTORY, true)); private set
     /** A notification [remindLead] minutes before each event of the schedule ([Reminders]). */
@@ -73,6 +75,11 @@ class Settings private constructor(private val context: Context) {
     fun updateFingerDraws(value: Boolean) {
         fingerDraws = value
         prefs.edit().putBoolean(FINGER_DRAWS, value).apply()
+    }
+
+    fun updateScheduleWeek(value: Boolean) {
+        scheduleWeek = value
+        prefs.edit().putBoolean(SCHEDULE_WEEK, value).apply()
     }
 
     fun updateKeepHistory(value: Boolean) {
@@ -134,6 +141,7 @@ class Settings private constructor(private val context: Context) {
         private const val PEN_WIDTH = "pen_width"
         private const val MARKER_WIDTH = "marker_width"
         private const val FINGER_DRAWS = "finger_draws"
+        private const val SCHEDULE_WEEK = "schedule_week"
         private const val KEEP_HISTORY = "keep_history"
         private const val REMIND = "remind"
         private const val REMIND_LEAD = "remind_lead"

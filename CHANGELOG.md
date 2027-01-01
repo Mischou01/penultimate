@@ -10,6 +10,9 @@ the git history and are summaries rather than complete lists.
 ## [Unreleased]
 
 ### Added
+- The schedule on the phone has a week view: Monday to Sunday side by side,
+  where events are added, moved and opened as in the day view. Tap a day's name
+  to see that day on its own. The schedule opens in the view you used last.
 - Reminders on the phone: a notification before each event you added to the
   schedule, also with the app closed. Tapping it opens that day. Turn it on in
   Settings, and choose how long before.

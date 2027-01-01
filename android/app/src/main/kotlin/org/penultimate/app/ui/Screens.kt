@@ -157,7 +157,7 @@ internal sealed interface Screen {
     data object Deleted : Screen
     data object Search : Screen
     data object Graph : Screen
-    data class Day(val day: String) : Screen
+    data class Day(val day: String, val week: Boolean = false) : Screen
     data class OfSection(val uid: String, val from: Screen = Home) : Screen
     data class OfPage(val uid: String, val from: Screen) : Screen
 }
@@ -174,7 +174,7 @@ private fun encode(screen: Screen): String = when (screen) {
     Screen.Deleted -> "x"
     Screen.Search -> "f"
     Screen.Graph -> "n"
-    is Screen.Day -> "d:${screen.day}"
+    is Screen.Day -> (if (screen.week) "w:" else "d:") + screen.day
     is Screen.OfSection -> "s:${screen.uid}/${encode(screen.from)}"
     is Screen.OfPage -> "p:${screen.uid}/${encode(screen.from)}"
 }
@@ -185,6 +185,7 @@ private fun decode(text: String): Screen = when {
     text == "f" -> Screen.Search
     text == "n" -> Screen.Graph
     text.startsWith("d:") -> Screen.Day(text.substring(2))
+    text.startsWith("w:") -> Screen.Day(text.substring(2), week = true)
     text.startsWith("s:") -> text.substring(2).split('/', limit = 2).let { Screen.OfSection(it[0], decode(it.getOrElse(1) { "h" })) }
     text.startsWith("p:") -> text.substring(2).split('/', limit = 2).let { Screen.OfPage(it[0], decode(it.getOrElse(1) { "h" })) }
     else -> Screen.Home
@@ -381,14 +382,15 @@ fun App(store: NotebookStore, request: Launch? = null, onHandled: () -> Unit = {
                                     is Screen.Home -> Home(nb, agenda, thumbs, homeLists, sync, onSync = { sheet = true }, onAgenda = editAgenda, addFocus = addFocus, conflicts = conflicts, onDecide = decide, onSection = { screen = Screen.OfSection(it) },
                                         onNewSection = { organise { Screen.OfSection(newSection(null)) } },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Home) }, onSettings = { screen = Screen.Settings },
-                                        onDay = { screen = Screen.Day(LocalDate.now().toString()) }, onSearch = { screen = Screen.Search }, onGraph = { screen = Screen.Graph }, organise = organise)
+                                        onDay = { screen = Screen.Day(LocalDate.now().toString(), settings.scheduleWeek) }, onSearch = { screen = Screen.Search }, onGraph = { screen = Screen.Graph }, organise = organise)
                                     is Screen.Search -> SearchScreen(nb, searching, thumbs, onBack = { screen = Screen.Home },
                                         onOpen = { hit -> find = Find(hit, searching.query); screen = Screen.OfPage(hit.pageUid, Screen.Search) })
                                     is Screen.Graph -> GraphScreen(nb, graphing, thumbs, onBack = { screen = Screen.Home },
                                         onPage = { screen = Screen.OfPage(it.uid, Screen.Graph) }, onSection = { screen = Screen.OfSection(it, Screen.Graph) })
                                     is Screen.Day -> agenda?.let { a ->
                                         val first = runCatching { LocalDate.parse(target.day) }.getOrNull() ?: LocalDate.now()
-                                        DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home })
+                                        DayScreen(a, first, editAgenda, onBack = { screen = Screen.Home },
+                                            startWithWeek = target.week, onWeek = settings::updateScheduleWeek)
                                     }
                                     is Screen.Settings -> SettingsScreen(sync, store, nb.title, onSyncSheet = { sheet = true },
                                         onDeleted = { screen = Screen.Deleted }, onBack = { screen = Screen.Home })
