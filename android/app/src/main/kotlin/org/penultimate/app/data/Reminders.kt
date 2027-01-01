@@ -41,8 +41,7 @@ object Reminders {
     const val EXTRA_DAY = "day"
     /** Opens the app on the top of Home. */
     const val EXTRA_HOME = "home"
-    /** Minutes before the event: the ones offered at a tap, and the most that can be typed. */
-    val LEADS = listOf(0, 5, 10, 15, 30, 60)
+    /** The most minutes before an event. */
     const val MAX_LEAD = 30 * 24 * 60
 
     private const val OLD_DAYS = 7L

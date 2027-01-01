@@ -19,9 +19,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,12 +44,18 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.penultimate.app.data.NotebookStore
 import org.penultimate.app.data.OutsideCalendars
@@ -211,23 +222,35 @@ private fun minutes(m: Int): String {
 
 private const val DAY = 24 * 60
 
-/** Any number of minutes, hours or days before an event; empty unless [current] was typed here before. */
+private fun leadText(minutes: Int) = if (minutes == 0) "At the start" else minutes(minutes)
+
+/** Any number of minutes, hours or days before an event, open at [current]. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun LeadDialog(current: Int?, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+private fun LeadDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val units = listOf("Minutes" to 1, "Hours" to 60, "Days" to DAY)
-    var unit by remember { mutableStateOf(units.map { it.second }.last { (current ?: 1) % it == 0 }) }
-    var number by remember { mutableStateOf(current?.let { "${it / unit}" }.orEmpty()) }
-    val lead = number.toIntOrNull()?.times(unit)?.takeIf { it <= Reminders.MAX_LEAD }
+    var unit by remember { mutableStateOf(if (current == 0) 1 else units.map { it.second }.last { current % it == 0 }) }
+    // Selected, so typing replaces it.
+    var number by remember { mutableStateOf("${current / unit}".let { TextFieldValue(it, TextRange(0, it.length)) }) }
+    val lead = number.text.toIntOrNull()?.times(unit)?.takeIf { it <= Reminders.MAX_LEAD }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("How long before") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                androidx.compose.material3.OutlinedTextField(number, { number = it.filter { c -> c in '0'..'9' }.take(5) },
-                    label = { Text("Number") }, singleLine = true, isError = number.isNotEmpty() && lead == null,
-                    supportingText = { Text("Up to ${minutes(Reminders.MAX_LEAD)}") },
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
-                Choices(units, unit) { unit = it }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(number, { if (it.text.length <= 5 && it.text.all { c -> c in '0'..'9' }) number = it },
+                    singleLine = true, isError = number.text.isNotEmpty() && lead == null,
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.Center),
+                    supportingText = { Text("Up to ${minutes(Reminders.MAX_LEAD)}. 0 is at the start.") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "How long" })
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    units.forEachIndexed { i, (label, size) ->
+                        SegmentedButton(unit == size, { unit = size }, SegmentedButtonDefaults.itemShape(i, units.size), icon = {}) { Text(label) }
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { lead?.let(onPick); onDismiss() }, enabled = lead != null) { Text("OK") } },
@@ -264,14 +287,12 @@ private fun NotificationsCard(settings: Settings) {
             Switch(settings.remind, { settings.updateReminders(on = it); askIfNeeded(it) })
         }
         if (settings.remind) {
-            Label("How long before")
-            val custom = settings.remindLead.takeIf { it !in Reminders.LEADS }
-            var typing by remember { mutableStateOf(false) }
-            Choices(Reminders.LEADS.map { (if (it == 0) "At the start" else minutes(it)) to it } +
-                ((custom?.let { "Custom: ${minutes(it)}" } ?: "Custom…") to null), settings.remindLead.takeIf { custom == null }) {
-                if (it == null) typing = true else settings.updateReminders(lead = it)
+            var picking by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text("How long before", modifier = Modifier.weight(1f))
+                androidx.compose.material3.OutlinedButton(onClick = { picking = true }) { Text(leadText(settings.remindLead)) }
             }
-            if (typing) LeadDialog(custom, onDismiss = { typing = false }) { settings.updateReminders(lead = it) }
+            if (picking) LeadDialog(settings.remindLead, onDismiss = { picking = false }) { settings.updateReminders(lead = it) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
             Column(Modifier.weight(1f)) {

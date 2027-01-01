@@ -20,7 +20,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -124,25 +123,39 @@ class RemindersTest {
     }
 
     @Test
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
     fun anyLeadCanBeTypedInSettings() {
         val settings = Settings.get(context)
+        settings.updateReminders(lead = 20) // a time no other setting shows
         val store = NotebookStore(context)
-        compose.setContent { org.penultimate.app.ui.SettingsScreen(org.penultimate.app.data.Sync.get(context, store), store, "Notes", {}, {}, {}) }
-        compose.onNodeWithText("Custom…").performScrollTo().performClick()
-        compose.onNodeWithText("OK").assertIsNotEnabled()
-        compose.onNode(hasSetTextAction()).performTextInput("45")
-        compose.onNodeWithText("OK").performClick()
+        compose.setContent {
+            org.penultimate.app.ui.PenultimateTheme {
+                org.penultimate.app.ui.SettingsScreen(org.penultimate.app.data.Sync.get(context, store), store, "Notes", {}, {}, {})
+            }
+        }
+        fun type(number: String) = compose.onNode(hasSetTextAction()).performTextReplacement(number)
+        fun ok() { compose.onNodeWithText("OK").performClick(); compose.waitForIdle() }
+        compose.onNodeWithText("20 min").performScrollTo().performClick()
         compose.waitForIdle()
+        compose.onNodeWithText("Minutes").assertExists()
+        com.github.takahirom.roborazzi.captureScreenRoboImage(File(System.getProperty("shots"), "lead-dialog.png").path)
+        type("")
+        compose.onNodeWithText("OK").assertIsNotEnabled()
+        type("45")
+        ok()
         assertEquals(45, settings.remindLead)
-        compose.onNodeWithText("Custom: 45 min").performClick()
-        compose.onNode(hasSetTextAction()).performTextReplacement("31")
+        compose.onNodeWithText("45 min").performClick()
+        type("31")
         compose.onNodeWithText("Days").performClick()
         compose.onNodeWithText("OK").assertIsNotEnabled()
-        compose.onNode(hasSetTextAction()).performTextReplacement("2")
-        compose.onNodeWithText("OK").performClick()
-        compose.waitForIdle()
+        type("2")
+        ok()
         assertEquals(2 * 24 * 60, settings.remindLead)
-        compose.onNodeWithText("Custom: 2 days").assertExists()
+        compose.onNodeWithText("2 days").performClick()
+        type("0")
+        ok()
+        assertEquals(0, settings.remindLead)
+        compose.onNodeWithText("At the start").assertExists()
     }
 
     /** An event starting [ahead] minutes from now, whatever the clock says. */
