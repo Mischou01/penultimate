@@ -650,7 +650,7 @@ class NotebookMixin:
                 self._saved_checkpoint_token = checkpoint_token
                 wrote = True
             if wrote:
-                self._cloud.note_edit()
+                self._cloud.note_write()
             # Snapshot count should track hours of work, not keystrokes: only a
             # dirty tick is a candidate, and the interval floor does the rest.
             if self._dirty:
@@ -660,6 +660,13 @@ class NotebookMixin:
             self._on_autosave_failed(exc)
         else:
             self._autosave_failure = None
+
+    def _save_before_sync(self) -> None:
+        """What is on screen goes along with the round about to start. Not
+        while autosave is off: by choice, or for a talk whose annotations may
+        yet be thrown away."""
+        if self._autosave_timer.isActive():
+            self._autosave()
 
     def _on_autosave_failed(self, exc: Exception) -> None:
         """Say it, rather than write "Autosave failed" to a terminal nobody has open.

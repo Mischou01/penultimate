@@ -101,7 +101,7 @@ class KDrive:
         """
         size = source.stat().st_size
         if size > MAX_UPLOAD:
-            raise KDriveError(f"{name} is over 1 GB, too big to send.")
+            raise KDriveError(f"{name} is over 1 GB, too big to send.", status=413)
         query = {
             "directory_id": dir_id,
             "file_name": name,

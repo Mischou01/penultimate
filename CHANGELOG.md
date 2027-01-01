@@ -16,6 +16,13 @@ the git history and are summaries rather than complete lists.
 ### Fixed
 
 - Reminders of events that already came are no longer repeated when Penultimate is opened again.
+- The previews on the Start page follow the pages: one that syncs in, or that an assistant writes, is drawn again at once, also while the Start page is open.
+- A change syncs half a minute after you make it. Before, it was half a minute after the next autosave, which could take a minute longer. If you write without a pause, it goes out after two minutes at the latest. Sync now takes along what isn't saved yet.
+- To-dos, events, restored versions and pages an assistant wrote also sync after half a minute, instead of at the next interval.
+- A change whose sync failed, or was held back on a metered connection, is tried again soon instead of at the next interval.
+- A page changed on another device while a long sync is running is no longer overwritten or deleted by it.
+- One file that the drive refuses, or that is renamed while syncing, no longer keeps the files after it from syncing.
+- Opening another notebook during a sync syncs that one too, and Stop syncing during a sync stays stopped.
 
 ## [0.37.1] — 2026-12-31
 

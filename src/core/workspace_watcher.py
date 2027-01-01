@@ -27,6 +27,7 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from ..io import agenda, sync
+from ..io.templates import TEMPLATES_DIR
 
 # Long enough that a burst is one scan, short enough that a page edited on the
 # tablet is on screen before you wonder whether it worked.
@@ -45,6 +46,8 @@ class WorkspaceWatcher(QObject):
     # A file landed in assets/. A sync client sends files in no set order, so a
     # page can arrive before the PDF or picture it shows.
     assets_arrived = Signal()
+    # Something in the folder was written, by whoever: what sync sends on.
+    folder_written = Signal()
     # agenda.json was written: by sync, or by an assistant over MCP.
     agenda_changed = Signal()
 
@@ -117,8 +120,7 @@ class WorkspaceWatcher(QObject):
             return
         wanted = {str(root)}
         wanted.update(str(child) for child in sync.section_dirs(root))
-        if (root / "assets").is_dir():
-            wanted.add(str(root / "assets"))
+        wanted.update(str(root / name) for name in ("assets", TEMPLATES_DIR) if (root / name).is_dir())
         current = set(self._watcher.directories())
         gone = current - wanted
         if gone:
@@ -220,6 +222,7 @@ class WorkspaceWatcher(QObject):
             self.assets_arrived.emit()
         if agenda_moved:
             self.agenda_changed.emit()
+        self.folder_written.emit()
 
 
 def read_metadata(path: Path) -> dict | None:

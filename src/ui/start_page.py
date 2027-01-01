@@ -55,6 +55,7 @@ class StartEntry:
     section: str
     edited: float
     file: str
+    stamp: tuple[int, int] | None = None  # the file's: the preview is of this version of it
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,9 @@ class StartPage(EmptyStateView):
         self._today.set_workspace(workspace)
         self._notebook = notebook
         self._entries = entries
+        # Until a new version's preview is drawn there is none; older ones go.
+        current = {self._thumb_key(entry) for entry in entries}
+        self._thumbs = {key: thumb for key, thumb in self._thumbs.items() if key in current}
         self._actions = actions
         self._render_thumb = render_thumb
         self._queue_thumbs()
@@ -267,7 +271,12 @@ class StartPage(EmptyStateView):
 
     def _thumb_key(self, entry: StartEntry) -> tuple:
         dark = self._theme.dark if self._theme is not None else False
-        return (entry.file, entry.edited, dark)
+        return (entry.file, entry.stamp or entry.edited, dark)
+
+    def forget_thumbs(self) -> None:
+        """Draw every preview again: what a page shows came after the page."""
+        self._thumbs.clear()
+        self._queue_thumbs()
 
     def _queue_thumbs(self) -> None:
         # One page at a time (a big one takes a fifth of a second), so the page

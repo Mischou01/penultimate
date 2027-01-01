@@ -35,7 +35,7 @@ from typing import Callable, Protocol
 from . import agenda, calendars, sync
 from .page_merge import merge_page
 from .history import HISTORY_DIR_NAME
-from .drive import RemoteFile
+from .drive import DriveError, Moved, RemoteFile
 
 STATE_VERSION = 1
 _WORKSPACE = "workspace.json"
@@ -43,6 +43,11 @@ _SECTION = "section.json"
 _TEMP_SUFFIX = ".penultimate-dl"
 # Sync-client litter and this device's own past: nothing another device wants.
 _SKIP_NAMES = {".stfolder", ".stignore", ".stversions", ".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+# Answers about one file rather than the drive: the others still go.
+_ONE_FILE = {400, 404, 409, 413, 422}
+_REFUSALS = 5  # this many in one round are about the drive after all
 
 
 class SyncError(Exception):
@@ -138,6 +143,9 @@ class SyncState:
     sent: dict[str, dict] = field(default_factory=dict)
     last_sync: float = 0.0
     last_error: str = ""
+    # The link was taken back or replaced: a round still running on it stops,
+    # and must not write it to disk again.
+    retired: bool = False
 
     @classmethod
     def load(cls, path: Path) -> SyncState:
@@ -158,6 +166,8 @@ class SyncState:
         )
 
     def save(self) -> None:
+        if self.retired:
+            return
         payload = {
             "version": STATE_VERSION,
             "config": self.config,
@@ -344,8 +354,19 @@ class _Round:
     # The moves
     def upload(self, rel: str) -> RemoteFile | None:
         before = self.local.get(rel)
+        earlier = self.state.sent.get(rel)
         sent = self.state.sent[rel] = {"d": digest(self.root / rel), "r": None}
-        entry = self.remote.put(rel, self.root / rel)
+        try:
+            entry = self.remote.put(rel, self.root / rel)
+        except (Moved, FileNotFoundError):
+            # Changed there, or renamed or deleted here, since this round
+            # looked: nothing was sent, and the next round sees both.
+            if earlier is None:
+                self.state.sent.pop(rel, None)
+            else:
+                self.state.sent[rel] = earlier
+            self.report.deferred.append(rel)
+            return None
         if sync.file_stamp(self.root / rel) != before:
             # Saved again while it was on its way: the next round sends it.
             sent["r"] = entry.rev
@@ -401,7 +422,11 @@ class _Round:
         self.report.deleted_here += 1
 
     def delete_there(self, rel: str, entry: RemoteFile) -> None:
-        self.remote.remove(entry)
+        try:
+            self.remote.remove(entry)
+        except Moved:
+            self.report.deferred.append(rel)  # an edit there beats a deletion here
+            return
         self._forget(rel)
         self.report.deleted_there += 1
 
@@ -541,6 +566,9 @@ def sync_once(
 
     *progress* hears ``(done, total)`` after each file. *before_overwrite* is
     called once, just before the first local file is replaced or removed.
+
+    A file the drive refuses doesn't hold up the others; the refusal is raised
+    once they are through.
     """
     root = Path(root)
     round_ = _Round(root, remote, state, before_overwrite, keep_version)
@@ -553,17 +581,30 @@ def sync_once(
         set(round_.local) | set(remote_files) | set(state.files),
         key=lambda rel: (not _is_metadata(rel), rel),
     )
+    refused: list[DriveError] = []
     try:
         for count, rel in enumerate(order, 1):
+            if state.retired:
+                return round_.report
             if skipped(rel):
                 continue
-            _settle(round_, rel, remote_files.get(rel))
+            try:
+                _settle(round_, rel, remote_files.get(rel))
+            except DriveError as exc:
+                if exc.status not in _ONE_FILE or len(refused) >= _REFUSALS:
+                    raise
+                round_.report.deferred.append(rel)
+                # 404: gone since the listing, which the next one will show.
+                if exc.status != 404:
+                    refused.append(DriveError(f"{rel}: {exc}", status=exc.status, code=exc.code))
             if count % 25 == 0:
                 state.save()
             if progress is not None:
                 progress(count, len(order))
     finally:
         state.save()
+    if refused:
+        raise refused[0]
     state.prune_page_bases()
     state.last_sync = time.time()
     state.last_error = ""

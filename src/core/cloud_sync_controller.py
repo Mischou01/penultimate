@@ -13,9 +13,11 @@ round while the window has focus — ``BACKGROUND_FACTOR`` times that while it
 hasn't —, at once on coming back when the plain interval has passed, and once
 more on the way out), "open" (on opening and on the way out) or "hand". Due
 rounds are found by a minute's check against the wall clock rather than a timer
-for the whole interval: a Qt timer stands still while the laptop sleeps. In the first two, what a save wrote goes
-out ``EDIT_DELAY_S`` after the last save unless a round took it first. Sync now
-always runs one. With ``cloud_sync_wifi_only`` the
+for the whole interval: a Qt timer stands still while the laptop sleeps. In the
+first two, an edit goes out ``EDIT_DELAY_S`` after the last one (after
+``EDIT_MAX_S`` at the latest, however long the writing goes on) unless a round
+took it first; so does anything else that changed the folder, such as a to-do
+or an assistant's page. Sync now always runs one. With ``cloud_sync_wifi_only`` the
 automatic rounds wait while the connection is metered. Nothing syncs while the
 app is closed: the laptop only makes changes while it is open, and the round on
 opening brings in the other devices' in seconds.
@@ -48,9 +50,12 @@ MODES = ("auto", "open", "hand")
 # The shortest gap between automatic rounds. kDrive allows 60 requests a
 # minute per token, shared by every device on it.
 MIN_INTERVAL_S = 120
-# How long after the last save a change goes out on its own: a run of saves
-# while writing is one round, and the phone sees it within a minute.
+# How long after the last edit it goes out on its own: a run of edits while
+# writing is one round, and the phone sees it within a minute.
 EDIT_DELAY_S = 30
+# …but writing without a pause doesn't hold it back for longer than this, which
+# is also how soon an edit whose round failed is tried again.
+EDIT_MAX_S = 120
 # While the window is in the background, rounds come this many intervals apart;
 # coming back brings it up to date at once. The phone's closed app uses the same.
 BACKGROUND_FACTOR = 3
@@ -174,10 +179,15 @@ class CloudSync(QObject):
         super().__init__(parent)
         self._root: Path | None = None
         self._state: SyncState | None = None
-        self._thread: threading.Thread | None = None
-        self._again = False
+        # Held around _busy and _next, so that a round asked for while the last
+        # one is ending is never lost between the two threads.
+        self._lock = threading.Lock()
+        self._busy = False
+        self._next: tuple[Path, SyncState] | None = None
         self._quitting = False
         self._after: dict[Path, object] = {}
+        # Runs on the GUI thread before a round, to write what is only on screen yet.
+        self.save_first: Callable[[], None] | None = None
         # Runs on the sync thread, before a round first overwrites a local file.
         self.before_overwrite: Callable[[], None] | None = None
         # Runs on the sync thread with a page's bytes a merge settled a clash against.
@@ -196,6 +206,7 @@ class CloudSync(QObject):
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state)
         self._edit_pending = False
+        self._edit_since = 0.0  # monotonic: the first edit still to go out
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
         self._edit_timer.timeout.connect(self._after_edit)
@@ -211,7 +222,8 @@ class CloudSync(QObject):
                 self._state = state
         if self.configured:
             self.reschedule()
-            self.sync_now(manual=False)
+            if not self.held():
+                self._request()
         else:
             self._timer.stop()
         self.changed.emit()
@@ -227,7 +239,8 @@ class CloudSync(QObject):
 
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        with self._lock:
+            return self._busy
 
     @property
     def error(self) -> str:
@@ -253,6 +266,8 @@ class CloudSync(QObject):
         uid = notebook_uid(self._root) if self._root else None
         if uid is None:
             return
+        if self._state is not None:
+            self._state.retired = True
         state = SyncState(state_path(uid), config={**config, "local_path": str(self._root)})
         state.save()
         self._state = state
@@ -276,6 +291,7 @@ class CloudSync(QObject):
     def unlink(self) -> None:
         """Stop mirroring the open notebook. Neither side's files are touched."""
         if self._state is not None:
+            self._state.retired = True
             self._state.path.unlink(missing_ok=True)
             shutil.rmtree(self._state.page_bases, ignore_errors=True)
         self._state = None
@@ -328,23 +344,50 @@ class CloudSync(QObject):
     def sync_now(self, manual: bool = True) -> None:
         if not self.configured or self._root is None or (not manual and self.held()):
             return
-        # The round asked for here takes every save made before it.
+        if self.save_first is not None:
+            self.save_first()
+        self._request()
+
+    def _request(self) -> None:
+        """A round of the open notebook: now, or right after the one running."""
+        # It takes every save made before it.
         self._edit_pending = False
-        if self.running:
-            self._again = True
-            return
+        self._edit_timer.stop()
+        with self._lock:
+            if self._busy:
+                self._next = self._root, self._state
+                return
         self._start(self._root, self._state)
 
     def note_edit(self) -> None:
-        """A save just wrote something: it goes out EDIT_DELAY_S after the last one."""
+        """Something was edited: it goes out EDIT_DELAY_S after the last edit,
+        or EDIT_MAX_S after the first."""
         if not self.configured or sync_mode() == "hand":
             return
-        self._edit_pending = True
-        self._edit_timer.start(EDIT_DELAY_S * 1000)
+        now = time.monotonic()
+        if not self._edit_pending:
+            self._edit_pending, self._edit_since = True, now
+        wait = min(EDIT_DELAY_S, self._edit_since + EDIT_MAX_S - now)
+        self._edit_timer.start(max(0, round(wait * 1000)))
+
+    def note_write(self) -> None:
+        """The folder was written to, here or by another program. Not an edit
+        of its own when one is waiting already: that one's time stands."""
+        if not self._edit_pending:
+            self.note_edit()
 
     def _after_edit(self) -> None:
-        if self._edit_pending:
+        if not self._edit_pending or not self.configured:
+            return
+        if sync_mode() != "hand" and self.held():
+            self._edit_timer.start(EDIT_DELAY_S * 1000)  # until the line is free again
+            return
+        if self.save_first is not None:
+            self.save_first()
+        if self.running or self._local_moved():
             self.sync_now(manual=False)
+        else:
+            self._edit_pending = False  # what a round of ours wrote here
 
     def reschedule(self) -> None:
         """Take up the sync preferences."""
@@ -359,7 +402,9 @@ class CloudSync(QObject):
         return seconds * BACKGROUND_FACTOR if background else seconds
 
     def _due(self) -> bool:
-        return time.time() - self._last_round >= self.interval_s(background=not self._active)
+        since = time.time() - self._last_round
+        # Less than none: the clock was set back, and would hold rounds up until it caught up.
+        return since < 0 or since >= self.interval_s(background=not self._active)
 
     def _tick(self) -> None:
         if self._timer.isActive() and not self.running and self._due():
@@ -385,25 +430,28 @@ class CloudSync(QObject):
         self._edit_timer.stop()
         if not self.configured or self._root is None:
             return
-        if self.running:
-            self._again = True
-        elif not self.held() and self._local_moved():
-            self._start(self._root, self._state)
+        if self.running or (not self.held() and self._local_moved()):
+            self._request()
+
+    def stay(self) -> None:
+        """The quit was called off: carry on as before."""
+        self._quitting = False
+        self.reschedule()
+        self.changed.emit()
 
     # ── The round itself ─────────────────────────────────────────────
     def _start(self, root: Path, state: SyncState) -> None:
+        with self._lock:
+            self._busy = True
         # Not a daemon: a round still running at quit finishes its uploads
         # rather than leaving half a notebook on the drive.
-        self._thread = threading.Thread(
+        threading.Thread(
             target=self._work, args=(root, state, True), name="cloud-sync", daemon=False
-        )
-        self._thread.start()
+        ).start()
         self.changed.emit()
 
     def _work(self, root: Path, state: SyncState, tracked: bool) -> None:
         while True:
-            if tracked:
-                self._again = False
             report, error = None, ""
             try:
                 report = sync_once(
@@ -424,13 +472,22 @@ class CloudSync(QObject):
                     state.save()
                 except OSError:
                     pass
-            if not self._quitting:
-                try:
-                    self._finished.emit(root, report, error)
-                except RuntimeError:
-                    return  # the window went while we worked
-            if not (tracked and self._again):
+            following = None
+            # The outcome is posted inside the lock, so whoever sees no round
+            # running can count on it being there.
+            with self._lock:
+                if tracked:
+                    following, self._next = self._next, None
+                    self._busy = following is not None
+                if not self._quitting:
+                    try:
+                        self._finished.emit(root, report, error)
+                    except RuntimeError:
+                        self._busy = False
+                        return  # the window went while we worked
+            if following is None:
                 return
+            root, state = following
 
     def _tell_progress(self, root: Path, done: int, total: int) -> None:
         try:
@@ -446,6 +503,12 @@ class CloudSync(QObject):
     def _on_finished(self, root: Path, report: Report | None, error: str) -> None:
         if root == self._root:
             self._last_round = time.time()  # the next automatic round counts from this one
+            if self.configured and sync_mode() != "hand" and not self.running:
+                if report is not None and report.deferred:
+                    self.note_edit()
+                elif report is None and self._local_moved():
+                    self._edit_pending, self._edit_since = True, time.monotonic()
+                    self._edit_timer.start(EDIT_MAX_S * 1000)
         self._cloning.pop(root, None)
         then = self._after.pop(root, None)
         if then is not None:

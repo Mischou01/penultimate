@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPixmap
@@ -14,6 +15,7 @@ from ...core.page_dates import edited_at
 from ...core.preferences import get_pref_set
 from ...core.page_export import build_export_scene, page_thumbnail
 from ...core.recap import season_year
+from ...io.sync import file_stamp
 from ...ui.start_page import THUMB, StartAction, StartEntry, StartPage
 
 _RECENT = 14  # the sheets in the Start page's stack
@@ -87,6 +89,14 @@ class StartPageMixin:
         self._check_rules()
         self._sync_toolbar_for_start()
 
+    def _refresh_start_page(self, *, redraw: bool = False) -> None:
+        """Pages changed in the folder while the Start page is up: show them as
+        they now are. *redraw* when what they show arrived after them."""
+        if self._start_page.isVisible():
+            if redraw:
+                self._start_page.forget_thumbs()
+            self._sync_start_page()
+
     def _refresh_week_stats(self) -> None:
         """Count this week's writing again if a page changed since the last count."""
         since = datetime.combine(week_stats.monday_of(date.today()) - timedelta(days=7), datetime.min.time()).timestamp()
@@ -143,6 +153,7 @@ class StartPageMixin:
                 section.title,
                 stamp,
                 str(page.file_path or ""),
+                file_stamp(Path(page.file_path)) if page.file_path else None,
             )
             for stamp, section, page in pages[:_RECENT]
         ]

@@ -753,10 +753,12 @@ class MainWindow(
         self._watcher.conflicts_changed.connect(self._on_conflicts_changed)
         self._watcher.assets_arrived.connect(self._on_assets_arrived)
         self._watcher.agenda_changed.connect(self._start_page.refresh_agenda)
+        self._watcher.folder_written.connect(lambda: self._cloud.note_write())
         # ── The same folder, mirrored to a cloud drive by the app itself ──
         self._cloud = CloudSync(self)
         self._cloud.changed.connect(self._push_cloud_state)
         self._cloud.changed.connect(self._refresh_activity)
+        self._cloud.save_first = self._save_before_sync
         # What another device is about to overwrite stays in this one's history.
         self._cloud.before_overwrite = lambda: self._history.snapshot(SYNC_LABEL)
         self._cloud.keep_version = self._history.keep_page_version
@@ -1121,6 +1123,9 @@ class MainWindow(
         self._note_unsaved()
         if edited:
             self._note_page_written()
+            # None while the window is still being built.
+            if (cloud := getattr(self, "_cloud", None)) is not None:
+                cloud.note_edit()
 
     def _attach_dirty_callback(self) -> None:
         self._notebook.set_dirty_callback(self._mark_dirty)
@@ -1908,6 +1913,7 @@ class MainWindow(
                 ),
                 confirm="Quit without saving",
             ):
+                self._cloud.stay()
                 event.ignore()
                 return
 

@@ -19,6 +19,8 @@ from pathlib import Path
 
 _TIMEOUT_S = 60
 RETRIES = 4
+# How long what a folder was last seen to hold is trusted before writing over it.
+_FRESH_S = 5.0
 
 
 class DriveError(Exception):
@@ -26,6 +28,10 @@ class DriveError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+
+
+class Moved(DriveError):
+    """Another device changed the file since the listing, so it was left alone."""
 
 
 @dataclass(frozen=True)
@@ -77,8 +83,13 @@ class DriveFolder:
         self.folder_id = folder_id
         self._dirs: dict[str, int | str] = {"": folder_id}
         self._ids: dict[str, int | str] = {}
+        self._revs: dict[str, str] = {}
+        self._listed = 0.0
+        # Folders looked at again since the listing: when, and name → revision.
+        self._seen: dict[str, tuple[float, dict[str, str]]] = {}
 
     def listing(self) -> dict[str, RemoteFile]:
+        self._listed = time.monotonic()
         items = self.drive.tree(self.folder_id)
         by_id = {item["id"]: item for item in items}
 
@@ -104,7 +115,30 @@ class DriveFolder:
             else:
                 files[rel] = RemoteFile(item["id"], rel, int(item.get("size") or 0), _rev(item))
         self._ids = {rel: entry.id for rel, entry in files.items()}
+        self._revs = {rel: entry.rev for rel, entry in files.items()}
+        self._seen = {}
         return files
+
+    def _check_unmoved(self, rel: str) -> None:
+        """Raise :class:`Moved` when *rel* is no longer as the listing had it.
+
+        A long round writes minutes after it listed, and a device that saved in
+        between would lose its edit without a word.
+        """
+        rel_dir, _, name = rel.rpartition("/")
+        if rel_dir not in self._dirs:
+            return
+        at, revs = self._seen.get(rel_dir, (self._listed, None))
+        if time.monotonic() - at >= _FRESH_S:
+            at = time.monotonic()
+            revs = {
+                item["name"]: _rev(item)
+                for item in self.drive.children(self._dirs[rel_dir])
+                if item.get("type") != "dir"
+            }
+            self._seen[rel_dir] = at, revs
+        if revs is not None and revs.get(name) != self._revs.get(rel):
+            raise Moved(f"{name} changed on the drive meanwhile.")
 
     def _dir_id(self, rel_dir: str) -> int | str:
         if rel_dir in self._dirs:
@@ -129,12 +163,17 @@ class DriveFolder:
         self.drive.download(entry.id, target)
 
     def put(self, rel: str, source: Path) -> RemoteFile:
+        self._check_unmoved(rel)
         rel_dir, _, name = rel.rpartition("/")
         item = self.drive.upload(self._dir_id(rel_dir), name, source, self._ids.get(rel))
         self._ids[rel] = item["id"]
+        self._revs[rel] = _rev(item)
+        if rel_dir in self._seen:
+            self._seen[rel_dir][1][name] = _rev(item)
         return RemoteFile(item["id"], rel, int(item.get("size") or 0), _rev(item))
 
     def remove(self, entry: RemoteFile) -> None:
+        self._check_unmoved(entry.rel)
         self.drive.trash(entry.id)
         self._ids.pop(entry.rel, None)
 

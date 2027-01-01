@@ -84,6 +84,7 @@ class FolderSyncMixin:
             refreshed = True
         if refreshed:
             self._sidebar.refresh()
+            self._refresh_start_page()
 
     def _on_assets_arrived(self) -> None:
         """A PDF or picture landed after the page that shows it. Draw it now."""
@@ -95,6 +96,7 @@ class FolderSyncMixin:
                 pane = self._pane_for_page(page) if arrived else None
                 if pane is not None:
                     pane.scene.show_arrived_media(arrived)
+        self._refresh_start_page(redraw=True)
 
     def _adopt_external_text(self, pane: CanvasPane, page: Page, path: Path) -> bool:
         """Take an external edit that only *added* text into the open page.
@@ -265,3 +267,4 @@ class FolderSyncMixin:
         ):
             self._sidebar.refresh()
             self._drop_orphaned_pane()
+            self._refresh_start_page()

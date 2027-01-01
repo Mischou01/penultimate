@@ -155,7 +155,7 @@ too. Nothing else needs installing.
 *When to sync* offers **Automatically** (every 2 minutes to 1 hour while the
 notebook is open, 5 minutes by default), **Opening and closing**, or **Only by
 hand** with **Sync now**. Unless you sync only by hand, a change also goes up
-half a minute after it's saved. While the app is in the background it syncs at
+half a minute after you make it, or after two minutes if you keep writing. While the app is in the background it syncs at
 three times the interval. **Wi-Fi only** holds automatic syncs on a metered
 connection, such as a phone's hotspot. **Stop syncing** unlinks the notebook and
 leaves both copies where they are.
