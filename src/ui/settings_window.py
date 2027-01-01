@@ -1874,10 +1874,20 @@ class SettingsWindow(OverlayPanel):
             "It comes with libnotify (libnotify-bin on Ubuntu and Debian).",
             self._reminders_btn,
         )
-        self._lead_btn, self._lead_actions = self._dropdown(
-            reminders.LEADS, self.event_reminder_lead_changed.emit
+        self._lead = 0
+        self._lead_field = QLineEdit(page)
+        self._lead_field.setObjectName("swTime")
+        self._lead_field.setAccessibleName("How long before")
+        self._lead_field.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lead_field.setFixedSize(132, 34)
+        self._lead_field.editingFinished.connect(self._on_lead_typed)
+        self._row(
+            remind,
+            "How long before",
+            f"Any time up to {reminders.lead_text(reminders.MAX_LEAD)}, such as 45 min, "
+            "2 hours or 1 day. 0 is at the start.",
+            self._lead_field,
         )
-        self._row(remind, "How long before", "", self._lead_btn)
         self._todo_reminders_btn = self._switch(self.todo_reminders_toggled)
         self._todo_reminders_btn.setEnabled(can_remind)
         self._row(
@@ -2926,7 +2936,15 @@ class SettingsWindow(OverlayPanel):
         blocker = QSignalBlocker(self._reminders_btn)
         self._reminders_btn.setChecked(enabled)
         del blocker
-        self._pick(self._lead_btn, self._lead_actions, lead)
+        self._lead = lead
+        self._lead_field.setText(reminders.lead_text(lead))
+
+    def _on_lead_typed(self) -> None:
+        lead = reminders.parse_lead(self._lead_field.text())
+        if lead is not None and lead != self._lead:
+            self._lead = lead
+            self.event_reminder_lead_changed.emit(lead)
+        self._lead_field.setText(reminders.lead_text(self._lead))
 
     def _on_todo_time_typed(self) -> None:
         minute = parse_clock(self._todo_time_field.text())

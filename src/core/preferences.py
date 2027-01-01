@@ -98,9 +98,11 @@ _SPEC: dict[str, tuple[object, type]] = {
     "start_page_on_launch": (True, bool),
     # A new page in a section with no template of its own offers them.
     "template_offer": (True, bool),
-    # A notification before each event of the schedule, this many minutes ahead.
+    # A notification before each event of the schedule, this many minutes ahead;
+    # and the ones that came (their keys, a line each), so a restart doesn't repeat them.
     "event_reminders": (False, bool),
     "event_reminder_lead": (10, int),
+    "event_reminders_told": ("", str),
     # One a day, at this minute of the day, about to-dos over a week old; and the last day
     # it came, so a restart doesn't bring it again.
     "todo_reminders": (False, bool),

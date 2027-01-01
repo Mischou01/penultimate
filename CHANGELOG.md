@@ -9,6 +9,14 @@ the git history and are summaries rather than complete lists.
 
 ## [Unreleased]
 
+### Changed
+
+- Reminders of events can come any time before, up to 30 days: type it under Settings ▸ Features, such as 45 min, 2 hours or 1 day. One that comes on an earlier day says which day the event is on.
+
+### Fixed
+
+- Reminders of events that already came are no longer repeated when Penultimate is opened again.
+
 ## [0.37.1] — 2026-12-31
 
 The computer app is the same as in 0.37.0. The Android app was tested on a Pixel 7 only.
